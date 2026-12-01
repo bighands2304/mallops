@@ -91,7 +91,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#stdevaluate-stdevaluateclassification-and-stdevaluateregression" class="md-skip">
+        <a href="#stdevaluate-stdevaluateclassification-stdevaluateregression-stdevaluateclustering" class="md-skip">
           Skip to content
         </a>
       
@@ -683,6 +683,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../adr/0010-smartcore-model-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    0010 — Smartcore model format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -972,6 +1000,17 @@
     <span class="md-ellipsis">
       
         Regression (std/evaluate.regression)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#clustering-stdevaluateclustering" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Clustering (std/evaluate.clustering)
       
     </span>
   </a>
@@ -1330,6 +1369,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#clustering-stdevaluateclustering" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Clustering (std/evaluate.clustering)
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1415,9 +1465,9 @@
   
 
 
-<h1 id="stdevaluate-stdevaluateclassification-and-stdevaluateregression"><code>std/evaluate</code> (<code>std/evaluate.classification</code> and <code>std/evaluate.regression</code>)<a class="headerlink" href="#stdevaluate-stdevaluateclassification-and-stdevaluateregression" title="Permanent link">&para;</a></h1>
-<p>Model evaluation and quality-gate blocks for classification and regression. Behind the optional
-<code>evaluate</code> Cargo feature of <code>mallops-std</code> (<code>evaluate = ["predictor", "_ingest", "dep:arrow-select"]</code>,
+<h1 id="stdevaluate-stdevaluateclassification-stdevaluateregression-stdevaluateclustering"><code>std/evaluate</code> (<code>std/evaluate.classification</code>, <code>std/evaluate.regression</code>, <code>std/evaluate.clustering</code>)<a class="headerlink" href="#stdevaluate-stdevaluateclassification-stdevaluateregression-stdevaluateclustering" title="Permanent link">&para;</a></h1>
+<p>Model evaluation and quality-gate blocks for classification, regression, and clustering. Behind the
+optional <code>evaluate</code> Cargo feature of <code>mallops-std</code> (<code>evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]</code>,
 not in <code>default</code>, no new crate dependency; enabled in <code>mallops-cli</code> together with <code>predict-smartcore</code>
 and <code>predict-external</code>).
 See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
@@ -1444,6 +1494,18 @@ See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
 <span class="w">        </span><span class="nt">max</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.25</span>
 <span class="w">        </span><span class="nt">on_fail</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">fail</span>
 </code></pre></div>
+<p>For clustering:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">eval</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/evaluate.clustering</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">clusters.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">labeled.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">label</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">segment</span>
+<span class="w">      </span><span class="nt">gate</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">metric</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">v_measure</span>
+<span class="w">        </span><span class="nt">min</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0.70</span>
+<span class="w">        </span><span class="nt">on_fail</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">skip</span>
+</code></pre></div>
 <h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
 <p>Unknown fields are rejected (<code>deny_unknown_fields</code>). <code>validate_config</code> uses the same parser as
 <code>run</code>, so <code>mallops validate</code> catches configuration errors before execution.</p>
@@ -1461,13 +1523,19 @@ See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
 <td><code>target</code></td>
 <td>non-empty string</td>
 <td>none</td>
-<td>Target column name. Falls back to <code>metadata["target"]</code> of the <code>test</code> input artifact if omitted; if absent in both, or if both are set and differ, the run fails.</td>
+<td><strong>Classification and regression only.</strong> Target column name. Falls back to <code>metadata["target"]</code> of the <code>test</code> input artifact if omitted; if absent in both, or if both are set and differ, the run fails. Rejected on <code>std/evaluate.clustering</code>.</td>
+</tr>
+<tr>
+<td><code>label</code></td>
+<td>non-empty string</td>
+<td>required (clustering)</td>
+<td><strong>Clustering only.</strong> Ground-truth label column name in <code>test</code> against which predicted cluster IDs are evaluated. Required on <code>std/evaluate.clustering</code>; rejected on classification and regression.</td>
 </tr>
 <tr>
 <td><code>positive</code></td>
 <td>JSON scalar (<code>int64</code>, <code>bool</code>, or <code>string</code>)</td>
 <td>none</td>
-<td><strong>Classification only.</strong> Explicit positive class label for binary classification. Rejected on <code>std/evaluate.regression</code> and on multiclass (<code>&gt; 2</code> classes) classification.</td>
+<td><strong>Classification only.</strong> Explicit positive class label for binary classification. Rejected on <code>std/evaluate.regression</code>, <code>std/evaluate.clustering</code>, and multiclass (<code>&gt; 2</code> classes) classification.</td>
 </tr>
 <tr>
 <td><code>gate</code></td>
@@ -1492,7 +1560,7 @@ See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
 <td><code>metric</code></td>
 <td>string</td>
 <td>required</td>
-<td>Must be a metric of the block's task (<code>accuracy</code>, <code>precision</code>, <code>recall</code>, <code>f1</code>, <code>roc_auc</code> for classification; <code>rmse</code>, <code>mae</code>, <code>r2</code> for regression).</td>
+<td>Must be a metric of the block's task (<code>accuracy</code>, <code>precision</code>, <code>recall</code>, <code>f1</code>, <code>roc_auc</code> for classification; <code>rmse</code>, <code>mae</code>, <code>r2</code> for regression; <code>homogeneity</code>, <code>completeness</code>, <code>v_measure</code> for clustering).</td>
 </tr>
 <tr>
 <td><code>min</code></td>
@@ -1520,14 +1588,17 @@ See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
 <li><code>gate</code> must specify at least one of <code>min</code> or <code>max</code>. Specifying both is allowed (closed interval
   <code>[min, max]</code>, endpoints inclusive) as long as <code>min &lt;= max</code>.</li>
 <li>Non-finite <code>min</code> or <code>max</code> values (<code>NaN</code>, <code>±inf</code>) are rejected.</li>
-<li>Setting <code>positive</code> on <code>std/evaluate.regression</code> is rejected.</li>
+<li>Setting <code>positive</code> on <code>std/evaluate.regression</code> or <code>std/evaluate.clustering</code> is rejected.</li>
+<li>Setting <code>label</code> on classification/regression, or omitting <code>label</code> / setting <code>target</code> on
+  <code>std/evaluate.clustering</code>, is rejected.</li>
 <li>Strings containing <code>${secret:</code> anywhere in the config are rejected (as in
   <a href="../external/"><code>std/external</code></a>).</li>
 </ul>
 <h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p>Both blocks have <code>version: "0.1.0"</code> and <code>Stage::Evaluate</code>:</p>
+<p>All three blocks have <code>version: "0.1.0"</code> and <code>Stage::Evaluate</code>:</p>
 <ul>
-<li><strong>Block IDs:</strong> <code>std/evaluate.classification</code>, <code>std/evaluate.regression</code>.</li>
+<li><strong>Block IDs:</strong> <code>std/evaluate.classification</code>, <code>std/evaluate.regression</code>,
+  <code>std/evaluate.clustering</code>.</li>
 <li><strong>Inputs:</strong></li>
 <li><code>model</code> (required): <code>kind: model</code>, any <code>format</code>, any <code>flavor</code> (dispatched at runtime through
     <a href="../predictor/#predictorregistry"><code>PredictorRegistry</code></a>).</li>
@@ -1543,9 +1614,10 @@ See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
   flavors such as <code>sklearn-pickle</code> are allowed during evaluation. A missing <code>flavor</code> in the model
   manifest is an error. Without any <code>predict-*</code> feature enabled in <code>mallops-std</code>, the blocks still
   register but fail at runtime with <code>"no predictor for flavor \</code><flavor>`"`.</li>
-<li><strong>Target resolution:</strong> uses <code>with.target</code> when set, otherwise <code>metadata["target"]</code> (string) from
-  the <code>test</code> input artifact manifest. Missing in both is an error; present in both with different
-  values is an error.</li>
+<li><strong>Target / label resolution:</strong> classification and regression use <code>with.target</code> when set,
+  otherwise <code>metadata["target"]</code> (string) from the <code>test</code> input artifact manifest (missing in both
+  or differing values fail). <code>std/evaluate.clustering</code> always reads the required <code>with.label</code>
+  column from <code>test</code>.</li>
 <li><strong>Test dataset:</strong> the entire <code>test</code> Parquet file is loaded into memory. Empty datasets (<code>0</code> rows)
   fail with <code>Error::Runtime</code>.</li>
 <li><strong>Feature columns sent to the predictor:</strong></li>
@@ -1553,7 +1625,7 @@ See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
     sent. Each entry is either a string or an object with a <code>name</code> (the <code>{ "name", "type" }</code> form
     written by <code>std/train.smartcore</code>). A missing column, or an empty array, fails with
     <code>Error::Runtime</code>.</li>
-<li>Otherwise, every column in the <code>test</code> Parquet schema except the target column is sent.</li>
+<li>Otherwise, every column in the <code>test</code> Parquet schema except the target/label column is sent.</li>
 <li>Supported Arrow feature column types are <code>Int64</code>, <code>Float64</code>, <code>Boolean</code>, and <code>Utf8</code>. Nulls are
     encoded as JSON <code>null</code>; non-finite <code>Float64</code> values (<code>NaN</code>, <code>±inf</code>) are also encoded as JSON
     <code>null</code> (leaving handling to the predictor). Any other Arrow type (including <code>Date32</code>) fails with
@@ -1593,7 +1665,8 @@ overflow) fails with <code>Error::Runtime</code> regardless of <code>gate.on_fai
 <li><strong>Multiclass (<code>&gt; 2</code> classes):</strong></li>
 <li>Setting <code>with.positive</code> fails with <code>Error::Runtime</code>.</li>
 <li><code>accuracy</code> plus macro-averaged <code>precision</code>, <code>recall</code>, <code>f1</code> (division by zero yields <code>0.0</code>).</li>
-<li><code>roc_auc</code> is omitted.</li>
+<li><code>roc_auc</code> is omitted. Per-class <code>probabilities</code> maps emitted by predictors (e.g. multiclass
+    logistic, decision tree, kNN) are ignored by <code>std/evaluate.classification</code>.</li>
 </ul>
 <h3 id="regression-stdevaluateregression">Regression (<code>std/evaluate.regression</code>)<a class="headerlink" href="#regression-stdevaluateregression" title="Permanent link">&para;</a></h3>
 <ul>
@@ -1604,6 +1677,26 @@ overflow) fails with <code>Error::Runtime</code> regardless of <code>gate.on_fai
 <li><strong>Metrics:</strong> <code>rmse</code>, <code>mae</code>, <code>r2</code>.</li>
 <li><strong>Constant <code>y_true</code>:</strong> when <code>y_true</code> has zero variance, <code>r2</code> is <code>1.0</code> if all residuals are <code>0.0</code>
   and <code>0.0</code> otherwise (matching scikit-learn's <code>force_finite=True</code>).</li>
+</ul>
+<h3 id="clustering-stdevaluateclustering">Clustering (<code>std/evaluate.clustering</code>)<a class="headerlink" href="#clustering-stdevaluateclustering" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Ground-truth labels (<code>with.label</code>):</strong> Arrow <code>Int64</code>, <code>Boolean</code>, or <code>Utf8</code> (<code>Float64</code> and null
+  values fail with <code>Error::Runtime</code>).</li>
+<li><strong>Predictions (<code>y_pred</code>):</strong> <code>prediction</code> must be a JSON integer cluster ID (<code>int64</code>; nulls,
+  non-integers, or other types fail with <code>Error::Runtime</code>).</li>
+<li><strong>Metrics:</strong> <code>homogeneity</code>, <code>completeness</code>, <code>v_measure</code> (in <code>[0.0, 1.0]</code>), computed from
+  conditional entropies <code>H(C|K)</code> and <code>H(K|C)</code> where <code>C</code> is the ground-truth label distribution and
+  <code>K</code> is the predicted cluster distribution:</li>
+<li><code>homogeneity = 1 - H(C|K) / H(C)</code></li>
+<li><code>completeness = 1 - H(K|C) / H(K)</code></li>
+<li><code>v_measure = 2 * homogeneity * completeness / (homogeneity + completeness)</code></li>
+<li><strong>Degenerate cases (matching scikit-learn):</strong></li>
+<li>When all ground-truth labels are identical (<code>H(C) == 0</code>), <code>homogeneity</code> is <code>1.0</code>.</li>
+<li>When all predicted cluster IDs are identical (<code>H(K) == 0</code>), <code>completeness</code> is <code>1.0</code>.</li>
+<li>When <code>homogeneity + completeness == 0</code>, <code>v_measure</code> is <code>0.0</code>.</li>
+<li>Note: in <code>std/train.smartcore</code> with <code>kmeans</code>, keep the ground-truth label column out of the
+    training features (or declared as <code>metadata["target"]</code>) so it is not used during clustering,
+    while keeping it in the <code>test</code> dataset for <code>std/evaluate.clustering</code>.</li>
 </ul>
 <h2 id="output-metricsjson-and-manifest">Output (<code>metrics.json</code>) and manifest<a class="headerlink" href="#output-metricsjson-and-manifest" title="Permanent link">&para;</a></h2>
 <p>The output artifact payload is a single file, <code>metrics.json</code>, containing a flat JSON object mapping
@@ -1621,8 +1714,9 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
 <li><code>kind</code>: <code>metrics</code></li>
 <li><code>format</code>: <code>json</code></li>
 <li><code>metadata</code>:</li>
-<li><code>task</code>: <code>"classification"</code> or <code>"regression"</code></li>
-<li><code>target</code>: target column name</li>
+<li><code>task</code>: <code>"classification"</code>, <code>"regression"</code>, or <code>"clustering"</code></li>
+<li><code>target</code>: target column name (classification and regression)</li>
+<li><code>label</code>: ground-truth label column name (clustering)</li>
 <li><code>rows</code>: number of evaluated rows</li>
 <li><code>positive</code>: positive class label (present only for binary classification)</li>
 <li><code>gate</code>: present only when <code>with.gate</code> is configured (<code>{ "metric", "min"?, "max"?, "on_fail", "passed" }</code>)</li>
@@ -1672,7 +1766,7 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
 </thead>
 <tbody>
 <tr>
-<td>Unknown field, invalid gate <code>metric</code> for task, neither <code>min</code> nor <code>max</code> set, <code>min &gt; max</code>, non-finite <code>min</code>/<code>max</code>, <code>positive</code> on regression, <code>${secret:</code> in config</td>
+<td>Unknown field, invalid gate <code>metric</code> for task, neither <code>min</code> nor <code>max</code> set, <code>min &gt; max</code>, non-finite <code>min</code>/<code>max</code>, <code>positive</code> on regression/clustering, <code>label</code> on classification/regression, missing <code>label</code> or set <code>target</code> on clustering, <code>${secret:</code> in config</td>
 <td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated into <code>Error::Validation</code> under <code>blocks.&lt;id&gt;.with</code>)</td>
 </tr>
 <tr>
@@ -1684,15 +1778,15 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
 <td><code>Error::Config</code></td>
 </tr>
 <tr>
-<td>Missing <code>flavor</code> in model manifest, missing <code>target</code>, <code>with.target</code> differing from <code>metadata["target"]</code>, or missing column</td>
+<td>Missing <code>flavor</code> in model manifest, missing <code>target</code>, <code>with.target</code> differing from <code>metadata["target"]</code>, or missing target/label/feature column</td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
-<td>Unsupported Arrow column type, <code>0</code> rows, invalid target value (<code>Float64</code>/null in classification, null/non-finite in regression)</td>
+<td>Unsupported Arrow column type, <code>0</code> rows, invalid target/label value (<code>Float64</code>/null in classification or clustering, null/non-finite in regression)</td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
-<td><code>outputs.len() != rows</code>, non-object predictor output, missing <code>prediction</code>, type mismatch in labels/<code>positive</code>, <code>positive</code> set on multiclass, single class without <code>with.positive</code></td>
+<td><code>outputs.len() != rows</code>, non-object predictor output, missing <code>prediction</code>, non-integer <code>prediction</code> in clustering, type mismatch in labels/<code>positive</code>, <code>positive</code> set on multiclass, single class without <code>with.positive</code></td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
@@ -1724,7 +1818,7 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
 <li><strong>No production-model comparison in v0.1:</strong> comparing metrics against the current production model
   in a registry is planned for v0.2 (<a href="../../SPEC/#36-model-evaluation">SPEC §3.6</a>).</li>
 <li><strong>Shared standard <code>PredictorRegistry</code> in v0.1:</strong> <code>register_std</code> builds a single
-  <code>PredictorRegistry</code> with <code>register_std_predictors</code> and shares it between both evaluate blocks;
+  <code>PredictorRegistry</code> with <code>register_std_predictors</code> and shares it across the evaluate blocks;
   injecting custom predictors from library code is out of scope for v0.1.</li>
 </ul>
 

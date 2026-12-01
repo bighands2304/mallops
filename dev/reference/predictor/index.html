@@ -683,6 +683,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../adr/0010-smartcore-model-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    0010 — Smartcore model format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1141,10 +1169,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#load-validation-rules" class="md-nav__link">
+  <a href="#load-validation-structural-checks-and-safety" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Load validation rules
+        Load validation, structural checks, and safety
       
     </span>
   </a>
@@ -1542,10 +1570,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#load-validation-rules" class="md-nav__link">
+  <a href="#load-validation-structural-checks-and-safety" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Load validation rules
+        Load validation, structural checks, and safety
       
     </span>
   </a>
@@ -1763,8 +1791,8 @@ promotion to <code>mallops-core</code> ahead of 1.0.</p>
 </tr>
 <tr>
 <td><code>predict-smartcore</code></td>
-<td><code>predictor</code></td>
-<td><code>SmartcorePredictor</code> for <code>smartcore-logistic</code> and <code>smartcore-linear</code>. Evaluates models in-process without depending on the <code>smartcore</code> crate.</td>
+<td><code>predictor</code>, <code>smartcore</code> <code>0.7</code> (<code>std</code>, <code>serde</code>)</td>
+<td><code>SmartcorePredictor</code> for all 13 <code>smartcore-*</code> flavors (canonical linear/logistic and native <code>smartcore</code> serde wrapper; see <a href="../../adr/0010-smartcore-model-format/">ADR-0010</a>).</td>
 </tr>
 <tr>
 <td><code>predict-external</code></td>
@@ -1885,7 +1913,7 @@ promotion to <code>mallops-core</code> ahead of 1.0.</p>
 </code></pre></div>
 <p>Registers all standard predictors enabled by active Cargo feature flags:</p>
 <ul>
-<li><code>SmartcorePredictor</code> when <code>predict-smartcore</code> is enabled (<code>smartcore-logistic</code>, <code>smartcore-linear</code>).</li>
+<li><code>SmartcorePredictor</code> when <code>predict-smartcore</code> is enabled (all 13 <code>smartcore-*</code> flavors).</li>
 <li><code>ExternalPythonPredictor</code> when <code>predict-external</code> is enabled (<code>sklearn-pickle</code>).</li>
 </ul>
 <p>Fails with <code>Error::Validation</code> if a standard flavor is already present in <code>registry</code>.</p>
@@ -1915,66 +1943,123 @@ implementation:</p>
 </ol>
 <hr />
 <h2 id="smartcorepredictor"><code>SmartcorePredictor</code><a class="headerlink" href="#smartcorepredictor" title="Permanent link">&para;</a></h2>
-<p>Feature: <code>predict-smartcore</code>. Serves models trained by
-<a href="../train-smartcore/"><code>std/train.smartcore</code></a> in-process without linking to <code>smartcore</code> (pure Rust, no BLAS,
-zero unsafe code).</p>
+<p>Feature: <code>predict-smartcore</code>. Serves all models trained by
+<a href="../train-smartcore/"><code>std/train.smartcore</code></a> in-process (pure Rust, no BLAS, zero unsafe code).
+Linear-family flavors (<code>smartcore-logistic</code>, <code>smartcore-linear</code>) are evaluated directly from the
+canonical <code>model.json</code>; all other flavors deserialize <code>smartcore</code> <code>0.7</code> <code>serde</code> payloads from a
+versioned wrapper (<a href="../../adr/0010-smartcore-model-format/">ADR-0010</a>).</p>
 <ul>
-<li><strong>Flavors:</strong> <code>smartcore-logistic</code>, <code>smartcore-linear</code></li>
-<li><strong><code>executes_code()</code>:</strong> <code>false</code> (safe data format, permitted by default without <code>--trust-unsafe-flavors</code>)</li>
+<li><strong>Flavors (13):</strong></li>
+<li>Canonical: <code>smartcore-logistic</code> (<code>logistic_regression</code>, binary v1 and multiclass v2),
+    <code>smartcore-linear</code> (<code>linear_regression</code>, <code>ridge</code>, <code>lasso</code>, <code>elastic_net</code>)</li>
+<li>Native (<code>v: 2</code> wrapper): <code>smartcore-decision-tree-classifier</code>, <code>smartcore-decision-tree-regressor</code>,
+    <code>smartcore-random-forest-classifier</code>, <code>smartcore-random-forest-regressor</code>,
+    <code>smartcore-extra-trees-regressor</code>, <code>smartcore-xgboost-regressor</code>, <code>smartcore-knn-classifier</code>,
+    <code>smartcore-knn-regressor</code>, <code>smartcore-gaussian-nb</code>, <code>smartcore-bernoulli-nb</code>, <code>smartcore-kmeans</code></li>
+<li><strong><code>executes_code()</code>:</strong> <code>false</code> (data-only deserialization, never executes code; permitted by
+  default without <code>--trust-unsafe-flavors</code>)</li>
 </ul>
-<h3 id="load-validation-rules">Load validation rules<a class="headerlink" href="#load-validation-rules" title="Permanent link">&para;</a></h3>
-<p>During <code>load(artifact, payload_dir)</code>, <code>SmartcorePredictor</code> performs exhaustive validation:</p>
+<h3 id="load-validation-structural-checks-and-safety">Load validation, structural checks, and safety<a class="headerlink" href="#load-validation-structural-checks-and-safety" title="Permanent link">&para;</a></h3>
+<p>During <code>load(artifact, payload_dir)</code>, <code>SmartcorePredictor</code> validates the manifest and <code>model.json</code>
+before accepting a model:</p>
 <ol>
-<li><strong>Artifact kind:</strong> <code>artifact.manifest().kind</code> must be <code>ArtifactKind::Model</code>.</li>
-<li><strong>Artifact format:</strong> <code>artifact.manifest().format</code> must be <code>"json"</code>.</li>
-<li><strong>Artifact flavor:</strong> <code>artifact.manifest().flavor</code> must be present and match one of <code>smartcore-logistic</code>
-   or <code>smartcore-linear</code>.</li>
-<li><strong>Payload file:</strong> <code>payload_dir/model.json</code> must exist, be valid JSON, and reject unknown fields
-   (<code>deny_unknown_fields</code>).</li>
-<li><strong>Schema version:</strong> <code>v</code> must equal <code>1</code> (<code>MODEL_SCHEMA_VERSION</code>).</li>
-<li><strong>Flavor &amp; algorithm alignment:</strong></li>
-<li><code>smartcore-logistic</code> requires <code>algorithm: "logistic_regression"</code>.</li>
-<li><code>smartcore-linear</code> requires <code>algorithm: "linear_regression"</code>.</li>
-<li>Any mismatch fails with an error.</li>
-<li><strong>Features:</strong> <code>features</code> list must be non-empty and must not contain duplicate feature names.</li>
-<li><strong>Target:</strong> <code>target</code> column name must not be empty.</li>
-<li><strong>Coefficients:</strong> <code>coefficients.len()</code> must equal <code>features.len()</code>, and all coefficients must be finite
-   floating-point numbers.</li>
-<li><strong>Intercept:</strong> <code>intercept</code> must be a finite floating-point number.</li>
-<li><strong>Algorithm-specific fields:</strong><ul>
-<li>For <code>logistic_regression</code>:</li>
-<li><code>classes</code> is required and must contain exactly <strong>2</strong> distinct classes (<code>int64</code>, <code>bool</code>, or <code>string</code>).</li>
-<li><code>threshold</code> is required and must be a finite floating-point number.</li>
-<li>For <code>linear_regression</code>:</li>
-<li><code>classes</code> and <code>threshold</code> must be omitted (<code>null</code> / absent).</li>
-</ul>
-</li>
+<li><strong>Manifest:</strong> <code>kind</code> must be <code>ArtifactKind::Model</code>, <code>format</code> must be <code>"json"</code>, and <code>flavor</code> must
+   be present and in <code>flavors()</code>.</li>
+<li><strong>Payload file:</strong> <code>payload_dir/model.json</code> must exist, be valid JSON, and reject unknown wrapper
+   fields (<code>deny_unknown_fields</code>).</li>
+<li><strong>Canonical linear (<code>smartcore-linear</code>, <code>v: 1</code>):</strong> <code>algorithm</code> must be one of
+   <code>linear_regression</code>, <code>ridge</code>, <code>lasso</code>, or <code>elastic_net</code>; <code>features</code> non-empty and unique;
+   <code>target</code> non-empty; finite <code>intercept</code> and <code>coefficients</code> matching <code>features.len()</code>; <code>classes</code>
+   and <code>threshold</code> omitted.</li>
+<li><strong>Canonical logistic (<code>smartcore-logistic</code>):</strong></li>
+<li><strong>Binary (<code>v: 1</code>):</strong> <code>algorithm: "logistic_regression"</code>, finite <code>intercept</code>/<code>coefficients</code>
+     matching <code>features.len()</code>, <code>classes</code> with exactly 2 distinct values, finite <code>threshold</code>.</li>
+<li><strong>Multiclass (<code>v: 2</code>):</strong> <code>algorithm: "logistic_regression"</code>, <code>classes</code> with <code>k &gt;= 3</code> distinct
+     values, <code>intercepts</code> of length <code>k</code>, <code>coefficients_by_class</code> of shape <code>k × features.len()</code>, all
+     finite.</li>
+<li><strong>Native wrapper (<code>v: 2</code>):</strong></li>
+<li><code>v</code> must equal <code>2</code>, <code>framework_version</code> must match the compiled <code>smartcore</code> minor version
+     (<code>"0.7"</code>), and <code>algorithm.flavor()</code> must match the manifest <code>flavor</code>.</li>
+<li><code>features</code> must be non-empty with no duplicates.</li>
+<li><code>target</code> must be non-empty for supervised models and omitted for <code>kmeans</code>.</li>
+<li><code>classes</code> must be non-empty for classifiers and omitted for regressors and <code>kmeans</code>.</li>
+<li><strong>Structural validation (availability protection, <a href="../../adr/0010-smartcore-model-format/#d3-trust-availability-and-data-sensitivity">ADR-0010 D3</a>):</strong>
+   before typed deserialization, <code>SmartcorePredictor</code> inspects the raw <code>serde_json::Value</code> of
+   <code>model</code> so a crafted payload cannot hang or crash <code>mallops serve</code>:</li>
+<li><strong>Trees / forests:</strong> every <code>nodes</code> array is non-empty; for each node <code>i</code>, <code>true_child</code> and
+     <code>false_child</code> are either both absent (leaf) or both present with indices strictly in
+     <code>(i, nodes.len())</code> (guaranteeing acyclicity) and <code>split_feature &lt; features.len()</code>.</li>
+<li><strong>XGBoost:</strong> <code>regressors</code> is non-empty; every nested node has either both <code>left</code>/<code>right</code>
+     children (with <code>split_feature_idx &lt; features.len()</code>) or neither.</li>
+<li><strong>kNN:</strong> valid <code>LinearSearch</code> or <code>CoverTree</code> with non-empty finite <code>data</code> rows of length
+     <code>features.len()</code>, <code>1 &lt;= k &lt;= n_samples</code>, <code>y</code> of length <code>n_samples</code> (class indices in bounds
+     for classifiers), and <code>CoverTree</code> node indices <code>&lt; n_samples</code>.</li>
+<li><strong>Gaussian / Bernoulli NB:</strong> non-empty in-bounds <code>class_labels</code>, matching <code>class_count</code> and
+     finite <code>class_priors</code>, and finite distribution matrices (<code>theta</code>/<code>var</code> or
+     <code>feature_log_prob</code>/<code>feature_count</code> + <code>n_features</code>) matching <code>features.len()</code>.</li>
+<li><strong>k-means:</strong> <code>k &gt;= 2</code>, <code>size</code> of length <code>k</code>, and <code>k</code> finite centroids of length
+     <code>features.len()</code>.</li>
+<li><strong>Runtime panic isolation &amp; blocking pool:</strong> all native predictions execute inside
+   <code>std::panic::catch_unwind</code>, mapping any panic from <code>smartcore</code> to <code>Error::Runtime</code>. Native
+   <code>predict_batch</code> runs on <code>tokio::task::spawn_blocking</code> so CPU-bound inference does not block
+   async worker threads.</li>
 </ol>
 <h3 id="input-and-output-shapes">Input and output shapes<a class="headerlink" href="#input-and-output-shapes" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Input:</strong> <code>PredictInput::Json</code> containing a JSON object.</li>
-<li>The object keys must match <code>model.json</code>'s <code>features</code> list <strong>exactly</strong> (missing or extra keys are
+<li>Keys must match <code>model.json</code>'s <code>features</code> list <strong>exactly</strong> (missing or extra keys are
     rejected).</li>
-<li>Each value must be a finite JSON number or a boolean (<code>true</code> maps to <code>1.0</code>, <code>false</code> maps to <code>0.0</code>).</li>
+<li>Each value must be a finite JSON number or a boolean (<code>true</code> maps to <code>1.0</code>, <code>false</code> maps to
+    <code>0.0</code>).</li>
 <li>Non-object JSON and <code>PredictInput::Bytes</code> are rejected with <code>Error::Runtime</code>.</li>
-<li><strong>Output (<code>smartcore-logistic</code>):</strong></li>
-<li>Returns <code>PredictInput::Json</code> with shape:
-    <div class="highlight"><pre><span></span><code><span class="p">{</span>
-<span class="w">  </span><span class="nt">"prediction"</span><span class="p">:</span><span class="w"> </span><span class="err">&lt;class&gt;</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"probability"</span><span class="p">:</span><span class="w"> </span><span class="err">&lt;</span><span class="kc">f</span><span class="mi">64</span><span class="err">&gt;</span>
-<span class="p">}</span>
-</code></pre></div></li>
-<li>Probability calculation: <code>p = 1.0 / (1.0 + exp(-(intercept + Σ coefficients[i] * x[i])))</code>.</li>
-<li>Prediction decision: <code>classes[1]</code> when <code>p &gt;= threshold</code>, otherwise <code>classes[0]</code>.</li>
-<li>Preserves the original JSON type of <code>classes</code> (<code>int64</code>, <code>bool</code>, or <code>string</code>).</li>
-<li><strong>Output (<code>smartcore-linear</code>):</strong></li>
-<li>Returns <code>PredictInput::Json</code> with shape:
-    <div class="highlight"><pre><span></span><code><span class="p">{</span>
-<span class="w">  </span><span class="nt">"prediction"</span><span class="p">:</span><span class="w"> </span><span class="err">&lt;</span><span class="kc">f</span><span class="mi">64</span><span class="err">&gt;</span>
-<span class="p">}</span>
-</code></pre></div></li>
-<li>Calculated as: <code>prediction = intercept + Σ coefficients[i] * x[i]</code>.</li>
+<li><strong>Output shapes by flavor:</strong></li>
 </ul>
+<table>
+<thead>
+<tr>
+<th>Flavors</th>
+<th>Output JSON</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>smartcore-logistic</code> (binary, <code>v: 1</code>)</td>
+<td><code>{"prediction": &lt;class&gt;, "probability": &lt;f64&gt;}</code></td>
+<td><code>p = 1 / (1 + exp(-(intercept + Σ w_i x_i)))</code> = <code>P(classes[1])</code>; predicts <code>classes[1]</code> when <code>p &gt;= threshold</code>, else <code>classes[0]</code>. Preserves original JSON type of <code>classes</code>.</td>
+</tr>
+<tr>
+<td><code>smartcore-logistic</code> (multiclass, <code>v: 2</code>)</td>
+<td><code>{"prediction": &lt;class&gt;, "probabilities": {&lt;class_str&gt;: &lt;f64&gt;, ...}}</code></td>
+<td>Softmax over <code>z[c] = intercepts[c] + Σ w_{c,i} x_i</code>. <code>probabilities</code> keys are the string form of <code>classes</code> (e.g. <code>"0"</code>, <code>"true"</code>, <code>"low"</code>).</td>
+</tr>
+<tr>
+<td><code>smartcore-decision-tree-classifier</code>, <code>smartcore-knn-classifier</code> (binary)</td>
+<td><code>{"prediction": &lt;class&gt;, "probability": &lt;f64&gt;}</code></td>
+<td><code>probability</code> = <code>P(classes[1])</code>, as for the binary logistic model, so <code>std/evaluate.classification</code> computes <code>roc_auc</code>. <code>prediction</code> preserves the original JSON type of <code>classes</code>.</td>
+</tr>
+<tr>
+<td><code>smartcore-decision-tree-classifier</code>, <code>smartcore-knn-classifier</code> (multiclass)</td>
+<td><code>{"prediction": &lt;class&gt;, "probabilities": {&lt;class_str&gt;: &lt;f64&gt;, ...}}</code></td>
+<td><code>prediction</code> preserves the original JSON type of <code>classes</code>; <code>probabilities</code> keys are the string form of <code>classes</code>.</td>
+</tr>
+<tr>
+<td><code>smartcore-random-forest-classifier</code>, <code>smartcore-gaussian-nb</code>, <code>smartcore-bernoulli-nb</code></td>
+<td><code>{"prediction": &lt;class&gt;}</code></td>
+<td><code>smartcore</code> 0.7 does not expose <code>predict_proba</code> for these classifiers; only <code>prediction</code> is emitted.</td>
+</tr>
+<tr>
+<td><code>smartcore-linear</code>, <code>smartcore-decision-tree-regressor</code>, <code>smartcore-random-forest-regressor</code>, <code>smartcore-extra-trees-regressor</code>, <code>smartcore-xgboost-regressor</code>, <code>smartcore-knn-regressor</code></td>
+<td><code>{"prediction": &lt;f64&gt;}</code></td>
+<td>Finite numeric prediction.</td>
+</tr>
+<tr>
+<td><code>smartcore-kmeans</code></td>
+<td><code>{"prediction": &lt;i64&gt;}</code></td>
+<td>Non-negative integer cluster id (<code>0..k</code>).</td>
+</tr>
+</tbody>
+</table>
 <hr />
 <h2 id="externalpythonpredictor"><code>ExternalPythonPredictor</code><a class="headerlink" href="#externalpythonpredictor" title="Permanent link">&para;</a></h2>
 <p>Feature: <code>predict-external</code>. Serves models through an external Python worker process speaking NDJSON
@@ -2135,7 +2220,12 @@ protocol v1 over stdin/stdout.</p>
 <tr>
 <td>Unsupported <code>model.json</code> schema version</td>
 <td><code>Error::Runtime</code></td>
-<td><code>"unsupported model schema version &lt;v&gt;, expected 1"</code></td>
+<td><code>"unsupported model schema version &lt;v&gt;, expected 1"</code> / <code>"expected 1 or 2"</code> / <code>"expected 2"</code></td>
+</tr>
+<tr>
+<td>Smartcore <code>framework_version</code> mismatch</td>
+<td><code>Error::Runtime</code></td>
+<td><code>"model was trained with smartcore &lt;v&gt;, this build serves 0.7"</code></td>
 </tr>
 <tr>
 <td>Algorithm / flavor mismatch</td>
@@ -2148,29 +2238,39 @@ protocol v1 over stdin/stdout.</p>
 <td><code>"model \</code>features` list must not be empty"<code>/</code>"duplicate feature `<f>` in model payload"`</td>
 </tr>
 <tr>
-<td>Empty <code>target</code> in <code>model.json</code></td>
+<td>Empty, missing, or forbidden <code>target</code> in <code>model.json</code></td>
 <td><code>Error::Runtime</code></td>
-<td><code>"model \</code>target` must not be empty"`</td>
+<td><code>"model \</code>target` must not be empty"<code>/</code>"model is missing `target`"<code>/</code>"clustering model must not specify `target`"`</td>
+</tr>
+<tr>
+<td>Structural validation failure on native <code>model.json</code> (cyclic tree, out-of-bounds feature/child/class index, mismatched dimensions)</td>
+<td><code>Error::Runtime</code></td>
+<td>descriptive message naming the invalid field or node</td>
+</tr>
+<tr>
+<td>Native smartcore panic during prediction</td>
+<td><code>Error::Runtime</code></td>
+<td><code>"smartcore panicked while predicting: malformed model"</code> / <code>"k-means predict panicked"</code></td>
 </tr>
 <tr>
 <td>Coefficient length mismatch</td>
 <td><code>Error::Runtime</code></td>
-<td><code>"model has &lt;N&gt; coefficients for &lt;M&gt; features"</code></td>
+<td><code>"model has &lt;N&gt; coefficients for &lt;M&gt; features"</code> / <code>"model class &lt;c&gt; has &lt;N&gt; coefficients for &lt;M&gt; features"</code></td>
 </tr>
 <tr>
 <td>Non-finite intercept, coefficients, or threshold</td>
 <td><code>Error::Runtime</code></td>
-<td><code>"model \</code>intercept` must be finite"<code>/</code>"model `coefficients` must all be finite"<code>/</code>"logistic_regression `threshold` must be finite"`</td>
+<td><code>"model \</code>intercept` must be finite"<code>/</code>"model `intercepts` must all be finite"<code>/</code>"model `coefficients` must all be finite"<code>/</code>"model `coefficients_by_class` must all be finite"<code>/</code>"logistic_regression `threshold` must be finite"`</td>
 </tr>
 <tr>
-<td>Logistic model with class count != 2, or equal classes</td>
+<td>Logistic model with invalid class count or duplicates</td>
 <td><code>Error::Runtime</code></td>
-<td><code>"logistic_regression model requires exactly 2 classes, got &lt;N&gt;"</code> / <code>"logistic_regression model requires 2 distinct classes"</code></td>
+<td><code>"logistic_regression model requires exactly 2 classes, got &lt;N&gt;"</code> / <code>"multiclass logistic_regression model requires at least 3 classes, got &lt;N&gt;"</code> / duplicate classes</td>
 </tr>
 <tr>
 <td>Linear model specifying classes or threshold</td>
 <td><code>Error::Runtime</code></td>
-<td><code>"linear_regression model must not specify \</code><field>`"`</td>
+<td><code>"&lt;alg&gt; model must not specify \</code><field>`"`</td>
 </tr>
 <tr>
 <td>Input missing expected features or extra keys</td>

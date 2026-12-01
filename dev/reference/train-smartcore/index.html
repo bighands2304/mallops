@@ -683,6 +683,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../adr/0010-smartcore-model-format/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    0010 — Smartcore model format
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -847,22 +875,27 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Configuration (with:)">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#hyperparameters-by-algorithm" class="md-nav__link">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-algorithms-and-hyperparameters" class="md-nav__link">
     <span class="md-ellipsis">
       
-        hyperparameters by algorithm
+        Supported algorithms and hyperparameters
       
     </span>
   </a>
   
 </li>
-        
-      </ul>
-    </nav>
+      
+        <li class="md-nav__item">
+  <a href="#model-selection-withsearch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Model selection (with.search)
+      
+    </span>
+  </a>
   
 </li>
       
@@ -901,10 +934,32 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#prediction-rule" class="md-nav__link">
+  <a href="#1-canonical-linear-v-1" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Prediction rule
+        1. Canonical linear (v: 1)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-canonical-multiclass-logistic-v-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Canonical multiclass logistic (v: 2)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-native-smartcore-wrapper-v-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Native smartcore wrapper (v: 2)
       
     </span>
   </a>
@@ -961,10 +1016,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#algorithms-not-in-v01" class="md-nav__link">
+  <a href="#out-of-scope-algorithms" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Algorithms not in v0.1
+        Out-of-scope algorithms
       
     </span>
   </a>
@@ -1244,22 +1299,27 @@
     </span>
   </a>
   
-    <nav class="md-nav" aria-label="Configuration (with:)">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#hyperparameters-by-algorithm" class="md-nav__link">
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#supported-algorithms-and-hyperparameters" class="md-nav__link">
     <span class="md-ellipsis">
       
-        hyperparameters by algorithm
+        Supported algorithms and hyperparameters
       
     </span>
   </a>
   
 </li>
-        
-      </ul>
-    </nav>
+      
+        <li class="md-nav__item">
+  <a href="#model-selection-withsearch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Model selection (with.search)
+      
+    </span>
+  </a>
   
 </li>
       
@@ -1298,10 +1358,32 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#prediction-rule" class="md-nav__link">
+  <a href="#1-canonical-linear-v-1" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Prediction rule
+        1. Canonical linear (v: 1)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#2-canonical-multiclass-logistic-v-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        2. Canonical multiclass logistic (v: 2)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#3-native-smartcore-wrapper-v-2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3. Native smartcore wrapper (v: 2)
       
     </span>
   </a>
@@ -1358,10 +1440,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#algorithms-not-in-v01" class="md-nav__link">
+  <a href="#out-of-scope-algorithms" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Algorithms not in v0.1
+        Out-of-scope algorithms
       
     </span>
   </a>
@@ -1396,22 +1478,41 @@
 <h1 id="stdtrainsmartcore"><code>std/train.smartcore</code><a class="headerlink" href="#stdtrainsmartcore" title="Permanent link">&para;</a></h1>
 <p>Native classic machine-learning training block in Rust backed by <a href="https://smartcorelib.org/"><code>smartcore</code></a>
 <code>0.7</code> (pure Rust, Apache-2.0, no BLAS). Behind the optional <code>train-smartcore</code> Cargo feature of
-<code>mallops-std</code> (not in <code>default</code>).
-See <a href="../../SPEC/#34-training">SPEC FR-TRN-1</a>.</p>
+<code>mallops-std</code> (not in <code>default</code>). Block version: <code>0.2.0</code>.
+See <a href="../../SPEC/#34-training">SPEC FR-TRN-1</a> and <a href="../../adr/0010-smartcore-model-format/">ADR-0010</a>.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/train.smartcore</span>
 <span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">algorithm</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">logistic_regression</span>
+<span class="w">      </span><span class="nt">algorithm</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">random_forest_classifier</span>
 <span class="w">      </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churned</span>
 <span class="w">      </span><span class="nt">seed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">42</span>
 <span class="w">      </span><span class="nt">hyperparameters</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">alpha</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1.0</span>
+<span class="w">        </span><span class="nt">criterion</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gini</span>
+<span class="w">      </span><span class="nt">search</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">grid</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">n_trees</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">50</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">100</span><span class="p p-Indicator">]</span>
+<span class="w">          </span><span class="nt">max_depth</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">4</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">8</span><span class="p p-Indicator">]</span>
+<span class="w">        </span><span class="nt">folds</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+<span class="w">        </span><span class="nt">metric</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">f1</span>
+</code></pre></div>
+<p>For unsupervised clustering (<code>kmeans</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">clusters</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/train.smartcore</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">algorithm</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">kmeans</span>
+<span class="w">      </span><span class="nt">seed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">42</span>
+<span class="w">      </span><span class="nt">hyperparameters</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">k</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">4</span>
+<span class="w">        </span><span class="nt">max_iter</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">100</span>
 </code></pre></div>
 <h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
 <p>Unknown fields are rejected (<code>deny_unknown_fields</code>). <code>validate_config</code> uses the same parser as
-<code>run</code>, so <code>mallops validate</code> catches configuration errors before execution.</p>
+<code>run</code>, so <code>mallops validate</code> catches configuration errors before execution, including every
+<code>with.search</code> grid combination.</p>
 <table>
 <thead>
 <tr>
@@ -1424,117 +1525,258 @@ See <a href="../../SPEC/#34-training">SPEC FR-TRN-1</a>.</p>
 <tbody>
 <tr>
 <td><code>algorithm</code></td>
-<td><code>logistic_regression</code> | <code>linear_regression</code></td>
+<td>string (<code>snake_case</code>)</td>
 <td>required</td>
-<td>Training algorithm (<code>snake_case</code>).</td>
+<td>Training algorithm (see table below).</td>
 </tr>
 <tr>
 <td><code>target</code></td>
 <td>non-empty string</td>
 <td>none</td>
-<td>Target column name. Falls back to <code>metadata["target"]</code> of the <code>train</code> input artifact if omitted; if both are set and differ, the run fails.</td>
+<td>Target column name for supervised algorithms. Falls back to <code>metadata["target"]</code> of the <code>train</code> input artifact if omitted; if both are set and differ, the run fails. <strong>Forbidden for <code>kmeans</code>.</strong></td>
 </tr>
 <tr>
 <td><code>seed</code></td>
 <td><code>u64</code></td>
-<td>none</td>
-<td>Optional seed recorded in the output manifest <code>metadata</code>. Neither v0.1 algorithm uses randomness; distinct from the node-level <code>seed:</code> (<a href="../../SPEC/#5-pipeline-definition-mallopsyaml">SPEC §5</a>).</td>
+<td><code>0</code> (effective)</td>
+<td>Seed for randomized fits (trees, forests, extra trees, xgboost, k-means) and <code>with.search</code> k-fold shuffling. Recorded in <code>metadata.seed</code> only when explicitly set. Distinct from the node-level <code>seed:</code> (<a href="../../SPEC/#5-pipeline-definition-mallopsyaml">SPEC §5</a>).</td>
 </tr>
 <tr>
 <td><code>hyperparameters</code></td>
 <td>object</td>
 <td><code>{}</code></td>
-<td>Algorithm-specific parameters (deserialized after <code>algorithm</code>; unknown keys rejected).</td>
+<td>Algorithm-specific parameters (deserialized after <code>algorithm</code>; unknown keys rejected). When <code>with.search</code> is set, serves as the base overridden by each grid combination.</td>
+</tr>
+<tr>
+<td><code>search</code></td>
+<td>object</td>
+<td>none</td>
+<td>Optional grid search with k-fold cross-validation (<code>{ grid, folds?, metric }</code>). Not supported for <code>kmeans</code>.</td>
 </tr>
 </tbody>
 </table>
-<h3 id="hyperparameters-by-algorithm"><code>hyperparameters</code> by algorithm<a class="headerlink" href="#hyperparameters-by-algorithm" title="Permanent link">&para;</a></h3>
-<p><strong><code>logistic_regression</code></strong> (binary classification, fixed LBFGS solver):</p>
+<h2 id="supported-algorithms-and-hyperparameters">Supported algorithms and hyperparameters<a class="headerlink" href="#supported-algorithms-and-hyperparameters" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
-<th>Key</th>
-<th>Type</th>
-<th>Default</th>
-<th>Constraints</th>
+<th>Algorithm</th>
+<th>Flavor</th>
+<th>Task</th>
+<th>Hyperparameters (defaults)</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>alpha</code></td>
-<td><code>f64</code></td>
-<td><code>1.0</code></td>
-<td>Finite number <code>&gt;= 0.0</code>.</td>
+<td><code>logistic_regression</code></td>
+<td><code>smartcore-logistic</code></td>
+<td>classification (binary &amp; multiclass)</td>
+<td><code>alpha</code>: <code>f64</code> = <code>1.0</code> (<code>&gt;= 0.0</code>)</td>
 </tr>
-</tbody>
-</table>
-<p><strong><code>linear_regression</code></strong> (ordinary least squares):</p>
-<table>
-<thead>
 <tr>
-<th>Key</th>
-<th>Type</th>
-<th>Default</th>
-<th>Constraints</th>
+<td><code>linear_regression</code></td>
+<td><code>smartcore-linear</code></td>
+<td>regression</td>
+<td><code>solver</code>: <code>svd</code> | <code>qr</code> = <code>svd</code></td>
 </tr>
-</thead>
-<tbody>
 <tr>
-<td><code>solver</code></td>
-<td><code>svd</code> | <code>qr</code></td>
-<td><code>svd</code></td>
-<td>Matrix factorization solver.</td>
+<td><code>ridge</code></td>
+<td><code>smartcore-linear</code></td>
+<td>regression</td>
+<td><code>alpha</code>: <code>f64</code> = <code>1.0</code> (<code>&gt;= 0.0</code>), <code>solver</code>: <code>cholesky</code> | <code>svd</code> = <code>cholesky</code>, <code>normalize</code>: <code>bool</code> = <code>true</code></td>
+</tr>
+<tr>
+<td><code>lasso</code></td>
+<td><code>smartcore-linear</code></td>
+<td>regression</td>
+<td><code>alpha</code>: <code>f64</code> = <code>1.0</code> (<code>&gt;= 0.0</code>), <code>normalize</code>: <code>bool</code> = <code>true</code>, <code>tol</code>: <code>f64</code> = <code>1e-4</code> (<code>&gt; 0.0</code>), <code>max_iter</code>: <code>usize</code> = <code>1000</code> (<code>&gt; 0</code>)</td>
+</tr>
+<tr>
+<td><code>elastic_net</code></td>
+<td><code>smartcore-linear</code></td>
+<td>regression</td>
+<td><code>alpha</code>: <code>f64</code> = <code>1.0</code> (<code>&gt;= 0.0</code>), <code>l1_ratio</code>: <code>f64</code> = <code>0.5</code> (<code>[0.0, 1.0]</code>), <code>normalize</code>: <code>bool</code> = <code>true</code>, <code>tol</code>: <code>f64</code> = <code>1e-4</code> (<code>&gt; 0.0</code>), <code>max_iter</code>: <code>usize</code> = <code>1000</code> (<code>&gt; 0</code>)</td>
+</tr>
+<tr>
+<td><code>decision_tree_classifier</code></td>
+<td><code>smartcore-decision-tree-classifier</code></td>
+<td>classification</td>
+<td><code>criterion</code>: <code>gini</code> | <code>entropy</code> | <code>classification_error</code> = <code>gini</code>, <code>max_depth</code>: <code>u16?</code> = <code>null</code>, <code>min_samples_leaf</code>: <code>usize</code> = <code>1</code> (<code>&gt;= 1</code>), <code>min_samples_split</code>: <code>usize</code> = <code>2</code> (<code>&gt;= 2</code>)</td>
+</tr>
+<tr>
+<td><code>decision_tree_regressor</code></td>
+<td><code>smartcore-decision-tree-regressor</code></td>
+<td>regression</td>
+<td><code>max_depth</code>: <code>u16?</code> = <code>null</code>, <code>min_samples_leaf</code>: <code>usize</code> = <code>1</code> (<code>&gt;= 1</code>), <code>min_samples_split</code>: <code>usize</code> = <code>2</code> (<code>&gt;= 2</code>)</td>
+</tr>
+<tr>
+<td><code>random_forest_classifier</code></td>
+<td><code>smartcore-random-forest-classifier</code></td>
+<td>classification</td>
+<td><code>criterion</code>: <code>gini</code> | <code>entropy</code> | <code>classification_error</code> = <code>gini</code>, <code>max_depth</code>: <code>u16?</code> = <code>null</code>, <code>min_samples_leaf</code>: <code>usize</code> = <code>1</code> (<code>&gt;= 1</code>), <code>min_samples_split</code>: <code>usize</code> = <code>2</code> (<code>&gt;= 2</code>), <code>n_trees</code>: <code>u16</code> = <code>100</code> (<code>&gt;= 1</code>), <code>m</code>: <code>usize?</code> = <code>null</code> (<code>sqrt(n_features)</code>, <code>&gt;= 1</code>)</td>
+</tr>
+<tr>
+<td><code>random_forest_regressor</code></td>
+<td><code>smartcore-random-forest-regressor</code></td>
+<td>regression</td>
+<td><code>max_depth</code>: <code>u16?</code> = <code>null</code>, <code>min_samples_leaf</code>: <code>usize</code> = <code>1</code> (<code>&gt;= 1</code>), <code>min_samples_split</code>: <code>usize</code> = <code>2</code> (<code>&gt;= 2</code>), <code>n_trees</code>: <code>usize</code> = <code>10</code> (<code>&gt;= 1</code>), <code>m</code>: <code>usize?</code> = <code>null</code> (<code>sqrt(n_features)</code>, <code>&gt;= 1</code>)</td>
+</tr>
+<tr>
+<td><code>extra_trees_regressor</code></td>
+<td><code>smartcore-extra-trees-regressor</code></td>
+<td>regression</td>
+<td><code>max_depth</code>: <code>u16?</code> = <code>null</code>, <code>min_samples_leaf</code>: <code>usize</code> = <code>1</code> (<code>&gt;= 1</code>), <code>min_samples_split</code>: <code>usize</code> = <code>2</code> (<code>&gt;= 2</code>), <code>n_trees</code>: <code>usize</code> = <code>10</code> (<code>&gt;= 1</code>), <code>m</code>: <code>usize?</code> = <code>null</code> (<code>sqrt(n_features)</code>, <code>&gt;= 1</code>)</td>
+</tr>
+<tr>
+<td><code>xgboost_regressor</code></td>
+<td><code>smartcore-xgboost-regressor</code></td>
+<td>regression</td>
+<td><code>n_estimators</code>: <code>usize</code> = <code>100</code> (<code>&gt;= 1</code>), <code>max_depth</code>: <code>u16</code> = <code>6</code> (<code>1..=64</code>: each level nests one JSON object in <code>model.json</code>), <code>learning_rate</code>: <code>f64</code> = <code>0.3</code> (<code>&gt; 0.0</code>), <code>min_child_weight</code>: <code>usize</code> = <code>1</code>, <code>lambda</code>: <code>f64</code> = <code>1.0</code> (<code>&gt;= 0.0</code>), <code>gamma</code>: <code>f64</code> = <code>0.0</code> (<code>&gt;= 0.0</code>), <code>base_score</code>: <code>f64</code> = <code>0.5</code> (finite), <code>subsample</code>: <code>f64</code> = <code>1.0</code> (<code>(0.0, 1.0]</code>)</td>
+</tr>
+<tr>
+<td><code>knn_classifier</code></td>
+<td><code>smartcore-knn-classifier</code></td>
+<td>classification</td>
+<td><code>k</code>: <code>usize</code> = <code>3</code> (<code>&gt;= 1</code>), <code>weight</code>: <code>uniform</code> | <code>distance</code> = <code>uniform</code>, <code>algorithm</code>: <code>cover_tree</code> | <code>linear_search</code> = <code>cover_tree</code> (Euclidean distance)</td>
+</tr>
+<tr>
+<td><code>knn_regressor</code></td>
+<td><code>smartcore-knn-regressor</code></td>
+<td>regression</td>
+<td><code>k</code>: <code>usize</code> = <code>3</code> (<code>&gt;= 1</code>), <code>weight</code>: <code>uniform</code> | <code>distance</code> = <code>uniform</code>, <code>algorithm</code>: <code>cover_tree</code> | <code>linear_search</code> = <code>cover_tree</code> (Euclidean distance)</td>
+</tr>
+<tr>
+<td><code>gaussian_nb</code></td>
+<td><code>smartcore-gaussian-nb</code></td>
+<td>classification</td>
+<td><code>priors</code>: <code>Vec&lt;f64&gt;?</code> = <code>null</code> (estimated from data; when set, non-empty, finite <code>&gt;= 0.0</code>, summing to <code>1.0</code>)</td>
+</tr>
+<tr>
+<td><code>bernoulli_nb</code></td>
+<td><code>smartcore-bernoulli-nb</code></td>
+<td>classification</td>
+<td><code>alpha</code>: <code>f64</code> = <code>1.0</code> (<code>&gt;= 0.0</code>), <code>binarize</code>: <code>f64?</code> = <code>0.0</code> (finite or <code>null</code>), <code>priors</code>: <code>Vec&lt;f64&gt;?</code> = <code>null</code> (same constraints as <code>gaussian_nb</code>)</td>
+</tr>
+<tr>
+<td><code>kmeans</code></td>
+<td><code>smartcore-kmeans</code></td>
+<td>clustering</td>
+<td><code>k</code>: <code>usize</code> (<strong>required</strong>, <code>&gt;= 2</code>), <code>max_iter</code>: <code>usize</code> = <code>100</code> (<code>&gt;= 1</code>)</td>
 </tr>
 </tbody>
 </table>
 <p>Validation rules:</p>
 <ul>
-<li>Using a <code>logistic_regression</code> hyperparameter key with <code>linear_regression</code>, or vice versa, is an
-  error.</li>
-<li>Unknown <code>algorithm</code> or <code>solver</code> values, negative or non-finite <code>alpha</code>, and empty <code>target</code> are
-  rejected.</li>
+<li>Cross-algorithm hyperparameter keys, unknown enum values, out-of-range or non-finite numbers,
+  and empty <code>target</code> are rejected with <code>Error::Config</code>.</li>
+<li>Setting <code>target</code> on <code>kmeans</code> is rejected (<code>Error::Config</code>).</li>
+<li><code>seed</code> is a top-level <code>with:</code> field, never a hyperparameter key.</li>
 <li>Strings containing <code>${secret:</code> anywhere in the config are rejected (as in
   <a href="../external/"><code>std/external</code></a>).</li>
+</ul>
+<h2 id="model-selection-withsearch">Model selection (<code>with.search</code>)<a class="headerlink" href="#model-selection-withsearch" title="Permanent link">&para;</a></h2>
+<p><code>with.search</code> performs grid search with k-fold cross-validation using the block's <code>seed</code> (default
+<code>0</code>), then refits the winning configuration on the full training set:</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Type</th>
+<th>Default</th>
+<th>Constraints</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>grid</code></td>
+<td>map of <code>string -&gt; array</code></td>
+<td>required</td>
+<td>Non-empty map of hyperparameter names to non-empty candidate value lists. Each combination overrides <code>with.hyperparameters</code> (which must then be an object) and is validated with the algorithm's hyperparameter parser at configuration time (<code>mallops validate</code>).</td>
+</tr>
+<tr>
+<td><code>folds</code></td>
+<td><code>usize</code></td>
+<td><code>5</code></td>
+<td>Number of cross-validation folds (<code>&gt;= 2</code>).</td>
+</tr>
+<tr>
+<td><code>metric</code></td>
+<td>string</td>
+<td>required</td>
+<td>Classification: <code>accuracy</code>, <code>precision</code>, <code>recall</code>, <code>f1</code> (<code>roc_auc</code> is excluded because a fold may omit a class). Binary targets score <code>precision</code>/<code>recall</code>/<code>f1</code> for the larger class of the whole target; multiclass targets always use macro averages over the classes observed in each fold. Regression: <code>rmse</code>, <code>mae</code>, <code>r2</code>. <code>rmse</code> and <code>mae</code> are minimized; all others are maximized.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Order and ties:</strong> grid combinations are generated as the Cartesian product with keys sorted
+  lexicographically and candidate values in list order. Ties keep the first combination.</li>
+<li><strong>Not supported for clustering:</strong> setting <code>with.search</code> with <code>kmeans</code> fails with <code>Error::Config</code>.</li>
+<li><strong>Folds are not stratified:</strong> a shuffled fold can miss a class or have fewer rows than <code>k</code>. A fit
+  that fails on a fold stops the search with an <code>Error::Runtime</code> prefixed with <code>search fold i/n:</code>
+  (row counts in the message are the fold's, not the dataset's); use fewer <code>folds</code> or more rows.</li>
+<li><strong>Metadata:</strong> when <code>with.search</code> is configured, <code>metadata.hyperparameters</code> records the winning
+  effective hyperparameters, and <code>metadata.search</code> records:
+  <div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"metric"</span><span class="p">:</span><span class="w"> </span><span class="s2">"f1"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"folds"</span><span class="p">:</span><span class="w"> </span><span class="mi">5</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"best"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"max_depth"</span><span class="p">:</span><span class="w"> </span><span class="mi">8</span><span class="p">,</span><span class="w"> </span><span class="nt">"n_trees"</span><span class="p">:</span><span class="w"> </span><span class="mi">100</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"scores"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"params"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"max_depth"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span><span class="w"> </span><span class="nt">"n_trees"</span><span class="p">:</span><span class="w"> </span><span class="mi">50</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="nt">"mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.84</span><span class="p">,</span><span class="w"> </span><span class="nt">"std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.03</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div></li>
+<li><strong>Determinism and caching:</strong> k-fold shuffling and randomized fits use <code>with.seed</code> (default <code>0</code>),
+  and <code>smartcore</code>'s <code>std_rand</code> feature stays disabled. Re-running an unchanged pipeline with
+  <code>with.search</code> is served from the runtime cache (<code>NodeSummary.cached == true</code>), and two runs with
+  the same <code>seed</code> on empty stores produce the same <code>ArtifactId</code>.</li>
 </ul>
 <h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Input:</strong> <code>train</code> (required), <code>kind: features</code>, <code>format: parquet</code>.</li>
 <li><strong>Output:</strong> <code>model</code>, <code>kind: model</code>, <code>format: json</code>.</li>
-<li>The static <code>BlockSpec</code> advertises both flavors: <code>smartcore-logistic</code> and <code>smartcore-linear</code>.</li>
-<li><code>resolve_ports</code> narrows the output flavor to the single flavor matching <code>with.algorithm</code>:
-    <code>smartcore-logistic</code> for <code>logistic_regression</code> and <code>smartcore-linear</code> for <code>linear_regression</code>.</li>
+<li>The static <code>BlockSpec</code> advertises all 13 <code>smartcore-*</code> flavors from the table above.</li>
+<li><code>resolve_ports</code> narrows the output flavor to the single flavor matching <code>with.algorithm</code>
+    (<code>ridge</code>, <code>lasso</code>, and <code>elastic_net</code> share <code>smartcore-linear</code>).</li>
 </ul>
 <h2 id="input-data-rules">Input data rules<a class="headerlink" href="#input-data-rules" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Target resolution:</strong> uses <code>with.target</code> when set, otherwise <code>metadata["target"]</code> (string) from
-  the input artifact manifest. Missing in both is an error; <strong>present in both with different values
-  is an error</strong> (<code>with.target `&lt;x&gt;` differs from the input's metadata target `&lt;y&gt;`</code>). The target
-  column must exist in the Parquet schema.</li>
-<li><strong>Feature columns:</strong> every column other than the target, in the input schema's order. Allowed
-  Arrow types are <code>Boolean</code>, <code>Int64</code>, and <code>Float64</code> (cast to <code>f64</code>). Any other type fails with an
-  error suggesting preprocessing with <code>encode</code> or <code>select</code>.</li>
+<li><strong>Target resolution (supervised algorithms):</strong> uses <code>with.target</code> when set, otherwise
+  <code>metadata["target"]</code> (string) from the input artifact manifest. Missing in both is an error;
+  <strong>present in both with different values is an error</strong>
+  (<code>with.target `&lt;x&gt;` differs from the input's metadata target `&lt;y&gt;`</code>). The target column must
+  exist in the Parquet schema.</li>
+<li><strong>Target exclusion (<code>kmeans</code>):</strong> <code>with.target</code> is forbidden. If the input artifact manifest
+  declares <code>metadata["target"]</code>, that column is excluded from the feature matrix if present; any
+  other label column not declared as <code>metadata["target"]</code> must be dropped before training so it is
+  not treated as a feature.</li>
+<li><strong>Feature columns:</strong> every column other than the excluded target, in the input schema's order.
+  Allowed Arrow types are <code>Boolean</code>, <code>Int64</code>, and <code>Float64</code> (cast to <code>f64</code>). Any other type fails
+  with an error suggesting preprocessing with <code>encode</code> or <code>select</code>.</li>
 <li><strong>Values and shape:</strong></li>
 <li>Null values fail with an error naming the column.</li>
 <li>Non-finite values (<code>NaN</code>, <code>±inf</code>) fail with an error naming the column and row.</li>
 <li>Empty datasets (<code>0</code> rows) or datasets with no feature columns fail.</li>
 <li><code>linear_regression</code> requires <code>rows &gt;= features + 1</code>.</li>
+<li><code>knn_classifier</code>, <code>knn_regressor</code>, and <code>kmeans</code> require <code>rows &gt;= k</code>.</li>
 <li><strong>Target types:</strong></li>
-<li><code>logistic_regression</code> (binary only): <code>Int64</code>, <code>Boolean</code>, or <code>Utf8</code> (<code>Float64</code> is rejected).
-    Distinct values are sorted (<code>Int64</code> numerically, <code>false &lt; true</code> for <code>Boolean</code>, byte order for
-    <code>Utf8</code>). Anything other than <strong>2</strong> distinct classes fails. Internally the model fits on <code>0</code>/<code>1</code>
-    labels (<code>0 = classes[0]</code>, <code>1 = classes[1]</code>), so positive coefficients correspond to
-    <code>classes[1]</code>.</li>
-<li><code>linear_regression</code>: <code>Int64</code> or <code>Float64</code> (cast to <code>f64</code>).</li>
-<li><strong>Post-fit checks and cancellation:</strong> non-finite intercepts or coefficients fail after fitting.
-  A singular-matrix error from <code>smartcore</code> reports
+<li>Classifiers (<code>logistic_regression</code>, <code>decision_tree_classifier</code>, <code>random_forest_classifier</code>,
+    <code>knn_classifier</code>, <code>gaussian_nb</code>, <code>bernoulli_nb</code>): <code>Int64</code>, <code>Boolean</code>, or <code>Utf8</code> (<code>Float64</code> is
+    rejected). Distinct values are sorted (<code>Int64</code> numerically, <code>false &lt; true</code> for <code>Boolean</code>, byte
+    order for <code>Utf8</code>) and encoded internally as <code>u32</code> class indices (<code>0..k</code>). At least <strong>2</strong>
+    distinct classes are required.</li>
+<li>Regressors: <code>Int64</code> or <code>Float64</code> (cast to <code>f64</code>).</li>
+<li><strong>Post-fit checks and cancellation:</strong> non-finite linear intercepts or coefficients fail after
+  fitting. A singular-matrix error from <code>smartcore</code> reports
   <code>"features are linearly dependent (e.g. one_hot with all categories); drop a column"</code>.
   Cooperative cancellation (<code>ctx.cancel()</code>) is checked at run start, after fetching inputs, during
-  Parquet reading, before and after fitting, and before writing the output; the fit itself is not
-  interruptible.</li>
+  Parquet reading, before and after search/fitting, and before writing the output; an in-flight
+  fit itself is not interruptible.</li>
 </ul>
 <h2 id="model-format-modeljson">Model format (<code>model.json</code>)<a class="headerlink" href="#model-format-modeljson" title="Permanent link">&para;</a></h2>
-<p>The output artifact payload is a single file, <code>model.json</code>, serialized from a struct with fixed
-field order (no <code>HashMap</code>) and <code>serde_json</code> float formatting:</p>
+<p>The output artifact payload is a single file, <code>model.json</code>, serialized with fixed field order (no
+<code>HashMap</code>). Three schemas exist (<a href="../../adr/0010-smartcore-model-format/">ADR-0010</a>):</p>
+<h3 id="1-canonical-linear-v-1">1. Canonical linear (<code>v: 1</code>)<a class="headerlink" href="#1-canonical-linear-v-1" title="Permanent link">&para;</a></h3>
+<p>Used by <code>linear_regression</code>, <code>ridge</code>, <code>lasso</code>, <code>elastic_net</code> (<code>smartcore-linear</code>) and binary
+<code>logistic_regression</code> (<code>smartcore-logistic</code>):</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"v"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"algorithm"</span><span class="p">:</span><span class="w"> </span><span class="s2">"logistic_regression"</span><span class="p">,</span>
@@ -1547,31 +1789,65 @@ field order (no <code>HashMap</code>) and <code>serde_json</code> float formatti
 <span class="p">}</span>
 </code></pre></div>
 <ul>
-<li><code>classes</code> and <code>threshold</code> are included <strong>only</strong> for <code>logistic_regression</code> and omitted for
-  <code>linear_regression</code>.</li>
-<li><code>classes</code> keeps the JSON type of the target column: <code>[0, 1]</code> (<code>int64</code>), <code>[false, true]</code> (<code>bool</code>),
-  or <code>["no", "yes"]</code> (<code>string</code>), sorted ascending.</li>
+<li><code>classes</code> and <code>threshold</code> are included <strong>only</strong> for binary <code>logistic_regression</code> and omitted for
+  <code>linear_regression</code>, <code>ridge</code>, <code>lasso</code>, and <code>elastic_net</code>.</li>
+<li><code>classes</code> keeps the JSON type of the target column (<code>int64</code>, <code>bool</code>, or <code>string</code>), sorted
+  ascending.</li>
 </ul>
-<h3 id="prediction-rule">Prediction rule<a class="headerlink" href="#prediction-rule" title="Permanent link">&para;</a></h3>
-<p>Implemented in-process by <a href="../predictor/#smartcorepredictor"><code>SmartcorePredictor</code></a> without depending on <code>smartcore</code>:</p>
+<h3 id="2-canonical-multiclass-logistic-v-2">2. Canonical multiclass logistic (<code>v: 2</code>)<a class="headerlink" href="#2-canonical-multiclass-logistic-v-2" title="Permanent link">&para;</a></h3>
+<p>Used by <code>logistic_regression</code> when the target has <code>k &gt; 2</code> distinct classes (<code>smartcore-logistic</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"v"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"algorithm"</span><span class="p">:</span><span class="w"> </span><span class="s2">"logistic_regression"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"features"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"age"</span><span class="p">,</span><span class="w"> </span><span class="s2">"plan_a"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"target"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tier"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"intercepts"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="mf">-1.2</span><span class="p">,</span><span class="w"> </span><span class="mf">0.4</span><span class="p">,</span><span class="w"> </span><span class="mf">0.8</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"coefficients_by_class"</span><span class="p">:</span><span class="w"> </span><span class="p">[[</span><span class="mf">0.5</span><span class="p">,</span><span class="w"> </span><span class="mf">-0.1</span><span class="p">],</span><span class="w"> </span><span class="p">[</span><span class="mf">-0.2</span><span class="p">,</span><span class="w"> </span><span class="mf">0.3</span><span class="p">],</span><span class="w"> </span><span class="p">[</span><span class="mf">-0.3</span><span class="p">,</span><span class="w"> </span><span class="mf">-0.2</span><span class="p">]],</span>
+<span class="w">  </span><span class="nt">"classes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"basic"</span><span class="p">,</span><span class="w"> </span><span class="s2">"plus"</span><span class="p">,</span><span class="w"> </span><span class="s2">"pro"</span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
 <ul>
-<li><strong><code>logistic_regression</code>:</strong> compute <code>p = 1 / (1 + exp(-(intercept + Σ coefficients[i] * x[i])))</code>;
-  predict <code>classes[1]</code> when <code>p &gt;= threshold</code>, otherwise <code>classes[0]</code>.</li>
-<li><strong><code>linear_regression</code>:</strong> compute <code>y = intercept + Σ coefficients[i] * x[i]</code>.</li>
+<li><code>threshold</code> is omitted; <a href="../predictor/#smartcorepredictor"><code>SmartcorePredictor</code></a> computes softmax
+  probabilities over <code>z[c] = intercepts[c] + Σ coefficients_by_class[c][i] * x[i]</code>.</li>
 </ul>
+<h3 id="3-native-smartcore-wrapper-v-2">3. Native smartcore wrapper (<code>v: 2</code>)<a class="headerlink" href="#3-native-smartcore-wrapper-v-2" title="Permanent link">&para;</a></h3>
+<p>Used by all non-linear algorithms (<code>decision_tree_*</code>, <code>random_forest_*</code>, <code>extra_trees_regressor</code>,
+<code>xgboost_regressor</code>, <code>knn_*</code>, <code>gaussian_nb</code>, <code>bernoulli_nb</code>, <code>kmeans</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"v"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"algorithm"</span><span class="p">:</span><span class="w"> </span><span class="s2">"random_forest_classifier"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"features"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"age"</span><span class="p">,</span><span class="w"> </span><span class="s2">"plan_a"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"target"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churned"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"classes"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="kc">false</span><span class="p">,</span><span class="w"> </span><span class="kc">true</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"framework_version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0.7"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"..."</span><span class="p">:</span><span class="w"> </span><span class="s2">"smartcore serde payload"</span><span class="w"> </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<ul>
+<li><code>target</code> is omitted for <code>kmeans</code>; <code>classes</code> is present only for classifiers.</li>
+<li><code>framework_version</code> is pinned to the compiled <code>smartcore</code> minor version (<code>"0.7"</code>).
+  <code>SmartcorePredictor</code> rejects any mismatch; cross-version compatibility is not guaranteed.</li>
+</ul>
+<div class="admonition warning">
+<p class="admonition-title">Embedded training data</p>
+<p><code>knn_classifier</code> and <code>knn_regressor</code> serialize <strong>all training rows</strong> into <code>model.json</code>, and
+<code>kmeans</code> serializes per-row training cluster assignments (<code>_y</code>). Do not package or ship <code>kNN</code>
+or <code>kmeans</code> models trained on sensitive data.</p>
+</div>
 <h2 id="manifest-and-io_schema">Manifest and <code>io_schema</code><a class="headerlink" href="#manifest-and-io_schema" title="Permanent link">&para;</a></h2>
 <p>Output manifest fields:</p>
 <ul>
 <li><code>kind</code>: <code>model</code></li>
 <li><code>format</code>: <code>json</code></li>
-<li><code>flavor</code>: <code>smartcore-logistic</code> or <code>smartcore-linear</code> (pure data formats; do not execute code on
-  load, allowed by default in <code>mallops serve</code>)</li>
+<li><code>flavor</code>: matches the algorithm table above (all <code>smartcore-*</code> flavors are data-only formats
+  with <code>executes_code = false</code>, allowed by default in <code>mallops serve</code>)</li>
 <li><code>metadata</code>:</li>
-<li><code>algorithm</code>: <code>"logistic_regression"</code> or <code>"linear_regression"</code></li>
-<li><code>hyperparameters</code>: <strong>effective</strong> hyperparameters including defaults (e.g. <code>{"alpha": 1.0}</code> or
-    <code>{"solver": "svd"}</code>)</li>
-<li><code>target</code>: target column name</li>
-<li><code>seed</code>: present only when <code>with.seed</code> is configured</li>
+<li><code>algorithm</code>: <code>snake_case</code> algorithm name</li>
+<li><code>hyperparameters</code>: <strong>effective</strong> hyperparameters including defaults (and winning values when
+    <code>with.search</code> is used)</li>
+<li><code>target</code>: target column name (omitted for <code>kmeans</code>)</li>
+<li><code>seed</code>: present only when <code>with.seed</code> is explicitly configured</li>
+<li><code>search</code>: present only when <code>with.search</code> is configured (<code>{ metric, folds, best, scores }</code>)</li>
 <li><code>framework</code>: <code>"smartcore"</code></li>
 <li><code>framework_version</code>: <code>"0.7"</code></li>
 <li>No timestamps, run IDs, or block-written <code>parents</code> (the runtime injects <code>parents</code> on commit).</li>
@@ -1590,16 +1866,16 @@ field order (no <code>HashMap</code>) and <code>serde_json</code> float formatti
 <ul>
 <li><code>input</code>: feature columns with their <strong>original</strong> input types (<code>bool</code>, <code>int64</code>, or <code>float64</code>), in
   schema order.</li>
-<li><code>output</code>: single entry for the target column — original target type (<code>int64</code>, <code>bool</code>, or <code>string</code>)
-  for <code>logistic_regression</code>, and <code>float64</code> for <code>linear_regression</code>.</li>
+<li><code>output</code>: single entry — original target type (<code>int64</code>, <code>bool</code>, or <code>string</code>) for classifiers,
+  <code>float64</code> for regressors, and <code>{ "name": "cluster", "type": "int64" }</code> for <code>kmeans</code>.</li>
 </ul>
 <h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
 <p><code>CachePolicy::Deterministic { extra_hash: None }</code>.</p>
 <ul>
 <li>Same inputs, config, node <code>seed:</code>, and block version hit the cache and produce the same
   <code>ArtifactId</code> on the same machine.</li>
-<li>Changing <code>with.seed</code> changes the manifest metadata and cache key, producing a different
-  <code>ArtifactId</code>.</li>
+<li>Changing <code>with.seed</code> changes the config hash, manifest metadata, and randomized fits, producing
+  a different <code>ArtifactId</code>.</li>
 <li>Upgrading <code>smartcore</code> or changing the <code>model.json</code> format requires bumping <code>BlockSpec.version</code>.</li>
 </ul>
 <h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
@@ -1612,11 +1888,11 @@ field order (no <code>HashMap</code>) and <code>serde_json</code> float formatti
 </thead>
 <tbody>
 <tr>
-<td>Unknown field, invalid <code>algorithm</code>/<code>solver</code>, cross-algorithm hyperparameter key, negative or non-finite <code>alpha</code>, empty <code>target</code>, <code>${secret:</code> in config</td>
+<td>Unknown field, invalid <code>algorithm</code>/enum, cross-algorithm hyperparameter key, out-of-range/non-finite parameter, empty <code>target</code>, <code>target</code> set on <code>kmeans</code>, missing <code>k</code> on <code>kmeans</code>, invalid <code>with.search</code> (empty grid, <code>folds &lt; 2</code>, invalid <code>metric</code>, an invalid grid combination, a non-object <code>hyperparameters</code> base, or <code>kmeans</code>), <code>${secret:</code> in config</td>
 <td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated into <code>Error::Validation</code> under <code>blocks.&lt;id&gt;.with</code>)</td>
 </tr>
 <tr>
-<td>Missing <code>target</code>, <code>with.target</code> differing from input <code>metadata["target"]</code>, or <code>target</code> absent from schema</td>
+<td>Missing <code>target</code> (supervised), <code>with.target</code> differing from input <code>metadata["target"]</code>, or <code>target</code> absent from schema</td>
 <td><code>Error::Runtime</code> naming the target</td>
 </tr>
 <tr>
@@ -1632,15 +1908,11 @@ field order (no <code>HashMap</code>) and <code>serde_json</code> float formatti
 <td><code>Error::Runtime</code> naming the column and row</td>
 </tr>
 <tr>
-<td>0 rows, 0 features, or <code>linear_regression</code> with <code>rows &lt; features + 1</code></td>
+<td>0 rows, 0 features, <code>linear_regression</code> with <code>rows &lt; features + 1</code>, or <code>knn_*</code>/<code>kmeans</code> with <code>rows &lt; k</code></td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
-<td><code>logistic_regression</code> with <code>Float64</code> target or class count <code>!= 2</code></td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td><code>linear_regression</code> with target type other than <code>Int64</code>/<code>Float64</code></td>
+<td>Classifier with <code>Float64</code> target or <code>&lt; 2</code> classes; regressor with target other than <code>Int64</code>/<code>Float64</code>; Naive Bayes <code>priors</code> length mismatch</td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
@@ -1648,8 +1920,12 @@ field order (no <code>HashMap</code>) and <code>serde_json</code> float formatti
 <td><code>Error::Runtime</code> (<code>"features are linearly dependent (e.g. one_hot with all categories); drop a column"</code>)</td>
 </tr>
 <tr>
-<td>Non-finite intercept or coefficients after fit</td>
+<td>Non-finite linear intercept or coefficients after fit, or smartcore fit failure/panic</td>
 <td><code>Error::Runtime</code></td>
+</tr>
+<tr>
+<td>A fit failing on a <code>with.search</code> fold</td>
+<td><code>Error::Runtime</code> prefixed with <code>search fold i/n:</code></td>
 </tr>
 <tr>
 <td>Cancellation via <code>ctx.cancel()</code></td>
@@ -1659,24 +1935,28 @@ field order (no <code>HashMap</code>) and <code>serde_json</code> float formatti
 </table>
 <h2 id="known-limitations">Known limitations<a class="headerlink" href="#known-limitations" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>In-memory dense matrix:</strong> the entire training dataset is loaded into memory as a dense <code>n × k</code>
+<li><strong>In-memory dense matrix:</strong> the entire training dataset is loaded into memory as a dense <code>n × d</code>
   <code>f64</code> matrix.</li>
 <li><strong>Per-machine determinism:</strong> an identical <code>ArtifactId</code> is guaranteed on the same machine, not
   bit-for-bit across different CPUs or operating systems.</li>
 <li><strong>No convergence signal for logistic regression:</strong> LBFGS runs up to 1000 iterations and does not
   report non-convergence.</li>
-<li><strong>Binary logistic regression only:</strong> <code>logistic_regression</code> requires exactly 2 distinct target
-  classes.</li>
+<li><strong>Native version coupling:</strong> native <code>v: 2</code> models are coupled to <code>smartcore</code> <code>0.7</code>
+  (<code>framework_version</code>); minor upgrades require retraining.</li>
+<li><strong>Embedded training rows:</strong> <code>kNN</code> and <code>kmeans</code> payloads grow with the training set and embed
+  training data (see warning above).</li>
 </ul>
-<h2 id="algorithms-not-in-v01">Algorithms not in v0.1<a class="headerlink" href="#algorithms-not-in-v01" title="Permanent link">&para;</a></h2>
-<p>Additional <code>smartcore</code> algorithms planned as potential follow-ups (not in v0.1):</p>
+<h2 id="out-of-scope-algorithms">Out-of-scope algorithms<a class="headerlink" href="#out-of-scope-algorithms" title="Permanent link">&para;</a></h2>
+<p>The following <code>smartcore</code> algorithms are intentionally excluded (<a href="../../adr/0010-smartcore-model-format/#d4-out-of-scope-algorithms">ADR-0010 D4</a>):</p>
 <ul>
-<li>Multiclass logistic regression</li>
-<li>Regularized linear regression: Ridge, Lasso, ElasticNet</li>
-<li>Decision trees and random forests</li>
-<li>k-Nearest Neighbors (KNN)</li>
-<li>Support Vector Machines (SVM)</li>
-<li>Naive Bayes</li>
+<li><strong>SVC / SVR:</strong> <code>smartcore</code> 0.7 skips the kernel during deserialization (panics on <code>predict</code>), and
+  <code>MultiClassSVC</code> does not derive <code>Serialize</code>.</li>
+<li><strong>Multinomial / Categorical Naive Bayes:</strong> require unsigned integer feature matrices, whereas
+  <code>std/preprocess.tabular</code> emits <code>f64</code> (and <code>-1</code> for unseen ordinal categories).</li>
+<li><strong>DBSCAN:</strong> <code>smartcore</code> 0.7 maps isolated unseen points to cluster <code>1</code> instead of noise.</li>
+<li><strong>Agglomerative clustering:</strong> no <code>predict</code> method for unseen points in <code>smartcore</code> 0.7.</li>
+<li><strong>LDA:</strong> supervised decomposition requiring the target column inside preprocessing.</li>
+<li><strong>PCA / SVD:</strong> deferred to issue <code>#65</code> (preprocessing integration and <code>transform.json</code> format).</li>
 </ul>
 
 

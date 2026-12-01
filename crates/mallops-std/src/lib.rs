@@ -98,6 +98,9 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
         registry.register(Arc::new(evaluate::Evaluate::regression(Arc::clone(
             &predictors,
         ))))?;
+        registry.register(Arc::new(evaluate::Evaluate::clustering(Arc::clone(
+            &predictors,
+        ))))?;
     }
     #[cfg(feature = "predict-batch")]
     registry.register(Arc::new(predict_batch::PredictBatch::new(Arc::clone(
@@ -128,6 +131,7 @@ mod tests {
         let train_smartcore: BlockRef = "std/train.smartcore".parse().unwrap();
         let eval_cls: BlockRef = "std/evaluate.classification".parse().unwrap();
         let eval_reg: BlockRef = "std/evaluate.regression".parse().unwrap();
+        let eval_cluster: BlockRef = "std/evaluate.clustering".parse().unwrap();
         let package: BlockRef = "std/package".parse().unwrap();
         let validate: BlockRef = "std/validate.tabular".parse().unwrap();
         let predict_batch: BlockRef = "std/predict.batch".parse().unwrap();
@@ -148,6 +152,7 @@ mod tests {
         );
         assert_eq!(registry.contains(&eval_cls), cfg!(feature = "evaluate"));
         assert_eq!(registry.contains(&eval_reg), cfg!(feature = "evaluate"));
+        assert_eq!(registry.contains(&eval_cluster), cfg!(feature = "evaluate"));
         assert_eq!(registry.contains(&package), cfg!(feature = "package"));
         assert_eq!(registry.contains(&validate), cfg!(feature = "validate"));
         assert_eq!(

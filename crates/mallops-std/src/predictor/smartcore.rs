@@ -1,7 +1,11 @@
-//! Predictor for the native smartcore flavors (`smartcore-logistic`, `smartcore-linear`).
+//! Predictor for the smartcore flavors produced by `std/train.smartcore`.
 //!
-//! Reads the JSON model payload (`model.json`) produced by `std/train.smartcore` and evaluates
-//! its documented linear/logistic inference rule in-process without depending on `smartcore`.
+//! The linear family (`smartcore-logistic`, `smartcore-linear`) is the canonical `model.json`,
+//! evaluated here with its documented inference rule. Every other flavor is a `NativeModel`
+//! wrapper: this file validates it and hands it to its family module (`trees`, `neighbors`,
+//! `cluster`), whose `load(NativeModel) -> Result<Box<dyn LoadedPredictor>, Error>` deserializes
+//! the smartcore model (`smartcore_model::native` types) and predicts with it. Family modules
+//! can use `feature_row` and `class_values`.
 //!
 //! # Input / output shape
 //!
@@ -23,15 +27,17 @@ use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error};
 use serde_json::{Number, Value, json};
 
 use crate::smartcore_model::{
-    Algorithm, FLAVOR_LINEAR, FLAVOR_LOGISTIC, MODEL_FILE, MODEL_SCHEMA_VERSION, ModelClasses,
-    ModelPayload,
+    ALL_FLAVORS, Algorithm, FLAVOR_LINEAR, FLAVOR_LOGISTIC, FRAMEWORK_VERSION, MODEL_FILE,
+    MODEL_SCHEMA_VERSION, MODEL_SCHEMA_VERSION_2, ModelClasses, ModelPayload, NativeModel, Task,
 };
 
 use super::{LoadedPredictor, PredictInput, Predictor};
 
-const FLAVORS: &[&str] = &[FLAVOR_LOGISTIC, FLAVOR_LINEAR];
+mod cluster;
+mod neighbors;
+mod trees;
 
-/// Serves `smartcore-logistic` and `smartcore-linear` models in-process.
+/// Serves the smartcore models of `std/train.smartcore` in-process.
 ///
 /// # Input / output shape
 ///
@@ -53,7 +59,7 @@ impl SmartcorePredictor {
 
 impl Predictor for SmartcorePredictor {
     fn flavors(&self) -> &[&str] {
-        FLAVORS
+        ALL_FLAVORS
     }
 
     fn executes_code(&self) -> bool {
@@ -91,6 +97,11 @@ impl Predictor for SmartcorePredictor {
             let model_path = payload_dir.join(MODEL_FILE);
             let bytes = std::fs::read(&model_path)
                 .map_err(|e| Error::Runtime(format!("{}: {e}", model_path.display())))?;
+            if flavor != FLAVOR_LOGISTIC && flavor != FLAVOR_LINEAR {
+                let model: NativeModel = serde_json::from_slice(&bytes)
+                    .map_err(|e| Error::Runtime(format!("invalid {MODEL_FILE}: {e}")))?;
+                return load_native(flavor, model);
+            }
             let payload: ModelPayload = serde_json::from_slice(&bytes)
                 .map_err(|e| Error::Runtime(format!("invalid {MODEL_FILE}: {e}")))?;
 
@@ -116,12 +127,134 @@ fn bad(msg: impl Into<String>) -> Error {
     Error::Runtime(msg.into())
 }
 
-fn extract_binary_classes(classes: ModelClasses) -> Result<[Value; 2], Error> {
-    let values: Vec<Value> = match classes {
+/// The classes as JSON values, with their original type; a class index points into it.
+pub(super) fn class_values(classes: ModelClasses) -> Vec<Value> {
+    match classes {
         ModelClasses::Int64(v) => v.into_iter().map(Value::from).collect(),
         ModelClasses::Bool(v) => v.into_iter().map(Value::from).collect(),
         ModelClasses::String(v) => v.into_iter().map(Value::from).collect(),
+    }
+}
+
+/// Reads one prediction input as a feature row in `features` order: a JSON object with exactly
+/// those keys, each a finite number or a boolean (`true` = `1.0`); anything else is an
+/// [`Error::Runtime`].
+pub(super) fn feature_row(features: &[String], input: PredictInput) -> Result<Vec<f64>, Error> {
+    let map = match input {
+        PredictInput::Json(Value::Object(map)) => map,
+        PredictInput::Json(_) => {
+            return Err(Error::Runtime(
+                "smartcore predictor expects a JSON object of feature values".into(),
+            ));
+        }
+        _ => {
+            return Err(Error::Runtime(
+                "smartcore predictor expects JSON input".into(),
+            ));
+        }
     };
+    let row = features
+        .iter()
+        .map(|name| {
+            let raw = map
+                .get(name)
+                .ok_or_else(|| Error::Runtime(format!("missing feature `{name}`")))?;
+            raw.as_f64()
+                .or_else(|| raw.as_bool().map(f64::from))
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| {
+                    bad(format!(
+                        "feature `{name}` must be a finite number or boolean"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<f64>, Error>>()?;
+    if map.len() != features.len() {
+        let extra = map
+            .keys()
+            .find(|k| !features.iter().any(|f| f == *k))
+            .map_or("<unknown>", String::as_str);
+        return Err(Error::Runtime(format!("unexpected feature `{extra}`")));
+    }
+    Ok(row)
+}
+
+fn check_features(features: &[String]) -> Result<(), Error> {
+    if features.is_empty() {
+        return Err(bad("model `features` list must not be empty"));
+    }
+    if let Some((_, f)) = features
+        .iter()
+        .enumerate()
+        .find(|(i, f)| features[..*i].contains(f))
+    {
+        return Err(bad(format!("duplicate feature `{f}` in model payload")));
+    }
+    Ok(())
+}
+
+/// Validates the [`NativeModel`] wrapper of `flavor` and loads it with its family module.
+fn load_native(flavor: &str, model: NativeModel) -> Result<Box<dyn LoadedPredictor>, Error> {
+    if model.v != MODEL_SCHEMA_VERSION_2 {
+        return Err(bad(format!(
+            "unsupported model schema version {}, expected {MODEL_SCHEMA_VERSION_2}",
+            model.v
+        )));
+    }
+    if model.framework_version != FRAMEWORK_VERSION {
+        return Err(bad(format!(
+            "model was trained with smartcore {}, this build serves {FRAMEWORK_VERSION}",
+            model.framework_version
+        )));
+    }
+    if model.algorithm.flavor() != flavor {
+        return Err(bad(format!(
+            "manifest flavor `{flavor}` does not match model algorithm `{}`",
+            model.algorithm
+        )));
+    }
+    check_features(&model.features)?;
+    let clustering = model.algorithm.task() == Task::Clustering;
+    match &model.target {
+        Some(t) if t.is_empty() => return Err(bad("model `target` must not be empty")),
+        Some(_) if clustering => return Err(bad("clustering model must not specify `target`")),
+        None if !clustering => return Err(bad("model is missing `target`")),
+        _ => {}
+    }
+    match (&model.classes, model.algorithm.task()) {
+        (Some(c), Task::Classification) if c.len() == 0 => {
+            return Err(bad("model `classes` must not be empty"));
+        }
+        (Some(_), Task::Classification) | (None, Task::Regression | Task::Clustering) => {}
+        (None, Task::Classification) => return Err(bad("classifier model is missing `classes`")),
+        (Some(_), _) => return Err(bad("only classifier models specify `classes`")),
+    }
+    match model.algorithm {
+        Algorithm::DecisionTreeClassifier
+        | Algorithm::DecisionTreeRegressor
+        | Algorithm::RandomForestClassifier
+        | Algorithm::RandomForestRegressor
+        | Algorithm::ExtraTreesRegressor
+        | Algorithm::XgboostRegressor => trees::load(model),
+        Algorithm::KnnClassifier
+        | Algorithm::KnnRegressor
+        | Algorithm::GaussianNb
+        | Algorithm::BernoulliNb => neighbors::load(model),
+        Algorithm::Kmeans => cluster::load(model),
+        // Linear-family flavors never reach here (they are canonical payloads).
+        Algorithm::LogisticRegression
+        | Algorithm::LinearRegression
+        | Algorithm::Ridge
+        | Algorithm::Lasso
+        | Algorithm::ElasticNet => Err(bad(format!(
+            "`{}` is not a native smartcore model",
+            model.algorithm
+        ))),
+    }
+}
+
+fn extract_binary_classes(classes: ModelClasses) -> Result<[Value; 2], Error> {
+    let values = class_values(classes);
     let len = values.len();
     match <[Value; 2]>::try_from(values) {
         Ok([a, b]) if a != b => Ok([a, b]),
@@ -149,13 +282,7 @@ impl LoadedSmartcore {
                 )));
             }
         }
-        if payload.features.is_empty() {
-            return Err(bad("model `features` list must not be empty"));
-        }
-        let fs = &payload.features;
-        if let Some((_, f)) = fs.iter().enumerate().find(|(i, f)| fs[..*i].contains(f)) {
-            return Err(bad(format!("duplicate feature `{f}` in model payload")));
-        }
+        check_features(&payload.features)?;
         if payload.target.is_empty() {
             return Err(bad("model `target` must not be empty"));
         }
@@ -188,7 +315,8 @@ impl LoadedSmartcore {
                 }
                 LoadedKind::Logistic { classes, threshold }
             }
-            Algorithm::LinearRegression => {
+            // Only `LinearRegression` passes the flavor check above.
+            _ => {
                 if payload.classes.is_some() {
                     return Err(bad("linear_regression model must not specify `classes`"));
                 }
@@ -208,44 +336,12 @@ impl LoadedSmartcore {
     }
 
     fn predict_sync(&self, input: PredictInput) -> Result<PredictInput, Error> {
-        let map = match input {
-            PredictInput::Json(Value::Object(map)) => map,
-            PredictInput::Json(_) => {
-                return Err(Error::Runtime(
-                    "smartcore predictor expects a JSON object of feature values".into(),
-                ));
-            }
-            _ => {
-                return Err(Error::Runtime(
-                    "smartcore predictor expects JSON input".into(),
-                ));
-            }
-        };
-
-        let mut z = self.intercept;
-        for (name, &coef) in self.features.iter().zip(&self.coefficients) {
-            let raw = map
-                .get(name)
-                .ok_or_else(|| Error::Runtime(format!("missing feature `{name}`")))?;
-            let x = raw
-                .as_f64()
-                .or_else(|| raw.as_bool().map(f64::from))
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| {
-                    bad(format!(
-                        "feature `{name}` must be a finite number or boolean"
-                    ))
-                })?;
-            z += coef * x;
-        }
-
-        if map.len() != self.features.len() {
-            let extra = map
-                .keys()
-                .find(|k| !self.features.iter().any(|f| f == *k))
-                .map_or("<unknown>", String::as_str);
-            return Err(Error::Runtime(format!("unexpected feature `{extra}`")));
-        }
+        let row = feature_row(&self.features, input)?;
+        let z = self
+            .coefficients
+            .iter()
+            .zip(&row)
+            .fold(self.intercept, |z, (c, x)| z + c * x);
 
         match &self.kind {
             LoadedKind::Logistic { classes, threshold } => {
@@ -291,6 +387,8 @@ impl LoadedPredictor for LoadedSmartcore {
 mod tests {
     use mallops_core::{ArtifactId, Manifest};
 
+    use crate::smartcore_model::FLAVOR_KMEANS;
+
     use super::*;
 
     fn model_artifact(flavor: Option<&str>) -> Artifact {
@@ -309,6 +407,42 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    #[tokio::test]
+    async fn smartcore_predictor_native_dispatch() {
+        let predictor = SmartcorePredictor::new();
+        let art = model_artifact(Some(FLAVOR_KMEANS));
+        let valid = json!({
+            "v": 2,
+            "algorithm": "kmeans",
+            "features": ["x1"],
+            "framework_version": "0.7",
+            "model": {},
+        });
+        // A valid wrapper reaches its family, which has not landed yet.
+        let dir = write_model(&valid);
+        let r = predictor.load(&art, dir.path()).await.map(drop);
+        assert!(
+            matches!(&r, Err(Error::Config(m)) if m == "algorithm `kmeans` not implemented yet"),
+            "{r:?}"
+        );
+        // A wrapper the dispatch rejects: Error::Runtime.
+        let invalid: [(&str, Value); 6] = [
+            ("v", json!(1)),
+            ("framework_version", json!("0.6")),
+            ("algorithm", json!("knn_regressor")),
+            ("features", json!([])),
+            ("target", json!("y")),
+            ("classes", json!([0, 1])),
+        ];
+        for (key, value) in invalid {
+            let mut model = valid.clone();
+            model[key] = value;
+            let dir = write_model(&model);
+            let r = predictor.load(&art, dir.path()).await.map(drop);
+            assert!(matches!(r, Err(Error::Runtime(_))), "{key}: {r:?}");
+        }
     }
 
     fn valid_logistic_json() -> Value {
@@ -342,7 +476,7 @@ mod tests {
     async fn smartcore_predictor_load_validates_manifest_and_payload() {
         let predictor = SmartcorePredictor::new();
         assert!(!predictor.executes_code());
-        assert_eq!(predictor.flavors(), &[FLAVOR_LOGISTIC, FLAVOR_LINEAR]);
+        assert_eq!(predictor.flavors(), ALL_FLAVORS);
         let log_art = model_artifact(Some(FLAVOR_LOGISTIC));
         let lin_art = model_artifact(Some(FLAVOR_LINEAR));
         let dir = write_model(&valid_logistic_json());

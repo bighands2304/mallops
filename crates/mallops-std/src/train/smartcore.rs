@@ -1,6 +1,22 @@
 //! `std/train.smartcore`: native Rust classic ML training block powered by `smartcore` 0.7
-//! (pure Rust, no BLAS). Supports binary logistic regression and ordinary least-squares linear
-//! regression on Parquet `features` artifacts, emitting a deterministic JSON model payload.
+//! (pure Rust, no BLAS) on Parquet `features` artifacts, emitting a deterministic JSON model
+//! payload.
+//!
+//! The linear family (logistic, linear, ridge, lasso, elastic net) lives in this file and writes
+//! the canonical [`ModelPayload`]. Every other algorithm lives in a family module that writes
+//! smartcore's `serde` serialization inside [`NativeModel`]; each family module exposes:
+//! - `Hyperparameters`: its typed `with.hyperparameters` (`Debug + Clone + PartialEq + Serialize`;
+//!   serialized as the `hyperparameters` metadata of the model);
+//! - `parse_hyperparameters(algorithm, Option<Value>) -> Result<Hyperparameters, Error>`
+//!   (`None` = defaults; every error an [`Error::Config`]);
+//! - `fit(algorithm, &Hyperparameters, &Matrix, &Target, seed) -> Result<Box<dyn FittedModel>, Error>`.
+//!
+//! `with.search` (grid search + k-fold CV) lives in `search`.
+
+mod cluster;
+mod neighbors;
+mod search;
+mod trees;
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -19,14 +35,16 @@ use mallops_core::{
     Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, ResolvedPorts, Stage,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::has_secret_ref;
 use crate::ingest::{Column, ColumnType, DATA_FILE, blocking, parse_config, read_parquet_batch};
 use crate::smartcore_model::{
-    Algorithm, FLAVOR_LINEAR, FLAVOR_LOGISTIC, MODEL_FILE, MODEL_SCHEMA_VERSION, ModelClasses,
-    ModelPayload,
+    ALL_FLAVORS, Algorithm, FRAMEWORK_VERSION, MODEL_FILE, MODEL_SCHEMA_VERSION,
+    MODEL_SCHEMA_VERSION_2, ModelClasses, ModelPayload, NativeModel, Task, native::Matrix,
+    not_implemented,
 };
+use search::SearchConfig;
 
 /// Required input port: training features Parquet.
 pub(crate) const TRAIN: &str = "train";
@@ -34,9 +52,12 @@ pub(crate) const TRAIN: &str = "train";
 pub(crate) const MODEL: &str = "model";
 
 const FRAMEWORK: &str = "smartcore";
-const FRAMEWORK_VERSION: &str = "0.7";
 const DEFAULT_ALPHA: f64 = 1.0;
 const DEFAULT_THRESHOLD: f64 = 0.5;
+/// Seed of the randomized algorithms and of `with.search` when `with.seed` is unset.
+const DEFAULT_SEED: u64 = 0;
+/// io_schema output column of clustering models (the predicted cluster id).
+const CLUSTER_COLUMN: &str = "cluster";
 
 /// Solver for linear regression.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,14 +105,96 @@ struct RawConfig {
     #[serde(default)]
     seed: Option<u64>,
     #[serde(default)]
-    hyperparameters: Option<serde_json::Value>,
+    hyperparameters: Option<Value>,
+    #[serde(default)]
+    search: Option<Value>,
 }
 
 /// Validated algorithm and its typed hyperparameters.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum AlgorithmConfig {
     Logistic(LogisticHyperparameters),
     Linear(LinearHyperparameters),
+    Trees(Algorithm, trees::Hyperparameters),
+    Neighbors(Algorithm, neighbors::Hyperparameters),
+    Cluster(Algorithm, cluster::Hyperparameters),
+}
+
+impl AlgorithmConfig {
+    fn algorithm(&self) -> Algorithm {
+        match self {
+            Self::Logistic(_) => Algorithm::LogisticRegression,
+            Self::Linear(_) => Algorithm::LinearRegression,
+            Self::Trees(a, _) | Self::Neighbors(a, _) | Self::Cluster(a, _) => *a,
+        }
+    }
+
+    fn hyperparameters_json(&self) -> Result<Value, Error> {
+        match self {
+            Self::Logistic(hp) => serde_json::to_value(hp),
+            Self::Linear(hp) => serde_json::to_value(hp),
+            Self::Trees(_, hp) => serde_json::to_value(hp),
+            Self::Neighbors(_, hp) => serde_json::to_value(hp),
+            Self::Cluster(_, hp) => serde_json::to_value(hp),
+        }
+        .map_err(|e| Error::Runtime(format!("failed to serialize hyperparameters: {e}")))
+    }
+}
+
+/// Parses `with.hyperparameters` of `algorithm` (`None` = defaults); every error is an
+/// [`Error::Config`]. Also used by `with.search` for each grid combination.
+fn parse_algorithm(
+    algorithm: Algorithm,
+    hyperparameters: Option<Value>,
+) -> Result<AlgorithmConfig, Error> {
+    Ok(match algorithm {
+        Algorithm::LogisticRegression => {
+            let mut hp: LogisticHyperparameters = match hyperparameters {
+                None => LogisticHyperparameters::default(),
+                Some(v) => parse_config(&v)?,
+            };
+            if !hp.alpha.is_finite() || hp.alpha < 0.0 {
+                return Err(Error::Config(format!(
+                    "hyperparameters.alpha must be a finite number >= 0, got {}",
+                    hp.alpha
+                )));
+            }
+            if hp.alpha == 0.0 {
+                hp.alpha = 0.0;
+            }
+            AlgorithmConfig::Logistic(hp)
+        }
+        Algorithm::LinearRegression => {
+            let hp: LinearHyperparameters = match hyperparameters {
+                None => LinearHyperparameters::default(),
+                Some(v) => parse_config(&v)?,
+            };
+            AlgorithmConfig::Linear(hp)
+        }
+        Algorithm::Ridge | Algorithm::Lasso | Algorithm::ElasticNet => {
+            return Err(not_implemented(algorithm));
+        }
+        Algorithm::DecisionTreeClassifier
+        | Algorithm::DecisionTreeRegressor
+        | Algorithm::RandomForestClassifier
+        | Algorithm::RandomForestRegressor
+        | Algorithm::ExtraTreesRegressor
+        | Algorithm::XgboostRegressor => AlgorithmConfig::Trees(
+            algorithm,
+            trees::parse_hyperparameters(algorithm, hyperparameters)?,
+        ),
+        Algorithm::KnnClassifier
+        | Algorithm::KnnRegressor
+        | Algorithm::GaussianNb
+        | Algorithm::BernoulliNb => AlgorithmConfig::Neighbors(
+            algorithm,
+            neighbors::parse_hyperparameters(algorithm, hyperparameters)?,
+        ),
+        Algorithm::Kmeans => AlgorithmConfig::Cluster(
+            algorithm,
+            cluster::parse_hyperparameters(algorithm, hyperparameters)?,
+        ),
+    })
 }
 
 /// Validated `with:` configuration of `std/train.smartcore`.
@@ -100,11 +203,14 @@ pub(crate) struct TrainSmartcoreConfig {
     pub(crate) algorithm: AlgorithmConfig,
     pub(crate) target: Option<String>,
     pub(crate) seed: Option<u64>,
+    /// Raw `with.hyperparameters`: the base every `with.search` combination overrides.
+    pub(crate) hyperparameters: Option<Value>,
+    pub(crate) search: Option<SearchConfig>,
 }
 
 impl TrainSmartcoreConfig {
     /// Deserializes and validates `with:`; every error is an [`Error::Config`].
-    pub(crate) fn parse(config: &serde_json::Value) -> Result<Self, Error> {
+    pub(crate) fn parse(config: &Value) -> Result<Self, Error> {
         if has_secret_ref(config) {
             return Err(Error::Config(
                 "`${secret:...}` is not supported in `std/train.smartcore` config".into(),
@@ -114,58 +220,69 @@ impl TrainSmartcoreConfig {
         if raw.target.as_deref().is_some_and(str::is_empty) {
             return Err(Error::Config("target must not be empty".into()));
         }
-        let algorithm = match raw.algorithm {
-            Algorithm::LogisticRegression => {
-                let mut hp: LogisticHyperparameters = match raw.hyperparameters {
-                    None => LogisticHyperparameters::default(),
-                    Some(v) => parse_config(&v)?,
-                };
-                if !hp.alpha.is_finite() || hp.alpha < 0.0 {
-                    return Err(Error::Config(format!(
-                        "hyperparameters.alpha must be a finite number >= 0, got {}",
-                        hp.alpha
-                    )));
-                }
-                if hp.alpha == 0.0 {
-                    hp.alpha = 0.0;
-                }
-                AlgorithmConfig::Logistic(hp)
-            }
-            Algorithm::LinearRegression => {
-                let hp: LinearHyperparameters = match raw.hyperparameters {
-                    None => LinearHyperparameters::default(),
-                    Some(v) => parse_config(&v)?,
-                };
-                AlgorithmConfig::Linear(hp)
-            }
-        };
+        if raw.algorithm.task() == Task::Clustering && raw.target.is_some() {
+            return Err(Error::Config(format!(
+                "`target` is not allowed for `{}`: clustering has no target",
+                raw.algorithm
+            )));
+        }
+        let search = raw
+            .search
+            .as_ref()
+            .map(|s| SearchConfig::parse(s, raw.algorithm))
+            .transpose()?;
+        let algorithm = parse_algorithm(raw.algorithm, raw.hyperparameters.clone())?;
         Ok(Self {
             algorithm,
             target: raw.target,
             seed: raw.seed,
+            hyperparameters: raw.hyperparameters,
+            search,
         })
     }
 
-    fn algorithm_kind(&self) -> Algorithm {
-        match self.algorithm {
-            AlgorithmConfig::Logistic(_) => Algorithm::LogisticRegression,
-            AlgorithmConfig::Linear(_) => Algorithm::LinearRegression,
-        }
+    /// The seed of randomized fits and of `with.search`: `with.seed`, else [`DEFAULT_SEED`].
+    fn seed_or_default(&self) -> u64 {
+        self.seed.unwrap_or(DEFAULT_SEED)
     }
+}
 
-    fn flavor(&self) -> &'static str {
-        match self.algorithm {
-            AlgorithmConfig::Logistic(_) => FLAVOR_LOGISTIC,
-            AlgorithmConfig::Linear(_) => FLAVOR_LINEAR,
-        }
-    }
+/// Encoded target handed to a family `fit` (and to `with.search`).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Target {
+    /// Classifiers: one class index per row into the model's sorted `classes`.
+    Classes(Vec<u32>),
+    /// Regressors: one finite value per row.
+    Values(Vec<f64>),
+    /// Clustering: no target.
+    None,
+}
 
-    fn effective_hyperparameters(&self) -> Result<serde_json::Value, Error> {
-        match self.algorithm {
-            AlgorithmConfig::Logistic(hp) => serde_json::to_value(hp),
-            AlgorithmConfig::Linear(hp) => serde_json::to_value(hp),
+/// A fitted native model, as returned by a family `fit`.
+pub(crate) trait FittedModel {
+    /// Predicts one value per row of `x`: the class index for classifiers, the value for
+    /// regressors, the cluster id for clustering. Used by `with.search` scoring.
+    #[allow(dead_code)] // called once `with.search` runs (#54)
+    fn predict(&self, x: &Matrix) -> Result<Vec<f64>, Error>;
+    /// smartcore's `serde` serialization of the model, stored as [`NativeModel::model`].
+    fn to_json(&self) -> Result<Value, Error>;
+}
+
+/// Fits a native (non-linear-family) `algorithm` config on `x` / `y`.
+fn fit_native(
+    algorithm: &AlgorithmConfig,
+    x: &Matrix,
+    y: &Target,
+    seed: u64,
+) -> Result<Box<dyn FittedModel>, Error> {
+    match algorithm {
+        AlgorithmConfig::Trees(a, hp) => trees::fit(*a, hp, x, y, seed),
+        AlgorithmConfig::Neighbors(a, hp) => neighbors::fit(*a, hp, x, y, seed),
+        AlgorithmConfig::Cluster(a, hp) => cluster::fit(*a, hp, x, y, seed),
+        // The linear family writes `ModelPayload` in `fit_linear`.
+        AlgorithmConfig::Logistic(_) | AlgorithmConfig::Linear(_) => {
+            Err(not_implemented(algorithm.algorithm()))
         }
-        .map_err(|e| Error::Runtime(format!("failed to serialize hyperparameters: {e}")))
     }
 }
 
@@ -177,15 +294,14 @@ impl TrainSmartcore {
     ///
     /// Note: bump `BlockSpec.version` when upgrading smartcore or changing the model format.
     pub(crate) fn new() -> Self {
+        let output = ALL_FLAVORS.iter().fold(
+            Port::new(MODEL, ArtifactKind::Model).with_format("json"),
+            |port, flavor| port.with_flavor(*flavor),
+        );
         Self(
-            BlockSpec::new("std/train.smartcore", "0.1.0", Stage::Train)
+            BlockSpec::new("std/train.smartcore", "0.2.0", Stage::Train)
                 .with_input(Port::new(TRAIN, ArtifactKind::Features).with_format("parquet"))
-                .with_output(
-                    Port::new(MODEL, ArtifactKind::Model)
-                        .with_format("json")
-                        .with_flavor(FLAVOR_LOGISTIC)
-                        .with_flavor(FLAVOR_LINEAR),
-                ),
+                .with_output(output),
         )
     }
 }
@@ -195,15 +311,15 @@ impl Block for TrainSmartcore {
         &self.0
     }
 
-    fn validate_config(&self, config: &serde_json::Value) -> Result<(), Error> {
+    fn validate_config(&self, config: &Value) -> Result<(), Error> {
         TrainSmartcoreConfig::parse(config).map(|_| ())
     }
 
-    fn resolve_ports(&self, config: &serde_json::Value) -> Result<ResolvedPorts, Error> {
+    fn resolve_ports(&self, config: &Value) -> Result<ResolvedPorts, Error> {
         let cfg = TrainSmartcoreConfig::parse(config)?;
         let output = Port::new(MODEL, ArtifactKind::Model)
             .with_format("json")
-            .with_flavor(cfg.flavor());
+            .with_flavor(cfg.algorithm.algorithm().flavor());
         Ok(ResolvedPorts::new(self.0.inputs.clone(), vec![output]))
     }
 
@@ -235,13 +351,16 @@ impl Block for TrainSmartcore {
     }
 }
 
-fn resolve_target(cfg: &TrainSmartcoreConfig, manifest: &Manifest) -> Result<String, Error> {
-    let meta_target = manifest
+fn meta_target(manifest: &Manifest) -> Option<&str> {
+    manifest
         .metadata
         .get("target")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty());
-    match (cfg.target.as_deref(), meta_target) {
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+fn resolve_target(cfg: &TrainSmartcoreConfig, manifest: &Manifest) -> Result<String, Error> {
+    match (cfg.target.as_deref(), meta_target(manifest)) {
         (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
             "with.target `{c}` differs from the input's metadata target `{m}`"
         ))),
@@ -300,9 +419,8 @@ fn cast_finite_f64(col: &arrow_array::ArrayRef, role: &str, name: &str) -> Resul
     Ok(out)
 }
 
-fn encode_binary<T: Ord + Clone>(
-    values: impl Iterator<Item = T>,
-) -> Result<(Vec<i32>, Vec<T>), Error> {
+/// Encodes `values` as indices into their sorted distinct values (the classes).
+fn encode_classes<T: Ord + Clone>(values: impl Iterator<Item = T>) -> (Vec<u32>, Vec<T>) {
     let collected: Vec<T> = values.collect();
     let classes: Vec<T> = collected
         .iter()
@@ -310,22 +428,19 @@ fn encode_binary<T: Ord + Clone>(
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
-    if classes.len() != 2 {
-        return Err(Error::Runtime(format!(
-            "logistic_regression requires binary target (2 classes), found {}",
-            classes.len()
-        )));
-    }
     let y = collected
         .iter()
-        .map(|v| i32::from(*v == classes[1]))
+        // ponytail: `as u32` truncates only past 4 billion classes (rows), never in memory.
+        .map(|v| classes.binary_search(v).unwrap_or_default() as u32)
         .collect();
-    Ok((y, classes))
+    (y, classes)
 }
 
+/// `exclude`: the column kept out of the features (the target, or a clustering input's declared
+/// target).
 fn extract_features(
     batch: &arrow_array::RecordBatch,
-    target_idx: usize,
+    exclude: Option<usize>,
 ) -> Result<(Vec<Column>, DenseMatrix<f64>), Error> {
     let nrows = batch.num_rows();
     let schema = batch.schema();
@@ -333,7 +448,7 @@ fn extract_features(
     let mut values = Vec::with_capacity(nrows * schema.fields().len().saturating_sub(1));
 
     for (idx, field) in schema.fields().iter().enumerate() {
-        if idx == target_idx {
+        if Some(idx) == exclude {
             continue;
         }
         let ty = match field.data_type() {
@@ -365,11 +480,14 @@ fn extract_features(
     Ok((feature_cols, x))
 }
 
-fn extract_logistic_target(
+/// Class-encoded target of a classifier: indices into the sorted classes, the classes, and the
+/// output column type.
+fn extract_class_target(
+    algorithm: Algorithm,
     col: &arrow_array::ArrayRef,
     name: &str,
     dt: &DataType,
-) -> Result<(Vec<i32>, ModelClasses, ColumnType), Error> {
+) -> Result<(Vec<u32>, ModelClasses, ColumnType), Error> {
     if col.null_count() > 0 {
         return Err(Error::Runtime(format!(
             "target column `{name}` contains {} null value(s)",
@@ -382,7 +500,7 @@ fn extract_logistic_target(
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .ok_or_else(|| Error::Runtime(format!("target column `{name}` is not Int64")))?;
-            let (y, classes) = encode_binary(arr.values().iter().copied())?;
+            let (y, classes) = encode_classes(arr.values().iter().copied());
             Ok((y, ModelClasses::Int64(classes), ColumnType::Int64))
         }
         DataType::Boolean => {
@@ -390,7 +508,7 @@ fn extract_logistic_target(
                 .as_any()
                 .downcast_ref::<BooleanArray>()
                 .ok_or_else(|| Error::Runtime(format!("target column `{name}` is not Boolean")))?;
-            let (y, classes) = encode_binary((0..arr.len()).map(|i| arr.value(i)))?;
+            let (y, classes) = encode_classes((0..arr.len()).map(|i| arr.value(i)));
             Ok((y, ModelClasses::Bool(classes), ColumnType::Bool))
         }
         DataType::Utf8 => {
@@ -398,23 +516,24 @@ fn extract_logistic_target(
                 .as_any()
                 .downcast_ref::<StringArray>()
                 .ok_or_else(|| Error::Runtime(format!("target column `{name}` is not Utf8")))?;
-            let (y, classes) = encode_binary((0..arr.len()).map(|i| arr.value(i).to_owned()))?;
+            let (y, classes) = encode_classes((0..arr.len()).map(|i| arr.value(i).to_owned()));
             Ok((y, ModelClasses::String(classes), ColumnType::String))
         }
         _ => Err(Error::Runtime(format!(
-            "logistic_regression target column `{name}` has unsupported type `{dt}`; expected int64, bool, or string"
+            "{algorithm} target column `{name}` has unsupported type `{dt}`; expected int64, bool, or string"
         ))),
     }
 }
 
-fn extract_linear_target(
+fn extract_numeric_target(
+    algorithm: Algorithm,
     col: &arrow_array::ArrayRef,
     name: &str,
     dt: &DataType,
 ) -> Result<Vec<f64>, Error> {
     if !matches!(dt, DataType::Int64 | DataType::Float64) {
         return Err(Error::Runtime(format!(
-            "linear_regression target column `{name}` has unsupported type `{dt}`; expected int64 or float64"
+            "{algorithm} target column `{name}` has unsupported type `{dt}`; expected int64 or float64"
         )));
     }
     cast_finite_f64(col, "target", name)
@@ -429,39 +548,63 @@ fn check_finite_params(intercept: f64, coefficients: &[f64]) -> Result<(), Error
     Ok(())
 }
 
-fn execute_blocking(
-    cfg: TrainSmartcoreConfig,
-    train_manifest: &Manifest,
-    in_file: PathBuf,
-    workdir: PathBuf,
-    cancel: CancelToken,
-) -> Result<OutputDrafts, Error> {
-    let target_name = resolve_target(&cfg, train_manifest)?;
-    let batch = read_parquet_batch(&in_file, &cancel)?;
-    let schema = batch.schema();
-    let target_idx = schema.index_of(&target_name).map_err(|_| {
-        Error::Runtime(format!(
-            "target column `{target_name}` not found in input schema"
-        ))
-    })?;
-    if batch.num_rows() == 0 {
-        return Err(Error::Runtime("input dataset has 0 rows".into()));
+/// Supervised target column handed to a fit path.
+struct TargetColumn<'a> {
+    name: &'a str,
+    col: &'a arrow_array::ArrayRef,
+    dt: &'a DataType,
+}
+
+/// A fitted model ready to be written: `model.json` bytes and its manifest entries.
+struct Fitted {
+    payload: Vec<u8>,
+    output: Column,
+    hyperparameters: Value,
+    /// `with.search` report, recorded as the `search` metadata.
+    search: Option<Value>,
+}
+
+fn to_json_bytes(payload: &impl Serialize) -> Result<Vec<u8>, Error> {
+    serde_json::to_vec(payload)
+        .map_err(|e| Error::Runtime(format!("failed to serialize model payload: {e}")))
+}
+
+fn fit_linear(
+    cfg: &TrainSmartcoreConfig,
+    nrows: usize,
+    feature_cols: &[Column],
+    x: &DenseMatrix<f64>,
+    target: &TargetColumn<'_>,
+    cancel: &CancelToken,
+) -> Result<Fitted, Error> {
+    if cfg.search.is_some() {
+        // The linear family joins `with.search` with its `FittedModel` (#54).
+        return Err(Error::Config(format!(
+            "`with.search` is not implemented yet for `{}`",
+            cfg.algorithm.algorithm()
+        )));
     }
-
-    let (feature_cols, x) = extract_features(&batch, target_idx)?;
     let nfeatures = feature_cols.len();
-    let target_field = schema.field(target_idx);
-    let target_col = batch.column(target_idx);
-
-    let (intercept, coefficients, classes, threshold, output_ty) = match cfg.algorithm {
+    let (intercept, coefficients, classes, threshold, output_ty) = match &cfg.algorithm {
         AlgorithmConfig::Logistic(hp) => {
-            let (y, classes, out_ty) =
-                extract_logistic_target(target_col, &target_name, target_field.data_type())?;
+            let (y, classes, out_ty) = extract_class_target(
+                Algorithm::LogisticRegression,
+                target.col,
+                target.name,
+                target.dt,
+            )?;
+            if classes.len() != 2 {
+                return Err(Error::Runtime(format!(
+                    "logistic_regression requires binary target (2 classes), found {}",
+                    classes.len()
+                )));
+            }
+            let y: Vec<i32> = y.into_iter().map(|c| i32::from(c == 1)).collect();
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
             let params = LogisticRegressionParameters::default().with_alpha(hp.alpha);
-            let fitted = LogisticRegression::fit(&x, &y, params).map_err(map_smartcore_err)?;
+            let fitted = LogisticRegression::fit(x, &y, params).map_err(map_smartcore_err)?;
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -477,14 +620,18 @@ fn execute_blocking(
             )
         }
         AlgorithmConfig::Linear(hp) => {
-            if batch.num_rows() < nfeatures + 1 {
+            if nrows < nfeatures + 1 {
                 return Err(Error::Runtime(format!(
-                    "linear_regression requires at least n_features + 1 rows ({}), got {}",
+                    "linear_regression requires at least n_features + 1 rows ({}), got {nrows}",
                     nfeatures + 1,
-                    batch.num_rows()
                 )));
             }
-            let y = extract_linear_target(target_col, &target_name, target_field.data_type())?;
+            let y = extract_numeric_target(
+                Algorithm::LinearRegression,
+                target.col,
+                target.name,
+                target.dt,
+            )?;
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -493,7 +640,7 @@ fn execute_blocking(
                 LinearSolver::Qr => LinearRegressionSolverName::QR,
             };
             let params = LinearRegressionParameters::default().with_solver(solver);
-            let fitted = LinearRegression::fit(&x, &y, params).map_err(map_smartcore_err)?;
+            let fitted = LinearRegression::fit(x, &y, params).map_err(map_smartcore_err)?;
             if cancel.is_cancelled() {
                 return Err(Error::Cancelled);
             }
@@ -502,50 +649,181 @@ fn execute_blocking(
             let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
             (intercept, coefficients, None, None, ColumnType::Float64)
         }
+        native => return Err(not_implemented(native.algorithm())),
     };
 
     check_finite_params(intercept, &coefficients)?;
 
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-
     let payload = ModelPayload {
         v: MODEL_SCHEMA_VERSION,
-        algorithm: cfg.algorithm_kind(),
+        algorithm: cfg.algorithm.algorithm(),
         features: feature_cols.iter().map(|c| c.name.clone()).collect(),
-        target: target_name.clone(),
+        target: target.name.to_owned(),
         intercept,
         coefficients,
         classes,
         threshold,
     };
+    Ok(Fitted {
+        payload: to_json_bytes(&payload)?,
+        output: Column {
+            name: target.name.to_owned(),
+            ty: output_ty,
+        },
+        hyperparameters: cfg.algorithm.hyperparameters_json()?,
+        search: None,
+    })
+}
+
+fn fit_native_model(
+    cfg: &TrainSmartcoreConfig,
+    feature_cols: &[Column],
+    x: &Matrix,
+    target: Option<&TargetColumn<'_>>,
+    cancel: &CancelToken,
+) -> Result<Fitted, Error> {
+    let algorithm = cfg.algorithm.algorithm();
+    let (y, classes, output) = match (algorithm.task(), target) {
+        (Task::Classification, Some(t)) => {
+            let (y, classes, ty) = extract_class_target(algorithm, t.col, t.name, t.dt)?;
+            let output = Column {
+                name: t.name.to_owned(),
+                ty,
+            };
+            (Target::Classes(y), Some(classes), output)
+        }
+        (Task::Regression, Some(t)) => {
+            let y = extract_numeric_target(algorithm, t.col, t.name, t.dt)?;
+            let output = Column {
+                name: t.name.to_owned(),
+                ty: ColumnType::Float64,
+            };
+            (Target::Values(y), None, output)
+        }
+        (Task::Clustering, _) => {
+            let output = Column {
+                name: CLUSTER_COLUMN.to_owned(),
+                ty: ColumnType::Int64,
+            };
+            (Target::None, None, output)
+        }
+        (_, None) => {
+            return Err(Error::Runtime(format!(
+                "internal error: `{algorithm}` requires a target"
+            )));
+        }
+    };
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let seed = cfg.seed_or_default();
+    let (best, search) = match &cfg.search {
+        Some(s) => {
+            let (best, report) =
+                search::run(s, algorithm, cfg.hyperparameters.as_ref(), x, &y, seed)?;
+            (best, Some(report))
+        }
+        None => (cfg.algorithm.clone(), None),
+    };
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let fitted = fit_native(&best, x, &y, seed)?;
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let payload = NativeModel {
+        v: MODEL_SCHEMA_VERSION_2,
+        algorithm,
+        features: feature_cols.iter().map(|c| c.name.clone()).collect(),
+        target: target.map(|t| t.name.to_owned()),
+        classes,
+        framework_version: FRAMEWORK_VERSION.to_owned(),
+        model: fitted.to_json()?,
+    };
+    Ok(Fitted {
+        payload: to_json_bytes(&payload)?,
+        output,
+        hyperparameters: best.hyperparameters_json()?,
+        search,
+    })
+}
+
+fn execute_blocking(
+    cfg: TrainSmartcoreConfig,
+    train_manifest: &Manifest,
+    in_file: PathBuf,
+    workdir: PathBuf,
+    cancel: CancelToken,
+) -> Result<OutputDrafts, Error> {
+    let algorithm = cfg.algorithm.algorithm();
+    let clustering = algorithm.task() == Task::Clustering;
+    let target_name = if clustering {
+        // No target: a target declared by the input is only kept out of the features.
+        meta_target(train_manifest).map(str::to_owned)
+    } else {
+        Some(resolve_target(&cfg, train_manifest)?)
+    };
+    let batch = read_parquet_batch(&in_file, &cancel)?;
+    let schema = batch.schema();
+    let target_idx = match &target_name {
+        Some(t) if clustering => schema.index_of(t).ok(),
+        Some(t) => Some(schema.index_of(t).map_err(|_| {
+            Error::Runtime(format!("target column `{t}` not found in input schema"))
+        })?),
+        None => None,
+    };
+    if batch.num_rows() == 0 {
+        return Err(Error::Runtime("input dataset has 0 rows".into()));
+    }
+
+    let (feature_cols, x) = extract_features(&batch, target_idx)?;
+    let target = match (&target_name, target_idx) {
+        (Some(name), Some(idx)) if !clustering => Some(TargetColumn {
+            name,
+            col: batch.column(idx),
+            dt: schema.field(idx).data_type(),
+        }),
+        _ => None,
+    };
+
+    let fitted = match (&cfg.algorithm, &target) {
+        (AlgorithmConfig::Logistic(_) | AlgorithmConfig::Linear(_), Some(t)) => {
+            fit_linear(&cfg, batch.num_rows(), &feature_cols, &x, t, &cancel)?
+        }
+        _ => fit_native_model(&cfg, &feature_cols, &x, target.as_ref(), &cancel)?,
+    };
+
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+
     let model_dir = workdir.join(MODEL);
     std::fs::create_dir_all(&model_dir)
         .map_err(|e| Error::Runtime(format!("{}: {e}", model_dir.display())))?;
     let model_path = model_dir.join(MODEL_FILE);
-    let model_bytes = serde_json::to_vec(&payload)
-        .map_err(|e| Error::Runtime(format!("failed to serialize model payload: {e}")))?;
-    std::fs::write(&model_path, model_bytes)
+    std::fs::write(&model_path, &fitted.payload)
         .map_err(|e| Error::Runtime(format!("{}: {e}", model_path.display())))?;
 
-    let output_col = Column {
-        name: target_name.clone(),
-        ty: output_ty,
-    };
     let mut manifest = Manifest::new(ArtifactKind::Model, "json")
-        .with_flavor(cfg.flavor())
+        .with_flavor(algorithm.flavor())
         .with_io_schema(json!({
             "input": feature_cols,
-            "output": [output_col],
+            "output": [fitted.output],
         }))
-        .with_metadata_entry("algorithm", json!(cfg.algorithm_kind()))
-        .with_metadata_entry("hyperparameters", cfg.effective_hyperparameters()?)
-        .with_metadata_entry("target", json!(target_name))
+        .with_metadata_entry("algorithm", json!(algorithm))
+        .with_metadata_entry("hyperparameters", fitted.hyperparameters);
+    if let Some(t) = target.as_ref() {
+        manifest = manifest.with_metadata_entry("target", json!(t.name));
+    }
+    manifest = manifest
         .with_metadata_entry("framework", json!(FRAMEWORK))
         .with_metadata_entry("framework_version", json!(FRAMEWORK_VERSION));
     if let Some(seed) = cfg.seed {
         manifest = manifest.with_metadata_entry("seed", json!(seed));
+    }
+    if let Some(search) = fitted.search {
+        manifest = manifest.with_metadata_entry("search", search);
     }
 
     Ok(OutputDrafts::new().with(
@@ -569,6 +847,7 @@ pub(crate) mod tests {
     use serde_json::json;
 
     use crate::ingest::write_parquet;
+    use crate::smartcore_model::{FLAVOR_LINEAR, FLAVOR_LOGISTIC};
 
     use super::*;
 
@@ -1031,13 +1310,77 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn train_smartcore_config_dispatch() {
+        let block = TrainSmartcore::new();
+        // Families not landed yet: Error::Config naming the algorithm.
+        for alg in [
+            "ridge",
+            "lasso",
+            "elastic_net",
+            "decision_tree_classifier",
+            "decision_tree_regressor",
+            "random_forest_classifier",
+            "random_forest_regressor",
+            "extra_trees_regressor",
+            "xgboost_regressor",
+            "knn_classifier",
+            "knn_regressor",
+            "gaussian_nb",
+            "bernoulli_nb",
+            "kmeans",
+        ] {
+            let err = block.validate_config(&json!({ "algorithm": alg }));
+            let expected = format!("algorithm `{alg}` not implemented yet");
+            assert!(
+                matches!(&err, Err(Error::Config(m)) if *m == expected),
+                "{alg}: {err:?}"
+            );
+        }
+        // kmeans rejects a target before its hyperparameters.
+        let err = block.validate_config(&json!({ "algorithm": "kmeans", "target": "y" }));
+        assert!(
+            matches!(&err, Err(Error::Config(m)) if m.contains("`target` is not allowed")),
+            "{err:?}"
+        );
+
+        // `with.search`: parsed and validated, folds default 5, seed default 0.
+        let cfg = TrainSmartcoreConfig::parse(&json!({
+            "algorithm": "logistic_regression",
+            "search": { "grid": { "alpha": [0.1, 1.0] }, "metric": "f1" },
+        }))
+        .unwrap();
+        let search = cfg.search.as_ref().unwrap();
+        assert_eq!(search.folds, 5);
+        assert_eq!(search.grid["alpha"], [json!(0.1), json!(1.0)]);
+        assert_eq!(cfg.seed_or_default(), 0);
+        let malformed = [
+            json!({ "algorithm": "logistic_regression", "search": [] }),
+            json!({ "algorithm": "logistic_regression", "search": { "metric": "f1" } }),
+            json!({ "algorithm": "logistic_regression", "search": { "grid": {}, "metric": "f1" } }),
+            json!({ "algorithm": "logistic_regression", "search": { "grid": { "alpha": [] }, "metric": "f1" } }),
+            json!({ "algorithm": "logistic_regression", "search": { "grid": { "alpha": 1.0 }, "metric": "f1" } }),
+            json!({ "algorithm": "logistic_regression", "search": { "grid": { "alpha": [1.0] } } }),
+            json!({ "algorithm": "logistic_regression", "search": { "grid": { "alpha": [1.0] }, "metric": "roc_auc" } }),
+            json!({ "algorithm": "logistic_regression", "search": { "grid": { "alpha": [1.0] }, "metric": "rmse" } }),
+            json!({ "algorithm": "linear_regression", "search": { "grid": { "solver": ["qr"] }, "metric": "f1" } }),
+            json!({ "algorithm": "logistic_regression", "search": { "grid": { "alpha": [1.0] }, "metric": "f1", "folds": 1 } }),
+            json!({ "algorithm": "logistic_regression", "search": { "grid": { "alpha": [1.0] }, "metric": "f1", "unknown": 1 } }),
+            json!({ "algorithm": "kmeans", "search": { "grid": { "k": [2, 3] }, "metric": "accuracy" } }),
+        ];
+        for cfg in malformed {
+            let err = block.validate_config(&cfg);
+            assert!(
+                matches!(&err, Err(Error::Config(m)) if !m.contains("not implemented")),
+                "{cfg}: {err:?}"
+            );
+        }
+    }
+
+    #[test]
     fn train_smartcore_resolve_ports() {
         let block = TrainSmartcore::new();
-        // Static spec lists both flavors.
-        assert_eq!(
-            block.spec().outputs[0].flavors,
-            [FLAVOR_LOGISTIC, FLAVOR_LINEAR]
-        );
+        // Static spec lists every flavor.
+        assert_eq!(block.spec().outputs[0].flavors, ALL_FLAVORS);
 
         let p_log = block
             .resolve_ports(&json!({ "algorithm": "logistic_regression" }))

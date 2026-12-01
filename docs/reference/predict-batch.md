@@ -141,8 +141,7 @@ The output artifact payload is a single uncompressed Parquet file, `data.parquet
 
 Output manifest fields:
 
-- `kind`: `dataset` — directly consumable by [`std/validate.tabular`](validate.md) and future data
-  storage blocks without adding a separate `ArtifactKind` in v0.1 ([SPEC §6](../SPEC.md#6-artifact-contract)).
+- `kind`: `dataset` — follows the `std/predict.*` predictions convention ([SPEC §6](../SPEC.md#6-artifact-contract)): no separate `predictions` `ArtifactKind` exists in v0.1, so downstream consumers requiring predictions check `metadata.role` at runtime (`Error::Config`), while general dataset blocks such as [`std/validate.tabular`](validate.md) consume it directly.
 - `format`: `parquet`
 - `flavor`: none (omitted; `flavor` selects a predictor and lives on the parent `package` artifact)
 - `metadata`:

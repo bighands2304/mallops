@@ -313,6 +313,8 @@ Per-run provenance (`run`, `node`) is **not** part of `manifest.json`; it is rec
 | `package` | `dir`, `oci` | self-contained `format: dir` bundle (`payload/package.json`, `model/`, optional `transform/` and `metrics/`) carrying `flavor` and composed `io_schema` ([`std/package`](reference/package.md)); `oci` in v0.2 |
 | `blob` | any | escape hatch |
 
+**Predictions convention (`std/predict.*`):** every `std/predict.*` block emits `kind: dataset` (`format: parquet`) with `metadata.role: "predictions"`. There is no separate `predictions` `ArtifactKind`; consumers that require predictions verify `metadata.role` at runtime (failing with `Error::Config` otherwise). A dedicated `ArtifactKind` will be evaluated via an ADR when needed (for example, drift monitoring in v0.3).
+
 **Model flavor code-execution safety:**
 
 | Flavor / format | Executes code on load? | Serving default |

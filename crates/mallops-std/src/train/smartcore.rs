@@ -1327,7 +1327,6 @@ pub(crate) mod tests {
             "knn_regressor",
             "gaussian_nb",
             "bernoulli_nb",
-            "kmeans",
         ] {
             let err = block.validate_config(&json!({ "algorithm": alg }));
             let expected = format!("algorithm `{alg}` not implemented yet");

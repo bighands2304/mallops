@@ -418,15 +418,16 @@ mod tests {
             "algorithm": "kmeans",
             "features": ["x1"],
             "framework_version": "0.7",
-            "model": {},
+            "model": {
+                "k": 2, "_y": [0, 1], "size": [1, 1], "_distortion": 0.0,
+                "centroids": [[0.0], [10.0]],
+                "_phantom_tx": null, "_phantom_ty": null, "_phantom_x": null, "_phantom_y": null,
+            },
         });
-        // A valid wrapper reaches its family, which has not landed yet.
+        // A valid wrapper reaches its family and loads.
         let dir = write_model(&valid);
         let r = predictor.load(&art, dir.path()).await.map(drop);
-        assert!(
-            matches!(&r, Err(Error::Config(m)) if m == "algorithm `kmeans` not implemented yet"),
-            "{r:?}"
-        );
+        assert!(r.is_ok(), "{r:?}");
         // A wrapper the dispatch rejects: Error::Runtime.
         let invalid: [(&str, Value); 6] = [
             ("v", json!(1)),

@@ -42,7 +42,8 @@ blocks:
 ## Configuration (`with:`)
 
 Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the same parser as
-`run`, so `mallops validate` catches configuration errors before execution.
+`run`, so `mallops validate` catches configuration errors before execution, including every
+`with.search` grid combination.
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
@@ -66,7 +67,7 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 | `random_forest_classifier` | `smartcore-random-forest-classifier` | classification | `criterion`: `gini` \| `entropy` \| `classification_error` = `gini`, `max_depth`: `u16?` = `null`, `min_samples_leaf`: `usize` = `1` (`>= 1`), `min_samples_split`: `usize` = `2` (`>= 2`), `n_trees`: `u16` = `100` (`>= 1`), `m`: `usize?` = `null` (`sqrt(n_features)`, `>= 1`) |
 | `random_forest_regressor` | `smartcore-random-forest-regressor` | regression | `max_depth`: `u16?` = `null`, `min_samples_leaf`: `usize` = `1` (`>= 1`), `min_samples_split`: `usize` = `2` (`>= 2`), `n_trees`: `usize` = `10` (`>= 1`), `m`: `usize?` = `null` (`sqrt(n_features)`, `>= 1`) |
 | `extra_trees_regressor` | `smartcore-extra-trees-regressor` | regression | `max_depth`: `u16?` = `null`, `min_samples_leaf`: `usize` = `1` (`>= 1`), `min_samples_split`: `usize` = `2` (`>= 2`), `n_trees`: `usize` = `10` (`>= 1`), `m`: `usize?` = `null` (`sqrt(n_features)`, `>= 1`) |
-| `xgboost_regressor` | `smartcore-xgboost-regressor` | regression | `n_estimators`: `usize` = `100` (`>= 1`), `max_depth`: `u16` = `6` (`>= 1`), `learning_rate`: `f64` = `0.3` (`> 0.0`), `min_child_weight`: `usize` = `1`, `lambda`: `f64` = `1.0` (`>= 0.0`), `gamma`: `f64` = `0.0` (`>= 0.0`), `base_score`: `f64` = `0.5` (finite), `subsample`: `f64` = `1.0` (`(0.0, 1.0]`) |
+| `xgboost_regressor` | `smartcore-xgboost-regressor` | regression | `n_estimators`: `usize` = `100` (`>= 1`), `max_depth`: `u16` = `6` (`1..=64`: each level nests one JSON object in `model.json`), `learning_rate`: `f64` = `0.3` (`> 0.0`), `min_child_weight`: `usize` = `1`, `lambda`: `f64` = `1.0` (`>= 0.0`), `gamma`: `f64` = `0.0` (`>= 0.0`), `base_score`: `f64` = `0.5` (finite), `subsample`: `f64` = `1.0` (`(0.0, 1.0]`) |
 | `knn_classifier` | `smartcore-knn-classifier` | classification | `k`: `usize` = `3` (`>= 1`), `weight`: `uniform` \| `distance` = `uniform`, `algorithm`: `cover_tree` \| `linear_search` = `cover_tree` (Euclidean distance) |
 | `knn_regressor` | `smartcore-knn-regressor` | regression | `k`: `usize` = `3` (`>= 1`), `weight`: `uniform` \| `distance` = `uniform`, `algorithm`: `cover_tree` \| `linear_search` = `cover_tree` (Euclidean distance) |
 | `gaussian_nb` | `smartcore-gaussian-nb` | classification | `priors`: `Vec<f64>?` = `null` (estimated from data; when set, non-empty, finite `>= 0.0`, summing to `1.0`) |
@@ -89,13 +90,16 @@ Validation rules:
 
 | Key | Type | Default | Constraints |
 |---|---|---|---|
-| `grid` | map of `string -> array` | required | Non-empty map of hyperparameter names to non-empty candidate value lists. Each combination overrides `with.hyperparameters` and is validated with the algorithm's hyperparameter parser. |
+| `grid` | map of `string -> array` | required | Non-empty map of hyperparameter names to non-empty candidate value lists. Each combination overrides `with.hyperparameters` (which must then be an object) and is validated with the algorithm's hyperparameter parser at configuration time (`mallops validate`). |
 | `folds` | `usize` | `5` | Number of cross-validation folds (`>= 2`). |
-| `metric` | string | required | Classification: `accuracy`, `precision`, `recall`, `f1` (`roc_auc` is excluded because a fold may omit a class). Regression: `rmse`, `mae`, `r2`. `rmse` and `mae` are minimized; all others are maximized. |
+| `metric` | string | required | Classification: `accuracy`, `precision`, `recall`, `f1` (`roc_auc` is excluded because a fold may omit a class). Binary targets score `precision`/`recall`/`f1` for the larger class of the whole target; multiclass targets always use macro averages over the classes observed in each fold. Regression: `rmse`, `mae`, `r2`. `rmse` and `mae` are minimized; all others are maximized. |
 
 - **Order and ties:** grid combinations are generated as the Cartesian product with keys sorted
   lexicographically and candidate values in list order. Ties keep the first combination.
 - **Not supported for clustering:** setting `with.search` with `kmeans` fails with `Error::Config`.
+- **Folds are not stratified:** a shuffled fold can miss a class or have fewer rows than `k`. A fit
+  that fails on a fold stops the search with an `Error::Runtime` prefixed with `search fold i/n:`
+  (row counts in the message are the fold's, not the dataset's); use fewer `folds` or more rows.
 - **Metadata:** when `with.search` is configured, `metadata.hyperparameters` records the winning
   effective hyperparameters, and `metadata.search` records:
   ```json
@@ -280,7 +284,7 @@ Output manifest fields:
 
 | Situation | Error |
 |---|---|
-| Unknown field, invalid `algorithm`/enum, cross-algorithm hyperparameter key, out-of-range/non-finite parameter, empty `target`, `target` set on `kmeans`, missing `k` on `kmeans`, invalid `with.search` (empty grid, `folds < 2`, invalid `metric`, or `kmeans`), `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
+| Unknown field, invalid `algorithm`/enum, cross-algorithm hyperparameter key, out-of-range/non-finite parameter, empty `target`, `target` set on `kmeans`, missing `k` on `kmeans`, invalid `with.search` (empty grid, `folds < 2`, invalid `metric`, an invalid grid combination, a non-object `hyperparameters` base, or `kmeans`), `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
 | Missing `target` (supervised), `with.target` differing from input `metadata["target"]`, or `target` absent from schema | `Error::Runtime` naming the target |
 | Unsupported feature column type (not `Boolean`, `Int64`, or `Float64`) | `Error::Runtime` suggesting `encode`/`select` in preprocess |
 | Null value in features or target | `Error::Runtime` naming the column |
@@ -289,6 +293,7 @@ Output manifest fields:
 | Classifier with `Float64` target or `< 2` classes; regressor with target other than `Int64`/`Float64`; Naive Bayes `priors` length mismatch | `Error::Runtime` |
 | Collinear / singular feature matrix | `Error::Runtime` (`"features are linearly dependent (e.g. one_hot with all categories); drop a column"`) |
 | Non-finite linear intercept or coefficients after fit, or smartcore fit failure/panic | `Error::Runtime` |
+| A fit failing on a `with.search` fold | `Error::Runtime` prefixed with `search fold i/n:` |
 | Cancellation via `ctx.cancel()` | `Error::Cancelled` |
 
 ## Known limitations

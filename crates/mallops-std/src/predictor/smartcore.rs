@@ -50,15 +50,20 @@ mod cluster;
 mod neighbors;
 mod trees;
 
-/// Serves the smartcore models of `std/train.smartcore` in-process.
+/// Serves the smartcore models of `std/train.smartcore` in-process (every flavor it produces).
 ///
 /// # Input / output shape
 ///
 /// - **Input:** [`PredictInput::Json`] object with exactly the keys listed in `model.json`'s
 ///   `features` array; values must be finite numbers or booleans (`true` = `1.0`, `false` = `0.0`).
-/// - **Output (`smartcore-logistic`):** `{"prediction": <class>, "probability": <f64>}` preserving
-///   the original JSON type of `classes`.
-/// - **Output (`smartcore-linear`):** `{"prediction": <f64>}`.
+/// - **Output, classifiers:** `{"prediction": <class>}` preserving the original JSON type of
+///   `classes`; with class probabilities (logistic regression, decision tree, kNN) a binary model
+///   adds `"probability": P(classes[1])` and a multiclass one adds
+///   `"probabilities": {<class string>: <f64>, ...}`.
+/// - **Output, regressors:** `{"prediction": <f64>}`.
+/// - **Output (`smartcore-kmeans`):** `{"prediction": <cluster id>}` (integer).
+///
+/// See `docs/reference/predictor.md` for the per-flavor table.
 #[derive(Debug, Default)]
 pub struct SmartcorePredictor;
 

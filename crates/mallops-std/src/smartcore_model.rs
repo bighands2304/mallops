@@ -1,7 +1,7 @@
 //! Smartcore model payload shared by `train.smartcore` and the smartcore predictor.
 //!
 //! Two payload shapes live in `model.json` (ADR-0010):
-//! - the linear family keeps our canonical [`ModelPayload`] (`v: 1`; multiclass logistic will use
+//! - the linear family keeps our canonical [`ModelPayload`] (`v: 1`; multiclass logistic uses
 //!   [`MulticlassLogisticPayload`], `v: 2`) under the flavors `smartcore-logistic` and
 //!   `smartcore-linear`;
 //! - every other algorithm stores smartcore's own `serde` serialization inside [`NativeModel`]

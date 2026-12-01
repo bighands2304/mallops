@@ -101,7 +101,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 - FR-TRN-4: hyperparameters, seed and environment recorded in the run lineage.
 
 ### 3.5 Model engineering
-- FR-ENG-1: hyperparameter search (grid, random; Bayesian as plugin) as a block that fans out training sub-runs — v0.2.
+- FR-ENG-1: hyperparameter search (grid, random; Bayesian as plugin) as a block that fans out training sub-runs — v0.2 (v0.1: in-block grid search with k-fold CV in `std/train.smartcore` via `with.search`, #54; the generic fan-out block stays v0.2).
 - FR-ENG-2: post-training transforms as blocks: quantization, pruning, format conversion (e.g. torch → onnx) — delegated to the relevant tool.
 
 ### 3.6 Model evaluation
@@ -329,7 +329,7 @@ Inputs and outputs of blocks declare the accepted `kind` and optionally accepted
 | Version | Scope |
 |---|---|
 | **v0.1** | `mallops-core` (Block trait, canonical artifacts, immutable `ArtifactStore` + local/memory + auxiliary metadata, explicit `BlockRegistry`, lineage events + JSON sink, DAG runtime, YAML), CLI (`init`, `validate`, `run`, `graph`, `blocks list`, `store verify`, `serve`), `mallops-std` (`Predictor` contract, ingest csv/parquet, preprocess tabular, train smartcore, generic external block, data validation, evaluate classification/regression/clustering, package, batch inference, HTTP serving) |
-| v0.2 | remote store backends, SQLite/OpenLineage/MLflow lineage sinks, data storage blocks, model registry & versioning, hyperparameter search, deploy local/docker, gRPC serving, OCI packaging, WASM and gRPC plugin runtimes, experiment tracking, explainability, streaming / out-of-core std blocks |
+| v0.2 | remote store backends, SQLite/OpenLineage/MLflow lineage sinks, data storage blocks, model registry & versioning, hyperparameter search block (fan-out; v0.1 has in-block grid search in train smartcore), deploy local/docker, gRPC serving, OCI packaging, WASM and gRPC plugin runtimes, experiment tracking, explainability, streaming / out-of-core std blocks |
 | v0.3 | monitoring (Prometheus/OTel), drift detection, retrain triggers, DL training (burn/candle), signing, canary/shadow deploy, MQTT ingest/publish blocks and MQTT serving transport, remote execution of nodes |
 | v0.4 | `mallops-edge` (edge build profiles), on-device online learning, federated learning, fleet deploy, distributed monitoring |
 | v1.0 | stable public API, plugin protocol v1 frozen |

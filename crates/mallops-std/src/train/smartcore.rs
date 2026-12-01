@@ -386,8 +386,6 @@ pub(crate) struct TrainSmartcoreConfig {
     pub(crate) algorithm: AlgorithmConfig,
     pub(crate) target: Option<String>,
     pub(crate) seed: Option<u64>,
-    /// Raw `with.hyperparameters`: the base every `with.search` combination overrides.
-    pub(crate) hyperparameters: Option<Value>,
     pub(crate) search: Option<SearchConfig>,
 }
 
@@ -409,17 +407,16 @@ impl TrainSmartcoreConfig {
                 raw.algorithm
             )));
         }
+        let algorithm = parse_algorithm(raw.algorithm, raw.hyperparameters.clone())?;
         let search = raw
             .search
             .as_ref()
-            .map(|s| SearchConfig::parse(s, raw.algorithm))
+            .map(|s| SearchConfig::parse(s, raw.algorithm, raw.hyperparameters.as_ref()))
             .transpose()?;
-        let algorithm = parse_algorithm(raw.algorithm, raw.hyperparameters.clone())?;
         Ok(Self {
             algorithm,
             target: raw.target,
             seed: raw.seed,
-            hyperparameters: raw.hyperparameters,
             search,
         })
     }
@@ -1050,8 +1047,7 @@ fn fit_linear(
     let seed = cfg.seed_or_default();
     let (best, search) = match &cfg.search {
         Some(s) => {
-            let (best, report) =
-                search::run(s, algorithm, cfg.hyperparameters.as_ref(), x, &y, seed)?;
+            let (best, report) = search::run(s, x, &y, seed)?;
             (best, Some(report))
         }
         None => (cfg.algorithm.clone(), None),
@@ -1167,8 +1163,7 @@ fn fit_native_model(
     let seed = cfg.seed_or_default();
     let (best, search) = match &cfg.search {
         Some(s) => {
-            let (best, report) =
-                search::run(s, algorithm, cfg.hyperparameters.as_ref(), x, &y, seed)?;
+            let (best, report) = search::run(s, x, &y, seed)?;
             (best, Some(report))
         }
         None => (cfg.algorithm.clone(), None),

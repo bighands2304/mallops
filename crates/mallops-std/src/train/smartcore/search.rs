@@ -32,13 +32,25 @@ pub(crate) struct SearchConfig {
     /// Metric maximized (`rmse` / `mae`: minimized) across folds: a classification metric
     /// without `roc_auc`, or a regression metric.
     pub(crate) metric: String,
+    /// Every grid combination merged over `with.hyperparameters` and parsed, in grid order
+    /// (filled by [`SearchConfig::parse`]).
+    #[serde(skip)]
+    pub(crate) candidates: Vec<Candidate>,
 }
 
+/// One grid combination: its parameters and the parsed algorithm config.
+pub(crate) type Candidate = (BTreeMap<String, Value>, AlgorithmConfig);
+
 impl SearchConfig {
-    /// Deserializes and validates `with.search` for `algorithm`; every error is an
-    /// [`Error::Config`]. Clustering is not supported.
-    pub(crate) fn parse(value: &Value, algorithm: Algorithm) -> Result<Self, Error> {
-        let search: Self = parse_config(value)?;
+    /// Deserializes and validates `with.search` for `algorithm`, including every grid combination
+    /// merged over `hyperparameters`; every error is an [`Error::Config`]. Clustering is not
+    /// supported.
+    pub(crate) fn parse(
+        value: &Value,
+        algorithm: Algorithm,
+        hyperparameters: Option<&Value>,
+    ) -> Result<Self, Error> {
+        let mut search: Self = parse_config(value)?;
         let metrics: Vec<&str> = match algorithm.task() {
             // Scoring uses `predict` only: a fold can miss a class, so no `roc_auc`.
             Task::Classification => CLASSIFICATION_METRICS
@@ -73,8 +85,47 @@ impl SearchConfig {
                 search.metric
             )));
         }
+        search.candidates = candidates(&search.grid, algorithm, hyperparameters)?;
         Ok(search)
     }
+}
+
+/// Parses each combination of `grid` (keys sorted, values in order) merged over
+/// `hyperparameters` with `super::parse_algorithm`; every error is an [`Error::Config`].
+fn candidates(
+    grid: &BTreeMap<String, Vec<Value>>,
+    algorithm: Algorithm,
+    hyperparameters: Option<&Value>,
+) -> Result<Vec<Candidate>, Error> {
+    // Not unreachable: serde also deserializes the typed hyperparameters from an array.
+    let base = match hyperparameters {
+        None | Some(Value::Null) => Map::new(),
+        Some(Value::Object(map)) => map.clone(),
+        Some(_) => {
+            return Err(Error::Config("hyperparameters must be an object".into()));
+        }
+    };
+    cartesian_grid(grid)
+        .into_iter()
+        .map(|params| {
+            let mut merged = base.clone();
+            for (k, v) in &params {
+                merged.insert(k.clone(), v.clone());
+            }
+            let cfg = super::parse_algorithm(algorithm, Some(Value::Object(merged))).map_err(
+                |e| match e {
+                    Error::Config(msg) => {
+                        let obj = Value::Object(
+                            params.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
+                        );
+                        Error::Config(format!("invalid search.grid combination {obj}: {msg}"))
+                    }
+                    other => other,
+                },
+            )?;
+            Ok((params, cfg))
+        })
+        .collect()
 }
 
 #[derive(Serialize)]
@@ -183,82 +234,20 @@ fn score_fold(
     })
 }
 
-/// Runs the grid search for `algorithm` on `x` / `y`.
+/// Runs the grid search on `x` / `y`.
 ///
-/// Each combination of `search.grid` (keys sorted, values in order) is merged over
-/// `hyperparameters`, parsed with `super::parse_algorithm` and scored by k-fold CV
-/// (`super::fit_native` + [`FittedModel::predict`](super::FittedModel::predict)); ties keep the
-/// first combination.
+/// Each of `search.candidates` is scored by k-fold CV (`super::fit_native` +
+/// [`FittedModel::predict`](super::FittedModel::predict)); ties keep the first combination.
 ///
 /// Returns the best config (the caller refits it on the full set) and the `search` metadata
 /// object `{metric, folds, best, scores: [{params, mean, std}]}`.
 pub(crate) fn run(
     search: &SearchConfig,
-    algorithm: Algorithm,
-    hyperparameters: Option<&Value>,
     x: &Matrix,
     y: &Target,
     seed: u64,
 ) -> Result<(AlgorithmConfig, Value), Error> {
-    if search.grid.is_empty() || search.grid.values().any(Vec::is_empty) {
-        return Err(Error::Config(
-            "search.grid must be non-empty with at least one value per key".into(),
-        ));
-    }
-    if search.folds < 2 {
-        return Err(Error::Config(format!(
-            "search.folds must be >= 2, got {}",
-            search.folds
-        )));
-    }
-    if algorithm.task() == Task::Clustering || *y == Target::None {
-        return Err(Error::Config(format!(
-            "`search` is not supported for `{algorithm}`"
-        )));
-    }
-
-    let base = match hyperparameters {
-        None | Some(Value::Null) => Map::new(),
-        Some(Value::Object(map)) => map.clone(),
-        Some(_) => {
-            return Err(Error::Config("hyperparameters must be an object".into()));
-        }
-    };
-
-    // Parse every grid combination before fitting so any invalid value fails fast as Config.
-    let combos = cartesian_grid(&search.grid);
-    let mut candidates = Vec::with_capacity(combos.len());
-    for params in combos {
-        let mut merged = base.clone();
-        for (k, v) in &params {
-            merged.insert(k.clone(), v.clone());
-        }
-        let cfg =
-            super::parse_algorithm(algorithm, Some(Value::Object(merged))).map_err(
-                |e| match e {
-                    Error::Config(msg) => {
-                        let obj = Value::Object(
-                            params.iter().map(|(k, v)| (k.clone(), v.clone())).collect(),
-                        );
-                        Error::Config(format!("invalid search.grid combination {obj}: {msg}"))
-                    }
-                    other => other,
-                },
-            )?;
-        candidates.push((params, cfg));
-    }
-
     let (nrows, _) = x.shape();
-    let y_len = match y {
-        Target::Classes(ys) => ys.len(),
-        Target::Values(ys) => ys.len(),
-        Target::None => 0,
-    };
-    if y_len != nrows {
-        return Err(Error::Runtime(format!(
-            "feature matrix has {nrows} row(s) but target has {y_len}"
-        )));
-    }
     if nrows < search.folds {
         return Err(Error::Runtime(format!(
             "cannot run {}-fold cross-validation on {nrows} row(s)",
@@ -299,7 +288,7 @@ pub(crate) fn run(
         .collect();
 
     let minimize = matches!(search.metric.as_str(), "rmse" | "mae");
-    let mut scores = Vec::with_capacity(candidates.len());
+    let mut scores = Vec::with_capacity(search.candidates.len());
     let mut best_idx = 0usize;
     let mut best_mean = if minimize {
         f64::INFINITY
@@ -307,7 +296,7 @@ pub(crate) fn run(
         f64::NEG_INFINITY
     };
 
-    for (idx, (params, cfg)) in candidates.iter().enumerate() {
+    for (idx, (params, cfg)) in search.candidates.iter().enumerate() {
         let mut fold_scores = Vec::with_capacity(folds.len());
         for fold in &folds {
             let fitted = super::fit_native(cfg, &fold.x_train, &fold.y_train, seed)?;
@@ -354,7 +343,7 @@ pub(crate) fn run(
         });
     }
 
-    let (best_params, best_config) = candidates.swap_remove(best_idx);
+    let (best_params, best_config) = search.candidates[best_idx].clone();
     let report = SearchReport {
         metric: &search.metric,
         folds: search.folds,
@@ -827,7 +816,18 @@ mod tests {
                 "search": { "grid": { "max_depth": ["deep"] }, "folds": 3, "metric": "accuracy" }
             }),
         ];
-        for cfg in invalid {
+        for cfg in invalid.into_iter().chain([json!({
+            // A non-object base cannot be merged with the grid.
+            "algorithm": "logistic_regression",
+            "hyperparameters": [0.5],
+            "search": { "grid": { "alpha": [0.1] }, "folds": 3, "metric": "f1" }
+        })]) {
+            // Grid values are checked by `mallops validate`, before any data is read.
+            let err = TrainSmartcore::new().validate_config(&cfg).unwrap_err();
+            assert!(
+                matches!(err, Error::Config(_)),
+                "expected Error::Config for {cfg}, got {err:?}"
+            );
             let err = run_block(&store, &inputs, cfg.clone()).await.unwrap_err();
             assert!(
                 matches!(err, Error::Config(_)),

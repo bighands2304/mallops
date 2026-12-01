@@ -1510,7 +1510,8 @@ bindings are needed. See <a href="../../SPEC/#33-preprocessing-data-features">SP
 <span class="w">      </span><span class="nt">secrets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">MLFLOW_TOKEN</span><span class="p p-Indicator">]</span>
 <span class="w">      </span><span class="nt">timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3600</span>
 </code></pre></div>
-<p>A runnable reference script is in <code>examples/external/train.py</code>.</p>
+<p>A runnable trainer is <code>examples/churn/train.py</code> (scikit-learn, wired as the <code>model</code> node of
+<code>examples/churn/mallops.yaml</code> and run in CI by the <code>examples-python</code> job).</p>
 <h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
 <p>Unknown fields are rejected.</p>
 <table>

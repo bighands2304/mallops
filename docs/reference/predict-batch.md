@@ -3,18 +3,14 @@
 Batch inference block inside the DAG. Applies a self-contained [`std/package`](package.md)
 (optional fitted preprocessing transform + `Predictor`) to a raw Parquet `dataset` and writes the
 predictions as a Parquet `dataset` artifact. Behind the optional `predict-batch` Cargo feature of
-`mallops-std` (`predict-batch = ["package", "predictor", "_ingest", "_read_parquet"]`, not in
-`default`, no new crate dependency; enabled in `mallops-cli` together with `predict-smartcore` and
+`mallops-std` (`predict-batch = ["package", "predictor", "_ingest", "_read_parquet", "dep:arrow-select"]`, not in
+`default`, no new crate dependency (`arrow-select` 60 is already used by `evaluate`); enabled in `mallops-cli` together with `predict-smartcore` and
 `predict-external`).
 See [SPEC FR-SRV-5](../SPEC.md#310-model-serving).
 
-How `std/predict.batch` differs from related components:
-
-- **[`std/evaluate`](evaluate.md)** evaluates a `model` against a labelled `features` test split to
-  compute aggregate metrics (`metrics.json`) and enforce a quality gate; it requires ground-truth
-  labels and does not emit per-row predictions.
-- **[`mallops serve`](serve.md)** runs a long-lived HTTP/JSON inference server **outside** the batch
-  DAG (`serve:` section of `mallops.yaml`, not a DAG node) for online requests.
+Unlike [`std/evaluate`](evaluate.md) (aggregate metrics against labels) and
+[`mallops serve`](serve.md) (online server outside the DAG), it emits per-row predictions inside
+the batch DAG.
 
 ```yaml
 blocks:
@@ -54,7 +50,7 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 Validation rules (`validate_config`):
 
 - Unknown fields anywhere in `with:` are rejected (`deny_unknown_fields`).
-- Duplicate column names in `keep_columns` are rejected (`Error::Config`).
+- Empty or duplicate column names in `keep_columns` are rejected (`Error::Config`).
 - Reserved output column names (`prediction`, `probability`) in `keep_columns` are rejected
   (`Error::Config`).
 - Strings containing `${secret:` anywhere in the config are rejected (`Error::Config`, as in
@@ -63,7 +59,7 @@ Validation rules (`validate_config`):
 
 ## Ports
 
-`version: "0.1.0"`:
+`version: "0.1.0"`, `Stage::Deploy`:
 
 - **Block ID:** `std/predict.batch`
 - **Inputs:**
@@ -105,14 +101,13 @@ Validation rules (`validate_config`):
     (including `Date32`) fails with `Error::Runtime`.
 - **Prediction call:** each row is encoded as `PredictInput::Json` (`{ "<col>": <val>, ... }`) and
   evaluated in a single `LoadedPredictor::predict_batch` call.
-  - `outputs.len()` must equal the number of input rows, otherwise `Error::Runtime`.
-  - Every output must be a `PredictInput::Json` object containing `prediction` and optional
-    `probability`, otherwise `Error::Runtime`.
-  - If `probability` is present, it must appear on **every** row as a finite JSON number in
-    `[0.0, 1.0]`, otherwise `Error::Runtime`.
+  Output shape violations (see [Errors](#errors)) are `Error::Runtime`.
 - **Blocking work and cancellation:** synchronous Parquet reading, transform application, row
   encoding, output array construction, and Parquet writing run on `tokio::task::spawn_blocking`.
-  `ctx.cancel()` is checked at run start, before `predict_batch`, and after `predict_batch`.
+  `ctx.cancel()` is checked at run start, after fetching `data`, immediately before
+  `predict_batch` and after it; an in-flight `predict_batch` is not interrupted (an
+  [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor) call is bounded by the worker's
+  per-request timeout, default 30 s).
 
 ## Output (`data.parquet`) and manifest
 
@@ -166,8 +161,9 @@ Output manifest fields:
 
 | Situation | Error |
 |---|---|
-| Unknown field, duplicate entries in `keep_columns`, reserved name (`prediction` or `probability`) in `keep_columns`, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
+| Unknown field, empty or duplicate entries in `keep_columns`, reserved name (`prediction` or `probability`) in `keep_columns`, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
 | A column listed in `keep_columns` is missing from the original input `data` dataset | `Error::Config` |
+| Package artifact manifest without `flavor` | `Error::Runtime` |
 | Missing predictor for package `flavor` (including when no `predict-*` feature is enabled) | `Error::Config` |
 | Package bundles a transform but `mallops-std` was compiled without `preprocess-tabular` | `Error::Config` |
 | `Package::load`: missing package artifact or wrong kind/format | `Error::Config` |
@@ -184,10 +180,6 @@ Output manifest fields:
   transformed in a single `RecordBatch`, and sent in one `predict_batch` call. Streaming / chunked
   out-of-core batch inference is planned for v0.2
   ([SPEC NFR-8](../SPEC.md#4-non-functional-requirements)).
-- **Cancellation during `predict_batch`:** `ctx.cancel()` is checked at run start, before
-  `predict_batch`, and after `predict_batch`, but does not interrupt an in-flight `predict_batch`
-  call. For [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor), in-flight calls are
-  bounded by the worker's per-request timeout (default 30 s).
 - **Shared standard `PredictorRegistry` in v0.1:** `register_std` builds a single
   `PredictorRegistry` with `register_std_predictors` and shares it across `std/evaluate.*` and
   `std/predict.batch`; injecting custom predictors from library code is out of scope for v0.1.

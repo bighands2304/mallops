@@ -1771,20 +1771,6 @@ pub(crate) mod tests {
     #[test]
     fn train_smartcore_config_dispatch() {
         let block = TrainSmartcore::new();
-        // Families not landed yet: Error::Config naming the algorithm.
-        for alg in [
-            "knn_classifier",
-            "knn_regressor",
-            "gaussian_nb",
-            "bernoulli_nb",
-        ] {
-            let err = block.validate_config(&json!({ "algorithm": alg }));
-            let expected = format!("algorithm `{alg}` not implemented yet");
-            assert!(
-                matches!(&err, Err(Error::Config(m)) if *m == expected),
-                "{alg}: {err:?}"
-            );
-        }
         // kmeans rejects a target before its hyperparameters.
         let err = block.validate_config(&json!({ "algorithm": "kmeans", "target": "y" }));
         assert!(

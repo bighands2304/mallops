@@ -269,8 +269,3 @@ pub(crate) mod native {
     /// `kmeans` (cluster id `u32`).
     pub(crate) type Km = KMeans<f64, u32, Matrix, Vec<u32>>;
 }
-
-/// The error of an algorithm whose family has not landed yet (#54).
-pub(crate) fn not_implemented(algorithm: Algorithm) -> mallops_core::Error {
-    mallops_core::Error::Config(format!("algorithm `{algorithm}` not implemented yet"))
-}

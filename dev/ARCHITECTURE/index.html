@@ -1035,6 +1035,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/predict-batch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/predict.batch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/package/" class="md-nav__link">
         
   
@@ -1418,11 +1446,11 @@
 <tr>
 <td><code>mallops-std</code></td>
 <td>core</td>
-<td>workspace <code>blake3</code>, <code>serde</code>, <code>serde_json</code>, <code>tokio</code> (already in the graph via core); optional behind per-block Cargo features (<code>--no-default-features</code> pulls in no Arrow or Parquet crate): <code>ingest-csv</code> (<code>arrow-csv</code> <code>60</code>), <code>ingest-parquet</code>, meta-feature <code>ingest = ["ingest-csv", "ingest-parquet"]</code> (default), <code>preprocess-tabular</code> (default; <code>arrow-cast</code> <code>60</code>, <code>arrow-ord</code> <code>60</code>, <code>arrow-select</code> <code>60</code>, internal SplitMix64+Fisher-Yates PRNG with no <code>rand</code>), <code>external</code> (<code>tracing</code>, <code>tokio</code> features <code>io-util</code>, <code>process</code>, <code>time</code>; Unix only: <code>nix</code> <code>0.32</code> with <code>default-features = false, features = ["signal"]</code> for a safe <code>killpg</code>), <code>predictor</code> (the <code>Predictor</code> contract and registry, no extra dependency), <code>predict-smartcore</code> (in-process, no extra dependency), <code>predict-external</code> (Python worker over NDJSON; <code>tokio</code> features <code>io-util</code>, <code>process</code>, <code>time</code>), <code>train-smartcore</code> (<code>smartcore</code> <code>0.7</code> with <code>default-features = false, features = ["std"]</code>, plus <code>arrow-cast</code> <code>60</code> and <code>arrow-select</code> <code>60</code>), <code>evaluate</code> (<code>predictor</code>, <code>_ingest</code>, <code>arrow-select</code> <code>60</code>, no new dependency), <code>package</code> (no extra dependency), <code>validate</code> (<code>_ingest</code>, <code>arrow-select</code> <code>60</code>, no new dependency), the Arrow blocks all sharing internal <code>_ingest</code> (<code>arrow-array</code> <code>60</code>, <code>arrow-schema</code> <code>60</code>, <code>parquet</code> <code>60</code> with <code>default-features = false, features = ["arrow", "snap", "lz4", "flate2-zlib-rs", "zstd"]</code> — codecs are for reading external Parquet files while outputs stay uncompressed); future features: <code>ort</code>, <code>axum</code>, <code>object_store</code> (<code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>), <code>rusqlite</code> (<code>lineage-sqlite</code>), …</td>
+<td>workspace <code>blake3</code>, <code>serde</code>, <code>serde_json</code>, <code>tokio</code> (already in the graph via core); optional behind per-block Cargo features (<code>--no-default-features</code> pulls in no Arrow or Parquet crate): <code>ingest-csv</code> (<code>arrow-csv</code> <code>60</code>), <code>ingest-parquet</code>, meta-feature <code>ingest = ["ingest-csv", "ingest-parquet"]</code> (default), <code>preprocess-tabular</code> (default; <code>arrow-cast</code> <code>60</code>, <code>arrow-ord</code> <code>60</code>, <code>arrow-select</code> <code>60</code>, internal SplitMix64+Fisher-Yates PRNG with no <code>rand</code>), <code>external</code> (<code>tracing</code>, <code>tokio</code> features <code>io-util</code>, <code>process</code>, <code>time</code>; Unix only: <code>nix</code> <code>0.32</code> with <code>default-features = false, features = ["signal"]</code> for a safe <code>killpg</code>), <code>predictor</code> (the <code>Predictor</code> contract and registry, no extra dependency), <code>predict-smartcore</code> (in-process, no extra dependency), <code>predict-external</code> (Python worker over NDJSON; <code>tokio</code> features <code>io-util</code>, <code>process</code>, <code>time</code>), <code>train-smartcore</code> (<code>smartcore</code> <code>0.7</code> with <code>default-features = false, features = ["std"]</code>, plus <code>arrow-cast</code> <code>60</code> and <code>arrow-select</code> <code>60</code>), <code>evaluate</code> (<code>predictor</code>, <code>_ingest</code>, <code>arrow-select</code> <code>60</code>, no new dependency), <code>package</code> (no extra dependency), <code>predict-batch</code> (<code>package</code>, <code>predictor</code>, <code>_ingest</code>, <code>_read_parquet</code>, <code>arrow-select</code> <code>60</code>, no new dependency), <code>validate</code> (<code>_ingest</code>, <code>arrow-select</code> <code>60</code>, no new dependency), the Arrow blocks all sharing internal <code>_ingest</code> (<code>arrow-array</code> <code>60</code>, <code>arrow-schema</code> <code>60</code>, <code>parquet</code> <code>60</code> with <code>default-features = false, features = ["arrow", "snap", "lz4", "flate2-zlib-rs", "zstd"]</code> — codecs are for reading external Parquet files while outputs stay uncompressed); future features: <code>ort</code>, <code>axum</code>, <code>object_store</code> (<code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>), <code>rusqlite</code> (<code>lineage-sqlite</code>), …</td>
 </tr>
 <tr>
 <td><code>mallops-cli</code></td>
-<td>core, std (features <code>external</code>, <code>train-smartcore</code>, <code>evaluate</code>, <code>package</code>, <code>validate</code>, <code>predict-smartcore</code>, <code>predict-external</code>, <code>serve-http</code>)</td>
+<td>core, std (features <code>external</code>, <code>train-smartcore</code>, <code>evaluate</code>, <code>package</code>, <code>predict-batch</code>, <code>validate</code>, <code>predict-smartcore</code>, <code>predict-external</code>, <code>serve-http</code>)</td>
 <td><code>clap</code> (<code>derive</code>), <code>anyhow</code>, <code>serde_json</code>, <code>tracing-subscriber</code> (<code>fmt</code>), <code>tokio</code> (<code>rt-multi-thread</code>, <code>signal</code> for Ctrl-C cancellation); dev: <code>insta</code>, <code>tempfile</code></td>
 </tr>
 <tr>
@@ -1437,6 +1465,7 @@
 <p>Behind the <code>validate</code> feature (<code>validate = ["_ingest", "_read_parquet", "dep:arrow-select"]</code>, not in <code>default</code>, no new dependency; enabled in <code>mallops-cli</code>), <code>mallops-std</code> provides <code>std/validate.tabular</code> (<code>Stage::Preprocess</code>, version <code>0.1.0</code>, <code>CachePolicy::Deterministic</code>): it loads the input <code>data</code> Parquet in memory, evaluates all configured <code>schema</code>, <code>min_rows</code>, and per-column <code>checks</code> (<code>max_null_fraction</code>, <code>min</code>, <code>max</code>, <code>allowed</code>, <code>unique</code>; every data mismatch is a failed check rather than a runtime error), emits a deterministic <code>report.json</code> (<code>kind: metrics</code>) plus a pass-through <code>data</code> output (same payload and manifest, new <code>ArtifactId</code> via runtime-injected <code>parents</code>, ADR-0007 D3), and enforces <code>on_fail: fail | skip</code> (default <code>fail</code>, returning <code>Error::Validation</code> with report paths; <code>skip</code> returning <code>BlockOutcome::Skipped</code> so downstream consumers with required inputs are skipped; see <a href="../reference/validate/"><code>std/validate.tabular</code></a>).</p>
 <p>Behind the <code>evaluate</code> feature, <code>mallops-std</code> provides <code>std/evaluate.classification</code> and <code>std/evaluate.regression</code> sharing a single <code>PredictorRegistry</code> populated via <code>register_std_predictors</code>: they load the <code>test</code> Parquet in memory, run one <code>predict_batch</code>, compute standard metrics (<code>metrics.json</code>), and enforce an optional threshold gate (<code>skip</code> via <code>BlockOutcome::Skipped</code> with committed <code>metrics</code>, or <code>fail</code> via <code>Error::Block</code>; see <a href="../reference/evaluate/"><code>std/evaluate</code></a>).</p>
 <p>Behind the <code>package</code> feature (<code>package = []</code>, no extra dependency), <code>mallops-std</code> provides the <code>package</code> module implementing <code>std/package</code> and re-exporting <code>Package</code>: it skips packaging when a wired <code>metrics</code> input carries <code>metadata.gate.passed == false</code>, materializes <code>model</code> and optional <code>preprocess</code>/<code>metrics</code> via <code>store.fetch</code> into a deterministic <code>format: dir</code> layout with a self-contained <code>package.json</code> (embedded source manifests, <code>flavor</code>, and target-filtered <code>io_schema</code> validated for transform→model schema coherence), and exposes <code>Package::load(store, id, dest)</code> (calling <code>store.verify(id)</code> before <code>fetch</code> and checking <code>package.json</code> against the manifest, leaving predictor trust policy to consumers; see <a href="../reference/package/"><code>std/package</code></a>).</p>
+<p>Behind the <code>predict-batch</code> feature (<code>predict-batch = ["package", "predictor", "_ingest", "_read_parquet", "dep:arrow-select"]</code>, not in <code>default</code>, no new dependency; enabled in <code>mallops-cli</code>), <code>mallops-std</code> provides <code>std/predict.batch</code> (<code>Stage::Deploy</code>) sharing the same <code>PredictorRegistry</code> as <code>std/evaluate.*</code>: it loads a <code>package</code> via <code>Package::load</code> and a raw Parquet <code>data</code> dataset in memory, optionally replays the bundled <code>FittedTransform::apply_batch</code>, runs one <code>predict_batch</code>, and writes an uncompressed <code>data.parquet</code> (<code>kind: dataset</code>, <code>metadata.role: "predictions"</code>, <code>metadata.rows</code>) with columns <code>[keep_columns…, prediction, probability?]</code> (see <a href="../reference/predict-batch/"><code>std/predict.batch</code></a>).</p>
 <h2 id="3-core-abstractions">3. Core abstractions<a class="headerlink" href="#3-core-abstractions" title="Permanent link">&para;</a></h2>
 <p>Extensible public structs and enums are marked <code>#[non_exhaustive]</code> with dedicated constructors/builders so new fields and variants remain semver-compatible toward 1.0 (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>).</p>
 <div class="highlight"><pre><span></span><code><span class="sd">/// Static description of a block: identity, version, I/O ports, optional config schema.</span>
@@ -1563,7 +1592,7 @@
 <ul>
 <li><strong>Validation</strong>: <code>PipelineConfig::validate(&amp;BlockRegistry) -&gt; Result&lt;ValidatedPipeline, Error&gt;</code> checks DAG, resolved ports, <code>with:</code> configs and <code>serve.package</code> in one pass without running any block, aggregating <code>ValidationError { path, message }</code> (dotted paths such as <code>blocks.eval.in.test</code>, see SPEC §5). <code>ValidatedPipeline</code> holds nodes in topological order (ties by id), each with its <code>Arc&lt;dyn Block&gt;</code>, <code>BlockConfig</code> and <code>ResolvedPorts</code>. <code>PipelineBuilder</code> builds the same <code>PipelineConfig</code> in Rust, available without the <code>yaml</code> feature, and <code>build(&amp;registry)</code> goes through the same validator.</li>
 <li><strong>Secrets (<code>Secret</code>)</strong>: opaque newtype whose <code>Debug</code>/<code>Display</code> renders <code>"***"</code> and which does not implement <code>Serialize</code>. Resolved on demand via <code>ctx.secret("NAME")</code> (backed in v0.1 by <code>MALLOPS_SECRET_&lt;NAME&gt;</code> env vars) and excluded from <code>config.json</code>, cache keys, <code>config_hash</code>, logs, and lineage.</li>
-<li><strong><code>Predictor</code> placement</strong>: in v0.1, the minimal <code>Predictor</code> / <code>LoadedPredictor</code> contract lives in <code>mallops-std</code> (shared by <code>evaluate</code> and <code>serve</code>; see <a href="#7-serving">§7 Serving</a>) and will be promoted to <code>mallops-core</code> before 1.0 once validated across backends (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>).</li>
+<li><strong><code>Predictor</code> placement</strong>: in v0.1, the minimal <code>Predictor</code> / <code>LoadedPredictor</code> contract lives in <code>mallops-std</code> (shared by <code>evaluate</code>, <code>predict.batch</code>, and <code>serve</code>; see <a href="#7-serving">§7 Serving</a>) and will be promoted to <code>mallops-core</code> before 1.0 once validated across backends (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>).</li>
 </ul>
 <p>No ML type appears in core signatures: tensors and dataframes are payload files or plugin-internal types. This is what keeps mallops library-agnostic (<a href="../adr/0004-agnostic-artifacts-and-flavors/">ADR-0004</a>).</p>
 <h2 id="4-execution-model">4. Execution model<a class="headerlink" href="#4-execution-model" title="Permanent link">&para;</a></h2>
@@ -1784,7 +1813,7 @@
     P --&gt; CA[candle]
     P --&gt; EXT[external Python worker]
     S --&gt; M[metrics / logs]</code></pre>
-<p>In v0.1, the minimal <code>Predictor</code> contract lives in <code>mallops-std</code> (shared by <code>evaluate</code> and <code>serve</code>) before promotion to <code>mallops-core</code> ahead of 1.0 (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>):</p>
+<p>In v0.1, the minimal <code>Predictor</code> contract lives in <code>mallops-std</code> (shared by <code>evaluate</code>, <code>predict.batch</code>, and <code>serve</code>) before promotion to <code>mallops-core</code> ahead of 1.0 (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>):</p>
 <div class="highlight"><pre><span></span><code><span class="cp">#[derive(Debug, Clone, PartialEq)]</span>
 <span class="cp">#[non_exhaustive]</span>
 <span class="k">pub</span><span class="w"> </span><span class="k">enum</span><span class="w"> </span><span class="nc">PredictInput</span><span class="w"> </span><span class="p">{</span>

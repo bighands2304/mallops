@@ -3,9 +3,10 @@
 //! The linear family (`smartcore-logistic`, `smartcore-linear`) is the canonical `model.json`,
 //! evaluated here with its documented inference rule. Every other flavor is a `NativeModel`
 //! wrapper: this file validates it and hands it to its family module (`trees`, `neighbors`,
-//! `cluster`), whose `load(NativeModel) -> Result<Box<dyn LoadedPredictor>, Error>` deserializes
-//! the smartcore model (`smartcore_model::native` types) and predicts with it. Family modules
-//! can use `feature_row` and `class_values`.
+//! `cluster`), whose `load(NativeModel) -> Result<Box<dyn LoadedPredictor>, Error>` validates the
+//! structure of the smartcore model, deserializes it (`smartcore_model::native` types) and wraps
+//! it in the shared `LoadedNative`, which builds the feature matrix, predicts inside
+//! `catch_unwind` and shapes the outputs.
 //!
 //! # Input / output shape
 //!
@@ -26,16 +27,21 @@
 //!   where `y = intercept + Σ coefficients[i] * x[i]` (covers `linear_regression`, `ridge`,
 //!   `lasso`, and `elastic_net`).
 
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Arc;
 
+use ::smartcore::error::Failed;
+use ::smartcore::linalg::basic::matrix::DenseMatrix;
 use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error};
 use serde::Deserialize;
+use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value, json};
 
 use crate::smartcore_model::{
     ALL_FLAVORS, Algorithm, FLAVOR_LINEAR, FLAVOR_LOGISTIC, FRAMEWORK_VERSION, MODEL_FILE,
     MODEL_SCHEMA_VERSION, MODEL_SCHEMA_VERSION_2, ModelClasses, ModelPayload,
-    MulticlassLogisticPayload, NativeModel, Task,
+    MulticlassLogisticPayload, NativeModel, Task, native::Matrix,
 };
 
 use super::{LoadedPredictor, PredictInput, Predictor};
@@ -297,6 +303,162 @@ fn load_native(flavor: &str, model: NativeModel) -> Result<Box<dyn LoadedPredict
     }
 }
 
+/// `v[key]`, which must be present and not `null`.
+fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value, Error> {
+    match v.get(key) {
+        None | Some(Value::Null) => Err(bad(format!("model is missing `{key}`"))),
+        Some(f) => Ok(f),
+    }
+}
+
+fn non_empty_array<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>, Error> {
+    match field(v, key)?.as_array() {
+        Some(a) if !a.is_empty() => Ok(a),
+        _ => Err(bad(format!("model `{key}` must be a non-empty array"))),
+    }
+}
+
+/// Deserializes an already validated smartcore model.
+fn from_value<T: DeserializeOwned>(model: Value) -> Result<T, Error> {
+    serde_json::from_value(model).map_err(|e| bad(format!("invalid smartcore model: {e}")))
+}
+
+fn failed(e: Failed) -> Error {
+    bad(format!("smartcore predict failed: {e}"))
+}
+
+/// Runs `f`, turning a panic (smartcore indexing a malformed model) into an [`Error::Runtime`].
+fn guarded<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    catch_unwind(AssertUnwindSafe(f))
+        .map_err(|_| bad("smartcore panicked while predicting: malformed model"))?
+}
+
+/// Raw smartcore output for a batch: class indices (classifiers), values (regressors) or cluster
+/// ids, plus the per-class probabilities when the model exposes them.
+struct Raw {
+    values: Vec<f64>,
+    probabilities: Option<Vec<Vec<f64>>>,
+}
+
+/// A deserialized native model of a family module.
+trait NativePredict: Send + Sync {
+    fn predict(&self, x: &Matrix) -> Result<Raw, Error>;
+}
+
+/// How [`Raw::values`] become `prediction`s.
+enum Outputs {
+    /// A class index into these classes (with their original JSON type).
+    Classes(Vec<Value>),
+    /// The value itself (regressors).
+    Values,
+    /// The cluster id, as an integer.
+    Clusters,
+}
+
+/// A loaded native model: family modules build it after validating and deserializing.
+struct LoadedNative {
+    features: Vec<String>,
+    outputs: Outputs,
+    model: Arc<dyn NativePredict>,
+}
+
+/// The `probabilities` key of a class: its string form.
+fn class_key(class: &Value) -> String {
+    class
+        .as_str()
+        .map_or_else(|| class.to_string(), str::to_owned)
+}
+
+fn number(v: f64) -> Result<Value, Error> {
+    Number::from_f64(v)
+        .map(Value::Number)
+        .ok_or_else(|| bad("prediction produced a non-finite value"))
+}
+
+impl LoadedNative {
+    /// Builds the `{"prediction": …}` objects of `raw`, one per row.
+    fn outputs(&self, raw: Raw) -> Result<Vec<PredictInput>, Error> {
+        let mut out = Vec::with_capacity(raw.values.len());
+        for (i, &v) in raw.values.iter().enumerate() {
+            let mut obj = Map::new();
+            match &self.outputs {
+                Outputs::Classes(classes) => {
+                    // ponytail: class indices are small non-negative integers stored as f64.
+                    let class = classes
+                        .get(v as usize)
+                        .ok_or_else(|| bad("model predicted a class outside `classes`"))?;
+                    obj.insert("prediction".into(), class.clone());
+                    if let Some(p) = raw.probabilities.as_ref().map(|p| &p[i]) {
+                        if p.len() != classes.len() {
+                            return Err(bad("model probabilities do not match `classes`"));
+                        }
+                        let mut by_class = Map::new();
+                        for (c, p) in classes.iter().zip(p) {
+                            by_class.insert(class_key(c), number(*p)?);
+                        }
+                        obj.insert("probabilities".into(), Value::Object(by_class));
+                    }
+                }
+                Outputs::Values => {
+                    obj.insert("prediction".into(), number(v)?);
+                }
+                Outputs::Clusters => {
+                    // ponytail: cluster ids are small non-negative integers stored as f64.
+                    obj.insert("prediction".into(), Value::from(v as i64));
+                }
+            }
+            out.push(PredictInput::Json(Value::Object(obj)));
+        }
+        Ok(out)
+    }
+}
+
+/// Predicts `rows` (row-major, `n_features` columns) with `model`, turning panics into errors.
+fn predict_rows(
+    model: &dyn NativePredict,
+    rows: Vec<f64>,
+    n_features: usize,
+) -> Result<Raw, Error> {
+    let n = rows.len() / n_features;
+    let x = DenseMatrix::new(n, n_features, rows, false)
+        .map_err(|e| bad(format!("failed to build the feature matrix: {e}")))?;
+    guarded(|| model.predict(&x))
+}
+
+impl LoadedPredictor for LoadedNative {
+    fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
+        Box::pin(async move {
+            let rows = feature_row(&self.features, input)?;
+            let raw = predict_rows(self.model.as_ref(), rows, self.features.len())?;
+            self.outputs(raw)?
+                .pop()
+                .ok_or_else(|| bad("model returned no prediction"))
+        })
+    }
+
+    fn predict_batch(
+        &self,
+        inputs: Vec<PredictInput>,
+    ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
+        Box::pin(async move {
+            if inputs.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut rows = Vec::with_capacity(inputs.len() * self.features.len());
+            for input in inputs {
+                rows.extend(feature_row(&self.features, input)?);
+            }
+            let model = Arc::clone(&self.model);
+            let n_features = self.features.len();
+            let raw =
+                tokio::task::spawn_blocking(move || predict_rows(model.as_ref(), rows, n_features))
+                    .await
+                    .map_err(|e| bad(format!("blocking task failed: {e}")))??;
+            self.outputs(raw)
+        })
+    }
+}
+
 fn extract_binary_classes(classes: ModelClasses) -> Result<[Value; 2], Error> {
     let values = class_values(classes);
     let len = values.len();
@@ -449,13 +611,7 @@ impl LoadedSmartcore {
                 return Err(bad("model `coefficients_by_class` must all be finite"));
             }
         }
-        let class_keys = classes
-            .iter()
-            .map(|v| match v {
-                Value::String(s) => s.clone(),
-                other => other.to_string(),
-            })
-            .collect();
+        let class_keys = classes.iter().map(class_key).collect();
         Ok(Self {
             features: payload.features,
             kind: LoadedKind::LogisticMulticlass {
@@ -592,6 +748,13 @@ mod tests {
         )
         .unwrap();
         dir
+    }
+
+    #[test]
+    fn smartcore_predictor_guarded_turns_panics_into_errors() {
+        assert_eq!(guarded(|| Ok(7)).unwrap(), 7);
+        let r: Result<(), Error> = guarded(|| panic!("index out of bounds"));
+        assert!(matches!(r, Err(Error::Runtime(_))), "{r:?}");
     }
 
     #[tokio::test]

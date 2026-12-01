@@ -17,8 +17,7 @@ use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{FittedModel, Target, map_smartcore_err};
-use crate::ingest::parse_config;
+use super::{FittedModel, Target, map_smartcore_err, parse, predict_err};
 use crate::smartcore_model::{
     Algorithm,
     native::{Dtc, Dtr, Etr, Matrix, Rfc, Rfr, Xgr},
@@ -185,10 +184,6 @@ pub(crate) enum Hyperparameters {
     Xgboost(XgboostHp),
 }
 
-fn parse<T: Default + serde::de::DeserializeOwned>(hp: Option<Value>) -> Result<T, Error> {
-    hp.map_or_else(|| Ok(T::default()), |v| parse_config(&v))
-}
-
 fn at_least(name: &str, value: usize, min: usize) -> Result<(), Error> {
     if value < min {
         return Err(Error::Config(format!(
@@ -289,10 +284,6 @@ enum Model {
     Rfr(Rfr),
     Etr(Etr),
     Xgr(Xgr),
-}
-
-fn predict_err(e: ::smartcore::error::Failed) -> Error {
-    Error::Runtime(format!("smartcore predict failed: {e}"))
 }
 
 impl FittedModel for Model {

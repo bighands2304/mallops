@@ -4,8 +4,6 @@
 //!
 //! [`native`]: crate::smartcore_model::native
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
 use ::smartcore::cluster::kmeans::KMeansParameters;
 use ::smartcore::linalg::basic::arrays::Array;
 use mallops_core::Error;
@@ -105,10 +103,10 @@ pub(crate) fn fit(
         max_iter: hyperparameters.max_iter,
         seed: Some(seed),
     };
-    // smartcore can index out of bounds while seeding on degenerate data: report, don't abort.
-    let model = catch_unwind(AssertUnwindSafe(|| Km::fit(x, params)))
-        .map_err(|_| Error::Runtime("k-means fit panicked".into()))?
-        .map_err(|e| Error::Runtime(format!("k-means fit failed: {e}")))?;
+    // ponytail: a smartcore panic here (degenerate data) is turned into Error::Runtime by
+    // `ingest::blocking`, which runs the whole fit.
+    let model =
+        Km::fit(x, params).map_err(|e| Error::Runtime(format!("k-means fit failed: {e}")))?;
     Ok(Box::new(FittedKmeans(model)))
 }
 

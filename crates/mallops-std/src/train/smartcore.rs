@@ -39,6 +39,7 @@ use mallops_core::{
     ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CancelToken, Context, DraftPayload,
     Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, ResolvedPorts, Stage,
 };
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -303,6 +304,15 @@ fn validate_pos_usize(name: &str, v: usize) -> Result<(), Error> {
     Ok(())
 }
 
+/// Deserializes `with.hyperparameters` (`None` = `T::default()`); errors are [`Error::Config`].
+fn parse<T: Default + DeserializeOwned>(hp: Option<Value>) -> Result<T, Error> {
+    hp.map_or_else(|| Ok(T::default()), |v| parse_config(&v))
+}
+
+fn predict_err(e: Failed) -> Error {
+    Error::Runtime(format!("smartcore predict failed: {e}"))
+}
+
 /// Parses `with.hyperparameters` of `algorithm` (`None` = defaults); every error is an
 /// [`Error::Config`]. Also used by `with.search` for each grid combination.
 fn parse_algorithm(
@@ -311,43 +321,28 @@ fn parse_algorithm(
 ) -> Result<AlgorithmConfig, Error> {
     Ok(match algorithm {
         Algorithm::LogisticRegression => {
-            let mut hp: LogisticHyperparameters = match hyperparameters {
-                None => LogisticHyperparameters::default(),
-                Some(v) => parse_config(&v)?,
-            };
+            let mut hp: LogisticHyperparameters = parse(hyperparameters)?;
             validate_non_neg_f64("alpha", &mut hp.alpha)?;
             AlgorithmConfig::Logistic(hp)
         }
         Algorithm::LinearRegression => {
-            let hp: LinearHyperparameters = match hyperparameters {
-                None => LinearHyperparameters::default(),
-                Some(v) => parse_config(&v)?,
-            };
+            let hp: LinearHyperparameters = parse(hyperparameters)?;
             AlgorithmConfig::Linear(hp)
         }
         Algorithm::Ridge => {
-            let mut hp: RidgeHyperparameters = match hyperparameters {
-                None => RidgeHyperparameters::default(),
-                Some(v) => parse_config(&v)?,
-            };
+            let mut hp: RidgeHyperparameters = parse(hyperparameters)?;
             validate_non_neg_f64("alpha", &mut hp.alpha)?;
             AlgorithmConfig::Ridge(hp)
         }
         Algorithm::Lasso => {
-            let mut hp: LassoHyperparameters = match hyperparameters {
-                None => LassoHyperparameters::default(),
-                Some(v) => parse_config(&v)?,
-            };
+            let mut hp: LassoHyperparameters = parse(hyperparameters)?;
             validate_non_neg_f64("alpha", &mut hp.alpha)?;
             validate_pos_f64("tol", hp.tol)?;
             validate_pos_usize("max_iter", hp.max_iter)?;
             AlgorithmConfig::Lasso(hp)
         }
         Algorithm::ElasticNet => {
-            let mut hp: ElasticNetHyperparameters = match hyperparameters {
-                None => ElasticNetHyperparameters::default(),
-                Some(v) => parse_config(&v)?,
-            };
+            let mut hp: ElasticNetHyperparameters = parse(hyperparameters)?;
             validate_non_neg_f64("alpha", &mut hp.alpha)?;
             if !hp.l1_ratio.is_finite() || !(0.0..=1.0).contains(&hp.l1_ratio) {
                 return Err(Error::Config(format!(

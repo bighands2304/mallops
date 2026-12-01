@@ -15,8 +15,7 @@ use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{FittedModel, Target, map_smartcore_err};
-use crate::ingest::parse_config;
+use super::{FittedModel, Target, map_smartcore_err, parse, predict_err};
 use crate::smartcore_model::{
     Algorithm,
     native::{Bnb, Gnb, Knnc, Knnr, Matrix},
@@ -119,10 +118,6 @@ pub(crate) enum Hyperparameters {
     BernoulliNb(BernoulliNbHp),
 }
 
-fn parse<T: Default + serde::de::DeserializeOwned>(hp: Option<Value>) -> Result<T, Error> {
-    hp.map_or_else(|| Ok(T::default()), |v| parse_config(&v))
-}
-
 fn check_priors(priors: &mut Option<Vec<f64>>) -> Result<(), Error> {
     let Some(values) = priors.as_mut() else {
         return Ok(());
@@ -211,10 +206,6 @@ enum Model {
     Knnr(Knnr),
     Gnb(Gnb),
     Bnb(Bnb),
-}
-
-fn predict_err(e: ::smartcore::error::Failed) -> Error {
-    Error::Runtime(format!("smartcore predict failed: {e}"))
 }
 
 impl FittedModel for Model {

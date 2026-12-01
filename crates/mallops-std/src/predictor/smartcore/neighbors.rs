@@ -8,35 +8,20 @@
 //!
 //! [`native`]: crate::smartcore_model::native
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use ::smartcore::linalg::basic::matrix::DenseMatrix;
-use mallops_core::{BoxFuture, Error};
-use serde::de::DeserializeOwned;
-use serde_json::{Map, Number, Value};
+use mallops_core::Error;
+use serde_json::Value;
 
-use super::super::{LoadedPredictor, PredictInput};
-use super::{bad, class_values, feature_row};
+use super::super::LoadedPredictor;
+use super::{
+    LoadedNative, NativePredict, Outputs, Raw, bad, class_values, failed, field, from_value,
+    non_empty_array,
+};
 use crate::smartcore_model::{
     Algorithm, NativeModel,
     native::{Bnb, Gnb, Knnc, Knnr, Matrix},
 };
-
-/// `v[key]`, which must be present and not `null`.
-fn field<'a>(v: &'a Value, key: &str) -> Result<&'a Value, Error> {
-    match v.get(key) {
-        None | Some(Value::Null) => Err(bad(format!("model is missing `{key}`"))),
-        Some(f) => Ok(f),
-    }
-}
-
-fn non_empty_array<'a>(v: &'a Value, key: &str) -> Result<&'a Vec<Value>, Error> {
-    match field(v, key)?.as_array() {
-        Some(a) if !a.is_empty() => Ok(a),
-        _ => Err(bad(format!("model `{key}` must be a non-empty array"))),
-    }
-}
 
 fn usize_value(v: &Value, what: &str) -> Result<usize, Error> {
     v.as_u64()
@@ -253,10 +238,6 @@ fn validate(
     }
 }
 
-fn from_value<T: DeserializeOwned>(model: Value) -> Result<T, Error> {
-    serde_json::from_value(model).map_err(|e| bad(format!("invalid smartcore model: {e}")))
-}
-
 enum Model {
     Knnc(Knnc),
     Knnr(Knnr),
@@ -264,18 +245,7 @@ enum Model {
     Bnb(Bnb),
 }
 
-/// Raw smartcore output for a batch: class indices (classifiers) or values (regressor), plus
-/// class probabilities for `knn_classifier`.
-struct Raw {
-    values: Vec<f64>,
-    probabilities: Option<Vec<Vec<f64>>>,
-}
-
-fn failed(e: ::smartcore::error::Failed) -> Error {
-    bad(format!("smartcore predict failed: {e}"))
-}
-
-impl Model {
+impl NativePredict for Model {
     fn predict(&self, x: &Matrix) -> Result<Raw, Error> {
         let classes = |y: Vec<u32>| y.into_iter().map(f64::from).collect::<Vec<_>>();
         let values = match self {
@@ -292,102 +262,6 @@ impl Model {
         Ok(Raw {
             values,
             probabilities,
-        })
-    }
-}
-
-struct Loaded {
-    features: Vec<String>,
-    /// `Some` for classifiers: the class of each smartcore class index.
-    classes: Option<Vec<Value>>,
-    model: Arc<Model>,
-}
-
-/// The `probabilities` key of a class: its string form.
-fn class_key(class: &Value) -> String {
-    class
-        .as_str()
-        .map_or_else(|| class.to_string(), str::to_owned)
-}
-
-fn number(v: f64) -> Result<Value, Error> {
-    Number::from_f64(v)
-        .map(Value::Number)
-        .ok_or_else(|| bad("prediction produced a non-finite value"))
-}
-
-impl Loaded {
-    /// Builds the `{"prediction": …}` objects of `raw`, one per row.
-    fn outputs(&self, raw: Raw) -> Result<Vec<PredictInput>, Error> {
-        let mut out = Vec::with_capacity(raw.values.len());
-        for (i, v) in raw.values.iter().enumerate() {
-            let mut obj = Map::new();
-            match &self.classes {
-                Some(classes) => {
-                    // ponytail: class indices are small non-negative integers stored as f64.
-                    let class = classes
-                        .get(*v as usize)
-                        .ok_or_else(|| bad("model predicted a class outside `classes`"))?;
-                    obj.insert("prediction".into(), class.clone());
-                    if let Some(p) = raw.probabilities.as_ref().map(|p| &p[i]) {
-                        if p.len() != classes.len() {
-                            return Err(bad("model probabilities do not match `classes`"));
-                        }
-                        let mut by_class = Map::new();
-                        for (c, p) in classes.iter().zip(p) {
-                            by_class.insert(class_key(c), number(*p)?);
-                        }
-                        obj.insert("probabilities".into(), Value::Object(by_class));
-                    }
-                }
-                None => {
-                    obj.insert("prediction".into(), number(*v)?);
-                }
-            }
-            out.push(PredictInput::Json(Value::Object(obj)));
-        }
-        Ok(out)
-    }
-}
-
-/// Predicts `rows` (row-major, `n_features` columns) with `model`, turning panics into errors.
-fn predict_rows(model: &Model, rows: Vec<f64>, n_features: usize) -> Result<Raw, Error> {
-    let n = rows.len() / n_features;
-    let x = DenseMatrix::new(n, n_features, rows, false)
-        .map_err(|e| bad(format!("failed to build the feature matrix: {e}")))?;
-    catch_unwind(AssertUnwindSafe(|| model.predict(&x)))
-        .map_err(|_| bad("smartcore panicked while predicting: malformed model"))?
-}
-
-impl LoadedPredictor for Loaded {
-    fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
-        Box::pin(async move {
-            let rows = feature_row(&self.features, input)?;
-            let raw = predict_rows(&self.model, rows, self.features.len())?;
-            self.outputs(raw)?
-                .pop()
-                .ok_or_else(|| bad("model returned no prediction"))
-        })
-    }
-
-    fn predict_batch(
-        &self,
-        inputs: Vec<PredictInput>,
-    ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
-        Box::pin(async move {
-            if inputs.is_empty() {
-                return Ok(Vec::new());
-            }
-            let mut rows = Vec::with_capacity(inputs.len() * self.features.len());
-            for input in inputs {
-                rows.extend(feature_row(&self.features, input)?);
-            }
-            let model = Arc::clone(&self.model);
-            let n_features = self.features.len();
-            let raw = tokio::task::spawn_blocking(move || predict_rows(&model, rows, n_features))
-                .await
-                .map_err(|e| bad(format!("blocking task failed: {e}")))??;
-            self.outputs(raw)
         })
     }
 }
@@ -420,9 +294,12 @@ pub(super) fn load(model: NativeModel) -> Result<Box<dyn LoadedPredictor>, Error
             )));
         }
     };
-    Ok(Box::new(Loaded {
+    let outputs = model
+        .classes
+        .map_or(Outputs::Values, |c| Outputs::Classes(class_values(c)));
+    Ok(Box::new(LoadedNative {
         features: model.features,
-        classes: model.classes.map(class_values),
+        outputs,
         model: Arc::new(typed),
     }))
 }
@@ -431,12 +308,15 @@ pub(super) fn load(model: NativeModel) -> Result<Box<dyn LoadedPredictor>, Error
 mod tests {
     use std::sync::Arc;
 
+    use ::smartcore::linalg::basic::matrix::DenseMatrix;
     use arrow_array::{ArrayRef, Float64Array, RecordBatch, StringArray};
     use mallops_core::{Artifact, ArtifactId, DraftPayload, MemoryStore};
-    use serde_json::json;
+    use serde::de::DeserializeOwned;
+    use serde_json::{Map, json};
 
+    use super::super::class_key;
     use super::*;
-    use crate::predictor::{Predictor, SmartcorePredictor, conformance};
+    use crate::predictor::{PredictInput, Predictor, SmartcorePredictor, conformance};
     use crate::smartcore_model::MODEL_FILE;
     use crate::train::smartcore::MODEL;
     use crate::train::smartcore::tests::{

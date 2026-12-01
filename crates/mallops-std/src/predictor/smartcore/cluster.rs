@@ -2,14 +2,13 @@
 //!
 //! [`native`]: crate::smartcore_model::native
 
-use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use mallops_core::{BoxFuture, Error};
-use serde_json::{Value, json};
+use mallops_core::Error;
+use serde_json::Value;
 
-use super::super::{LoadedPredictor, PredictInput};
-use super::{bad, feature_row};
+use super::super::LoadedPredictor;
+use super::{LoadedNative, NativePredict, Outputs, Raw, bad};
 use crate::smartcore_model::{
     NativeModel,
     native::{Km, Matrix},
@@ -47,51 +46,13 @@ fn validate(model: &Value, features: usize) -> Result<(), Error> {
     Ok(())
 }
 
-struct LoadedKmeans {
-    features: Vec<String>,
-    model: Arc<Km>,
-}
-
-/// Cluster ids of `rows`; a smartcore panic becomes an [`Error::Runtime`].
-fn assign(model: &Km, rows: &[Vec<f64>]) -> Result<Vec<Value>, Error> {
-    let x = Matrix::from_2d_vec(&rows.to_vec())
-        .map_err(|e| bad(format!("invalid feature matrix: {e}")))?;
-    let ids: Vec<u32> = catch_unwind(AssertUnwindSafe(|| model.predict(&x)))
-        .map_err(|_| bad("k-means predict panicked"))?
-        .map_err(|e| bad(format!("k-means predict failed: {e}")))?;
-    Ok(ids
-        .into_iter()
-        .map(|id| json!({ "prediction": i64::from(id) }))
-        .collect())
-}
-
-impl LoadedPredictor for LoadedKmeans {
-    fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
-        Box::pin(async move {
-            let row = feature_row(&self.features, input)?;
-            let out = assign(&self.model, &[row])?.pop();
-            out.map(PredictInput::Json)
-                .ok_or_else(|| bad("k-means returned no prediction"))
-        })
-    }
-
-    fn predict_batch(
-        &self,
-        inputs: Vec<PredictInput>,
-    ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
-        Box::pin(async move {
-            if inputs.is_empty() {
-                return Ok(Vec::new());
-            }
-            let rows = inputs
-                .into_iter()
-                .map(|i| feature_row(&self.features, i))
-                .collect::<Result<Vec<_>, Error>>()?;
-            let model = Arc::clone(&self.model);
-            let out = tokio::task::spawn_blocking(move || assign(&model, &rows))
-                .await
-                .map_err(|e| bad(format!("k-means predict task failed: {e}")))??;
-            Ok(out.into_iter().map(PredictInput::Json).collect())
+impl NativePredict for Km {
+    fn predict(&self, x: &Matrix) -> Result<Raw, Error> {
+        let ids: Vec<u32> =
+            Km::predict(self, x).map_err(|e| bad(format!("k-means predict failed: {e}")))?;
+        Ok(Raw {
+            values: ids.into_iter().map(f64::from).collect(),
+            probabilities: None,
         })
     }
 }
@@ -103,8 +64,9 @@ pub(super) fn load(model: NativeModel) -> Result<Box<dyn LoadedPredictor>, Error
     validate(&model.model, model.features.len())?;
     let km: Km = serde_json::from_value(model.model)
         .map_err(|e| bad(format!("invalid k-means model: {e}")))?;
-    Ok(Box::new(LoadedKmeans {
+    Ok(Box::new(LoadedNative {
         features: model.features,
+        outputs: Outputs::Clusters,
         model: Arc::new(km),
     }))
 }
@@ -113,7 +75,9 @@ pub(super) fn load(model: NativeModel) -> Result<Box<dyn LoadedPredictor>, Error
 mod tests {
     use mallops_core::{Artifact, ArtifactId, ArtifactKind, Manifest};
 
-    use super::super::{MODEL_FILE, Predictor, SmartcorePredictor};
+    use serde_json::json;
+
+    use super::super::{MODEL_FILE, PredictInput, Predictor, SmartcorePredictor};
     use super::*;
     use crate::smartcore_model::FLAVOR_KMEANS;
 

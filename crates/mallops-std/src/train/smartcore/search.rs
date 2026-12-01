@@ -150,10 +150,6 @@ struct Fold {
     y_test: Target,
 }
 
-fn clean_zero(v: f64) -> f64 {
-    if v == 0.0 { 0.0 } else { v }
-}
-
 fn normalize_neg_zero(value: &Value) -> Value {
     match value {
         Value::Number(n) if n.is_f64() && n.as_f64() == Some(0.0) => Value::from(0.0_f64),
@@ -298,11 +294,7 @@ pub(crate) fn run(
     let minimize = matches!(search.metric.as_str(), "rmse" | "mae");
     let mut scores = Vec::with_capacity(search.candidates.len());
     let mut best_idx = 0usize;
-    let mut best_mean = if minimize {
-        f64::INFINITY
-    } else {
-        f64::NEG_INFINITY
-    };
+    let mut best_score = f64::NEG_INFINITY;
 
     for (idx, (params, cfg)) in search.candidates.iter().enumerate() {
         let mut fold_scores = Vec::with_capacity(folds.len());
@@ -320,7 +312,7 @@ pub(crate) fn run(
             fold_scores.push(score);
         }
         let n = fold_scores.len() as f64;
-        let mean = clean_zero(fold_scores.iter().sum::<f64>() / n);
+        let mean = fold_scores.iter().sum::<f64>() / n;
         let variance = fold_scores
             .iter()
             .map(|s| {
@@ -329,21 +321,18 @@ pub(crate) fn run(
             })
             .sum::<f64>()
             / n;
-        let std = clean_zero(variance.sqrt());
+        let std = variance.sqrt();
         if !mean.is_finite() || !std.is_finite() {
             return Err(Error::Runtime(format!(
                 "cross-validation metric `{}` produced a non-finite aggregate (mean={mean}, std={std})",
                 search.metric
             )));
         }
-        // Strict inequality: ties keep the first combination.
-        let is_better = if minimize {
-            mean < best_mean
-        } else {
-            mean > best_mean
-        };
-        if idx == 0 || is_better {
-            best_mean = mean;
+        // `mean` is finite, so the first combination always wins over -inf; strict inequality:
+        // ties keep the first combination.
+        let score = if minimize { -mean } else { mean };
+        if score > best_score {
+            best_score = score;
             best_idx = idx;
         }
         scores.push(ScoreEntry {

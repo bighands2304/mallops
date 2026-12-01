@@ -25,26 +25,6 @@ pub(crate) const MODEL_SCHEMA_VERSION_2: u32 = 2;
 pub(crate) const FLAVOR_LOGISTIC: &str = "smartcore-logistic";
 /// Linear regression, ridge, lasso and elastic net (same canonical payload).
 pub(crate) const FLAVOR_LINEAR: &str = "smartcore-linear";
-/// Native `DecisionTreeClassifier`.
-pub(crate) const FLAVOR_DECISION_TREE_CLASSIFIER: &str = "smartcore-decision-tree-classifier";
-/// Native `DecisionTreeRegressor`.
-pub(crate) const FLAVOR_DECISION_TREE_REGRESSOR: &str = "smartcore-decision-tree-regressor";
-/// Native `RandomForestClassifier`.
-pub(crate) const FLAVOR_RANDOM_FOREST_CLASSIFIER: &str = "smartcore-random-forest-classifier";
-/// Native `RandomForestRegressor`.
-pub(crate) const FLAVOR_RANDOM_FOREST_REGRESSOR: &str = "smartcore-random-forest-regressor";
-/// Native `ExtraTreesRegressor`.
-pub(crate) const FLAVOR_EXTRA_TREES_REGRESSOR: &str = "smartcore-extra-trees-regressor";
-/// Native `XGRegressor`.
-pub(crate) const FLAVOR_XGBOOST_REGRESSOR: &str = "smartcore-xgboost-regressor";
-/// Native `KNNClassifier`.
-pub(crate) const FLAVOR_KNN_CLASSIFIER: &str = "smartcore-knn-classifier";
-/// Native `KNNRegressor`.
-pub(crate) const FLAVOR_KNN_REGRESSOR: &str = "smartcore-knn-regressor";
-/// Native `GaussianNB`.
-pub(crate) const FLAVOR_GAUSSIAN_NB: &str = "smartcore-gaussian-nb";
-/// Native `BernoulliNB`.
-pub(crate) const FLAVOR_BERNOULLI_NB: &str = "smartcore-bernoulli-nb";
 /// Native `KMeans`.
 pub(crate) const FLAVOR_KMEANS: &str = "smartcore-kmeans";
 
@@ -52,16 +32,16 @@ pub(crate) const FLAVOR_KMEANS: &str = "smartcore-kmeans";
 pub(crate) const ALL_FLAVORS: &[&str] = &[
     FLAVOR_LOGISTIC,
     FLAVOR_LINEAR,
-    FLAVOR_DECISION_TREE_CLASSIFIER,
-    FLAVOR_DECISION_TREE_REGRESSOR,
-    FLAVOR_RANDOM_FOREST_CLASSIFIER,
-    FLAVOR_RANDOM_FOREST_REGRESSOR,
-    FLAVOR_EXTRA_TREES_REGRESSOR,
-    FLAVOR_XGBOOST_REGRESSOR,
-    FLAVOR_KNN_CLASSIFIER,
-    FLAVOR_KNN_REGRESSOR,
-    FLAVOR_GAUSSIAN_NB,
-    FLAVOR_BERNOULLI_NB,
+    "smartcore-decision-tree-classifier",
+    "smartcore-decision-tree-regressor",
+    "smartcore-random-forest-classifier",
+    "smartcore-random-forest-regressor",
+    "smartcore-extra-trees-regressor",
+    "smartcore-xgboost-regressor",
+    "smartcore-knn-classifier",
+    "smartcore-knn-regressor",
+    "smartcore-gaussian-nb",
+    "smartcore-bernoulli-nb",
     FLAVOR_KMEANS,
 ];
 
@@ -104,16 +84,16 @@ impl Algorithm {
         match self {
             Self::LogisticRegression => FLAVOR_LOGISTIC,
             Self::LinearRegression | Self::Ridge | Self::Lasso | Self::ElasticNet => FLAVOR_LINEAR,
-            Self::DecisionTreeClassifier => FLAVOR_DECISION_TREE_CLASSIFIER,
-            Self::DecisionTreeRegressor => FLAVOR_DECISION_TREE_REGRESSOR,
-            Self::RandomForestClassifier => FLAVOR_RANDOM_FOREST_CLASSIFIER,
-            Self::RandomForestRegressor => FLAVOR_RANDOM_FOREST_REGRESSOR,
-            Self::ExtraTreesRegressor => FLAVOR_EXTRA_TREES_REGRESSOR,
-            Self::XgboostRegressor => FLAVOR_XGBOOST_REGRESSOR,
-            Self::KnnClassifier => FLAVOR_KNN_CLASSIFIER,
-            Self::KnnRegressor => FLAVOR_KNN_REGRESSOR,
-            Self::GaussianNb => FLAVOR_GAUSSIAN_NB,
-            Self::BernoulliNb => FLAVOR_BERNOULLI_NB,
+            Self::DecisionTreeClassifier => "smartcore-decision-tree-classifier",
+            Self::DecisionTreeRegressor => "smartcore-decision-tree-regressor",
+            Self::RandomForestClassifier => "smartcore-random-forest-classifier",
+            Self::RandomForestRegressor => "smartcore-random-forest-regressor",
+            Self::ExtraTreesRegressor => "smartcore-extra-trees-regressor",
+            Self::XgboostRegressor => "smartcore-xgboost-regressor",
+            Self::KnnClassifier => "smartcore-knn-classifier",
+            Self::KnnRegressor => "smartcore-knn-regressor",
+            Self::GaussianNb => "smartcore-gaussian-nb",
+            Self::BernoulliNb => "smartcore-bernoulli-nb",
             Self::Kmeans => FLAVOR_KMEANS,
         }
     }

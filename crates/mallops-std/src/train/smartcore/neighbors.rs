@@ -15,7 +15,7 @@ use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{FittedModel, Target, map_smartcore_err, parse, predict_err};
+use super::{FittedModel, Target, map_smartcore_err, parse, predict_err, validate_non_neg_f64};
 use crate::smartcore_model::{
     Algorithm,
     native::{Bnb, Gnb, Knnc, Knnr, Matrix},
@@ -170,15 +170,7 @@ pub(crate) fn parse_hyperparameters(
         }
         Algorithm::BernoulliNb => {
             let mut hp: BernoulliNbHp = parse(hyperparameters)?;
-            if !hp.alpha.is_finite() || hp.alpha < 0.0 {
-                return Err(Error::Config(format!(
-                    "hyperparameters.alpha must be a finite number >= 0, got {}",
-                    hp.alpha
-                )));
-            }
-            if hp.alpha == 0.0 {
-                hp.alpha = 0.0;
-            }
+            validate_non_neg_f64("alpha", &mut hp.alpha)?;
             if let Some(b) = hp.binarize.as_mut() {
                 if !b.is_finite() {
                     return Err(Error::Config(format!(
@@ -232,23 +224,24 @@ impl FittedModel for Model {
 }
 
 /// Fits `algorithm` on `x` and `y` ([`Target::Classes`] for classifiers, [`Target::Values`] for
-/// regressors); `seed` is unused (all algorithms in this family are deterministic).
+/// regressors); every algorithm in this family is deterministic, so there is no seed.
 pub(crate) fn fit(
     algorithm: Algorithm,
     hyperparameters: &Hyperparameters,
     x: &Matrix,
     y: &Target,
-    _seed: u64,
 ) -> Result<Box<dyn FittedModel>, Error> {
     let (rows, _) = x.shape();
+    if let Hyperparameters::Knn(hp) = hyperparameters
+        && hp.k > rows
+    {
+        return Err(Error::Runtime(format!(
+            "{algorithm} needs at least k = {} rows, the dataset has {rows}",
+            hp.k
+        )));
+    }
     let model = match (algorithm, hyperparameters, y) {
         (Algorithm::KnnClassifier, Hyperparameters::Knn(hp), Target::Classes(y)) => {
-            if hp.k > rows {
-                return Err(Error::Runtime(format!(
-                    "knn_classifier needs at least k = {} rows, the dataset has {rows}",
-                    hp.k
-                )));
-            }
             let p = KNNClassifierParameters::default()
                 .with_k(hp.k)
                 .with_weight(hp.weight.into())
@@ -256,12 +249,6 @@ pub(crate) fn fit(
             Model::Knnc(Knnc::fit(x, y, p).map_err(map_smartcore_err)?)
         }
         (Algorithm::KnnRegressor, Hyperparameters::Knn(hp), Target::Values(y)) => {
-            if hp.k > rows {
-                return Err(Error::Runtime(format!(
-                    "knn_regressor needs at least k = {} rows, the dataset has {rows}",
-                    hp.k
-                )));
-            }
             let p = KNNRegressorParameters::default()
                 .with_k(hp.k)
                 .with_weight(hp.weight.into())

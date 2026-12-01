@@ -7,9 +7,10 @@
 //! smartcore's `serde` serialization inside [`NativeModel`]; each family module exposes:
 //! - `Hyperparameters`: its typed `with.hyperparameters` (`Debug + Clone + PartialEq + Serialize`;
 //!   serialized as the `hyperparameters` metadata of the model);
-//! - `parse_hyperparameters(algorithm, Option<Value>) -> Result<Hyperparameters, Error>`
+//! - `parse_hyperparameters([algorithm,] Option<Value>) -> Result<Hyperparameters, Error>`
 //!   (`None` = defaults; every error an [`Error::Config`]);
-//! - `fit(algorithm, &Hyperparameters, &Matrix, &Target, seed) -> Result<Box<dyn FittedModel>, Error>`.
+//! - `fit(…) -> Result<Box<dyn FittedModel>, Error>` (algorithm, hyperparameters, features, and
+//!   the target and seed when the family uses them).
 //!
 //! `with.search` (grid search + k-fold CV) lives in `search`.
 
@@ -373,10 +374,9 @@ fn parse_algorithm(
             algorithm,
             neighbors::parse_hyperparameters(algorithm, hyperparameters)?,
         ),
-        Algorithm::Kmeans => AlgorithmConfig::Cluster(
-            algorithm,
-            cluster::parse_hyperparameters(algorithm, hyperparameters)?,
-        ),
+        Algorithm::Kmeans => {
+            AlgorithmConfig::Cluster(algorithm, cluster::parse_hyperparameters(hyperparameters)?)
+        }
     })
 }
 
@@ -457,8 +457,8 @@ fn fit_native(
 ) -> Result<Box<dyn FittedModel>, Error> {
     match algorithm {
         AlgorithmConfig::Trees(a, hp) => trees::fit(*a, hp, x, y, seed),
-        AlgorithmConfig::Neighbors(a, hp) => neighbors::fit(*a, hp, x, y, seed),
-        AlgorithmConfig::Cluster(a, hp) => cluster::fit(*a, hp, x, y, seed),
+        AlgorithmConfig::Neighbors(a, hp) => neighbors::fit(*a, hp, x, y),
+        AlgorithmConfig::Cluster(_, hp) => cluster::fit(hp, x, seed),
         AlgorithmConfig::Logistic(_)
         | AlgorithmConfig::Linear(_)
         | AlgorithmConfig::Ridge(_)

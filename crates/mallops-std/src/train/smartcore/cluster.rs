@@ -10,12 +10,9 @@ use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{FittedModel, Target};
+use super::FittedModel;
 use crate::ingest::parse_config;
-use crate::smartcore_model::{
-    Algorithm,
-    native::{Km, Matrix},
-};
+use crate::smartcore_model::native::{Km, Matrix};
 
 /// Default `max_iter` of k-means.
 const DEFAULT_MAX_ITER: usize = 100;
@@ -36,10 +33,9 @@ pub(crate) struct Hyperparameters {
     pub(crate) max_iter: usize,
 }
 
-/// Parses and validates `with.hyperparameters` of `algorithm` (`None` = defaults, which fail
-/// because `k` is required). Every error is an [`Error::Config`].
+/// Parses and validates `with.hyperparameters` of `kmeans` (`None` fails: `k` is required).
+/// Every error is an [`Error::Config`].
 pub(crate) fn parse_hyperparameters(
-    _algorithm: Algorithm,
     hyperparameters: Option<Value>,
 ) -> Result<Hyperparameters, Error> {
     let value = hyperparameters.ok_or_else(|| {
@@ -77,20 +73,13 @@ impl FittedModel for FittedKmeans {
     }
 }
 
-/// Fits `algorithm` on `x` (`y` is always [`Target::None`]); `seed` seeds the initialization (the
-/// block `seed`, `0` when unset).
+/// Fits k-means on `x` (clustering has no target); `seed` seeds the initialization (the block
+/// `seed`, `0` when unset).
 pub(crate) fn fit(
-    algorithm: Algorithm,
     hyperparameters: &Hyperparameters,
     x: &Matrix,
-    y: &Target,
     seed: u64,
 ) -> Result<Box<dyn FittedModel>, Error> {
-    if *y != Target::None {
-        return Err(Error::Runtime(format!(
-            "internal error: `{algorithm}` takes no target"
-        )));
-    }
     let (rows, _) = x.shape();
     if hyperparameters.k > rows {
         return Err(Error::Runtime(format!(
@@ -139,7 +128,7 @@ mod tests {
 
     #[test]
     fn kmeans_hyperparameters_are_validated() {
-        let ok = |v: Value| parse_hyperparameters(Algorithm::Kmeans, Some(v));
+        let ok = |v: Value| parse_hyperparameters(Some(v));
         assert_eq!(
             ok(json!({ "k": 3 })).unwrap(),
             Hyperparameters {
@@ -159,10 +148,7 @@ mod tests {
             let r = ok(bad.clone());
             assert!(matches!(r, Err(Error::Config(_))), "{bad}: {r:?}");
         }
-        assert!(matches!(
-            parse_hyperparameters(Algorithm::Kmeans, None),
-            Err(Error::Config(_))
-        ));
+        assert!(matches!(parse_hyperparameters(None), Err(Error::Config(_))));
     }
 
     #[tokio::test]

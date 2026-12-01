@@ -24,3 +24,11 @@ updates:
     commit-message: { prefix: "docs" }
     groups:
       docs: { patterns: ["*"] }
+  - package-ecosystem: pip
+    directory: /examples/churn
+    target-branch: dev
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    commit-message: { prefix: "chore" }
+    groups:
+      churn-example: { patterns: ["*"] }

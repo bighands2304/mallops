@@ -42,7 +42,8 @@ blocks:
       timeout_secs: 3600
 ```
 
-A runnable reference script is in `examples/external/train.py`.
+A runnable trainer is `examples/churn/train.py` (scikit-learn, wired as the `model` node of
+`examples/churn/mallops.yaml` and run in CI by the `examples-python` job).
 
 ## Configuration (`with:`)
 

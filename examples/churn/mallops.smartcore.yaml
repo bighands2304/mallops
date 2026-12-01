@@ -1,0 +1,51 @@
+version: 1
+name: churn-smartcore
+store: { path: .mallops/smartcore }
+blocks:
+  raw: { use: std/ingest.csv, with: { path: data/customers.csv } }
+  holdout: { use: std/ingest.csv, with: { path: data/holdout.csv } }
+  validate:
+    use: std/validate.tabular
+    in: { data: raw.dataset }
+    with:
+      schema:
+        - { name: customer_id, type: string }
+        - { name: tenure_months, type: int64 }
+        - { name: monthly_charges, type: float64 }
+        - { name: support_calls, type: int64 }
+        - { name: contract, type: string }
+        - { name: churned, type: int64 }
+      allow_extra_columns: false
+      min_rows: 100
+      checks:
+        customer_id: { unique: true }
+        tenure_months: { min: 0, max: 120, max_null_fraction: 0.0 }
+        monthly_charges: { min: 0.0, max_null_fraction: 0.0 }
+        contract: { allowed: [month, year] }
+        churned: { allowed: [0, 1] }
+  features:
+    use: std/preprocess.tabular
+    in: { data: validate.data }
+    with:
+      target: churned
+      steps:
+        - select: { columns: [tenure_months, monthly_charges, support_calls, contract] }
+        - split: { test: 0.25, seed: 42 }
+        - scale: { method: standard }
+        - encode: { method: one_hot }
+  model:
+    use: std/train.smartcore
+    in: { train: features.train }
+    with: { algorithm: logistic_regression }
+  eval:
+    use: std/evaluate.classification
+    in: { model: model.model, test: features.test }
+    with: { gate: { metric: f1, min: 0.65 } }
+  package:
+    use: std/package
+    in: { model: model.model, preprocess: features.transform, metrics: eval.metrics }
+  score:
+    use: std/predict.batch
+    in: { package: package.package, data: holdout.dataset }
+    with: { keep_columns: [customer_id] }
+serve: { package: package.package }

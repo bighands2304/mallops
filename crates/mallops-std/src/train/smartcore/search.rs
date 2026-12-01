@@ -185,6 +185,14 @@ fn cartesian_grid(grid: &BTreeMap<String, Vec<Value>>) -> Vec<BTreeMap<String, V
     combos
 }
 
+/// Adds `search fold i/n: ` to the message of a fold fit error.
+fn fold_error(e: Error, i: usize, n: usize) -> Error {
+    match e {
+        Error::Runtime(m) => Error::Runtime(format!("search fold {}/{n}: {m}", i + 1)),
+        other => other,
+    }
+}
+
 fn take_target(y: &Target, idx: &[usize]) -> Target {
     match y {
         Target::Classes(ys) => Target::Classes(idx.iter().map(|&i| ys[i]).collect()),
@@ -298,8 +306,10 @@ pub(crate) fn run(
 
     for (idx, (params, cfg)) in search.candidates.iter().enumerate() {
         let mut fold_scores = Vec::with_capacity(folds.len());
-        for fold in &folds {
-            let fitted = super::fit_native(cfg, &fold.x_train, &fold.y_train, seed)?;
+        for (i, fold) in folds.iter().enumerate() {
+            // Folds are not stratified: name the fold, the data in the message is the fold's.
+            let fitted = super::fit_native(cfg, &fold.x_train, &fold.y_train, seed)
+                .map_err(|e| fold_error(e, i, search.folds))?;
             let preds = fitted.predict(&fold.x_test)?;
             let score = score_fold(
                 &fold.y_test,
@@ -731,7 +741,7 @@ mod tests {
             second.nodes["train"].outputs[MODEL]
         );
 
-        // Changing the search config invalidates the cache key.
+        // Changing `seed` (part of the config) invalidates the cache key.
         let third = run_train_pipeline(
             &store,
             band_classification_batch(),
@@ -834,6 +844,23 @@ mod tests {
                 "expected Error::Config for {cfg}, got {err:?}"
             );
         }
+
+        // A fold fit error names the fold: 15 training rows per fold < k = 17 <= 20 rows.
+        let err = run_block(
+            &store,
+            &inputs,
+            json!({
+                "algorithm": "knn_classifier",
+                "hyperparameters": { "k": 17 },
+                "search": { "grid": { "weight": ["uniform"] }, "folds": 4, "metric": "accuracy" }
+            }),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&err, Error::Runtime(m) if m.starts_with("search fold 1/4: ") && m.ends_with("has 15")),
+            "{err:?}"
+        );
 
         // Fewer rows than folds -> Error::Runtime.
         let tiny = batch.slice(8, 4); // two rows of each class

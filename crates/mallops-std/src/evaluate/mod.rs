@@ -24,7 +24,7 @@ use serde_json::{Value, json};
 
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
-use crate::predictor::{PredictInput, PredictorRegistry};
+use crate::predictor::{PredictInput, Predictions, PredictorRegistry, parse_outputs};
 use crate::rows::{Col, feature_names, rows};
 use metrics::{CLASSIFICATION_METRICS, Label, Metrics, REGRESSION_METRICS};
 
@@ -302,56 +302,6 @@ fn load_test_set(
     let names = feature_names(model, &batch, target)?;
     let rows = rows(&batch, &names)?;
     Ok(TestSet { rows, truth })
-}
-
-/// Predictions parsed from the predictor's outputs.
-struct Predictions {
-    values: Vec<Value>,
-    /// P(larger class) per row, present in every row or in none.
-    proba: Option<Vec<f64>>,
-}
-
-fn parse_outputs(outputs: Vec<PredictInput>, rows: usize) -> Result<Predictions, Error> {
-    if outputs.len() != rows {
-        return Err(Error::Runtime(format!(
-            "predictor returned {} outputs for {rows} rows",
-            outputs.len()
-        )));
-    }
-    let mut values = Vec::with_capacity(rows);
-    let mut proba = Vec::new();
-    for (i, out) in outputs.into_iter().enumerate() {
-        let PredictInput::Json(Value::Object(mut obj)) = out else {
-            return Err(Error::Runtime(format!(
-                "predictor output {i} is not a JSON object"
-            )));
-        };
-        values.push(
-            obj.remove("prediction").ok_or_else(|| {
-                Error::Runtime(format!("predictor output {i} has no `prediction`"))
-            })?,
-        );
-        if let Some(p) = obj.remove("probability") {
-            let p = p
-                .as_f64()
-                .filter(|p| (0.0..=1.0).contains(p))
-                .ok_or_else(|| {
-                    Error::Runtime(format!(
-                        "predictor output {i}: `probability` must be in [0, 1]"
-                    ))
-                })?;
-            proba.push(p);
-        }
-    }
-    if !proba.is_empty() && proba.len() != rows {
-        return Err(Error::Runtime(
-            "`probability` is present in only some predictor outputs".into(),
-        ));
-    }
-    Ok(Predictions {
-        values,
-        proba: (!proba.is_empty()).then_some(proba),
-    })
 }
 
 fn score(truth: &Truth, positive: Option<&Label>, pred: &Predictions) -> Result<Metrics, Error> {

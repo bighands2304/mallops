@@ -270,7 +270,7 @@ impl NativePredict for Model {
 /// flavor ↔ algorithm, `features`, `target` and `classes` presence). Every problem with
 /// `model.model` is an [`Error::Runtime`]; predictions are `{"prediction": …}` objects
 /// (classifiers: the class from `classes`, with its original JSON type; `knn_classifier` also
-/// returns `"probabilities"`, keyed by the string form of each class).
+/// returns its class probabilities, see `LoadedNative::outputs`).
 pub(super) fn load(model: NativeModel) -> Result<Box<dyn LoadedPredictor>, Error> {
     let n_classes = model
         .classes

@@ -153,8 +153,7 @@ impl NativePredict for Model {
 /// flavor ↔ algorithm, `features`, `target` and `classes` presence). Every problem with
 /// `model.model` is an [`Error::Runtime`]; predictions are `{"prediction": …}` objects
 /// (classifiers: the class from `classes`, with its original JSON type;
-/// `decision_tree_classifier` also returns `"probabilities"`, keyed by the string form of each
-/// class).
+/// `decision_tree_classifier` also returns its class probabilities, see `LoadedNative::outputs`).
 pub(super) fn load(model: NativeModel) -> Result<Box<dyn LoadedPredictor>, Error> {
     validate(model.algorithm, &model.model, model.features.len())?;
     let raw = model.model;

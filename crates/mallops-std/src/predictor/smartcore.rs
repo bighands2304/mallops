@@ -376,7 +376,9 @@ fn number(v: f64) -> Result<Value, Error> {
 }
 
 impl LoadedNative {
-    /// Builds the `{"prediction": …}` objects of `raw`, one per row.
+    /// Builds the `{"prediction": …}` objects of `raw`, one per row. With class probabilities, a
+    /// binary classifier adds `"probability"` = P(`classes[1]`) and a multiclass one adds
+    /// `"probabilities"`, keyed by the string form of each class.
     fn outputs(&self, raw: Raw) -> Result<Vec<PredictInput>, Error> {
         let mut out = Vec::with_capacity(raw.values.len());
         for (i, &v) in raw.values.iter().enumerate() {

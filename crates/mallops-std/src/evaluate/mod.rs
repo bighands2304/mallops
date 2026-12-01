@@ -1512,4 +1512,92 @@ mod tests {
             "multiclass has no roc_auc: {m:?}"
         );
     }
+
+    /// AC3: k-means trained on unlabeled features, scored against a label column the model never sees.
+    #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]
+    #[tokio::test]
+    async fn evaluate_clustering_with_smartcore_kmeans() {
+        use crate::train::smartcore::tests::{run_block, store_features};
+
+        // three well separated blobs of four points
+        let x1: Vec<f64> = [0.0, 10.0, 20.0]
+            .iter()
+            .flat_map(|c| [0.0, 0.2, 0.1, 0.3].map(|d| c + d))
+            .collect();
+        let x2: Vec<f64> = [0.0, 10.0, 0.0]
+            .iter()
+            .flat_map(|c| [0.1, 0.0, 0.3, 0.2].map(|d| c + d))
+            .collect();
+        let labels: Vec<&str> = ["a", "b", "c"].iter().flat_map(|l| [*l; 4]).collect();
+        let train = RecordBatch::try_from_iter([
+            ("x1", Arc::new(Float64Array::from(x1.clone())) as ArrayRef),
+            ("x2", Arc::new(Float64Array::from(x2.clone())) as _),
+        ])
+        .unwrap();
+        let test = RecordBatch::try_from_iter([
+            ("x1", Arc::new(Float64Array::from(x1)) as ArrayRef),
+            ("x2", Arc::new(Float64Array::from(x2)) as _),
+            ("species", Arc::new(StringArray::from(labels)) as _),
+        ])
+        .unwrap();
+
+        let store = Arc::new(MemoryStore::new());
+        let train_in = store_features(&store, &train, None).await;
+        let (_w, trained) = run_block(
+            &store,
+            &train_in,
+            json!({ "algorithm": "kmeans", "seed": 7, "hyperparameters": { "k": 3 } }),
+        )
+        .await
+        .unwrap();
+        let d = trained.get("model").unwrap();
+        assert!(!d.manifest.metadata.contains_key("target"));
+        let mid = store
+            .put(d.manifest.clone(), d.payload.as_source())
+            .await
+            .unwrap();
+        let model = Artifact::new(mid, d.manifest.clone());
+        let test_art = store_features(&store, &test, None)
+            .await
+            .get("train")
+            .unwrap()
+            .clone();
+
+        let mut preds = PredictorRegistry::new();
+        crate::predictor::register_std_predictors(&mut preds).unwrap();
+        let b = Evaluate::clustering(Arc::new(preds));
+        let run = |config: Value| {
+            let inputs = Inputs::new()
+                .with(MODEL, model.clone())
+                .with(TEST, test_art.clone());
+            let store = Arc::clone(&store);
+            let b = &b;
+            async move {
+                let wd = tempfile::tempdir().unwrap().keep();
+                let (ctx, _c) = ctx(&store, wd, config);
+                b.run(&ctx, inputs).await.unwrap()
+            }
+        };
+
+        let out = drafts(run(json!({ "label": "species" })).await);
+        let m = metrics_of(&out);
+        // perfect clusters score 1 whatever ids k-means gave them
+        close(&m, "homogeneity", 1.0);
+        close(&m, "completeness", 1.0);
+        close(&m, "v_measure", 1.0);
+        let man = &out.get(METRICS).unwrap().manifest;
+        assert_eq!(man.kind, ArtifactKind::Metrics);
+        assert_eq!(man.metadata["task"], "clustering");
+        assert_eq!(man.metadata["label"], "species");
+        assert_eq!(man.metadata["rows"], 12);
+        assert!(!man.metadata.contains_key("gate"));
+
+        let out = drafts(
+            run(json!({ "label": "species", "gate": { "metric": "v_measure", "min": 0.9 } })).await,
+        );
+        assert_eq!(
+            out.get(METRICS).unwrap().manifest.metadata["gate"]["passed"],
+            true
+        );
+    }
 }

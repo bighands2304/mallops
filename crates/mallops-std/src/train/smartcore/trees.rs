@@ -171,6 +171,9 @@ impl Default for XgboostHp {
     }
 }
 
+/// Largest `xgboost_regressor` `max_depth`.
+const MAX_XGBOOST_DEPTH: u16 = 64;
+
 /// Typed `with.hyperparameters` of a tree algorithm (`deny_unknown_fields`), serialized as the
 /// `hyperparameters` metadata of the model. The seed is the block `seed`, never a hyperparameter.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -246,6 +249,14 @@ pub(crate) fn parse_hyperparameters(
             let hp: XgboostHp = parse(hyperparameters)?;
             at_least("n_estimators", hp.n_estimators, 1)?;
             at_least("max_depth", usize::from(hp.max_depth), 1)?;
+            // Each level nests one JSON object: deeper trees would exceed serde_json's recursion
+            // limit (128) when the predictor loads `model.json`.
+            if hp.max_depth > MAX_XGBOOST_DEPTH {
+                return Err(Error::Config(format!(
+                    "hyperparameters.max_depth must be <= {MAX_XGBOOST_DEPTH}, got {}",
+                    hp.max_depth
+                )));
+            }
             check_f64(
                 "learning_rate",
                 hp.learning_rate,
@@ -468,6 +479,8 @@ mod tests {
         }
         let hp = parse_hyperparameters(Algorithm::XgboostRegressor, None).unwrap();
         assert_eq!(hp, Hyperparameters::Xgboost(XgboostHp::default()));
+        let deepest = json!({ "max_depth": MAX_XGBOOST_DEPTH });
+        parse_hyperparameters(Algorithm::XgboostRegressor, Some(deepest)).unwrap();
 
         let bad = [
             ("decision_tree_classifier", json!({ "seed": 1 })),
@@ -479,6 +492,7 @@ mod tests {
             ("xgboost_regressor", json!({ "learning_rate": 0.0 })),
             ("xgboost_regressor", json!({ "subsample": 1.5 })),
             ("xgboost_regressor", json!({ "n_trees": 3 })),
+            ("xgboost_regressor", json!({ "max_depth": 65 })),
         ];
         for (a, hp) in bad {
             let err =

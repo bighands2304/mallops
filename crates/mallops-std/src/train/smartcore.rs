@@ -450,7 +450,6 @@ pub(crate) enum Target {
 pub(crate) trait FittedModel {
     /// Predicts one value per row of `x`: the class index for classifiers, the value for
     /// regressors, the cluster id for clustering. Used by `with.search` scoring.
-    #[allow(dead_code)] // called once `with.search` runs (#54)
     fn predict(&self, x: &Matrix) -> Result<Vec<f64>, Error>;
     /// smartcore's `serde` serialization of the model, stored as [`NativeModel::model`].
     fn to_json(&self) -> Result<Value, Error>;

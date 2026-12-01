@@ -278,12 +278,17 @@ mod tests {
             .map(|(i, &c)| {
                 let mut obj = json!({ "prediction": classes[c as usize] });
                 if let Some(p) = proba {
-                    let by_class: Map<String, Value> = classes
-                        .iter()
-                        .enumerate()
-                        .map(|(j, k)| (class_key(k), json!(*p.get((i, j)))))
-                        .collect();
-                    obj["probabilities"] = Value::Object(by_class);
+                    if classes.len() == 2 {
+                        // Binary: P(`classes[1]`).
+                        obj["probability"] = json!(*p.get((i, 1)));
+                    } else {
+                        let by_class: Map<String, Value> = classes
+                            .iter()
+                            .enumerate()
+                            .map(|(j, k)| (class_key(k), json!(*p.get((i, j)))))
+                            .collect();
+                        obj["probabilities"] = Value::Object(by_class);
+                    }
                 }
                 PredictInput::Json(obj)
             })

@@ -1433,37 +1433,39 @@ mod tests {
         let store = Arc::new(MemoryStore::new());
         let batch = separable_logistic_batch_int64();
         let train_in = store_features(&store, &batch, Some("y")).await;
-        let (_w, trained) = run_block(
-            &store,
-            &train_in,
-            json!({ "algorithm": "logistic_regression" }),
-        )
-        .await
-        .unwrap();
-        let d = trained.get("model").unwrap();
-        let mid = store
-            .put(d.manifest.clone(), d.payload.as_source())
-            .await
-            .unwrap();
-        let model = Artifact::new(mid, d.manifest.clone());
-        // same data as the held-out set: the problem is separable, so the fit is near perfect
-        let test = train_in.get("train").unwrap().clone();
-        let inputs = Inputs::new().with(MODEL, model).with(TEST, test);
+        // A binary native classifier also emits `probability`: `roc_auc` is computed and gateable.
+        for (algorithm, gate) in [
+            ("logistic_regression", "accuracy"),
+            ("decision_tree_classifier", "roc_auc"),
+        ] {
+            let (_w, trained) = run_block(&store, &train_in, json!({ "algorithm": algorithm }))
+                .await
+                .unwrap();
+            let d = trained.get("model").unwrap();
+            let mid = store
+                .put(d.manifest.clone(), d.payload.as_source())
+                .await
+                .unwrap();
+            let model = Artifact::new(mid, d.manifest.clone());
+            // same data as the held-out set: the problem is separable, so the fit is near perfect
+            let test = train_in.get("train").unwrap().clone();
+            let inputs = Inputs::new().with(MODEL, model).with(TEST, test);
 
-        let mut preds = PredictorRegistry::new();
-        crate::predictor::register_std_predictors(&mut preds).unwrap();
-        let b = Evaluate::classification(Arc::new(preds));
-        let wd = tempfile::tempdir().unwrap();
-        let (ctx, _c) = ctx(
-            &store,
-            wd.path().to_path_buf(),
-            json!({ "gate": { "metric": "accuracy", "min": 0.9 } }),
-        );
-        let out = drafts(b.run(&ctx, inputs).await.unwrap());
-        let m = metrics_of(&out);
-        assert!(m["accuracy"] >= 0.9, "{m:?}");
-        assert!(m["roc_auc"] >= 0.95, "{m:?}");
-        assert_eq!(out.get(METRICS).unwrap().manifest.metadata["positive"], 1);
+            let mut preds = PredictorRegistry::new();
+            crate::predictor::register_std_predictors(&mut preds).unwrap();
+            let b = Evaluate::classification(Arc::new(preds));
+            let wd = tempfile::tempdir().unwrap();
+            let (ctx, _c) = ctx(
+                &store,
+                wd.path().to_path_buf(),
+                json!({ "gate": { "metric": gate, "min": 0.9 } }),
+            );
+            let out = drafts(b.run(&ctx, inputs).await.unwrap());
+            let m = metrics_of(&out);
+            assert!(m["accuracy"] >= 0.9, "{algorithm}: {m:?}");
+            assert!(m["roc_auc"] >= 0.95, "{algorithm}: {m:?}");
+            assert_eq!(out.get(METRICS).unwrap().manifest.metadata["positive"], 1);
+        }
     }
 
     #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]

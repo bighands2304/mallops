@@ -392,11 +392,16 @@ impl LoadedNative {
                         if p.len() != classes.len() {
                             return Err(bad("model probabilities do not match `classes`"));
                         }
-                        let mut by_class = Map::new();
-                        for (c, p) in classes.iter().zip(p) {
-                            by_class.insert(class_key(c), number(*p)?);
+                        if let [_, positive] = p.as_slice() {
+                            // Binary: P(`classes[1]`), like the binary logistic model.
+                            obj.insert("probability".into(), number(*positive)?);
+                        } else {
+                            let mut by_class = Map::new();
+                            for (c, p) in classes.iter().zip(p) {
+                                by_class.insert(class_key(c), number(*p)?);
+                            }
+                            obj.insert("probabilities".into(), Value::Object(by_class));
                         }
-                        obj.insert("probabilities".into(), Value::Object(by_class));
                     }
                 }
                 Outputs::Values => {

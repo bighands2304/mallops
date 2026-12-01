@@ -836,7 +836,7 @@ mod tests {
         }
 
         // Fewer rows than folds -> Error::Runtime.
-        let tiny = batch.slice(0, 4);
+        let tiny = batch.slice(8, 4); // two rows of each class
         let tiny_inputs = store_features(&store, &tiny, Some("y")).await;
         let err = run_block(
             &store,

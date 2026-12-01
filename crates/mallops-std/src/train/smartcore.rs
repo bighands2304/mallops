@@ -675,14 +675,14 @@ fn extract_class_target(
             col.null_count()
         )));
     }
-    match dt {
+    let (y, classes, ty) = match dt {
         DataType::Int64 => {
             let arr = col
                 .as_any()
                 .downcast_ref::<Int64Array>()
                 .ok_or_else(|| Error::Runtime(format!("target column `{name}` is not Int64")))?;
             let (y, classes) = encode_classes(arr.values().iter().copied());
-            Ok((y, ModelClasses::Int64(classes), ColumnType::Int64))
+            (y, ModelClasses::Int64(classes), ColumnType::Int64)
         }
         DataType::Boolean => {
             let arr = col
@@ -690,7 +690,7 @@ fn extract_class_target(
                 .downcast_ref::<BooleanArray>()
                 .ok_or_else(|| Error::Runtime(format!("target column `{name}` is not Boolean")))?;
             let (y, classes) = encode_classes((0..arr.len()).map(|i| arr.value(i)));
-            Ok((y, ModelClasses::Bool(classes), ColumnType::Bool))
+            (y, ModelClasses::Bool(classes), ColumnType::Bool)
         }
         DataType::Utf8 => {
             let arr = col
@@ -698,12 +698,21 @@ fn extract_class_target(
                 .downcast_ref::<StringArray>()
                 .ok_or_else(|| Error::Runtime(format!("target column `{name}` is not Utf8")))?;
             let (y, classes) = encode_classes((0..arr.len()).map(|i| arr.value(i).to_owned()));
-            Ok((y, ModelClasses::String(classes), ColumnType::String))
+            (y, ModelClasses::String(classes), ColumnType::String)
         }
-        _ => Err(Error::Runtime(format!(
-            "{algorithm} target column `{name}` has unsupported type `{dt}`; expected int64, bool, or string"
-        ))),
+        _ => {
+            return Err(Error::Runtime(format!(
+                "{algorithm} target column `{name}` has unsupported type `{dt}`; expected int64, bool, or string"
+            )));
+        }
+    };
+    if classes.len() < 2 {
+        return Err(Error::Runtime(format!(
+            "{algorithm} requires at least 2 classes, found {}",
+            classes.len()
+        )));
     }
+    Ok((y, classes, ty))
 }
 
 fn extract_numeric_target(
@@ -1023,12 +1032,6 @@ fn fit_linear(
         Task::Classification => {
             let (y, classes, ty) =
                 extract_class_target(algorithm, target.col, target.name, target.dt)?;
-            if classes.len() < 2 {
-                return Err(Error::Runtime(format!(
-                    "{algorithm} requires at least 2 classes, found {}",
-                    classes.len()
-                )));
-            }
             (Target::Classes(y), Some(classes), ty)
         }
         Task::Regression => {
@@ -1869,6 +1872,18 @@ pub(crate) mod tests {
             matches!(&err, Error::Runtime(m) if m.contains("with.target `x2` differs from the input's metadata target `y`")),
             "{err:?}"
         );
+
+        // A single class, for a linear and a native classifier.
+        let one_class = store_features(&store, &batch.slice(0, 10), Some("y")).await;
+        for algorithm in ["logistic_regression", "knn_classifier", "gaussian_nb"] {
+            let err = run_block(&store, &one_class, json!({ "algorithm": algorithm }))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, Error::Runtime(m) if m.contains("requires at least 2 classes, found 1")),
+                "{algorithm}: {err:?}"
+            );
+        }
 
         // Null in feature
         let batch_null = RecordBatch::try_from_iter([

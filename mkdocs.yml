@@ -76,6 +76,7 @@ nav:
       - adr/0007-core-contracts-revision.md
       - adr/0008-edge-build-profiles-and-on-device-training.md
       - adr/0009-mqtt-blocks-and-serve-transport.md
+      - adr/0010-smartcore-model-format.md
   - Reference:
       - std/external: reference/external.md
       - std/train.smartcore: reference/train-smartcore.md

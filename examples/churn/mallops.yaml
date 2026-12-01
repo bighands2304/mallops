@@ -45,7 +45,7 @@ blocks:
   eval:
     use: std/evaluate.classification
     in: { model: model.model, test: features.test }
-    with: { gate: { metric: f1, min: 0.6 } }
+    with: { gate: { metric: f1, min: 0.65 } }
   package:
     use: std/package
     in: { model: model.model, preprocess: features.transform, metrics: eval.metrics }

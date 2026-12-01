@@ -1,6 +1,9 @@
 //! `examples/churn/mallops.smartcore.yaml` end to end (issue #18): validate, run, cached rerun,
 //! serve over raw HTTP, and the skipped quality gate. Cross-platform: no Unix signals.
 
+#[allow(dead_code)] // `main` is only used when run as an example
+#[path = "../examples/churn_data.rs"]
+mod churn_data;
 #[allow(dead_code)] // only part of the shared helpers is used here
 mod common;
 
@@ -132,8 +135,8 @@ fn http(addr: &str, request_line: &str, body: &str) -> String {
 fn churn_smartcore_gate_skip_skips_package_and_score() {
     let wd = example();
     let yaml = fs::read_to_string(wd.path().join(YAML)).unwrap();
-    assert!(yaml.contains("min: 0.6"));
-    wd.write(YAML, &yaml.replace("min: 0.6", "min: 1.01"));
+    assert!(yaml.contains("min: 0.65"));
+    wd.write(YAML, &yaml.replace("min: 0.65", "min: 1.01"));
 
     let out = run_cli(wd.path(), &["run", "-f", YAML]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
@@ -150,4 +153,20 @@ fn churn_smartcore_gate_skip_skips_package_and_score() {
         !latest_path(&wd).exists(),
         "skipped run updated latest.json"
     );
+}
+
+#[test]
+fn committed_churn_csvs_match_generator() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/churn/data");
+    let (train, hold) = churn_data::generate();
+    for (name, want) in [("customers.csv", train), ("holdout.csv", hold)] {
+        // normalize CRLF: Windows checkouts with autocrlf
+        let got = fs::read_to_string(dir.join(name))
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert!(
+            got == want,
+            "{name} differs from the generator; regenerate it"
+        );
+    }
 }

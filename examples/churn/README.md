@@ -41,7 +41,7 @@ Both `std/external` (`train.py`) and the `sklearn-pickle` predictor clear the ch
 cd examples/churn
 python3.13 -m venv .venv
 source .venv/bin/activate
-pip install --only-binary=:all: -r requirements.txt
+pip install --no-deps --only-binary=:all: -r requirements.txt && pip check
 
 mallops validate
 mallops run
@@ -52,7 +52,7 @@ mallops serve --trust-unsafe-flavors
 
 ### Security note (`--trust-unsafe-flavors`)
 
-Python `pickle` files execute arbitrary code when deserialized (see [ADR-0007 D7](../../docs/adr/0007-core-contracts-revision.md)). Because of this, `mallops serve` refuses `sklearn-pickle` packages by default and exits with an error unless `--trust-unsafe-flavors` is explicitly passed. Only use `--trust-unsafe-flavors` with model packages you trained or trust. The `smartcore-logistic` variant stores plain model weights and never requires this flag.
+Python `pickle` files execute arbitrary code when deserialized (see [ADR-0007 D7](../../docs/adr/0007-core-contracts-revision.md)). Because of this, `mallops serve` refuses `sklearn-pickle` packages by default and exits with an error unless `--trust-unsafe-flavors` is explicitly passed. Only use `--trust-unsafe-flavors` with model packages you trained or trust. `mallops run` treats `mallops.yaml` as trusted code: it executes `train.py` and unpickles the model in `eval` and `score`. Only run pipelines and stores you trust (SPEC §4.1). The `smartcore-logistic` variant stores plain model weights and never requires this flag.
 
 ## Query the HTTP server
 

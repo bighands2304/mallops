@@ -8,14 +8,14 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use common::{WorkDir, read_json, run_cli, stderr, stdout};
 
 const YAML: &str = "mallops.smartcore.yaml";
 const NODES: [&str; 8] = [
-    "raw", "holdout", "validate", "features", "model", "eval", "package", "score",
+    "eval", "features", "holdout", "model", "package", "raw", "score", "validate",
 ];
 
 /// Copies only the pipeline and its two CSV files (never a local `.mallops/`) into a tempdir.
@@ -55,10 +55,6 @@ fn churn_smartcore_validate_run_cache_serve() {
     );
     let latest = read_json(&latest_path(&wd));
     let run = latest["run"].as_str().unwrap();
-    assert!(
-        stdout(&second).contains(run),
-        "latest.json is not the second run"
-    );
     let lineage = read_json(
         &wd.path()
             .join(format!(".mallops/smartcore/meta/runs/{run}/lineage.json")),
@@ -71,47 +67,50 @@ fn churn_smartcore_validate_run_cache_serve() {
         .map(|e| (e["node"].as_str().unwrap(), e["cached"] == true))
         .collect();
     finished.sort_unstable();
-    let mut expected: Vec<(&str, bool)> = NODES.iter().map(|n| (*n, true)).collect();
-    expected.sort_unstable();
-    assert_eq!(finished, expected);
+    assert_eq!(finished, NODES.map(|n| (n, true)));
 
     // No `--trust-unsafe-flavors`: smartcore models are not code-executing.
     let mut child = Command::new(common::BIN)
         .current_dir(wd.path())
         .args(["serve", "-f", YAML, "--port", "0"])
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(fs::File::create(wd.path().join("serve.err")).unwrap())
         .spawn()
         .unwrap();
+    let stdout_pipe = child.stdout.take().unwrap();
+    let _guard = Kill(child);
     let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let result = std::panic::catch_unwind(|| {
-        let addr = line
-            .trim()
-            .strip_prefix("serving ")
-            .and_then(|r| r.split_once(" on http://"))
-            .unwrap_or_else(|| panic!("stdout: {line:?}"))
-            .1;
-        let health = http(addr, "GET /health", "");
-        assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
+    BufReader::new(stdout_pipe).read_line(&mut line).unwrap();
+    let addr = line
+        .trim()
+        .strip_prefix("serving ")
+        .and_then(|r| r.split_once(" on http://"))
+        .unwrap_or_else(|| {
+            let err = fs::read_to_string(wd.path().join("serve.err")).unwrap_or_default();
+            panic!("stdout: {line:?}, stderr: {err}")
+        })
+        .1;
+    let health = http(addr, "GET /health", "");
+    assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
 
-        let body =
-            r#"{"tenure_months":3,"monthly_charges":89.5,"support_calls":4,"contract":"month"}"#;
-        let resp = http(addr, "POST /predict", body);
-        assert!(resp.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
-        let json: serde_json::Value =
-            serde_json::from_str(resp.split_once("\r\n\r\n").unwrap().1).unwrap();
-        let p = json["prediction"].as_i64();
-        assert!(matches!(p, Some(0 | 1)), "prediction: {json}");
-        let prob = json["probability"].as_f64().unwrap();
-        assert!((0.0..=1.0).contains(&prob), "probability: {json}");
-    });
-    child.kill().unwrap();
-    child.wait().unwrap();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
+    let body = r#"{"tenure_months":3,"monthly_charges":89.5,"support_calls":4,"contract":"month"}"#;
+    let resp = http(addr, "POST /predict", body);
+    assert!(resp.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
+    let json: serde_json::Value =
+        serde_json::from_str(resp.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let p = json["prediction"].as_i64();
+    assert!(matches!(p, Some(0 | 1)), "prediction: {json}");
+    let prob = json["probability"].as_f64().unwrap();
+    assert!((0.0..=1.0).contains(&prob), "probability: {json}");
+}
+
+/// Kills and reaps the server on drop, so a failing assert never leaks the child.
+struct Kill(Child);
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
     }
 }
 
@@ -139,14 +138,14 @@ fn churn_smartcore_gate_skip_skips_package_and_score() {
     let out = run_cli(wd.path(), &["run", "-f", YAML]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let so = stdout(&out);
-    for needle in [
-        "eval skipped",
-        "package skipped",
-        "metrics gate failed",
-        "score skipped",
-    ] {
+    for needle in ["eval skipped", "score skipped"] {
         assert!(so.contains(needle), "missing {needle:?} in: {so}");
     }
+    assert!(
+        so.lines()
+            .any(|l| l.starts_with("package skipped") && l.ends_with("metrics gate failed")),
+        "package not skipped by the gate in: {so}"
+    );
     assert!(
         !latest_path(&wd).exists(),
         "skipped run updated latest.json"

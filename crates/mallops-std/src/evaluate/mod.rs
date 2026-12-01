@@ -1,6 +1,6 @@
-//! `std/evaluate.classification` and `std/evaluate.regression`: score a model on a held-out
-//! `features` artifact and emit a `metrics` artifact (flat JSON `metric → number`), with an
-//! optional quality gate.
+//! `std/evaluate.classification`, `std/evaluate.regression` and `std/evaluate.clustering`: score a
+//! model on a held-out `features` artifact and emit a `metrics` artifact (flat JSON
+//! `metric → number`), with an optional quality gate.
 //!
 //! The model is loaded through the [`PredictorRegistry`] by its `flavor`, so any model format with
 //! a registered predictor can be evaluated. In `run` the pipeline is trusted, so code-executing
@@ -10,8 +10,6 @@
 //! Limits (v0.1): the whole test set is read into memory and predicted in one `predict_batch`;
 //! cancellation is checked before and after it, not during it (a slow predictor is bounded by its
 //! own request timeout).
-
-pub(crate) mod metrics;
 
 use std::sync::Arc;
 
@@ -24,9 +22,11 @@ use serde_json::{Value, json};
 
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
+use crate::metrics::{
+    self, CLASSIFICATION_METRICS, CLUSTERING_METRICS, Label, Metrics, REGRESSION_METRICS,
+};
 use crate::predictor::{PredictInput, Predictions, PredictorRegistry, parse_outputs};
 use crate::rows::{Col, feature_names, rows};
-use metrics::{CLASSIFICATION_METRICS, Label, Metrics, REGRESSION_METRICS};
 
 const MODEL: &str = "model";
 const TEST: &str = "test";
@@ -38,6 +38,7 @@ const METRICS_FILE: &str = "metrics.json";
 pub(crate) enum Task {
     Classification,
     Regression,
+    Clustering,
 }
 
 impl Task {
@@ -45,6 +46,7 @@ impl Task {
         match self {
             Self::Classification => "std/evaluate.classification",
             Self::Regression => "std/evaluate.regression",
+            Self::Clustering => "std/evaluate.clustering",
         }
     }
 
@@ -52,6 +54,7 @@ impl Task {
         match self {
             Self::Classification => "classification",
             Self::Regression => "regression",
+            Self::Clustering => "clustering",
         }
     }
 
@@ -59,6 +62,7 @@ impl Task {
         match self {
             Self::Classification => CLASSIFICATION_METRICS,
             Self::Regression => REGRESSION_METRICS,
+            Self::Clustering => CLUSTERING_METRICS,
         }
     }
 }
@@ -112,6 +116,7 @@ impl Gate {
 #[serde(deny_unknown_fields)]
 struct RawConfig {
     target: Option<String>,
+    label: Option<String>,
     positive: Option<Value>,
     gate: Option<Gate>,
 }
@@ -120,6 +125,7 @@ struct RawConfig {
 #[derive(Debug)]
 struct Config {
     target: Option<String>,
+    label: Option<String>,
     positive: Option<Label>,
     gate: Option<Gate>,
 }
@@ -133,12 +139,35 @@ impl Config {
             )));
         }
         let raw: RawConfig = parse_config(config)?;
-        if raw.target.as_deref().is_some_and(str::is_empty) {
-            return Err(Error::Config("target must not be empty".into()));
+        match task {
+            Task::Clustering => {
+                if raw.target.is_some() {
+                    return Err(Error::Config(
+                        "`target` is not valid for clustering; use `label`".into(),
+                    ));
+                }
+                match raw.label.as_deref() {
+                    None => {
+                        return Err(Error::Config("`label` is required for clustering".into()));
+                    }
+                    Some("") => {
+                        return Err(Error::Config("label must not be empty".into()));
+                    }
+                    Some(_) => {}
+                }
+            }
+            Task::Classification | Task::Regression => {
+                if raw.label.is_some() {
+                    return Err(Error::Config("`label` is only valid for clustering".into()));
+                }
+                if raw.target.as_deref().is_some_and(str::is_empty) {
+                    return Err(Error::Config("target must not be empty".into()));
+                }
+            }
         }
         let positive = match raw.positive {
             None => None,
-            Some(_) if task == Task::Regression => {
+            Some(_) if task != Task::Classification => {
                 return Err(Error::Config(
                     "`positive` is only valid for classification".into(),
                 ));
@@ -168,13 +197,14 @@ impl Config {
         }
         Ok(Self {
             target: raw.target,
+            label: raw.label,
             positive,
             gate: raw.gate,
         })
     }
 }
 
-/// The `std/evaluate.classification` / `std/evaluate.regression` block.
+/// The `std/evaluate.classification` / `std/evaluate.regression` / `std/evaluate.clustering` block.
 pub(crate) struct Evaluate {
     spec: BlockSpec,
     task: Task,
@@ -196,6 +226,13 @@ impl Evaluate {
         Self::new(Task::Regression, predictors)
     }
 
+    /// Creates `std/evaluate.clustering`.
+    ///
+    /// Note: bump `BlockSpec.version` when the semantics of a metric change.
+    pub(crate) fn clustering(predictors: Arc<PredictorRegistry>) -> Self {
+        Self::new(Task::Clustering, predictors)
+    }
+
     fn new(task: Task, predictors: Arc<PredictorRegistry>) -> Self {
         let spec = BlockSpec::new(task.id(), "0.1.0", Stage::Evaluate)
             .with_input(Port::new(MODEL, ArtifactKind::Model))
@@ -209,9 +246,13 @@ impl Evaluate {
     }
 }
 
-/// Target extraction, used only by evaluate.
+/// Target / label extraction, used only by evaluate.
 impl Col<'_> {
-    fn labels(&self, name: &str) -> Result<Vec<Label>, Error> {
+    fn labels(&self, task: Task, name: &str) -> Result<Vec<Label>, Error> {
+        let role = match task {
+            Task::Clustering => "label",
+            Task::Classification | Task::Regression => "target",
+        };
         let cells: Vec<Option<Label>> = match self {
             Self::I(a) => a.iter().map(|v| v.map(Label::I64)).collect(),
             Self::B(a) => a.iter().map(|v| v.map(Label::Bool)).collect(),
@@ -221,7 +262,8 @@ impl Col<'_> {
                 .collect(),
             Self::F(_) => {
                 return Err(Error::Runtime(format!(
-                    "classification target `{name}` must be int64, bool or string, not float64"
+                    "{} {role} `{name}` must be int64, bool or string, not float64",
+                    task.name()
                 )));
             }
         };
@@ -229,7 +271,7 @@ impl Col<'_> {
             .into_iter()
             .enumerate()
             .map(|(i, l)| {
-                l.ok_or_else(|| Error::Runtime(format!("target `{name}` is null at row {i}")))
+                l.ok_or_else(|| Error::Runtime(format!("{role} `{name}` is null at row {i}")))
             })
             .collect()
     }
@@ -257,8 +299,9 @@ impl Col<'_> {
 }
 
 enum Truth {
-    Labels(Vec<Label>),
-    Numbers(Vec<f64>),
+    Classification(Vec<Label>),
+    Regression(Vec<f64>),
+    Clustering(Vec<Label>),
 }
 
 struct TestSet {
@@ -287,26 +330,27 @@ fn load_test_set(
     task: Task,
     path: &std::path::Path,
     model: &Manifest,
-    target: &str,
+    truth_col_name: &str,
     cancel: &mallops_core::CancelToken,
 ) -> Result<TestSet, Error> {
     let batch = read_parquet_batch(path, cancel)?;
     if batch.num_rows() == 0 {
         return Err(Error::Runtime("the test set has no rows".into()));
     }
-    let truth_col = Col::new(&batch, target)?;
+    let truth_col = Col::new(&batch, truth_col_name)?;
     let truth = match task {
-        Task::Classification => Truth::Labels(truth_col.labels(target)?),
-        Task::Regression => Truth::Numbers(truth_col.numbers(target)?),
+        Task::Classification => Truth::Classification(truth_col.labels(task, truth_col_name)?),
+        Task::Regression => Truth::Regression(truth_col.numbers(truth_col_name)?),
+        Task::Clustering => Truth::Clustering(truth_col.labels(task, truth_col_name)?),
     };
-    let names = feature_names(model, &batch, target)?;
+    let names = feature_names(model, &batch, truth_col_name)?;
     let rows = rows(&batch, &names)?;
     Ok(TestSet { rows, truth })
 }
 
 fn score(truth: &Truth, positive: Option<&Label>, pred: &Predictions) -> Result<Metrics, Error> {
     match truth {
-        Truth::Labels(y_true) => {
+        Truth::Classification(y_true) => {
             let y_pred = pred
                 .values
                 .iter()
@@ -321,7 +365,7 @@ fn score(truth: &Truth, positive: Option<&Label>, pred: &Predictions) -> Result<
                 .collect::<Result<Vec<_>, _>>()?;
             metrics::classification(y_true, &y_pred, pred.proba.as_deref(), positive)
         }
-        Truth::Numbers(y_true) => {
+        Truth::Regression(y_true) => {
             let y_pred = pred
                 .values
                 .iter()
@@ -333,6 +377,21 @@ fn score(truth: &Truth, positive: Option<&Label>, pred: &Predictions) -> Result<
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             metrics::regression(y_true, &y_pred)
+        }
+        Truth::Clustering(y_true) => {
+            let y_pred = pred
+                .values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    v.as_i64().ok_or_else(|| {
+                        Error::Runtime(format!(
+                            "clustering prediction {i} must be an integer cluster id, got {v}"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            metrics::clustering(y_true, &y_pred)
         }
     }
 }
@@ -363,7 +422,13 @@ impl Block for Evaluate {
                 .flavor
                 .clone()
                 .ok_or_else(|| Error::Runtime("model artifact has no `flavor`".into()))?;
-            let target = resolve_target(&cfg, test.manifest())?;
+            let truth_col = match self.task {
+                Task::Clustering => cfg
+                    .label
+                    .clone()
+                    .ok_or_else(|| Error::Config("`label` is required for clustering".into()))?,
+                Task::Classification | Task::Regression => resolve_target(&cfg, test.manifest())?,
+            };
 
             // The pipeline is trusted at run time (ADR-0007 D7): code-executing flavors allowed.
             // Resolved before the fetches so an unsupported flavor fails without copying data.
@@ -380,8 +445,8 @@ impl Block for Evaluate {
             let loaded = predictor.load(model, &model_dir).await?;
 
             let (task, cancel) = (self.task, ctx.cancel().clone());
-            let (file, tgt, mm) = (test_dir.join(DATA_FILE), target.clone(), model_manifest);
-            let set = blocking(move || load_test_set(task, &file, &mm, &tgt, &cancel)).await?;
+            let (file, col, mm) = (test_dir.join(DATA_FILE), truth_col.clone(), model_manifest);
+            let set = blocking(move || load_test_set(task, &file, &mm, &col, &cancel)).await?;
             let rows = set.rows.len();
             let inputs = set.rows.into_iter().map(PredictInput::Json).collect();
             let outputs = loaded.predict_batch(inputs).await?;
@@ -410,9 +475,13 @@ impl Block for Evaluate {
             let metrics_path = ctx.workdir().join(METRICS_FILE);
             std::fs::write(&metrics_path, payload)
                 .map_err(|e| Error::Runtime(format!("{}: {e}", metrics_path.display())))?;
+            let truth_meta_key = match self.task {
+                Task::Clustering => "label",
+                Task::Classification | Task::Regression => "target",
+            };
             let mut manifest = Manifest::new(ArtifactKind::Metrics, "json")
                 .with_metadata_entry("task", json!(self.task.name()))
-                .with_metadata_entry("target", json!(target))
+                .with_metadata_entry(truth_meta_key, json!(truth_col))
                 .with_metadata_entry("rows", json!(rows));
             if let Some(p) = &scored.positive {
                 manifest = manifest.with_metadata_entry("positive", p.to_json());
@@ -446,7 +515,10 @@ mod tests {
     use std::collections::BTreeMap;
     use std::path::{Path, PathBuf};
 
-    use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch, RecordBatchIterator};
+    use arrow_array::{
+        ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchIterator,
+        StringArray,
+    };
     use mallops_core::{
         Artifact, ArtifactStore, BlockRegistry, CancelSource, MemorySecretProvider, MemoryStore,
         PayloadSource, PipelineBuilder, RelPath, RunId, Runtime, RuntimeConfig, Status,
@@ -1113,6 +1185,242 @@ mod tests {
         assert!(matches!(e, Err(Error::Config(m)) if m.contains("no predictor")));
     }
 
+    // ---- Clustering evaluation ----
+
+    fn cluster_batch() -> RecordBatch {
+        RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])) as ArrayRef,
+            ),
+            ("p", Arc::new(Int64Array::from(vec![0, 0, 1, 2])) as _),
+            (
+                "species",
+                Arc::new(StringArray::from(vec!["a", "a", "b", "b"])) as _,
+            ),
+        ])
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn evaluate_clustering_metrics_and_feature_selection() {
+        // Label column must not be sent to the predictor; io_schema.input selects the exact columns.
+        let b = Evaluate::clustering(registry_with(false, Some(&["p", "x"])));
+        let model = model_manifest().with_io_schema(json!({
+            "input": [{ "name": "x", "type": "float64" }, { "name": "p", "type": "int64" }]
+        }));
+        let out = run_model(
+            &b,
+            model,
+            &cluster_batch(),
+            None,
+            json!({ "label": "species" }),
+        )
+        .await
+        .unwrap();
+        let d = drafts(out);
+        let m = metrics_of(&d);
+        let raw: Value = serde_json::from_str(&metrics_raw(&d)).unwrap();
+        assert_eq!(
+            raw.as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["completeness", "homogeneity", "v_measure"]
+        );
+        close(&m, "homogeneity", 1.0);
+        close(&m, "completeness", 2.0 / 3.0);
+        close(&m, "v_measure", 0.8);
+
+        let man = &d.get(METRICS).unwrap().manifest;
+        assert_eq!(man.kind, ArtifactKind::Metrics);
+        assert_eq!(man.format, "json");
+        assert_eq!(man.metadata["task"], "clustering");
+        assert_eq!(man.metadata["label"], "species");
+        assert_eq!(man.metadata["rows"], 4);
+        assert!(!man.metadata.contains_key("target"));
+        assert!(!man.metadata.contains_key("positive"));
+        assert!(!man.metadata.contains_key("gate"));
+
+        // Without io_schema.input, every column except `with.label` is sent.
+        run_with(&b, &cluster_batch(), None, json!({ "label": "species" }))
+            .await
+            .unwrap();
+
+        // Int and bool label columns are also accepted.
+        let bool_batch = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(Int64Array::from(vec![10, 10, 20, 20])) as ArrayRef,
+            ),
+            (
+                "lbl",
+                Arc::new(BooleanArray::from(vec![false, false, true, true])) as _,
+            ),
+        ])
+        .unwrap();
+        let b_plain = Evaluate::clustering(registry(false));
+        let m = metrics_of(&drafts(
+            run_with(&b_plain, &bool_batch, None, json!({ "label": "lbl" }))
+                .await
+                .unwrap(),
+        ));
+        close(&m, "v_measure", 1.0);
+    }
+
+    #[test]
+    fn evaluate_clustering_config_validation() {
+        let c = Evaluate::clustering(registry(false));
+        let cls = Evaluate::classification(registry(false));
+        let reg = Evaluate::regression(registry(false));
+        let ok = |blk: &Evaluate, v: Value| blk.validate_config(&v).is_ok();
+
+        assert!(ok(&c, json!({ "label": "species" })));
+        for metric in ["homogeneity", "completeness", "v_measure"] {
+            assert!(ok(
+                &c,
+                json!({ "label": "species", "gate": { "metric": metric, "min": 0.5 } })
+            ));
+        }
+        // label is required and non-empty
+        assert!(!ok(&c, json!({})));
+        assert!(!ok(&c, json!({ "label": "" })));
+        // target, positive, unknown fields and secrets are rejected
+        assert!(!ok(&c, json!({ "label": "species", "target": "y" })));
+        assert!(!ok(&c, json!({ "label": "species", "positive": 1 })));
+        assert!(!ok(&c, json!({ "label": "species", "bogus": 1 })));
+        assert!(!ok(&c, json!({ "label": "${secret:L}" })));
+        // non-clustering gate metrics are rejected
+        assert!(!ok(
+            &c,
+            json!({ "label": "species", "gate": { "metric": "f1", "min": 0.5 } })
+        ));
+        assert!(!ok(
+            &c,
+            json!({ "label": "species", "gate": { "metric": "rmse", "max": 1.0 } })
+        ));
+        // `label` is rejected on classification and regression
+        assert!(!ok(&cls, json!({ "label": "species" })));
+        assert!(!ok(&reg, json!({ "label": "species" })));
+    }
+
+    #[tokio::test]
+    async fn evaluate_clustering_rejects_bad_predictions_and_labels() {
+        let b = Evaluate::clustering(registry(false));
+
+        // Missing label in config -> Error::Config
+        let e = run_with(&b, &cluster_batch(), None, json!({})).await;
+        assert!(matches!(e, Err(Error::Config(_))), "{e:?}");
+
+        // Missing label column in test parquet -> Error::Runtime
+        let e = run_with(&b, &cluster_batch(), None, json!({ "label": "nope" })).await;
+        assert!(matches!(e, Err(Error::Runtime(m)) if m.contains("`nope` not found")));
+
+        // Float label column -> Error::Runtime
+        let float_lbl = RecordBatch::try_from_iter([
+            ("p", Arc::new(Int64Array::from(vec![0, 1])) as ArrayRef),
+            ("lbl", Arc::new(Float64Array::from(vec![0.0, 1.0])) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &float_lbl, None, json!({ "label": "lbl" })).await;
+        assert!(matches!(e, Err(Error::Runtime(_))), "{e:?}");
+
+        // Non-integer predictions (float, string, bool) -> clear Error::Runtime
+        let float_pred = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(Float64Array::from(vec![0.0, 1.5])) as ArrayRef,
+            ),
+            ("lbl", Arc::new(Int64Array::from(vec![0, 1])) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &float_pred, None, json!({ "label": "lbl" })).await;
+        assert!(
+            matches!(&e, Err(Error::Runtime(m)) if m.contains("integer cluster id")),
+            "{e:?}"
+        );
+
+        let str_pred = RecordBatch::try_from_iter([
+            ("p", Arc::new(StringArray::from(vec!["0", "1"])) as ArrayRef),
+            ("lbl", Arc::new(Int64Array::from(vec![0, 1])) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &str_pred, None, json!({ "label": "lbl" })).await;
+        assert!(
+            matches!(&e, Err(Error::Runtime(m)) if m.contains("integer cluster id")),
+            "{e:?}"
+        );
+
+        let bool_pred = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(BooleanArray::from(vec![false, true])) as ArrayRef,
+            ),
+            ("lbl", Arc::new(Int64Array::from(vec![0, 1])) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &bool_pred, None, json!({ "label": "lbl" })).await;
+        assert!(
+            matches!(&e, Err(Error::Runtime(m)) if m.contains("integer cluster id")),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn evaluate_clustering_gate_pass_skip_and_fail() {
+        let b = Evaluate::clustering(registry(false));
+
+        // v_measure = 0.8 -> passes min 0.7
+        let out = run_with(
+            &b,
+            &cluster_batch(),
+            None,
+            json!({ "label": "species", "gate": { "metric": "v_measure", "min": 0.7 } }),
+        )
+        .await
+        .unwrap();
+        let d = drafts(out);
+        assert_eq!(
+            d.get(METRICS).unwrap().manifest.metadata["gate"]["passed"],
+            true
+        );
+
+        // v_measure = 0.8 < min 0.9 -> default on_fail = skip, keeps metrics draft
+        let out = run_with(
+            &b,
+            &cluster_batch(),
+            None,
+            json!({ "label": "species", "gate": { "metric": "v_measure", "min": 0.9 } }),
+        )
+        .await
+        .unwrap();
+        let BlockOutcome::Skipped { reason, outputs } = out else {
+            panic!("expected Skipped, got {out:?}");
+        };
+        assert_eq!(reason, "gate failed: v_measure = 0.8 < min 0.9");
+        assert_eq!(
+            outputs.get(METRICS).unwrap().manifest.metadata["gate"]["passed"],
+            false
+        );
+
+        // on_fail = fail -> Error::Block
+        let e = run_with(
+            &b,
+            &cluster_batch(),
+            None,
+            json!({
+                "label": "species",
+                "gate": { "metric": "completeness", "min": 0.9, "on_fail": "fail" }
+            }),
+        )
+        .await;
+        assert!(
+            matches!(&e, Err(Error::Block { id, .. }) if id == "std/evaluate.clustering"),
+            "{e:?}"
+        );
+    }
+
     // ---- AC4: a real trained model, scored through the real predictor ----
 
     #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]
@@ -1124,6 +1432,51 @@ mod tests {
 
         let store = Arc::new(MemoryStore::new());
         let batch = separable_logistic_batch_int64();
+        let train_in = store_features(&store, &batch, Some("y")).await;
+        // A binary native classifier also emits `probability`: `roc_auc` is computed and gateable.
+        for (algorithm, gate) in [
+            ("logistic_regression", "accuracy"),
+            ("decision_tree_classifier", "roc_auc"),
+        ] {
+            let (_w, trained) = run_block(&store, &train_in, json!({ "algorithm": algorithm }))
+                .await
+                .unwrap();
+            let d = trained.get("model").unwrap();
+            let mid = store
+                .put(d.manifest.clone(), d.payload.as_source())
+                .await
+                .unwrap();
+            let model = Artifact::new(mid, d.manifest.clone());
+            // same data as the held-out set: the problem is separable, so the fit is near perfect
+            let test = train_in.get("train").unwrap().clone();
+            let inputs = Inputs::new().with(MODEL, model).with(TEST, test);
+
+            let mut preds = PredictorRegistry::new();
+            crate::predictor::register_std_predictors(&mut preds).unwrap();
+            let b = Evaluate::classification(Arc::new(preds));
+            let wd = tempfile::tempdir().unwrap();
+            let (ctx, _c) = ctx(
+                &store,
+                wd.path().to_path_buf(),
+                json!({ "gate": { "metric": gate, "min": 0.9 } }),
+            );
+            let out = drafts(b.run(&ctx, inputs).await.unwrap());
+            let m = metrics_of(&out);
+            assert!(m["accuracy"] >= 0.9, "{algorithm}: {m:?}");
+            assert!(m["roc_auc"] >= 0.95, "{algorithm}: {m:?}");
+            assert_eq!(out.get(METRICS).unwrap().manifest.metadata["positive"], 1);
+        }
+    }
+
+    #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]
+    #[tokio::test]
+    async fn evaluate_multiclass_with_smartcore_predictor() {
+        use crate::train::smartcore::tests::{
+            run_block, separable_multiclass_batch_string, store_features,
+        };
+
+        let store = Arc::new(MemoryStore::new());
+        let batch = separable_multiclass_batch_string();
         let train_in = store_features(&store, &batch, Some("y")).await;
         let (_w, trained) = run_block(
             &store,
@@ -1138,7 +1491,6 @@ mod tests {
             .await
             .unwrap();
         let model = Artifact::new(mid, d.manifest.clone());
-        // same data as the held-out set: the problem is separable, so the fit is near perfect
         let test = train_in.get("train").unwrap().clone();
         let inputs = Inputs::new().with(MODEL, model).with(TEST, test);
 
@@ -1149,12 +1501,105 @@ mod tests {
         let (ctx, _c) = ctx(
             &store,
             wd.path().to_path_buf(),
-            json!({ "gate": { "metric": "accuracy", "min": 0.9 } }),
+            json!({ "gate": { "metric": "f1", "min": 0.9 } }),
         );
         let out = drafts(b.run(&ctx, inputs).await.unwrap());
         let m = metrics_of(&out);
-        assert!(m["accuracy"] >= 0.9, "{m:?}");
-        assert!(m["roc_auc"] >= 0.95, "{m:?}");
-        assert_eq!(out.get(METRICS).unwrap().manifest.metadata["positive"], 1);
+        assert!((0.9..=1.0).contains(&m["accuracy"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["precision"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["recall"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["f1"]), "{m:?}");
+        assert!(
+            !m.contains_key("roc_auc"),
+            "multiclass has no roc_auc: {m:?}"
+        );
+    }
+
+    /// AC3: k-means trained on unlabeled features, scored against a label column the model never sees.
+    #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]
+    #[tokio::test]
+    async fn evaluate_clustering_with_smartcore_kmeans() {
+        use crate::train::smartcore::tests::{run_block, store_features};
+
+        // three well separated blobs of four points
+        let x1: Vec<f64> = [0.0, 10.0, 20.0]
+            .iter()
+            .flat_map(|c| [0.0, 0.2, 0.1, 0.3].map(|d| c + d))
+            .collect();
+        let x2: Vec<f64> = [0.0, 10.0, 0.0]
+            .iter()
+            .flat_map(|c| [0.1, 0.0, 0.3, 0.2].map(|d| c + d))
+            .collect();
+        let labels: Vec<&str> = ["a", "b", "c"].iter().flat_map(|l| [*l; 4]).collect();
+        let train = RecordBatch::try_from_iter([
+            ("x1", Arc::new(Float64Array::from(x1.clone())) as ArrayRef),
+            ("x2", Arc::new(Float64Array::from(x2.clone())) as _),
+        ])
+        .unwrap();
+        let test = RecordBatch::try_from_iter([
+            ("x1", Arc::new(Float64Array::from(x1)) as ArrayRef),
+            ("x2", Arc::new(Float64Array::from(x2)) as _),
+            ("species", Arc::new(StringArray::from(labels)) as _),
+        ])
+        .unwrap();
+
+        let store = Arc::new(MemoryStore::new());
+        let train_in = store_features(&store, &train, None).await;
+        let (_w, trained) = run_block(
+            &store,
+            &train_in,
+            json!({ "algorithm": "kmeans", "seed": 7, "hyperparameters": { "k": 3 } }),
+        )
+        .await
+        .unwrap();
+        let d = trained.get("model").unwrap();
+        assert!(!d.manifest.metadata.contains_key("target"));
+        let mid = store
+            .put(d.manifest.clone(), d.payload.as_source())
+            .await
+            .unwrap();
+        let model = Artifact::new(mid, d.manifest.clone());
+        let test_art = store_features(&store, &test, None)
+            .await
+            .get("train")
+            .unwrap()
+            .clone();
+
+        let mut preds = PredictorRegistry::new();
+        crate::predictor::register_std_predictors(&mut preds).unwrap();
+        let b = Evaluate::clustering(Arc::new(preds));
+        let run = |config: Value| {
+            let inputs = Inputs::new()
+                .with(MODEL, model.clone())
+                .with(TEST, test_art.clone());
+            let store = Arc::clone(&store);
+            let b = &b;
+            async move {
+                let wd = tempfile::tempdir().unwrap().keep();
+                let (ctx, _c) = ctx(&store, wd, config);
+                b.run(&ctx, inputs).await.unwrap()
+            }
+        };
+
+        let out = drafts(run(json!({ "label": "species" })).await);
+        let m = metrics_of(&out);
+        // perfect clusters score 1 whatever ids k-means gave them
+        close(&m, "homogeneity", 1.0);
+        close(&m, "completeness", 1.0);
+        close(&m, "v_measure", 1.0);
+        let man = &out.get(METRICS).unwrap().manifest;
+        assert_eq!(man.kind, ArtifactKind::Metrics);
+        assert_eq!(man.metadata["task"], "clustering");
+        assert_eq!(man.metadata["label"], "species");
+        assert_eq!(man.metadata["rows"], 12);
+        assert!(!man.metadata.contains_key("gate"));
+
+        let out = drafts(
+            run(json!({ "label": "species", "gate": { "metric": "v_measure", "min": 0.9 } })).await,
+        );
+        assert_eq!(
+            out.get(METRICS).unwrap().manifest.metadata["gate"]["passed"],
+            true
+        );
     }
 }

@@ -1773,9 +1773,6 @@ pub(crate) mod tests {
         let block = TrainSmartcore::new();
         // Families not landed yet: Error::Config naming the algorithm.
         for alg in [
-            "ridge",
-            "lasso",
-            "elastic_net",
             "knn_classifier",
             "knn_regressor",
             "gaussian_nb",

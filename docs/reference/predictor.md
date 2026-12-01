@@ -17,7 +17,7 @@ All predictor components in `mallops-std` are opt-in (not in `default`):
 | Feature | Dependencies | What it enables |
 |---|---|---|
 | `predictor` | `mallops-core`, `serde`, `serde_json`, `tokio` | Base types (`PredictInput`, `Predictor`, `LoadedPredictor`), `PredictorRegistry`, `register_std_predictors`, and the conformance suite `conformance::check`. |
-| `predict-smartcore` | `predictor` | `SmartcorePredictor` for `smartcore-logistic` and `smartcore-linear`. Evaluates models in-process without depending on the `smartcore` crate. |
+| `predict-smartcore` | `predictor`, `smartcore` `0.7` (`std`, `serde`) | `SmartcorePredictor` for all 13 `smartcore-*` flavors (canonical linear/logistic and native `smartcore` serde wrapper; see [ADR-0010](../adr/0010-smartcore-model-format.md)). |
 | `predict-external` | `predictor`, `tokio/process`, `tokio/io-util`, `tokio/time` | `ExternalPythonPredictor` for `sklearn-pickle`. Evaluates models via an external Python worker subprocess communicating over NDJSON v1. |
 
 ## Core types and traits
@@ -155,7 +155,7 @@ pub fn register_std_predictors(registry: &mut PredictorRegistry) -> Result<(), E
 
 Registers all standard predictors enabled by active Cargo feature flags:
 
-- `SmartcorePredictor` when `predict-smartcore` is enabled (`smartcore-logistic`, `smartcore-linear`).
+- `SmartcorePredictor` when `predict-smartcore` is enabled (all 13 `smartcore-*` flavors).
 - `ExternalPythonPredictor` when `predict-external` is enabled (`sklearn-pickle`).
 
 Fails with `Error::Validation` if a standard flavor is already present in `registry`.
@@ -192,66 +192,86 @@ It validates compliance without panicking, returning `Err(String)` on the first 
 
 ## `SmartcorePredictor`
 
-Feature: `predict-smartcore`. Serves models trained by
-[`std/train.smartcore`](train-smartcore.md) in-process without linking to `smartcore` (pure Rust, no BLAS,
-zero unsafe code).
+Feature: `predict-smartcore`. Serves all models trained by
+[`std/train.smartcore`](train-smartcore.md) in-process (pure Rust, no BLAS, zero unsafe code).
+Linear-family flavors (`smartcore-logistic`, `smartcore-linear`) are evaluated directly from the
+canonical `model.json`; all other flavors deserialize `smartcore` `0.7` `serde` payloads from a
+versioned wrapper ([ADR-0010](../adr/0010-smartcore-model-format.md)).
 
-- **Flavors:** `smartcore-logistic`, `smartcore-linear`
-- **`executes_code()`:** `false` (safe data format, permitted by default without `--trust-unsafe-flavors`)
+- **Flavors (13):**
+  - Canonical: `smartcore-logistic` (`logistic_regression`, binary v1 and multiclass v2),
+    `smartcore-linear` (`linear_regression`, `ridge`, `lasso`, `elastic_net`)
+  - Native (`v: 2` wrapper): `smartcore-decision-tree-classifier`, `smartcore-decision-tree-regressor`,
+    `smartcore-random-forest-classifier`, `smartcore-random-forest-regressor`,
+    `smartcore-extra-trees-regressor`, `smartcore-xgboost-regressor`, `smartcore-knn-classifier`,
+    `smartcore-knn-regressor`, `smartcore-gaussian-nb`, `smartcore-bernoulli-nb`, `smartcore-kmeans`
+- **`executes_code()`:** `false` (data-only deserialization, never executes code; permitted by
+  default without `--trust-unsafe-flavors`)
 
-### Load validation rules
+### Load validation, structural checks, and safety
 
-During `load(artifact, payload_dir)`, `SmartcorePredictor` performs exhaustive validation:
+During `load(artifact, payload_dir)`, `SmartcorePredictor` validates the manifest and `model.json`
+before accepting a model:
 
-1. **Artifact kind:** `artifact.manifest().kind` must be `ArtifactKind::Model`.
-2. **Artifact format:** `artifact.manifest().format` must be `"json"`.
-3. **Artifact flavor:** `artifact.manifest().flavor` must be present and match one of `smartcore-logistic`
-   or `smartcore-linear`.
-4. **Payload file:** `payload_dir/model.json` must exist, be valid JSON, and reject unknown fields
-   (`deny_unknown_fields`).
-5. **Schema version:** `v` must equal `1` (`MODEL_SCHEMA_VERSION`).
-6. **Flavor & algorithm alignment:**
-   - `smartcore-logistic` requires `algorithm: "logistic_regression"`.
-   - `smartcore-linear` requires `algorithm: "linear_regression"`.
-   - Any mismatch fails with an error.
-7. **Features:** `features` list must be non-empty and must not contain duplicate feature names.
-8. **Target:** `target` column name must not be empty.
-9. **Coefficients:** `coefficients.len()` must equal `features.len()`, and all coefficients must be finite
-   floating-point numbers.
-10. **Intercept:** `intercept` must be a finite floating-point number.
-11. **Algorithm-specific fields:**
-    - For `logistic_regression`:
-      - `classes` is required and must contain exactly **2** distinct classes (`int64`, `bool`, or `string`).
-      - `threshold` is required and must be a finite floating-point number.
-    - For `linear_regression`:
-      - `classes` and `threshold` must be omitted (`null` / absent).
+1. **Manifest:** `kind` must be `ArtifactKind::Model`, `format` must be `"json"`, and `flavor` must
+   be present and in `flavors()`.
+2. **Payload file:** `payload_dir/model.json` must exist, be valid JSON, and reject unknown wrapper
+   fields (`deny_unknown_fields`).
+3. **Canonical linear (`smartcore-linear`, `v: 1`):** `algorithm` must be one of
+   `linear_regression`, `ridge`, `lasso`, or `elastic_net`; `features` non-empty and unique;
+   `target` non-empty; finite `intercept` and `coefficients` matching `features.len()`; `classes`
+   and `threshold` omitted.
+4. **Canonical logistic (`smartcore-logistic`):**
+   - **Binary (`v: 1`):** `algorithm: "logistic_regression"`, finite `intercept`/`coefficients`
+     matching `features.len()`, `classes` with exactly 2 distinct values, finite `threshold`.
+   - **Multiclass (`v: 2`):** `algorithm: "logistic_regression"`, `classes` with `k >= 3` distinct
+     values, `intercepts` of length `k`, `coefficients_by_class` of shape `k × features.len()`, all
+     finite.
+5. **Native wrapper (`v: 2`):**
+   - `v` must equal `2`, `framework_version` must match the compiled `smartcore` minor version
+     (`"0.7"`), and `algorithm.flavor()` must match the manifest `flavor`.
+   - `features` must be non-empty with no duplicates.
+   - `target` must be non-empty for supervised models and omitted for `kmeans`.
+   - `classes` must be non-empty for classifiers and omitted for regressors and `kmeans`.
+6. **Structural validation (availability protection, [ADR-0010 D3](../adr/0010-smartcore-model-format.md#d3-trust-availability-and-data-sensitivity)):**
+   before typed deserialization, `SmartcorePredictor` inspects the raw `serde_json::Value` of
+   `model` so a crafted payload cannot hang or crash `mallops serve`:
+   - **Trees / forests:** every `nodes` array is non-empty; for each node `i`, `true_child` and
+     `false_child` are either both absent (leaf) or both present with indices strictly in
+     `(i, nodes.len())` (guaranteeing acyclicity) and `split_feature < features.len()`.
+   - **XGBoost:** `regressors` is non-empty; every nested node has either both `left`/`right`
+     children (with `split_feature_idx < features.len()`) or neither.
+   - **kNN:** valid `LinearSearch` or `CoverTree` with non-empty finite `data` rows of length
+     `features.len()`, `1 <= k <= n_samples`, `y` of length `n_samples` (class indices in bounds
+     for classifiers), and `CoverTree` node indices `< n_samples`.
+   - **Gaussian / Bernoulli NB:** non-empty in-bounds `class_labels`, matching `class_count` and
+     finite `class_priors`, and finite distribution matrices (`theta`/`var` or
+     `feature_log_prob`/`feature_count` + `n_features`) matching `features.len()`.
+   - **k-means:** `k >= 2`, `size` of length `k`, and `k` finite centroids of length
+     `features.len()`.
+7. **Runtime panic isolation & blocking pool:** all native predictions execute inside
+   `std::panic::catch_unwind`, mapping any panic from `smartcore` to `Error::Runtime`. Native
+   `predict_batch` runs on `tokio::task::spawn_blocking` so CPU-bound inference does not block
+   async worker threads.
 
 ### Input and output shapes
 
 - **Input:** `PredictInput::Json` containing a JSON object.
-  - The object keys must match `model.json`'s `features` list **exactly** (missing or extra keys are
+  - Keys must match `model.json`'s `features` list **exactly** (missing or extra keys are
     rejected).
-  - Each value must be a finite JSON number or a boolean (`true` maps to `1.0`, `false` maps to `0.0`).
+  - Each value must be a finite JSON number or a boolean (`true` maps to `1.0`, `false` maps to
+    `0.0`).
   - Non-object JSON and `PredictInput::Bytes` are rejected with `Error::Runtime`.
-- **Output (`smartcore-logistic`):**
-  - Returns `PredictInput::Json` with shape:
-    ```json
-    {
-      "prediction": <class>,
-      "probability": <f64>
-    }
-    ```
-  - Probability calculation: `p = 1.0 / (1.0 + exp(-(intercept + Σ coefficients[i] * x[i])))`.
-  - Prediction decision: `classes[1]` when `p >= threshold`, otherwise `classes[0]`.
-  - Preserves the original JSON type of `classes` (`int64`, `bool`, or `string`).
-- **Output (`smartcore-linear`):**
-  - Returns `PredictInput::Json` with shape:
-    ```json
-    {
-      "prediction": <f64>
-    }
-    ```
-  - Calculated as: `prediction = intercept + Σ coefficients[i] * x[i]`.
+- **Output shapes by flavor:**
+
+| Flavors | Output JSON | Notes |
+|---|---|---|
+| `smartcore-logistic` (binary, `v: 1`) | `{"prediction": <class>, "probability": <f64>}` | `p = 1 / (1 + exp(-(intercept + Σ w_i x_i)))` = `P(classes[1])`; predicts `classes[1]` when `p >= threshold`, else `classes[0]`. Preserves original JSON type of `classes`. |
+| `smartcore-logistic` (multiclass, `v: 2`) | `{"prediction": <class>, "probabilities": {<class_str>: <f64>, ...}}` | Softmax over `z[c] = intercepts[c] + Σ w_{c,i} x_i`. `probabilities` keys are the string form of `classes` (e.g. `"0"`, `"true"`, `"low"`). |
+| `smartcore-decision-tree-classifier`, `smartcore-knn-classifier` | `{"prediction": <class>, "probabilities": {<class_str>: <f64>, ...}}` | `prediction` preserves the original JSON type of `classes`; `probabilities` keys are the string form of `classes` (emitted for both binary and multiclass). |
+| `smartcore-random-forest-classifier`, `smartcore-gaussian-nb`, `smartcore-bernoulli-nb` | `{"prediction": <class>}` | `smartcore` 0.7 does not expose `predict_proba` for these classifiers; only `prediction` is emitted. |
+| `smartcore-linear`, `smartcore-decision-tree-regressor`, `smartcore-random-forest-regressor`, `smartcore-extra-trees-regressor`, `smartcore-xgboost-regressor`, `smartcore-knn-regressor` | `{"prediction": <f64>}` | Finite numeric prediction. |
+| `smartcore-kmeans` | `{"prediction": <i64>}` | Non-negative integer cluster id (`0..k`). |
 
 ---
 
@@ -396,14 +416,17 @@ The host maps this to `Error::Runtime("worker error: ValueError: missing feature
 | Missing manifest flavor (`SmartcorePredictor`) | `Error::Config` | `"model artifact manifest is missing \`flavor\`"` |
 | Unsupported manifest flavor | `Error::Config` | `"unsupported smartcore flavor \`<flavor>\`"` / `"unsupported flavor <flavor:?>"` (external, missing flavor included: `None`) |
 | Missing or invalid `model.json` / `model.pkl` | `Error::Runtime` | `<path>: <io error>` or `"invalid model.json: <serde error>"` |
-| Unsupported `model.json` schema version | `Error::Runtime` | `"unsupported model schema version <v>, expected 1"` |
+| Unsupported `model.json` schema version | `Error::Runtime` | `"unsupported model schema version <v>, expected 1"` / `"expected 1 or 2"` / `"expected 2"` |
+| Smartcore `framework_version` mismatch | `Error::Runtime` | `"model was trained with smartcore <v>, this build serves 0.7"` |
 | Algorithm / flavor mismatch | `Error::Runtime` | `"manifest flavor \`<flavor>\` does not match model algorithm \`<alg>\`"` |
 | Empty or duplicate `features` in `model.json` | `Error::Runtime` | `"model \`features\` list must not be empty"` / `"duplicate feature \`<f>\` in model payload"` |
-| Empty `target` in `model.json` | `Error::Runtime` | `"model \`target\` must not be empty"` |
-| Coefficient length mismatch | `Error::Runtime` | `"model has <N> coefficients for <M> features"` |
-| Non-finite intercept, coefficients, or threshold | `Error::Runtime` | `"model \`intercept\` must be finite"` / `"model \`coefficients\` must all be finite"` / `"logistic_regression \`threshold\` must be finite"` |
-| Logistic model with class count != 2, or equal classes | `Error::Runtime` | `"logistic_regression model requires exactly 2 classes, got <N>"` / `"logistic_regression model requires 2 distinct classes"` |
-| Linear model specifying classes or threshold | `Error::Runtime` | `"linear_regression model must not specify \`<field>\`"` |
+| Empty, missing, or forbidden `target` in `model.json` | `Error::Runtime` | `"model \`target\` must not be empty"` / `"model is missing \`target\`"` / `"clustering model must not specify \`target\`"` |
+| Structural validation failure on native `model.json` (cyclic tree, out-of-bounds feature/child/class index, mismatched dimensions) | `Error::Runtime` | descriptive message naming the invalid field or node |
+| Native smartcore panic during prediction | `Error::Runtime` | `"smartcore panicked while predicting: malformed model"` / `"k-means predict panicked"` |
+| Coefficient length mismatch | `Error::Runtime` | `"model has <N> coefficients for <M> features"` / `"model class <c> has <N> coefficients for <M> features"` |
+| Non-finite intercept, coefficients, or threshold | `Error::Runtime` | `"model \`intercept\` must be finite"` / `"model \`intercepts\` must all be finite"` / `"model \`coefficients\` must all be finite"` / `"model \`coefficients_by_class\` must all be finite"` / `"logistic_regression \`threshold\` must be finite"` |
+| Logistic model with invalid class count or duplicates | `Error::Runtime` | `"logistic_regression model requires exactly 2 classes, got <N>"` / `"multiclass logistic_regression model requires at least 3 classes, got <N>"` / duplicate classes |
+| Linear model specifying classes or threshold | `Error::Runtime` | `"<alg> model must not specify \`<field>\`"` |
 | Input missing expected features or extra keys | `Error::Runtime` | `"missing feature \`<name>\`"` / `"unexpected feature \`<name>\`"` |
 | Input feature value is not finite number or bool | `Error::Runtime` | `"feature \`<name>\` must be a finite number or boolean"` |
 | Non-JSON input passed to smartcore/external | `Error::Runtime` | `"smartcore predictor expects a JSON object of feature values"` (non-object JSON) / `"smartcore predictor expects JSON input"` (bytes) / `"sklearn-pickle takes JSON input, got bytes"` |

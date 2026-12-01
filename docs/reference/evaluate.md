@@ -1,7 +1,7 @@
-# `std/evaluate` (`std/evaluate.classification` and `std/evaluate.regression`)
+# `std/evaluate` (`std/evaluate.classification`, `std/evaluate.regression`, `std/evaluate.clustering`)
 
-Model evaluation and quality-gate blocks for classification and regression. Behind the optional
-`evaluate` Cargo feature of `mallops-std` (`evaluate = ["predictor", "_ingest", "dep:arrow-select"]`,
+Model evaluation and quality-gate blocks for classification, regression, and clustering. Behind the
+optional `evaluate` Cargo feature of `mallops-std` (`evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]`,
 not in `default`, no new crate dependency; enabled in `mallops-cli` together with `predict-smartcore`
 and `predict-external`).
 See [SPEC FR-EVL-1 / FR-EVL-2](../SPEC.md#36-model-evaluation).
@@ -34,6 +34,21 @@ blocks:
         on_fail: fail
 ```
 
+For clustering:
+
+```yaml
+blocks:
+  eval:
+    use: std/evaluate.clustering
+    in: { model: clusters.model, test: labeled.test }
+    with:
+      label: segment
+      gate:
+        metric: v_measure
+        min: 0.70
+        on_fail: skip
+```
+
 ## Configuration (`with:`)
 
 Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the same parser as
@@ -41,15 +56,16 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `target` | non-empty string | none | Target column name. Falls back to `metadata["target"]` of the `test` input artifact if omitted; if absent in both, or if both are set and differ, the run fails. |
-| `positive` | JSON scalar (`int64`, `bool`, or `string`) | none | **Classification only.** Explicit positive class label for binary classification. Rejected on `std/evaluate.regression` and on multiclass (`> 2` classes) classification. |
+| `target` | non-empty string | none | **Classification and regression only.** Target column name. Falls back to `metadata["target"]` of the `test` input artifact if omitted; if absent in both, or if both are set and differ, the run fails. Rejected on `std/evaluate.clustering`. |
+| `label` | non-empty string | required (clustering) | **Clustering only.** Ground-truth label column name in `test` against which predicted cluster IDs are evaluated. Required on `std/evaluate.clustering`; rejected on classification and regression. |
+| `positive` | JSON scalar (`int64`, `bool`, or `string`) | none | **Classification only.** Explicit positive class label for binary classification. Rejected on `std/evaluate.regression`, `std/evaluate.clustering`, and multiclass (`> 2` classes) classification. |
 | `gate` | object | none | Optional quality gate: `{ metric, min?, max?, on_fail? }`. |
 
 ### `gate` fields
 
 | Key | Type | Default | Constraints |
 |---|---|---|---|
-| `metric` | string | required | Must be a metric of the block's task (`accuracy`, `precision`, `recall`, `f1`, `roc_auc` for classification; `rmse`, `mae`, `r2` for regression). |
+| `metric` | string | required | Must be a metric of the block's task (`accuracy`, `precision`, `recall`, `f1`, `roc_auc` for classification; `rmse`, `mae`, `r2` for regression; `homogeneity`, `completeness`, `v_measure` for clustering). |
 | `min` | `f64` | none | Finite inclusive lower bound (`value >= min`). |
 | `max` | `f64` | none | Finite inclusive upper bound (`value <= max`). |
 | `on_fail` | `skip` \| `fail` | `skip` | Action when the gate check fails. |
@@ -60,15 +76,18 @@ Validation rules (`validate_config`):
 - `gate` must specify at least one of `min` or `max`. Specifying both is allowed (closed interval
   `[min, max]`, endpoints inclusive) as long as `min <= max`.
 - Non-finite `min` or `max` values (`NaN`, `±inf`) are rejected.
-- Setting `positive` on `std/evaluate.regression` is rejected.
+- Setting `positive` on `std/evaluate.regression` or `std/evaluate.clustering` is rejected.
+- Setting `label` on classification/regression, or omitting `label` / setting `target` on
+  `std/evaluate.clustering`, is rejected.
 - Strings containing `${secret:` anywhere in the config are rejected (as in
   [`std/external`](external.md)).
 
 ## Ports
 
-Both blocks have `version: "0.1.0"` and `Stage::Evaluate`:
+All three blocks have `version: "0.1.0"` and `Stage::Evaluate`:
 
-- **Block IDs:** `std/evaluate.classification`, `std/evaluate.regression`.
+- **Block IDs:** `std/evaluate.classification`, `std/evaluate.regression`,
+  `std/evaluate.clustering`.
 - **Inputs:**
   - `model` (required): `kind: model`, any `format`, any `flavor` (dispatched at runtime through
     [`PredictorRegistry`](predictor.md#predictorregistry)).
@@ -84,9 +103,10 @@ Both blocks have `version: "0.1.0"` and `Stage::Evaluate`:
   flavors such as `sklearn-pickle` are allowed during evaluation. A missing `flavor` in the model
   manifest is an error. Without any `predict-*` feature enabled in `mallops-std`, the blocks still
   register but fail at runtime with `"no predictor for flavor \`<flavor>\`"`.
-- **Target resolution:** uses `with.target` when set, otherwise `metadata["target"]` (string) from
-  the `test` input artifact manifest. Missing in both is an error; present in both with different
-  values is an error.
+- **Target / label resolution:** classification and regression use `with.target` when set,
+  otherwise `metadata["target"]` (string) from the `test` input artifact manifest (missing in both
+  or differing values fail). `std/evaluate.clustering` always reads the required `with.label`
+  column from `test`.
 - **Test dataset:** the entire `test` Parquet file is loaded into memory. Empty datasets (`0` rows)
   fail with `Error::Runtime`.
 - **Feature columns sent to the predictor:**
@@ -94,7 +114,7 @@ Both blocks have `version: "0.1.0"` and `Stage::Evaluate`:
     sent. Each entry is either a string or an object with a `name` (the `{ "name", "type" }` form
     written by `std/train.smartcore`). A missing column, or an empty array, fails with
     `Error::Runtime`.
-  - Otherwise, every column in the `test` Parquet schema except the target column is sent.
+  - Otherwise, every column in the `test` Parquet schema except the target/label column is sent.
   - Supported Arrow feature column types are `Int64`, `Float64`, `Boolean`, and `Utf8`. Nulls are
     encoded as JSON `null`; non-finite `Float64` values (`NaN`, `±inf`) are also encoded as JSON
     `null` (leaving handling to the predictor). Any other Arrow type (including `Date32`) fails with
@@ -136,7 +156,8 @@ overflow) fails with `Error::Runtime` regardless of `gate.on_fail`.
 - **Multiclass (`> 2` classes):**
   - Setting `with.positive` fails with `Error::Runtime`.
   - `accuracy` plus macro-averaged `precision`, `recall`, `f1` (division by zero yields `0.0`).
-  - `roc_auc` is omitted.
+  - `roc_auc` is omitted. Per-class `probabilities` maps emitted by predictors (e.g. multiclass
+    logistic, decision tree, kNN) are ignored by `std/evaluate.classification`.
 
 ### Regression (`std/evaluate.regression`)
 
@@ -147,6 +168,26 @@ overflow) fails with `Error::Runtime` regardless of `gate.on_fail`.
 - **Metrics:** `rmse`, `mae`, `r2`.
 - **Constant `y_true`:** when `y_true` has zero variance, `r2` is `1.0` if all residuals are `0.0`
   and `0.0` otherwise (matching scikit-learn's `force_finite=True`).
+
+### Clustering (`std/evaluate.clustering`)
+
+- **Ground-truth labels (`with.label`):** Arrow `Int64`, `Boolean`, or `Utf8` (`Float64` and null
+  values fail with `Error::Runtime`).
+- **Predictions (`y_pred`):** `prediction` must be a JSON integer cluster ID (`int64`; nulls,
+  non-integers, or other types fail with `Error::Runtime`).
+- **Metrics:** `homogeneity`, `completeness`, `v_measure` (in `[0.0, 1.0]`), computed from
+  conditional entropies `H(C|K)` and `H(K|C)` where `C` is the ground-truth label distribution and
+  `K` is the predicted cluster distribution:
+  - `homogeneity = 1 - H(C|K) / H(C)`
+  - `completeness = 1 - H(K|C) / H(K)`
+  - `v_measure = 2 * homogeneity * completeness / (homogeneity + completeness)`
+- **Degenerate cases (matching scikit-learn):**
+  - When all ground-truth labels are identical (`H(C) == 0`), `homogeneity` is `1.0`.
+  - When all predicted cluster IDs are identical (`H(K) == 0`), `completeness` is `1.0`.
+  - When `homogeneity + completeness == 0`, `v_measure` is `0.0`.
+  - Note: in `std/train.smartcore` with `kmeans`, keep the ground-truth label column out of the
+    training features (or declared as `metadata["target"]`) so it is not used during clustering,
+    while keeping it in the `test` dataset for `std/evaluate.clustering`.
 
 ## Output (`metrics.json`) and manifest
 
@@ -168,8 +209,9 @@ Output manifest fields:
 - `kind`: `metrics`
 - `format`: `json`
 - `metadata`:
-  - `task`: `"classification"` or `"regression"`
-  - `target`: target column name
+  - `task`: `"classification"`, `"regression"`, or `"clustering"`
+  - `target`: target column name (classification and regression)
+  - `label`: ground-truth label column name (clustering)
   - `rows`: number of evaluated rows
   - `positive`: positive class label (present only for binary classification)
   - `gate`: present only when `with.gate` is configured (`{ "metric", "min"?, "max"?, "on_fail", "passed" }`)
@@ -215,12 +257,12 @@ When `with.gate` is configured:
 
 | Situation | Error |
 |---|---|
-| Unknown field, invalid gate `metric` for task, neither `min` nor `max` set, `min > max`, non-finite `min`/`max`, `positive` on regression, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
+| Unknown field, invalid gate `metric` for task, neither `min` nor `max` set, `min > max`, non-finite `min`/`max`, `positive` on regression/clustering, `label` on classification/regression, missing `label` or set `target` on clustering, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
 | Missing predictor for model `flavor` (including when no `predict-*` feature is enabled) | `Error::Config` |
 | Gate `metric` not available at runtime (e.g. `roc_auc` omitted) | `Error::Config` |
-| Missing `flavor` in model manifest, missing `target`, `with.target` differing from `metadata["target"]`, or missing column | `Error::Runtime` |
-| Unsupported Arrow column type, `0` rows, invalid target value (`Float64`/null in classification, null/non-finite in regression) | `Error::Runtime` |
-| `outputs.len() != rows`, non-object predictor output, missing `prediction`, type mismatch in labels/`positive`, `positive` set on multiclass, single class without `with.positive` | `Error::Runtime` |
+| Missing `flavor` in model manifest, missing `target`, `with.target` differing from `metadata["target"]`, or missing target/label/feature column | `Error::Runtime` |
+| Unsupported Arrow column type, `0` rows, invalid target/label value (`Float64`/null in classification or clustering, null/non-finite in regression) | `Error::Runtime` |
+| `outputs.len() != rows`, non-object predictor output, missing `prediction`, non-integer `prediction` in clustering, type mismatch in labels/`positive`, `positive` set on multiclass, single class without `with.positive` | `Error::Runtime` |
 | `probability` present in only some rows, non-numeric, non-finite, or outside `[0.0, 1.0]` | `Error::Runtime` |
 | Non-finite computed metric (e.g. overflow in regression) | `Error::Runtime` |
 | Gate failed with `on_fail: fail` | `Error::Block` |
@@ -237,5 +279,5 @@ When `with.gate` is configured:
 - **No production-model comparison in v0.1:** comparing metrics against the current production model
   in a registry is planned for v0.2 ([SPEC §3.6](../SPEC.md#36-model-evaluation)).
 - **Shared standard `PredictorRegistry` in v0.1:** `register_std` builds a single
-  `PredictorRegistry` with `register_std_predictors` and shares it between both evaluate blocks;
+  `PredictorRegistry` with `register_std_predictors` and shares it across the evaluate blocks;
   injecting custom predictors from library code is out of scope for v0.1.

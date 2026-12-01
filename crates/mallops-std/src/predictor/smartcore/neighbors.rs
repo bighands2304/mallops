@@ -517,6 +517,21 @@ mod tests {
         assert_eq!(out["prediction"], "low");
         assert_eq!(out["probabilities"]["low"], 1.0);
         assert_eq!(out["probabilities"]["high"], 0.0);
+        // Classes sort as ["high", "low", "mid"]: check both ends of the index mapping too.
+        for (x1, x2, class) in [(14.0, 2.0, "high"), (0.0, 0.0, "mid")] {
+            let out = loaded
+                .predict(PredictInput::Json(json!({ "x1": x1, "x2": x2 })))
+                .await
+                .unwrap();
+            assert_eq!(
+                out,
+                PredictInput::Json(json!({ "prediction": class, "probabilities": {
+                "high": f64::from(class == "high"),
+                "low": 0.0,
+                "mid": f64::from(class == "mid"),
+            } }))
+            );
+        }
     }
 
     /// Writes `wrapper` as the `model.json` of `f` and loads it.

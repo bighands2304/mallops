@@ -1505,10 +1505,10 @@ mod tests {
         );
         let out = drafts(b.run(&ctx, inputs).await.unwrap());
         let m = metrics_of(&out);
-        assert!(m["accuracy"] >= 0.9, "{m:?}");
-        assert!(m["precision"] >= 0.9, "{m:?}");
-        assert!(m["recall"] >= 0.9, "{m:?}");
-        assert!(m["f1"] >= 0.9, "{m:?}");
+        assert!((0.9..=1.0).contains(&m["accuracy"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["precision"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["recall"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["f1"]), "{m:?}");
         assert!(
             !m.contains_key("roc_auc"),
             "multiclass has no roc_auc: {m:?}"

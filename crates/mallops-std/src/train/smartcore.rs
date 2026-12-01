@@ -2600,6 +2600,19 @@ pub(crate) mod tests {
         };
         let expected_bytes = serde_json::to_vec(&expected_payload).unwrap();
         assert_eq!(actual_bytes, expected_bytes);
+        // The v1 layout itself is frozen: field names and order, classes, threshold.
+        let text = std::str::from_utf8(&actual_bytes).unwrap();
+        assert!(
+            text.starts_with(
+                r#"{"v":1,"algorithm":"logistic_regression","features":["x1","x2"],"target":"y","intercept":"#
+            ),
+            "{text}"
+        );
+        assert!(text.contains(r#","coefficients":["#), "{text}");
+        assert!(
+            text.ends_with(r#"],"classes":[0,1],"threshold":0.5}"#),
+            "{text}"
+        );
     }
 
     #[test]

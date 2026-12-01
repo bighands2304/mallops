@@ -81,6 +81,7 @@ nav:
       - std/train.smartcore: reference/train-smartcore.md
       - std/validate.tabular: reference/validate.md
       - std/evaluate: reference/evaluate.md
+      - std/predict.batch: reference/predict-batch.md
       - std/package: reference/package.md
       - mallops serve: reference/serve.md
       - Predictor contract: reference/predictor.md

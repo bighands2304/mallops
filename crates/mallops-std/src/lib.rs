@@ -8,7 +8,7 @@ mod evaluate;
 #[cfg(feature = "external")]
 mod external;
 #[cfg(feature = "_ingest")]
-// Without an ingest block only the shared Arrow/Parquet helpers are used (by preprocess / train.smartcore / evaluate / validate).
+// Without an ingest block only the shared Arrow/Parquet helpers are used (by preprocess / train.smartcore / evaluate / validate / predict.batch).
 #[cfg_attr(
     not(any(feature = "ingest-csv", feature = "ingest-parquet")),
     allow(dead_code)
@@ -16,12 +16,15 @@ mod external;
 mod ingest;
 #[cfg(feature = "package")]
 mod package;
+#[cfg(feature = "predict-batch")]
+mod predict_batch;
 #[cfg(feature = "predictor")]
 pub mod predictor;
 #[cfg(feature = "preprocess-tabular")]
 mod preprocess;
 #[cfg(any(
     feature = "evaluate",
+    feature = "predict-batch",
     all(feature = "serve-http", feature = "preprocess-tabular")
 ))]
 mod rows;
@@ -47,6 +50,7 @@ use mallops_core::{BlockRegistry, Error};
     feature = "external",
     feature = "train-smartcore",
     feature = "evaluate",
+    feature = "predict-batch",
     feature = "validate"
 ))]
 pub(crate) fn has_secret_ref(value: &impl serde::Serialize) -> bool {
@@ -73,18 +77,27 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
     registry.register(Arc::new(external::External::new()))?;
     #[cfg(feature = "train-smartcore")]
     registry.register(Arc::new(train::smartcore::TrainSmartcore::new()))?;
-    #[cfg(feature = "evaluate")]
-    {
-        // One predictor registry shared by both evaluate blocks. Without a `predict-*` feature
-        // the blocks register but fail at run time with "no predictor for flavor".
+    // One predictor registry shared by the evaluate and predict.batch blocks. Without a
+    // `predict-*` feature the blocks register but fail at run time with "no predictor for flavor".
+    #[cfg(any(feature = "evaluate", feature = "predict-batch"))]
+    let predictors = {
         let mut predictors = predictor::PredictorRegistry::new();
         predictor::register_std_predictors(&mut predictors)?;
-        let predictors = Arc::new(predictors);
+        Arc::new(predictors)
+    };
+    #[cfg(feature = "evaluate")]
+    {
         registry.register(Arc::new(evaluate::Evaluate::classification(Arc::clone(
             &predictors,
         ))))?;
-        registry.register(Arc::new(evaluate::Evaluate::regression(predictors)))?;
+        registry.register(Arc::new(evaluate::Evaluate::regression(Arc::clone(
+            &predictors,
+        ))))?;
     }
+    #[cfg(feature = "predict-batch")]
+    registry.register(Arc::new(predict_batch::PredictBatch::new(Arc::clone(
+        &predictors,
+    ))))?;
     #[cfg(feature = "package")]
     registry.register(Arc::new(package::PackageBlock::new()))?;
     #[cfg(feature = "validate")]
@@ -112,6 +125,7 @@ mod tests {
         let eval_reg: BlockRef = "std/evaluate.regression".parse().unwrap();
         let package: BlockRef = "std/package".parse().unwrap();
         let validate: BlockRef = "std/validate.tabular".parse().unwrap();
+        let predict_batch: BlockRef = "std/predict.batch".parse().unwrap();
 
         assert_eq!(registry.contains(&csv), cfg!(feature = "ingest-csv"));
         assert_eq!(
@@ -131,6 +145,10 @@ mod tests {
         assert_eq!(registry.contains(&eval_reg), cfg!(feature = "evaluate"));
         assert_eq!(registry.contains(&package), cfg!(feature = "package"));
         assert_eq!(registry.contains(&validate), cfg!(feature = "validate"));
+        assert_eq!(
+            registry.contains(&predict_batch),
+            cfg!(feature = "predict-batch")
+        );
     }
 
     #[test]
@@ -146,6 +164,7 @@ mod tests {
             feature = "train-smartcore",
             feature = "evaluate",
             feature = "package",
+            feature = "predict-batch",
             feature = "validate"
         )) {
             assert!(matches!(second, Err(Error::Validation(_))), "{second:?}");

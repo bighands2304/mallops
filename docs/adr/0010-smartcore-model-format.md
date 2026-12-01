@@ -41,7 +41,7 @@ We need a model format that preserves the portable canonical format where it wor
 
 ### D2 — Dependencies and determinism
 
-- Enabling `smartcore`'s `serde` feature pulls in transitive crates `typetag`, `typetag-impl`, `erased-serde`, `inventory`, and `once_cell` (all MIT/Apache-2.0, allowed by `deny.toml`).
+- Enabling `smartcore`'s `serde` feature pulls in transitive crates `typetag`, `typetag-impl`, `erased-serde`, `inventory`, and `typeid` (all MIT/Apache-2.0, allowed by `deny.toml`).
 - These dependencies live **only** behind optional `mallops-std` features (`train-smartcore`, `predict-smartcore`). [ADR-0007](0007-core-contracts-revision.md) D8 forbids `inventory` in `mallops-core` and for block registration; it does not forbid an optional ML backend in `mallops-std` from transitively depending on it.
 - Avoiding `serde` via a custom canonical format is not just extra code — it is infeasible because `smartcore` 0.7 does not expose fitted internal state via public getters.
 - `smartcore`'s `std_rand` feature stays disabled so fitting remains deterministic (an omitted `seed` defaults to `0`).
@@ -69,7 +69,7 @@ The following `smartcore` algorithms are explicitly cut from `#54`:
 ## Consequences
 
 - `std/train.smartcore` covers classic tabular ML (linear, trees, ensembles, kNN, Naive Bayes, k-means) in pure Rust while keeping existing binary `v: 1` linear and logistic models loadable unchanged.
-- `predict-smartcore` now compiles `smartcore` (`serde`) and its transitive dependencies (`typetag`, `typetag-impl`, `erased-serde`, `inventory`, `once_cell`) in `mallops-std`; `mallops-core` and builds without smartcore features are unaffected.
+- `predict-smartcore` now compiles `smartcore` (`serde`) and its transitive dependencies (`typetag`, `typetag-impl`, `erased-serde`, `inventory`, `typeid`) in `mallops-std`; `mallops-core` and builds without smartcore features are unaffected.
 - Native `model.json` artifacts are coupled to the compiled `smartcore` minor version (`0.7`); minor upgrades require retraining or an explicit migration path.
 - Structural validation and `catch_unwind` protect `mallops serve` against malformed native models while preserving `executes_code = false`.
 - Reference documentation must warn that `kNN` and `k-means` packages embed training data.

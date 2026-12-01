@@ -690,4 +690,122 @@ mod tests {
         assert!(matches!(r, Err(Error::Config(_))), "{r:?}");
         assert!(!wd.path().join(DATA).exists());
     }
+
+    /// Real preprocess -> train -> package -> predict.batch equals the offline
+    /// transform + predictor on the same raw rows.
+    #[cfg(all(
+        feature = "train-smartcore",
+        feature = "predict-smartcore",
+        feature = "preprocess-tabular"
+    ))]
+    #[tokio::test]
+    async fn predict_batch_matches_predictor() {
+        use crate::preprocess::PreprocessTabular;
+        use crate::train::smartcore::TrainSmartcore;
+
+        let n = 60usize;
+        let a: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let b: Vec<f64> = (0..n).map(|i| ((i * 7) % 11) as f64).collect();
+        let cat: Vec<&str> = (0..n).map(|i| ["u", "v", "w"][i % 3]).collect();
+        let y: Vec<i64> = (0..n)
+            .map(|i| i64::from(a[i] * 0.3 + b[i] > 14.0))
+            .collect();
+        let raw = RecordBatch::try_from_iter([
+            (
+                "id",
+                Arc::new(Int64Array::from((0..n as i64).collect::<Vec<_>>())) as ArrayRef,
+            ),
+            ("a", Arc::new(Float64Array::from(a)) as _),
+            ("b", Arc::new(Float64Array::from(b)) as _),
+            ("cat", Arc::new(StringArray::from(cat)) as _),
+            ("y", Arc::new(Int64Array::from(y)) as _),
+        ])
+        .unwrap();
+
+        let mut predictors = PredictorRegistry::new();
+        crate::predictor::register_std_predictors(&mut predictors).unwrap();
+        let predictors = Arc::new(predictors);
+
+        let mut reg = BlockRegistry::new();
+        reg.register(Arc::new(Src {
+            spec: BlockSpec::new("t/data", "1", Stage::Ingest)
+                .with_output(Port::new("out", ArtifactKind::Dataset).with_format("parquet")),
+            batch: Some(raw.clone()),
+        }))
+        .unwrap();
+        reg.register(Arc::new(PreprocessTabular::new())).unwrap();
+        reg.register(Arc::new(TrainSmartcore::new())).unwrap();
+        reg.register(Arc::new(PackageBlock::new())).unwrap();
+        reg.register(Arc::new(PredictBatch::new(Arc::clone(&predictors))))
+            .unwrap();
+        let mut pb = PipelineBuilder::new("e2e");
+        pb.block("data", "t/data".parse().unwrap());
+        pb.block("prep", "std/preprocess.tabular".parse().unwrap())
+            .input("data", "data.out")
+            .with(json!({ "target": "y", "steps": [
+                { "select": { "columns": ["a", "b", "cat", "y"] } },
+                { "split": { "test": 0.2, "seed": 3 } },
+                { "scale": { "method": "standard" } },
+                { "encode": { "method": "one_hot", "columns": ["cat"] } },
+            ] }));
+        pb.block("train", "std/train.smartcore".parse().unwrap())
+            .input("train", "prep.train")
+            .with(json!({ "algorithm": "logistic_regression" }));
+        pb.block("pkg", "std/package".parse().unwrap())
+            .input("model", "train.model")
+            .input("preprocess", "prep.transform");
+        pb.block("predict", "std/predict.batch".parse().unwrap())
+            .input("package", "pkg.package")
+            .input("data", "data.out")
+            .with(json!({ "keep_columns": ["id", "y"] }));
+        let p = pb.build(&reg).unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let rt = Runtime::new(RuntimeConfig::new(
+            Arc::clone(&store) as Arc<dyn ArtifactStore>
+        ));
+        let s = rt.run(&p).await.unwrap();
+        assert!(s.is_success(), "{s:#?}");
+        assert_eq!(s.nodes["predict"].status, Status::Succeeded);
+        let out = read_output(&store, &s).await;
+        assert_eq!(names(&out), ["id", "y", "prediction", "probability"]);
+
+        // offline: Package::load + transform + predictor on the same raw rows
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_id = s.nodes["pkg"].outputs["package"];
+        let pkg = Package::load(store.as_ref(), &pkg_id, &dir.path().join("pkg"))
+            .await
+            .unwrap();
+        let (_, tdir) = pkg.transform().unwrap();
+        let t = FittedTransform::from_dir(&tdir).unwrap();
+        let tb = t.apply_batch(&raw).unwrap();
+        let model = pkg.model().manifest().clone();
+        let r = rows(&tb, &feature_names(&model, &tb, t.target()).unwrap()).unwrap();
+        let loaded = predictors
+            .get(pkg.flavor(), true)
+            .unwrap()
+            .load(pkg.model(), &pkg.model_dir())
+            .await
+            .unwrap();
+        let want = loaded
+            .predict_batch(r.into_iter().map(PredictInput::Json).collect())
+            .await
+            .unwrap();
+        let want = parse_outputs(want, n).unwrap();
+
+        let got = out.column_by_name("prediction").unwrap();
+        let got = got.as_any().downcast_ref::<Int64Array>().unwrap();
+        let want_pred: Vec<i64> = want.values.iter().map(|v| v.as_i64().unwrap()).collect();
+        assert_eq!(got.values().to_vec(), want_pred);
+        assert!(
+            want_pred.contains(&0) && want_pred.contains(&1),
+            "{want_pred:?}"
+        );
+        let got_p = out.column_by_name("probability").unwrap();
+        let got_p = got_p.as_any().downcast_ref::<Float64Array>().unwrap();
+        assert_eq!(got_p.values().to_vec(), want.proba.unwrap());
+        // kept columns come from the original input
+        let id = out.column_by_name("id").unwrap();
+        let id = id.as_any().downcast_ref::<Int64Array>().unwrap();
+        assert_eq!(id.values().to_vec(), (0..n as i64).collect::<Vec<_>>());
+    }
 }

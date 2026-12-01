@@ -1155,4 +1155,51 @@ mod tests {
         assert!(m["roc_auc"] >= 0.95, "{m:?}");
         assert_eq!(out.get(METRICS).unwrap().manifest.metadata["positive"], 1);
     }
+
+    #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]
+    #[tokio::test]
+    async fn evaluate_multiclass_with_smartcore_predictor() {
+        use crate::train::smartcore::tests::{
+            run_block, separable_multiclass_batch_string, store_features,
+        };
+
+        let store = Arc::new(MemoryStore::new());
+        let batch = separable_multiclass_batch_string();
+        let train_in = store_features(&store, &batch, Some("y")).await;
+        let (_w, trained) = run_block(
+            &store,
+            &train_in,
+            json!({ "algorithm": "logistic_regression" }),
+        )
+        .await
+        .unwrap();
+        let d = trained.get("model").unwrap();
+        let mid = store
+            .put(d.manifest.clone(), d.payload.as_source())
+            .await
+            .unwrap();
+        let model = Artifact::new(mid, d.manifest.clone());
+        let test = train_in.get("train").unwrap().clone();
+        let inputs = Inputs::new().with(MODEL, model).with(TEST, test);
+
+        let mut preds = PredictorRegistry::new();
+        crate::predictor::register_std_predictors(&mut preds).unwrap();
+        let b = Evaluate::classification(Arc::new(preds));
+        let wd = tempfile::tempdir().unwrap();
+        let (ctx, _c) = ctx(
+            &store,
+            wd.path().to_path_buf(),
+            json!({ "gate": { "metric": "f1", "min": 0.9 } }),
+        );
+        let out = drafts(b.run(&ctx, inputs).await.unwrap());
+        let m = metrics_of(&out);
+        assert!(m["accuracy"] >= 0.9, "{m:?}");
+        assert!(m["precision"] >= 0.9, "{m:?}");
+        assert!(m["recall"] >= 0.9, "{m:?}");
+        assert!(m["f1"] >= 0.9, "{m:?}");
+        assert!(
+            !m.contains_key("roc_auc"),
+            "multiclass has no roc_auc: {m:?}"
+        );
+    }
 }

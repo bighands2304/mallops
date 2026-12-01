@@ -95,32 +95,27 @@ impl PredictBatch {
     }
 }
 
-/// JSON rows for the predictor from the raw `batch`, without a transform.
-fn plain_rows(batch: &RecordBatch, model: &Manifest) -> Result<Vec<Value>, Error> {
-    // The raw target (if the model records it) is not a feature.
+/// JSON rows for the predictor: through the transform when there is one, else the raw columns
+/// (minus the model's recorded `target`, which is not a feature).
+fn feature_rows(
+    batch: &RecordBatch,
+    model: &Manifest,
+    #[cfg(feature = "preprocess-tabular")] transform: Option<&FittedTransform>,
+) -> Result<Vec<Value>, Error> {
+    #[cfg(feature = "preprocess-tabular")]
+    if let Some(t) = transform {
+        let transformed = t.apply_batch(batch)?;
+        return rows(
+            &transformed,
+            &feature_names(model, &transformed, t.target())?,
+        );
+    }
     let target = model
         .metadata
         .get("target")
         .and_then(Value::as_str)
         .unwrap_or_default();
     rows(batch, &feature_names(model, batch, target)?)
-}
-
-/// JSON rows for the predictor: through the transform when there is one.
-#[cfg(feature = "preprocess-tabular")]
-fn feature_rows(
-    batch: &RecordBatch,
-    model: &Manifest,
-    transform: Option<&FittedTransform>,
-) -> Result<Vec<Value>, Error> {
-    let Some(t) = transform else {
-        return plain_rows(batch, model);
-    };
-    let transformed = t.apply_batch(batch)?;
-    rows(
-        &transformed,
-        &feature_names(model, &transformed, t.target())?,
-    )
 }
 
 /// Arrow column for the `prediction` JSON values: int64, float64, utf8 or bool; no mixing.
@@ -153,7 +148,7 @@ fn prediction_array(values: &[Value]) -> Result<ArrayRef, Error> {
 /// Writes `keep` columns of `batch` + predictions to `path`; returns the row count.
 fn write_predictions(
     batch: &RecordBatch,
-    keep: &[String],
+    keep: &[usize],
     pred: Predictions,
     path: &Path,
     cancel: &CancelToken,
@@ -161,10 +156,7 @@ fn write_predictions(
     let schema = batch.schema();
     let mut fields = Vec::new();
     let mut cols: Vec<ArrayRef> = Vec::new();
-    for name in keep {
-        let i = schema
-            .index_of(name)
-            .map_err(|_| Error::Config(format!("keep_columns: `{name}` not in the input data")))?;
+    for &i in keep {
         fields.push(schema.field(i).clone());
         cols.push(Arc::clone(batch.column(i)));
     }
@@ -222,20 +214,23 @@ impl Block for PredictBatch {
             // Read and check the input before loading anything heavy.
             let (file, keep, cancel) = (
                 data_dir.join(DATA_FILE),
-                cfg.keep_columns.clone(),
+                cfg.keep_columns,
                 ctx.cancel().clone(),
             );
-            let batch = blocking(move || {
+            let (batch, keep) = blocking(move || {
                 let batch = read_parquet_batch(&file, &cancel)?;
                 if batch.num_rows() == 0 {
                     return Err(Error::Runtime("the input data has no rows".into()));
                 }
-                if let Some(c) = keep.iter().find(|c| batch.column_by_name(c).is_none()) {
-                    return Err(Error::Config(format!(
-                        "keep_columns: `{c}` not in the input data"
-                    )));
-                }
-                Ok(batch)
+                let idx = keep
+                    .iter()
+                    .map(|c| {
+                        batch.schema().index_of(c).map_err(|_| {
+                            Error::Config(format!("keep_columns: `{c}` not in the input data"))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok((batch, idx))
             })
             .await?;
 
@@ -260,22 +255,20 @@ impl Block for PredictBatch {
             }
             let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
 
-            let batch = Arc::new(batch);
-            let b = Arc::clone(&batch);
+            let b = batch.clone(); // cheap: columns are Arc-ed
             let json_rows = blocking(move || {
-                #[cfg(feature = "preprocess-tabular")]
-                let r = feature_rows(&b, &model, transform.as_ref());
-                #[cfg(not(feature = "preprocess-tabular"))]
-                let r = plain_rows(&b, &model);
-                r
+                feature_rows(
+                    &b,
+                    &model,
+                    #[cfg(feature = "preprocess-tabular")]
+                    transform.as_ref(),
+                )
             })
             .await?;
             let n = batch.num_rows();
-            if json_rows.len() != n {
-                return Err(Error::Runtime(format!(
-                    "the transform changed the row count ({n} -> {})",
-                    json_rows.len()
-                )));
+            // M2: the last cancel check before the (uninterruptible) predict_batch
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
             }
 
             let outputs = loaded
@@ -287,7 +280,7 @@ impl Block for PredictBatch {
             let pred = parse_outputs(outputs, n)?;
 
             let path = ctx.workdir().join(DATA_FILE);
-            let (p, keep, cancel) = (path.clone(), cfg.keep_columns, ctx.cancel().clone());
+            let (p, cancel) = (path.clone(), ctx.cancel().clone());
             let written =
                 blocking(move || write_predictions(&batch, &keep, pred, &p, &cancel)).await?;
             let manifest = Manifest::new(ArtifactKind::Dataset, "parquet")
@@ -303,9 +296,6 @@ impl Block for PredictBatch {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
-
-    use arrow_array::Array;
     use mallops_core::{
         Artifact, ArtifactStore, BlockRegistry, CachePolicy, CancelSource, MemorySecretProvider,
         MemoryStore, PipelineBuilder, RunId, RunSummary, Runtime, RuntimeConfig, Status,
@@ -343,6 +333,11 @@ mod tests {
                 let PredictInput::Json(row) = input else {
                     return Err(Error::Runtime("json only".into()));
                 };
+                if row.get("y").is_some() {
+                    return Err(Error::Runtime(
+                        "the target `y` reached the predictor".into(),
+                    ));
+                }
                 let mut out = json!({ "prediction": row["p"] });
                 if !row["q"].is_null() {
                     out["probability"] = row["q"].clone();
@@ -370,17 +365,25 @@ mod tests {
         Arc::new(r)
     }
 
-    /// Test source: a Parquet dataset (`batch`) or, without one, a mock model.
+    enum SrcKind {
+        Data(RecordBatch),
+        /// Mock model, optionally recording a `target` in its metadata.
+        Model(Option<&'static str>),
+        /// Opaque transform (never applied: only for the no-`preprocess-tabular` rejection).
+        Transform,
+    }
+
+    /// Test source of one artifact.
     struct Src {
         spec: BlockSpec,
-        batch: Option<RecordBatch>,
+        kind: SrcKind,
     }
 
     impl Block for Src {
         fn spec(&self) -> &BlockSpec {
             &self.spec
         }
-        // The cache key ignores `batch`: always re-run (same bytes -> same artifact id).
+        // The cache key ignores `kind`: always re-run (same bytes -> same artifact id).
         fn cache_policy<'a>(&'a self, _: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
             Box::pin(async { Ok(CachePolicy::Uncacheable) })
         }
@@ -390,8 +393,8 @@ mod tests {
             _: Inputs,
         ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
             Box::pin(async move {
-                let draft = match &self.batch {
-                    Some(b) => {
+                let draft = match &self.kind {
+                    SrcKind::Data(b) => {
                         let path = ctx.workdir().join(DATA_FILE);
                         write_batch(b, &path);
                         OutputDraft::new(
@@ -399,9 +402,16 @@ mod tests {
                             DraftPayload::File(path),
                         )
                     }
-                    None => OutputDraft::new(
-                        Manifest::new(ArtifactKind::Model, "json").with_flavor(FLAVOR),
-                        DraftPayload::Bytes(b"m".to_vec()),
+                    SrcKind::Model(target) => {
+                        let mut m = Manifest::new(ArtifactKind::Model, "json").with_flavor(FLAVOR);
+                        if let Some(t) = target {
+                            m = m.with_metadata_entry("target", json!(t));
+                        }
+                        OutputDraft::new(m, DraftPayload::Bytes(b"m".to_vec()))
+                    }
+                    SrcKind::Transform => OutputDraft::new(
+                        Manifest::new(ArtifactKind::Transform, "json"),
+                        DraftPayload::Bytes(b"{}".to_vec()),
                     ),
                 };
                 Ok(BlockOutcome::Produced(
@@ -417,36 +427,67 @@ mod tests {
         write_parquet(iter, path, path, &cancel).unwrap();
     }
 
+    fn col<T: arrow_array::Array + 'static>(v: T) -> ArrayRef {
+        Arc::new(v)
+    }
+
     fn data_batch() -> RecordBatch {
         RecordBatch::try_from_iter([
-            (
-                "id",
-                Arc::new(Int64Array::from(vec![10, 20, 30])) as ArrayRef,
-            ),
-            (
-                "name",
-                Arc::new(StringArray::from(vec!["a", "b", "c"])) as _,
-            ),
-            ("p", Arc::new(Int64Array::from(vec![0, 1, 1])) as _),
-            ("q", Arc::new(Float64Array::from(vec![0.1, 0.6, 0.9])) as _),
+            ("id", col(Int64Array::from(vec![10, 20, 30]))),
+            ("name", col(StringArray::from(vec!["a", "b", "c"]))),
+            ("p", col(Int64Array::from(vec![0, 1, 1]))),
+            ("q", col(Float64Array::from(vec![0.1, 0.6, 0.9]))),
         ])
         .unwrap()
     }
 
+    /// Variations of the packaged model.
+    #[derive(Default)]
+    struct Opts {
+        /// Bundle an (opaque) transform in the package.
+        transform: bool,
+        /// `metadata.target` of the model.
+        target: Option<&'static str>,
+    }
+
     /// `src_model -> package` and `src_data -> predict` (config `with`) over `store`.
     async fn run_pipeline(store: &Arc<MemoryStore>, batch: RecordBatch, with: Value) -> RunSummary {
+        run_pipeline_with(store, batch, with, Opts::default()).await
+    }
+
+    async fn run_pipeline_with(
+        store: &Arc<MemoryStore>,
+        batch: RecordBatch,
+        with: Value,
+        opts: Opts,
+    ) -> RunSummary {
+        let src = |id: &'static str, stage, port: Port, kind| {
+            Arc::new(Src {
+                spec: BlockSpec::new(id, "1", stage).with_output(port),
+                kind,
+            })
+        };
         let mut reg = BlockRegistry::new();
-        reg.register(Arc::new(Src {
-            spec: BlockSpec::new("t/model", "1", Stage::Train)
-                .with_output(Port::new("out", ArtifactKind::Model)),
-            batch: None,
-        }))
+        reg.register(src(
+            "t/model",
+            Stage::Train,
+            Port::new("out", ArtifactKind::Model),
+            SrcKind::Model(opts.target),
+        ))
         .unwrap();
-        reg.register(Arc::new(Src {
-            spec: BlockSpec::new("t/data", "1", Stage::Ingest)
-                .with_output(Port::new("out", ArtifactKind::Dataset).with_format("parquet")),
-            batch: Some(batch),
-        }))
+        reg.register(src(
+            "t/transform",
+            Stage::Preprocess,
+            Port::new("out", ArtifactKind::Transform),
+            SrcKind::Transform,
+        ))
+        .unwrap();
+        reg.register(src(
+            "t/data",
+            Stage::Ingest,
+            Port::new("out", ArtifactKind::Dataset).with_format("parquet"),
+            SrcKind::Data(batch),
+        ))
         .unwrap();
         reg.register(Arc::new(PackageBlock::new())).unwrap();
         reg.register(Arc::new(PredictBatch::new(mock_registry())))
@@ -454,8 +495,14 @@ mod tests {
         let mut b = PipelineBuilder::new("predict");
         b.block("model", "t/model".parse().unwrap());
         b.block("data", "t/data".parse().unwrap());
-        b.block("pkg", "std/package".parse().unwrap())
-            .input("model", "model.out");
+        if opts.transform {
+            b.block("tr", "t/transform".parse().unwrap());
+        }
+        let mut pkg = b.block("pkg", "std/package".parse().unwrap());
+        pkg.input("model", "model.out");
+        if opts.transform {
+            pkg.input("preprocess", "tr.out");
+        }
         b.block("predict", "std/predict.batch".parse().unwrap())
             .input("package", "pkg.package")
             .input("data", "data.out")
@@ -495,27 +542,27 @@ mod tests {
             .collect()
     }
 
-    /// Runs the block directly on the staged artifacts (for error paths).
+    /// Runs the block directly on the staged artifacts of `s` (for error paths), in `workdir`.
     async fn run_direct(
         store: &Arc<MemoryStore>,
         s: &RunSummary,
         config: Value,
-        cancel: Option<CancelSource>,
+        cancel: &CancelSource,
+        predictors: Arc<PredictorRegistry>,
+        workdir: &Path,
     ) -> Result<BlockOutcome, Error> {
         let inputs = Inputs::new()
             .with(PACKAGE, artifact(store, s, "pkg", "package").await)
             .with(DATA, artifact(store, s, "data", "out").await);
-        let cancel = cancel.unwrap_or_default();
-        let wd: PathBuf = tempfile::tempdir().unwrap().keep();
         let ctx = Context::new(
             RunId::new(),
-            wd,
+            workdir.to_path_buf(),
             Arc::clone(store) as Arc<dyn ArtifactStore>,
             config,
             cancel.token(),
             Arc::new(MemorySecretProvider::default()),
         );
-        PredictBatch::new(mock_registry()).run(&ctx, inputs).await
+        PredictBatch::new(predictors).run(&ctx, inputs).await
     }
 
     #[tokio::test]
@@ -530,25 +577,15 @@ mod tests {
         assert!(s.is_success(), "{s:?}");
         let out = read_output(&store, &s).await;
         assert_eq!(names(&out), ["name", "id", "prediction", "probability"]);
-        assert_eq!(out.num_rows(), 3);
-        let id = out.column_by_name("id").unwrap();
-        assert_eq!(
-            id.as_any().downcast_ref::<Int64Array>().unwrap().values(),
-            &[10, 20, 30]
-        );
-        let name = out.column_by_name("name").unwrap();
-        let name = name.as_any().downcast_ref::<StringArray>().unwrap();
-        assert_eq!(name.value(2), "c");
-        let pred = out.column_by_name("prediction").unwrap();
-        assert_eq!(pred.data_type(), &DataType::Int64);
-        assert_eq!(
-            pred.as_any().downcast_ref::<Int64Array>().unwrap().values(),
-            &[0, 1, 1]
-        );
-        let pr = out.column_by_name("probability").unwrap();
-        let pr = pr.as_any().downcast_ref::<Float64Array>().unwrap();
-        assert_eq!(pr.values(), &[0.1, 0.6, 0.9]);
-        assert_eq!(pr.null_count(), 0);
+        let want = [
+            ("name", col(StringArray::from(vec!["a", "b", "c"]))),
+            ("id", col(Int64Array::from(vec![10, 20, 30]))),
+            ("prediction", col(Int64Array::from(vec![0, 1, 1]))),
+            ("probability", col(Float64Array::from(vec![0.1, 0.6, 0.9]))),
+        ];
+        for (name, array) in want {
+            assert_eq!(out.column_by_name(name).unwrap(), &array, "{name}");
+        }
 
         let a = artifact(&store, &s, "predict", PREDICTIONS).await;
         let m = a.manifest();
@@ -561,20 +598,78 @@ mod tests {
         assert_eq!(m.flavor, None);
 
         // default: no kept columns, and no `probability` when the model has none
-        let b = RecordBatch::try_from_iter([(
-            "p",
-            Arc::new(Float64Array::from(vec![1.5, 2.5])) as ArrayRef,
-        )])
-        .unwrap();
+        let b =
+            RecordBatch::try_from_iter([("p", col(Float64Array::from(vec![1.5, 2.5])))]).unwrap();
         let s = run_pipeline(&store, b, json!({})).await;
         let out = read_output(&store, &s).await;
         assert_eq!(names(&out), ["prediction"]);
-        assert_eq!(out.column(0).data_type(), &DataType::Float64);
+        assert_eq!(out.column(0), &col(Float64Array::from(vec![1.5, 2.5])));
 
-        // a missing kept column is a config error (checked before any model is loaded)
-        let r = run_direct(&store, &s, json!({ "keep_columns": ["nope"] }), None).await;
+        // a missing kept column is a config error, before any model is loaded
+        let wd = tempfile::tempdir().unwrap();
+        let r = run_direct(
+            &store,
+            &s,
+            json!({ "keep_columns": ["nope"] }),
+            &CancelSource::new(),
+            mock_registry(),
+            wd.path(),
+        )
+        .await;
         assert!(
             matches!(r, Err(Error::Config(ref m)) if m.contains("nope")),
+            "{r:?}"
+        );
+        assert!(!wd.path().join(PACKAGE).exists(), "package was loaded");
+    }
+
+    #[tokio::test]
+    async fn predict_batch_excludes_model_target_without_io_schema() {
+        // The mock fails if a row carries the target `y`; `p` (echoed) must still arrive.
+        let store = Arc::new(MemoryStore::new());
+        let batch = RecordBatch::try_from_iter([
+            ("p", col(Int64Array::from(vec![3, 4]))),
+            ("y", col(Int64Array::from(vec![0, 1]))),
+        ])
+        .unwrap();
+        let opts = Opts {
+            target: Some("y"),
+            ..Opts::default()
+        };
+        let s = run_pipeline_with(&store, batch.clone(), json!({}), opts).await;
+        assert!(s.is_success(), "{s:?}");
+        let out = read_output(&store, &s).await;
+        assert_eq!(
+            out.column_by_name("prediction").unwrap(),
+            &col(Int64Array::from(vec![3, 4]))
+        );
+        // control: without a recorded target `y` is sent, which the mock rejects
+        let s = run_pipeline(&store, batch, json!({})).await;
+        assert_eq!(s.nodes["predict"].status, Status::Failed);
+    }
+
+    #[cfg(not(feature = "preprocess-tabular"))]
+    #[tokio::test]
+    async fn predict_batch_transform_needs_preprocess_tabular() {
+        let store = Arc::new(MemoryStore::new());
+        let opts = Opts {
+            transform: true,
+            ..Opts::default()
+        };
+        let s = run_pipeline_with(&store, data_batch(), json!({}), opts).await;
+        assert_eq!(s.nodes["pkg"].status, Status::Succeeded, "{s:?}");
+        let wd = tempfile::tempdir().unwrap();
+        let r = run_direct(
+            &store,
+            &s,
+            json!({}),
+            &CancelSource::new(),
+            mock_registry(),
+            wd.path(),
+        )
+        .await;
+        assert!(
+            matches!(r, Err(Error::Config(ref m)) if m.contains("preprocess-tabular")),
             "{r:?}"
         );
     }
@@ -630,19 +725,22 @@ mod tests {
         let s = run_pipeline(&store, data_batch(), json!({})).await;
 
         // prediction typing: int+float widen to float, mixing kinds / nulls fail
+        let typed = |v: &[Value]| prediction_array(v).unwrap();
         assert_eq!(
-            prediction_array(&[json!(1), json!(2.5)])
-                .unwrap()
-                .data_type(),
-            &DataType::Float64
+            &typed(&[json!(1), json!(2.5)]),
+            &col(Float64Array::from(vec![1.0, 2.5]))
         );
         assert_eq!(
-            prediction_array(&[json!("a")]).unwrap().data_type(),
-            &DataType::Utf8
+            &typed(&[json!(1), json!(2)]),
+            &col(Int64Array::from(vec![1, 2]))
         );
         assert_eq!(
-            prediction_array(&[json!(true)]).unwrap().data_type(),
-            &DataType::Boolean
+            &typed(&[json!("a"), json!("b")]),
+            &col(StringArray::from(vec!["a", "b"]))
+        );
+        assert_eq!(
+            &typed(&[json!(true), json!(false)]),
+            &col(BooleanArray::from(vec![true, false]))
         );
         for bad in [
             vec![json!(1), json!("a")],
@@ -664,7 +762,8 @@ mod tests {
         // cancelled before the run
         let c = CancelSource::new();
         c.cancel();
-        let r = run_direct(&store, &s, json!({}), Some(c)).await;
+        let wd = tempfile::tempdir().unwrap();
+        let r = run_direct(&store, &s, json!({}), &c, mock_registry(), wd.path()).await;
         assert!(matches!(r, Err(Error::Cancelled)), "{r:?}");
     }
 
@@ -672,21 +771,17 @@ mod tests {
     async fn predict_batch_unknown_flavor_fails_before_fetch() {
         let store = Arc::new(MemoryStore::new());
         let s = run_pipeline(&store, data_batch(), json!({})).await;
-        let inputs = Inputs::new()
-            .with(PACKAGE, artifact(&store, &s, "pkg", "package").await)
-            .with(DATA, artifact(&store, &s, "data", "out").await);
         let wd = tempfile::tempdir().unwrap();
-        let ctx = Context::new(
-            RunId::new(),
-            wd.path().to_path_buf(),
-            Arc::clone(&store) as Arc<dyn ArtifactStore>,
+        let empty = Arc::new(PredictorRegistry::new());
+        let r = run_direct(
+            &store,
+            &s,
             json!({}),
-            CancelSource::new().token(),
-            Arc::new(MemorySecretProvider::default()),
-        );
-        let r = PredictBatch::new(Arc::new(PredictorRegistry::new()))
-            .run(&ctx, inputs)
-            .await;
+            &CancelSource::new(),
+            empty,
+            wd.path(),
+        )
+        .await;
         assert!(matches!(r, Err(Error::Config(_))), "{r:?}");
         assert!(!wd.path().join(DATA).exists());
     }
@@ -730,7 +825,7 @@ mod tests {
         reg.register(Arc::new(Src {
             spec: BlockSpec::new("t/data", "1", Stage::Ingest)
                 .with_output(Port::new("out", ArtifactKind::Dataset).with_format("parquet")),
-            batch: Some(raw.clone()),
+            kind: SrcKind::Data(raw.clone()),
         }))
         .unwrap();
         reg.register(Arc::new(PreprocessTabular::new())).unwrap();

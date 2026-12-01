@@ -150,8 +150,8 @@ pub fn register_std_predictors(registry: &mut PredictorRegistry) -> Result<(), E
     Ok(())
 }
 
-#[cfg(any(feature = "evaluate", feature = "predict-batch"))]
 /// Predictions parsed from the predictor's outputs.
+#[cfg(any(feature = "evaluate", feature = "predict-batch"))]
 pub(crate) struct Predictions {
     pub(crate) values: Vec<serde_json::Value>,
     /// P(larger class) per row, present in every row or in none.

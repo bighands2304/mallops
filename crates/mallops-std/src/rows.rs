@@ -1,4 +1,4 @@
-//! Arrow `RecordBatch` → JSON feature rows for predictors (shared by `evaluate` and `serve`).
+//! Arrow `RecordBatch` → JSON feature rows for predictors (shared by `evaluate`, `predict.batch` and `serve`).
 
 use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray};
 use mallops_core::{Error, Manifest};

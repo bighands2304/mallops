@@ -190,7 +190,6 @@ pub(crate) struct ModelPayload {
 
 /// Multiclass logistic regression (`k > 2` classes), `v: 2` under `smartcore-logistic`; the
 /// prediction is the softmax over `intercepts[c] + coefficients_by_class[c] · x`.
-#[allow(dead_code)] // written and read by the linear family (#54, task 54.1)
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct MulticlassLogisticPayload {
@@ -228,7 +227,6 @@ pub(crate) struct NativeModel {
 /// Concrete smartcore types of the native models, shared by train and predictor so both sides
 /// (de)serialize the same type: serde does not encode the type parameters, so a mismatch would
 /// still compile. Features are always `DenseMatrix<f64>`; classifiers use `u32` class indices.
-#[allow(dead_code)] // used by the family modules as they land (#54, tasks 54.2a-c)
 pub(crate) mod native {
     use smartcore::cluster::kmeans::KMeans;
     use smartcore::ensemble::extra_trees_regressor::ExtraTreesRegressor;

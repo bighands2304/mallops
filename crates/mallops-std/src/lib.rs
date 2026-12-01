@@ -15,8 +15,8 @@ mod external;
 )]
 mod ingest;
 #[cfg(any(feature = "evaluate", feature = "train-smartcore"))]
-// Without `evaluate` only the metric names (validation of `with.search`) are used until the
-// search runs (#54).
+// Without `evaluate` (only `train.smartcore`'s `with.search`), clustering metrics and the JSON
+// label helpers are unused.
 #[cfg_attr(not(feature = "evaluate"), allow(dead_code))]
 mod metrics;
 #[cfg(feature = "package")]

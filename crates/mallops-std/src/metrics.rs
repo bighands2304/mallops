@@ -197,16 +197,11 @@ pub(crate) fn classification(
                 "with.positive is only valid for binary classification".into()
             }));
         }
-        let (mut p, mut r, mut f) = (0.0, 0.0, 0.0);
-        for class in &classes {
-            let (cp, cr, cf) = class_prf(y_true, y_pred, class);
-            (p, r, f) = (p + cp, r + cr, f + cf);
-        }
-        let k = classes.len() as f64;
+        let (p, r, f) = macro_prf(y_true, y_pred);
         values.extend([
-            ("precision".to_owned(), p / k),
-            ("recall".to_owned(), r / k),
-            ("f1".to_owned(), f / k),
+            ("precision".to_owned(), p),
+            ("recall".to_owned(), r),
+            ("f1".to_owned(), f),
         ]);
         None
     };
@@ -215,6 +210,19 @@ pub(crate) fn classification(
         values,
         positive: positive_class,
     })
+}
+
+/// Macro-averaged precision, recall and F1 over the classes of `y_true ∪ y_pred` (sklearn
+/// `average='macro'`). The inputs must not both be empty.
+pub(crate) fn macro_prf(y_true: &[Label], y_pred: &[Label]) -> (f64, f64, f64) {
+    let classes: BTreeSet<&Label> = y_true.iter().chain(y_pred).collect();
+    let (mut p, mut r, mut f) = (0.0, 0.0, 0.0);
+    for class in &classes {
+        let (cp, cr, cf) = class_prf(y_true, y_pred, class);
+        (p, r, f) = (p + cp, r + cr, f + cf);
+    }
+    let k = classes.len() as f64;
+    (p / k, r / k, f / k)
 }
 
 /// Regression metrics: `rmse`, `mae`, `r2`.

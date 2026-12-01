@@ -142,38 +142,41 @@ fn take_target(y: &Target, idx: &[usize]) -> Target {
     }
 }
 
-fn pred_to_label(v: f64) -> Result<Label, Error> {
-    if !v.is_finite() || v.fract() != 0.0 || v < 0.0 || v > f64::from(u32::MAX) {
-        return Err(Error::Runtime(format!(
-            "classifier predicted invalid class index `{v}`"
-        )));
-    }
-    Ok(Label::I64(v as i64))
-}
-
 fn score_fold(
     y_true: &Target,
     y_pred: &[f64],
     metric: &str,
     positive: Option<&Label>,
 ) -> Result<f64, Error> {
-    let computed = match y_true {
+    let values = match y_true {
         Target::Classes(ys) => {
             let truth: Vec<Label> = ys.iter().map(|&c| Label::I64(i64::from(c))).collect();
-            let preds: Vec<Label> = y_pred
-                .iter()
-                .map(|&v| pred_to_label(v))
-                .collect::<Result<_, _>>()?;
-            metrics::classification(&truth, &preds, None, positive)?
+            // ponytail: every classifier `FittedModel::predict` returns `f64::from(u32)` indices.
+            let preds: Vec<Label> = y_pred.iter().map(|&v| Label::I64(v as i64)).collect();
+            match positive {
+                Some(_) => metrics::classification(&truth, &preds, None, positive)?.values,
+                // Multiclass target: always macro over the fold's classes, even when the fold
+                // observes only one or two of them.
+                None => {
+                    let correct = truth.iter().zip(&preds).filter(|(t, p)| t == p).count();
+                    let (p, r, f) = metrics::macro_prf(&truth, &preds);
+                    BTreeMap::from([
+                        ("accuracy".to_owned(), correct as f64 / truth.len() as f64),
+                        ("precision".to_owned(), p),
+                        ("recall".to_owned(), r),
+                        ("f1".to_owned(), f),
+                    ])
+                }
+            }
         }
-        Target::Values(ys) => metrics::regression(ys, y_pred)?,
+        Target::Values(ys) => metrics::regression(ys, y_pred)?.values,
         Target::None => {
             return Err(Error::Runtime(
                 "internal error: search scoring requires a supervised target".into(),
             ));
         }
     };
-    computed.values.get(metric).copied().ok_or_else(|| {
+    values.get(metric).copied().ok_or_else(|| {
         Error::Runtime(format!(
             "metric `{metric}` is not available for cross-validation scoring"
         ))
@@ -264,7 +267,8 @@ pub(crate) fn run(
     }
 
     // For binary classification fix the positive class from the full target (larger class index,
-    // matching `evaluate.classification`) so a fold missing one class still scores cleanly.
+    // matching `evaluate.classification`) so a fold missing one class still scores cleanly; a
+    // multiclass target (`None`) is always scored with macro averages.
     let binary_positive = match y {
         Target::Classes(ys) => {
             let distinct: BTreeSet<u32> = ys.iter().copied().collect();
@@ -756,6 +760,51 @@ mod tests {
         .await;
         assert!(third.is_success(), "{third:?}");
         assert!(!third.nodes["train"].cached);
+    }
+
+    #[test]
+    fn score_fold_multiclass_target_is_macro_on_a_two_class_fold() {
+        use super::super::Target;
+        use super::score_fold;
+
+        // A fold of a 3-class target that observes only classes 0 and 1.
+        let truth = Target::Classes(vec![0, 0, 1, 1]);
+        let preds = [0.0, 1.0, 1.0, 1.0];
+        // class 0: p = 1, r = 0.5, f1 = 2/3; class 1: p = 2/3, r = 1, f1 = 0.8.
+        let f1 = score_fold(&truth, &preds, "f1", None).unwrap();
+        assert!((f1 - (2.0 / 3.0 + 0.8) / 2.0).abs() < 1e-12, "{f1}");
+        let precision = score_fold(&truth, &preds, "precision", None).unwrap();
+        assert!(
+            (precision - (1.0 + 2.0 / 3.0) / 2.0).abs() < 1e-12,
+            "{precision}"
+        );
+        assert_eq!(score_fold(&truth, &preds, "accuracy", None).unwrap(), 0.75);
+        // A fold observing a single class still scores.
+        let one = Target::Classes(vec![2, 2]);
+        assert_eq!(score_fold(&one, &[2.0, 2.0], "f1", None).unwrap(), 1.0);
+    }
+
+    /// B2 (#54): with 18 rows and 9 folds every fold sees at most 2 of the 3 classes.
+    #[tokio::test]
+    async fn search_multiclass_with_small_folds_scores_macro() {
+        let store = Arc::new(MemoryStore::new());
+        let batch = separable_multiclass_batch_string();
+        let inputs = store_features(&store, &batch, Some("y")).await;
+        for metric in ["accuracy", "f1"] {
+            let (_w, drafts) = run_block(
+                &store,
+                &inputs,
+                json!({
+                    "algorithm": "decision_tree_classifier",
+                    "search": { "grid": { "max_depth": [3] }, "folds": 9, "metric": metric }
+                }),
+            )
+            .await
+            .unwrap();
+            let search = &drafts.get(MODEL).unwrap().manifest.metadata["search"];
+            let mean = search["scores"][0]["mean"].as_f64().unwrap();
+            assert!((0.0..=1.0).contains(&mean), "{metric}: {search}");
+        }
     }
 
     #[tokio::test]

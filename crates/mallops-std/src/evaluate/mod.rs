@@ -11,8 +11,6 @@
 //! cancellation is checked before and after it, not during it (a slow predictor is bounded by its
 //! own request timeout).
 
-pub(crate) mod metrics;
-
 use std::sync::Arc;
 
 use mallops_core::{
@@ -24,9 +22,9 @@ use serde_json::{Value, json};
 
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
+use crate::metrics::{self, CLASSIFICATION_METRICS, Label, Metrics, REGRESSION_METRICS};
 use crate::predictor::{PredictInput, Predictions, PredictorRegistry, parse_outputs};
 use crate::rows::{Col, feature_names, rows};
-use metrics::{CLASSIFICATION_METRICS, Label, Metrics, REGRESSION_METRICS};
 
 const MODEL: &str = "model";
 const TEST: &str = "test";

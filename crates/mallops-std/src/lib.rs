@@ -14,6 +14,11 @@ mod external;
     allow(dead_code)
 )]
 mod ingest;
+#[cfg(any(feature = "evaluate", feature = "train-smartcore"))]
+// Without `evaluate` only the metric names (validation of `with.search`) are used until the
+// search runs (#54).
+#[cfg_attr(not(feature = "evaluate"), allow(dead_code))]
+mod metrics;
 #[cfg(feature = "package")]
 mod package;
 #[cfg(feature = "predict-batch")]

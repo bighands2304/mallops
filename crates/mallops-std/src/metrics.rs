@@ -1,4 +1,5 @@
-//! Pure metric functions of `std/evaluate.*` (no I/O, no ML library).
+//! Pure metric functions of `std/evaluate.*` and the `with.search` of `std/train.smartcore` (no
+//! I/O, no ML library).
 //!
 //! Conventions follow scikit-learn: a division by zero yields `0` for precision/recall/F1
 //! (`zero_division=0`), R² of a constant target is `1` for a perfect fit and `0` otherwise

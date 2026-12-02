@@ -1,0 +1,2096 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Modular MLOps in Rust — from data ingestion to edge devices, one block at a time.">
+      
+      
+      
+        <link rel="canonical" href="https://bighands2304.github.io/mallops/dev/guides/pipeline-yaml/">
+      
+      
+        <link rel="prev" href="../getting-started/">
+      
+      
+        <link rel="next" href="../write-rust-block/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/mallops-logo.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Pipeline YAML - mallops</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  <script>
+    // Material renders Mermaid inside a *closed* shadow root. Force it open so
+    // docs/javascripts/mermaid-zoom.js can copy the rendered diagram.
+    (() => {
+      const attach = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (init) {
+        return attach.call(this, { ...init, mode: "open" });
+      };
+    })();
+  </script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="brown" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#pipeline-yaml-mallopsyaml" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="mallops" class="md-header__button md-logo" aria-label="mallops" data-md-component="logo">
+      
+  <img src="../../assets/mallops-logo-dark.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            mallops
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Pipeline YAML
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="brown" data-md-color-accent="deep-orange"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="brown" data-md-color-accent="deep-orange"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/bighands2304/mallops" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    bighands2304/mallops
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="mallops" class="md-nav__button md-logo" aria-label="mallops" data-md-component="logo">
+      
+  <img src="../../assets/mallops-logo-dark.svg" alt="logo">
+
+    </a>
+    mallops
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/bighands2304/mallops" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    bighands2304/mallops
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pipeline YAML
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pipeline YAML
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#top-level-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Top-level structure
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#store" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        store
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lineage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        lineage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#blocksnode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        blocks.&lt;node&gt;
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="blocks.&lt;node&gt;">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#use-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        use rules
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#in-port-references-nodeoutput" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        in port references (&lt;node&gt;.&lt;output&gt;)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cache-and-seed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cache and seed
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#environment-variables-and-secrets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Environment variables and secrets
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#serve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        serve
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#annotated-example-exampleschurnmallopsyaml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Annotated example: examples/churn/mallops.yaml
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Annotated example: examples/churn/mallops.yaml">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#node-by-node-walkthrough" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Node-by-node walkthrough
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#common-validate-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Common validate errors
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#see-also" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See also
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../write-rust-block/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write a Rust block
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../write-external-block/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write an external block
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_1" id="__nav_3_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    CLI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops commands
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/serve/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops serve
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_2" id="__nav_3_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blocks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Blocks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/ingest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/ingest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/validate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/validate.tabular
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/preprocess/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/preprocess.tabular
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/train-smartcore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/train.smartcore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/external/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/external
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/evaluate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/evaluate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/package/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/package
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/predict-batch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/predict.batch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_3" id="__nav_3_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contracts
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Contracts
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/predictor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Predictor contract
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://docs.rs/mallops-core" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#top-level-structure" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Top-level structure
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#store" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        store
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#lineage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        lineage
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#blocksnode" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        blocks.&lt;node&gt;
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="blocks.&lt;node&gt;">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#use-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        use rules
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#in-port-references-nodeoutput" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        in port references (&lt;node&gt;.&lt;output&gt;)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#cache-and-seed" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        cache and seed
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#environment-variables-and-secrets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Environment variables and secrets
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#serve" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        serve
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#annotated-example-exampleschurnmallopsyaml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Annotated example: examples/churn/mallops.yaml
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Annotated example: examples/churn/mallops.yaml">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#node-by-node-walkthrough" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Node-by-node walkthrough
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#common-validate-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Common validate errors
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#see-also" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        See also
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/bighands2304/mallops/edit/dev/docs/guides/pipeline-yaml.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="pipeline-yaml-mallopsyaml">Pipeline YAML (<code>mallops.yaml</code>)<a class="headerlink" href="#pipeline-yaml-mallopsyaml" title="Permanent link">&para;</a></h1>
+<p>A <code>mallops.yaml</code> file declares a finite batch DAG (<code>blocks:</code>), where artifacts and lineage are stored (<code>store:</code>, <code>lineage:</code>), and optionally which packaged output <a href="../../reference/serve/"><code>mallops serve</code></a> exposes over HTTP (<code>serve:</code>).</p>
+<p>Every configuration struct uses strict parsing (<code>deny_unknown_fields</code>): unknown keys, duplicate node IDs in <code>blocks:</code>, and duplicate port names in <code>blocks.&lt;node&gt;.in:</code> are rejected with file, line, and column diagnostics. YAML alias bombs and excessive nesting depth are also rejected.</p>
+<h2 id="top-level-structure">Top-level structure<a class="headerlink" href="#top-level-structure" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th style="text-align: center;">Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>version</code></td>
+<td><code>u32</code></td>
+<td>—</td>
+<td style="text-align: center;">Yes</td>
+<td>Schema version. Must be <code>1</code>.</td>
+</tr>
+<tr>
+<td><code>name</code></td>
+<td><code>string</code></td>
+<td>—</td>
+<td style="text-align: center;">Yes</td>
+<td>Pipeline name. Recorded in <code>runs/latest.json</code> and matched by <code>mallops serve</code>.</td>
+</tr>
+<tr>
+<td><code>store</code></td>
+<td><a href="#store"><code>StoreConfig</code></a></td>
+<td><code>{ kind: local, path: ./.mallops }</code></td>
+<td style="text-align: center;">No</td>
+<td>Artifact store backend and location.</td>
+</tr>
+<tr>
+<td><code>lineage</code></td>
+<td><a href="#lineage"><code>LineageConfig</code></a></td>
+<td><code>[{ sink: json }]</code></td>
+<td style="text-align: center;">No</td>
+<td><code>off</code>, or a list of lineage sinks.</td>
+</tr>
+<tr>
+<td><code>blocks</code></td>
+<td><code>map&lt;string, BlockConfig&gt;</code></td>
+<td>—</td>
+<td style="text-align: center;">Yes</td>
+<td>Batch DAG nodes keyed by node ID. Duplicate keys are rejected.</td>
+</tr>
+<tr>
+<td><code>serve</code></td>
+<td><a href="#serve"><code>ServeConfig</code></a></td>
+<td>omitted</td>
+<td style="text-align: center;">No</td>
+<td>Optional HTTP serving settings read by <code>mallops serve</code> (outside the DAG).</td>
+</tr>
+</tbody>
+</table>
+<p>Minimal valid pipeline:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">hello</span>
+<span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">hello</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">core/noop</span>
+</code></pre></div>
+<hr />
+<h2 id="store"><code>store</code><a class="headerlink" href="#store" title="Permanent link">&para;</a></h2>
+<p>Controls where content-addressed artifacts, cache entries (<code>cache/&lt;key&gt;.json</code>), lineage (<code>runs/&lt;run-id&gt;/lineage.json</code>), and <code>runs/latest.json</code> are stored.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th style="text-align: center;">Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>kind</code></td>
+<td><code>string</code></td>
+<td><code>"local"</code></td>
+<td style="text-align: center;">No</td>
+<td>Store backend. The CLI supports <code>local</code> and <code>memory</code>.</td>
+</tr>
+<tr>
+<td><code>path</code></td>
+<td><code>string</code></td>
+<td><code>"./.mallops"</code></td>
+<td style="text-align: center;">No</td>
+<td>Store directory for <code>local</code> (ignored by <code>memory</code>). Resolved relative to the directory containing <code>mallops.yaml</code>. Supports <code>${env:NAME}</code>.</td>
+</tr>
+</tbody>
+</table>
+<div class="admonition warning">
+<p class="admonition-title"><code>mallops serve</code> needs a persistent store</p>
+<p><code>store.kind: memory</code> is useful for ephemeral runs and tests, but <code>mallops serve</code> refuses it (<code>error: serve needs a persistent store</code>). Use <code>kind: local</code> when serving packages.</p>
+</div>
+<hr />
+<h2 id="lineage"><code>lineage</code><a class="headerlink" href="#lineage" title="Permanent link">&para;</a></h2>
+<p>Set <code>lineage: off</code> to disable lineage emission, or provide a list of sink entries. When omitted, mallops defaults to a single <code>json</code> sink (<code>[{ sink: json }]</code>) that writes <code>runs/&lt;run-id&gt;/lineage.json</code> inside the store's metadata namespace.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th style="text-align: center;">Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>sink</code></td>
+<td><code>string</code></td>
+<td>—</td>
+<td style="text-align: center;">Yes</td>
+<td>Sink name. The CLI currently supports <code>json</code>.</td>
+</tr>
+<tr>
+<td><code>with</code></td>
+<td><code>any</code> (JSON value)</td>
+<td><code>null</code></td>
+<td style="text-align: center;">No</td>
+<td>Sink-specific configuration. String values support <code>${env:NAME}</code> interpolation and <code>${secret:NAME}</code> validation.</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code><span class="c1"># Disable lineage</span>
+<span class="nt">lineage</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">off</span>
+
+<span class="c1"># Explicit default</span>
+<span class="nt">lineage</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">json</span>
+</code></pre></div>
+<hr />
+<h2 id="blocksnode"><code>blocks.&lt;node&gt;</code><a class="headerlink" href="#blocksnode" title="Permanent link">&para;</a></h2>
+<p>Each key under <code>blocks:</code> defines one node in the batch DAG. Nodes run in topological order (ties broken by node ID), with ready nodes scheduled concurrently up to <code>--jobs</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th style="text-align: center;">Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>use</code></td>
+<td><code>BlockRef</code> (<code>string</code>)</td>
+<td>—</td>
+<td style="text-align: center;">Yes</td>
+<td>Block identifier in <code>namespace/stage[.variant]</code> form (e.g. <code>std/ingest.csv</code>, <code>std/package</code>, <code>core/noop</code>).</td>
+</tr>
+<tr>
+<td><code>in</code></td>
+<td><code>map&lt;string, string&gt;</code></td>
+<td><code>{}</code></td>
+<td style="text-align: center;">No</td>
+<td>Input port wiring: maps each input port name to <code>&lt;node&gt;.&lt;output&gt;</code>. Duplicate port keys are rejected.</td>
+</tr>
+<tr>
+<td><code>with</code></td>
+<td><code>any</code> (JSON value)</td>
+<td><code>null</code></td>
+<td style="text-align: center;">No</td>
+<td>Block-specific configuration validated by the block before execution. String values support <code>${env:NAME}</code> and <code>${secret:NAME}</code>.</td>
+</tr>
+<tr>
+<td><code>cache</code></td>
+<td><code>bool</code></td>
+<td>omitted (enabled)</td>
+<td style="text-align: center;">No</td>
+<td>Set <code>cache: false</code> to bypass the cache for this node.</td>
+</tr>
+<tr>
+<td><code>seed</code></td>
+<td><code>u64</code></td>
+<td>omitted</td>
+<td style="text-align: center;">No</td>
+<td>Optional 64-bit unsigned integer seed included in the node's cache key, <code>pipeline_hash</code>, and <code>BlockStarted</code> lineage event.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="use-rules"><code>use</code> rules<a class="headerlink" href="#use-rules" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Format: <code>namespace/stage</code> or <code>namespace/stage.variant</code>, where each segment starts with <code>[a-z0-9]</code> and contains only <code>[a-z0-9_-]</code>.</li>
+<li>Prefixes <code>wasm:</code>, <code>grpc:</code>, and <code>plugin/</code> are reserved and rejected in v0.1.</li>
+<li>Blocks with <code>Stage::Serve</code> cannot be placed in <code>blocks:</code> (<code>mallops validate</code> rejects them).</li>
+<li>Run <a href="../../reference/cli/#mallops-blocks-list"><code>mallops blocks list</code></a> to inspect every registered block ID and its declared ports.</li>
+</ul>
+<h3 id="in-port-references-nodeoutput"><code>in</code> port references (<code>&lt;node&gt;.&lt;output&gt;</code>)<a class="headerlink" href="#in-port-references-nodeoutput" title="Permanent link">&para;</a></h3>
+<p>Each entry maps a block's input port name to an upstream node's output port:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">eval</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/evaluate.classification</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">model.model</span>
+<span class="w">    </span><span class="nt">test</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">features.test</span>
+</code></pre></div>
+<ul>
+<li>Both <code>&lt;node&gt;</code> and <code>&lt;output&gt;</code> must be non-empty, exist, and satisfy the input port's <code>kind</code>, <code>formats</code>, and <code>flavors</code> constraints.</li>
+<li>Every required input port must be connected. Optional input ports (marked with <code>?</code> in <code>mallops blocks list</code>, such as <code>std/package</code>'s <code>preprocess?</code> and <code>metrics?</code>) may be omitted.</li>
+<li><strong>Skip propagation:</strong> if an upstream node is skipped (for instance, a quality gate with <code>on_fail: skip</code>), any downstream node with a <strong>required</strong> input wired to that node is automatically skipped as well.</li>
+<li><code>in:</code> values are <strong>not</strong> interpolated with <code>${env:NAME}</code>.</li>
+</ul>
+<h3 id="cache-and-seed"><code>cache</code> and <code>seed</code><a class="headerlink" href="#cache-and-seed" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Cache key:</strong> when caching is enabled (node <code>cache</code> is not <code>false</code>, <code>--no-cache</code> is not set, and the block's <code>cache_policy()</code> returns <code>Deterministic</code>), the runtime hashes the block ID, block version, canonical JSON of <code>with:</code>, <code>seed</code>, sorted <code>(port, input ArtifactId)</code> pairs, and any block-supplied <code>extra_hash</code> (such as <code>watch_files</code> in <a href="../../reference/external/"><code>std/external</code></a>).</li>
+<li>Setting <code>cache: false</code> skips both cache lookup and cache recording for that node. Setting <code>cache: true</code> does not override a block whose <code>cache_policy()</code> returns <code>Uncacheable</code>.</li>
+<li><code>blocks.&lt;node&gt;.seed</code> is tracked by the runtime for cache keys and lineage; blocks that accept a training or splitting seed in <code>with:</code> (such as <code>split.seed</code> in <code>std/preprocess.tabular</code> or <code>with.seed</code> in <a href="../../reference/train-smartcore/"><code>std/train.smartcore</code></a>) read it from <code>with:</code>.</li>
+</ul>
+<hr />
+<h2 id="environment-variables-and-secrets">Environment variables and secrets<a class="headerlink" href="#environment-variables-and-secrets" title="Permanent link">&para;</a></h2>
+<p><code>mallops.yaml</code> supports two reference syntaxes inside string values:</p>
+<table>
+<thead>
+<tr>
+<th>Syntax</th>
+<th>Allowed locations</th>
+<th>Valid <code>NAME</code></th>
+<th>When resolved</th>
+<th>Where values go</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>${env:NAME}</code></td>
+<td><code>store.path</code>, <code>lineage[*].with</code>, <code>blocks.&lt;node&gt;.with</code></td>
+<td><code>[A-Za-z0-9_]+</code></td>
+<td>At YAML load time</td>
+<td>Substituted into config strings, cache keys, and <code>config.json</code>.</td>
+</tr>
+<tr>
+<td><code>${secret:NAME}</code></td>
+<td><code>lineage[*].with</code>, <code>blocks.&lt;node&gt;.with</code> (in <code>store.path</code>, syntax-checked and kept literal)</td>
+<td><code>[A-Za-z0-9_]+</code></td>
+<td>On demand via <code>Context::secret(NAME)</code></td>
+<td>Never expanded at load time; kept literal in config, cache keys, and lineage.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Scope:</strong> applies only to string values (recursively in objects/arrays) inside <code>store.path</code>, <code>lineage[*].with</code>, and <code>blocks.&lt;node&gt;.with</code>. Object keys, primitives, <code>name</code>, <code>use</code>, <code>in</code>, and <code>serve</code> are untouched.</li>
+<li><strong>Missing env vars &amp; no re-scanning:</strong> an unset <code>${env:NAME}</code> fails loading immediately; expanded text is never re-parsed for nested <code>${env:...}</code> or <code>${secret:...}</code> tokens.</li>
+<li><strong>Other <code>${...}</code> syntax:</strong> expressions without <code>env:</code> or <code>secret:</code> (such as <code>${HOME}</code> or <code>${USER:-root}</code>) stay literal.</li>
+<li><strong>Secret isolation:</strong> <code>${secret:NAME}</code> is syntax-checked at load time (<code>[A-Za-z0-9_]+</code>, closing <code>}</code> required) and left symbolic. At runtime, the CLI's <code>EnvSecretProvider</code> reads <code>MALLOPS_SECRET_&lt;NAME&gt;</code> into an opaque <code>Secret</code> (prints <code>***</code>, cannot be serialized) — see <a href="../../security/#secret-handling">Security: Secret handling</a>.</li>
+</ul>
+<div class="admonition warning">
+<p class="admonition-title">Never pass secrets through <code>${env:NAME}</code></p>
+<p><code>${env:NAME}</code> values are expanded into <code>with:</code> at load time and can end up in <code>config.json</code> (<code>std/external</code>), cache keys, or logs. Always use <code>${secret:NAME}</code> (backed by <code>MALLOPS_SECRET_&lt;NAME&gt;</code>) for credentials and tokens.</p>
+</div>
+<hr />
+<h2 id="serve"><code>serve</code><a class="headerlink" href="#serve" title="Permanent link">&para;</a></h2>
+<p>Optional top-level section read by <a href="../../reference/serve/#precedence-and-defaults"><code>mallops serve</code></a> — it sits <strong>outside <code>blocks:</code></strong> (<a href="../../adr/0007-core-contracts-revision/#d5-serve-outside-the-batch-dag">ADR-0007 D5</a>), since online HTTP serving is not a finite batch step.</p>
+<ul>
+<li>Fields: <code>package</code> (required <code>&lt;node&gt;.&lt;output&gt;</code> referencing a <code>package</code> output port), <code>host</code> (default <code>"127.0.0.1"</code>), and <code>port</code> (default <code>8080</code>; <code>0</code> = OS-assigned). CLI flags override <code>serve:</code>.</li>
+<li><code>mallops run</code> never starts a server; it updates <code>runs/latest.json</code> when every node succeeds with zero skips, and <code>mallops serve</code> resolves <code>serve.package</code> from there (or from an explicit <code>PACKAGE_ID</code>).</li>
+<li>Placing <code>serve:</code> under <code>blocks:</code> fails schema parsing, and <code>Stage::Serve</code> blocks inside <code>blocks:</code> are rejected by <code>mallops validate</code>.</li>
+</ul>
+<hr />
+<h2 id="annotated-example-exampleschurnmallopsyaml">Annotated example: <code>examples/churn/mallops.yaml</code><a class="headerlink" href="#annotated-example-exampleschurnmallopsyaml" title="Permanent link">&para;</a></h2>
+<p>Below is the exact pipeline from <code>examples/churn/mallops.yaml</code> (the Python/scikit-learn churn classifier). Validate it with <code>mallops validate</code> from <code>examples/churn/</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn-python</span>
+<span class="nt">store</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">.mallops/python</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/ingest.csv</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/customers.csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">holdout</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/ingest.csv</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/holdout.csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">validate</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/validate.tabular</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">schema</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">customer_id</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">tenure_months</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">int64</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">monthly_charges</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">float64</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">support_calls</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">int64</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">contract</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">churned</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">int64</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">allow_extra_columns</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<span class="w">      </span><span class="nt">min_rows</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">100</span>
+<span class="w">      </span><span class="nt">checks</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">customer_id</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> unique</span><span class="p">:</span><span class="w"> </span><span class="nv">true</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="nt">tenure_months</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0</span><span class="p p-Indicator">,</span><span class="nt"> max</span><span class="p">:</span><span class="w"> </span><span class="nv">120</span><span class="p p-Indicator">,</span><span class="nt"> max_null_fraction</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="nt">monthly_charges</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="p p-Indicator">,</span><span class="nt"> max_null_fraction</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="nt">contract</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> allowed</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">month</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">year</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="nt">churned</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> allowed</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">0</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">1</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/preprocess.tabular</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">validate.data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churned</span>
+<span class="w">      </span><span class="nt">steps</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">tenure_months</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_charges</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">support_calls</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">contract</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">0.25</span><span class="p p-Indicator">,</span><span class="nt"> seed</span><span class="p">:</span><span class="w"> </span><span class="nv">42</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">scale</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> method</span><span class="p">:</span><span class="w"> </span><span class="nv">standard</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">encode</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> method</span><span class="p">:</span><span class="w"> </span><span class="nv">one_hot</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/external</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"python3"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"./train.py"</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">flavor</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sklearn-pickle</span>
+<span class="w">      </span><span class="nt">watch_files</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">train.py</span><span class="p p-Indicator">]</span>
+<span class="w">  </span><span class="nt">eval</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/evaluate.classification</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> gate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> metric</span><span class="p">:</span><span class="w"> </span><span class="nv">f1</span><span class="p p-Indicator">,</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.65</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">package</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/package</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> preprocess</span><span class="p">:</span><span class="w"> </span><span class="nv">features.transform</span><span class="p p-Indicator">,</span><span class="nt"> metrics</span><span class="p">:</span><span class="w"> </span><span class="nv">eval.metrics</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">score</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/predict.batch</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="p p-Indicator">,</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">holdout.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> keep_columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">customer_id</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">serve</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
+<h3 id="node-by-node-walkthrough">Node-by-node walkthrough<a class="headerlink" href="#node-by-node-walkthrough" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Section / Node</th>
+<th>Block</th>
+<th>What it does</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Top-level</td>
+<td>—</td>
+<td>Schema <code>version: 1</code>, pipeline <code>churn-python</code>, local store at <code>.mallops/python</code> (relative to <code>examples/churn/</code>), default <code>[{ sink: json }]</code> lineage.</td>
+</tr>
+<tr>
+<td><code>raw</code></td>
+<td><a href="../../reference/ingest/"><code>std/ingest.csv</code></a></td>
+<td>Reads <code>data/customers.csv</code> and emits a Parquet <code>dataset</code> artifact (<code>raw.dataset</code>).</td>
+</tr>
+<tr>
+<td><code>holdout</code></td>
+<td><a href="../../reference/ingest/"><code>std/ingest.csv</code></a></td>
+<td>Reads <code>data/holdout.csv</code> (unlabelled rows) in parallel with <code>raw</code>.</td>
+</tr>
+<tr>
+<td><code>validate</code></td>
+<td><a href="../../reference/validate/"><code>std/validate.tabular</code></a></td>
+<td>Enforces schema, <code>allow_extra_columns: false</code>, <code>min_rows: 100</code>, uniqueness, ranges, and allowed values; emits <code>data</code> and <code>report</code>.</td>
+</tr>
+<tr>
+<td><code>features</code></td>
+<td><a href="../../reference/preprocess/"><code>std/preprocess.tabular</code></a></td>
+<td>Keeps <code>churned</code> as target, selects 4 features, splits 75%/25% (<code>seed: 42</code>), fits <code>standard</code> scaling + <code>one_hot</code> encoding on <code>train</code>; emits <code>train</code>, <code>test</code>, and <code>transform</code>.</td>
+</tr>
+<tr>
+<td><code>model</code></td>
+<td><a href="../../reference/external/"><code>std/external</code></a></td>
+<td>Runs <code>python3 ./train.py</code> with <code>flavor: sklearn-pickle</code> and <code>watch_files: [train.py]</code> for cache invalidation. (<code>mallops.smartcore.yaml</code> swaps only this node for <a href="../../reference/train-smartcore/"><code>std/train.smartcore</code></a>.)</td>
+</tr>
+<tr>
+<td><code>eval</code></td>
+<td><a href="../../reference/evaluate/"><code>std/evaluate.classification</code></a></td>
+<td>Scores <code>model.model</code> on <code>features.test</code> with gate <code>f1 &gt;= 0.65</code> (default <code>on_fail: skip</code>). On gate failure, <code>eval</code> is skipped while still emitting its failed-gate <code>metrics</code> artifact.</td>
+</tr>
+<tr>
+<td><code>package</code></td>
+<td><a href="../../reference/package/"><code>std/package</code></a></td>
+<td>Bundles <code>model.model</code>, optional <code>features.transform</code>, and optional <code>eval.metrics</code> into <code>package.package</code>. If <code>eval.metrics</code> carries a failed gate, <code>std/package</code> skips itself (<code>metrics gate failed</code>), leaving <code>runs/latest.json</code> untouched.</td>
+</tr>
+<tr>
+<td><code>score</code></td>
+<td><a href="../../reference/predict-batch/"><code>std/predict.batch</code></a></td>
+<td>Runs batch inference on <code>holdout.dataset</code> using <code>package.package</code> (including its transform) and keeps <code>customer_id</code>. If <code>package</code> is skipped, skip propagates to <code>score</code> because <code>package</code> is a required input.</td>
+</tr>
+<tr>
+<td><code>serve</code></td>
+<td><a href="../../reference/serve/"><code>mallops serve</code></a></td>
+<td>Top-level section outside <code>blocks:</code>; serves <code>package.package</code> on <code>127.0.0.1:8080</code> by default.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="common-validate-errors">Common <code>validate</code> errors<a class="headerlink" href="#common-validate-errors" title="Permanent link">&para;</a></h2>
+<p><code>mallops validate</code> runs in two phases:</p>
+<ol>
+<li><strong>Parse &amp; interpolate:</strong> YAML parsing, <code>version</code> check, and <code>${env:NAME}</code> expansion — stops at the first error.</li>
+<li><strong>Validate &amp; check backends:</strong> single-pass DAG, port, config, and <code>serve.package</code> validation (prints <strong>every</strong> error at once), followed by store/lineage backend checks.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Problem</th>
+<th>Literal diagnostic</th>
+<th>Fix</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Parse</td>
+<td><code>serve:</code> inside <code>blocks:</code></td>
+<td><code>error: config error: mallops.yaml:5:5: blocks.serve: unknown field `package`, expected one of `use`, `in`, `with`, `cache`, `seed` at line 5 column 5</code></td>
+<td>Move <code>serve:</code> to the top level outside <code>blocks:</code>.</td>
+</tr>
+<tr>
+<td>Parse</td>
+<td>Duplicate node or port</td>
+<td><code>error: config error: mallops.yaml:4:3: blocks: duplicate key `raw` at line 4 column 3</code></td>
+<td>Use unique names in <code>blocks:</code> and <code>in:</code>.</td>
+</tr>
+<tr>
+<td>Parse</td>
+<td>Missing <code>${env:NAME}</code></td>
+<td><code>error: config error: mallops.yaml: block `raw`: missing environment variable `DATA_DIR`</code></td>
+<td>Export <code>DATA_DIR</code> before running <code>validate</code>, <code>graph</code>, or <code>run</code>.</td>
+</tr>
+<tr>
+<td>Parse</td>
+<td>Reserved <code>use:</code> prefix</td>
+<td><code>error: config error: mallops.yaml:4:6: blocks.a: block reference `wasm:x.wasm`: wasm:, grpc: and plugin/ blocks are not supported in v0.1 at line 4 column 6</code></td>
+<td>Use a registered <code>std/*</code> or <code>core/*</code> block (or <code>std/external</code>).</td>
+</tr>
+<tr>
+<td>Validate</td>
+<td>Missing required input</td>
+<td><code>error: blocks.pkg.in.model: required input is not connected</code></td>
+<td>Wire the required port under <code>in:</code>.</td>
+</tr>
+<tr>
+<td>Validate</td>
+<td>Port kind/format/flavor mismatch</td>
+<td><code>error: blocks.pkg.in.model: kind mismatch: `raw.dataset` produces kind `dataset`, formats ["parquet"], flavors [], input `model` accepts kind `model`, formats [], flavors []</code></td>
+<td>Connect an output matching the input's <code>kind</code>, <code>formats</code>, and <code>flavors</code>.</td>
+</tr>
+<tr>
+<td>Validate</td>
+<td>Dependency cycle</td>
+<td><code>error: blocks.c: dependency cycle between nodes `c`, `d`</code></td>
+<td>Break the cycle so <code>blocks:</code> is a DAG.</td>
+</tr>
+<tr>
+<td>Backends</td>
+<td>Unsupported store or lineage sink</td>
+<td><code>error: unsupported store kind `s3` (supported: `local`, `memory`)</code></td>
+<td>Use <code>local</code>/<code>memory</code> for <code>store.kind</code> and <code>json</code>/<code>off</code> for <code>lineage</code>.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
+<ul>
+<li><a href="../../reference/cli/"><code>mallops</code> CLI reference</a> — every subcommand, global flag, and exit code</li>
+<li><a href="../getting-started/">Getting started</a> — running both churn variants end to end</li>
+<li><a href="../../security/">Security and trust model</a> — secret isolation and model flavor safety</li>
+</ul>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../getting-started/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Getting started">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Getting started
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../write-rust-block/" class="md-footer__link md-footer__link--next" aria-label="Next: Write a Rust block">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Write a Rust block
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 The mallops contributors — Apache-2.0
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.suggest", "search.highlight", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+      
+        <script src="../../javascripts/mermaid-zoom.js"></script>
+      
+    
+  </body>
+</html>

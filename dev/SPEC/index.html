@@ -13,10 +13,6 @@
         <link rel="canonical" href="https://bighands2304.github.io/mallops/dev/SPEC/">
       
       
-        <link rel="prev" href="../security/">
-      
-      
-        <link rel="next" href="../ARCHITECTURE/">
       
       
         
@@ -27,7 +23,7 @@
     
     
       
-        <title>Specification - mallops</title>
+        <title>mallops — Technical Specification - mallops</title>
       
     
     
@@ -130,7 +126,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              Specification
+              mallops — Technical Specification
             
           </span>
         </div>
@@ -412,6 +408,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../guides/pipeline-yaml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pipeline YAML
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../guides/write-rust-block/" class="md-nav__link">
         
   
@@ -474,444 +498,6 @@
   
   
   
-    <li class="md-nav__item">
-      <a href="../security/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Security
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-    
-  
-  
-  
-    <li class="md-nav__item md-nav__item--active">
-      
-      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
-      
-      
-        
-      
-      
-        <label class="md-nav__link md-nav__link--active" for="__toc">
-          
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Specification
-  
-
-    
-  </span>
-  
-  
-
-          <span class="md-nav__icon md-icon"></span>
-        </label>
-      
-      <a href="./" class="md-nav__link md-nav__link--active">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Specification
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-      
-        
-
-<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
-  
-  
-  
-    
-  
-  
-    <label class="md-nav__title" for="__toc">
-      <span class="md-nav__icon md-icon"></span>
-      Table of contents
-    </label>
-    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
-      
-        <li class="md-nav__item">
-  <a href="#1-vision" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        1. Vision
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="1. Vision">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#11-design-principles" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        1.1 Design principles
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#12-non-goals" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        1.2 Non-goals
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#2-glossary" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        2. Glossary
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#3-functional-requirements" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3. Functional requirements
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="3. Functional requirements">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#31-data-ingestion" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.1 Data ingestion
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#32-data-storage" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.2 Data storage
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#33-preprocessing-data-features" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.3 Preprocessing (data → features)
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#34-training" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.4 Training
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#35-model-engineering" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.5 Model engineering
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#36-model-evaluation" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.6 Model evaluation
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#37-model-packaging" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.7 Model packaging
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#38-model-versioning" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.8 Model versioning
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#39-deploy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.9 Deploy
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#310-model-serving" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.10 Model serving
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#311-monitoring-and-logging" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.11 Monitoring and logging
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#312-retrain" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.12 Retrain
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#313-edge" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.13 Edge
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#314-lineage" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        3.14 Lineage
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#4-non-functional-requirements" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        4. Non-functional requirements
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="4. Non-functional requirements">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#41-trust-model" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        4.1 Trust model
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#5-pipeline-definition-mallopsyaml" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        5. Pipeline definition (mallops.yaml)
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="5. Pipeline definition (mallops.yaml)">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#51-cli-mallops" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        5.1 CLI (mallops)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#6-artifact-contract" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        6. Artifact contract
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#7-roadmap" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        7. Roadmap
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#8-open-questions" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        8. Open questions
-      
-    </span>
-  </a>
-  
-</li>
-      
-    </ul>
-  
-</nav>
-      
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
-    <li class="md-nav__item">
-      <a href="../ARCHITECTURE/" class="md-nav__link">
-        
-  
-  
-  <span class="md-ellipsis">
-    
-  
-    Architecture
-  
-
-    
-  </span>
-  
-  
-
-      </a>
-    </li>
-  
-
-    
-      
-      
-  
-  
-  
-  
     
     
     
@@ -926,10 +512,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_6" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
         
           
-          <label class="md-nav__link" for="__nav_6" id="__nav_6_label" tabindex="">
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
             
   
   
@@ -947,8 +533,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_6_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_6">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -964,15 +550,64 @@
   
   
   
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_1" id="__nav_3_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    CLI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
     <li class="md-nav__item">
-      <a href="../reference/external/" class="md-nav__link">
+      <a href="../reference/cli/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    std/external
+    mallops commands
   
 
     
@@ -993,14 +628,99 @@
   
   
     <li class="md-nav__item">
-      <a href="../reference/train-smartcore/" class="md-nav__link">
+      <a href="../reference/serve/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    std/train.smartcore
+    mallops serve
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_2" id="__nav_3_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blocks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Blocks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/ingest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/ingest
   
 
     
@@ -1049,14 +769,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../reference/evaluate/" class="md-nav__link">
+      <a href="../reference/preprocess/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    std/evaluate
+    std/preprocess.tabular
   
 
     
@@ -1077,14 +797,70 @@
   
   
     <li class="md-nav__item">
-      <a href="../reference/predict-batch/" class="md-nav__link">
+      <a href="../reference/train-smartcore/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    std/predict.batch
+    std/train.smartcore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/external/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/external
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/evaluate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/evaluate
   
 
     
@@ -1133,14 +909,14 @@
   
   
     <li class="md-nav__item">
-      <a href="../reference/serve/" class="md-nav__link">
+      <a href="../reference/predict-batch/" class="md-nav__link">
         
   
   
   <span class="md-ellipsis">
     
   
-    mallops serve
+    std/predict.batch
   
 
     
@@ -1153,6 +929,63 @@
   
 
               
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_3" id="__nav_3_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contracts
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Contracts
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
             
               
                 
@@ -1185,6 +1018,41 @@
           </ul>
         </nav>
       
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -2152,44 +2020,6 @@
       
         <footer class="md-footer">
   
-    
-      
-      <nav class="md-footer__inner md-grid" aria-label="Footer" >
-        
-          
-          <a href="../security/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Security">
-            <div class="md-footer__button md-icon">
-              
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
-            </div>
-            <div class="md-footer__title">
-              <span class="md-footer__direction">
-                Previous
-              </span>
-              <div class="md-ellipsis">
-                Security
-              </div>
-            </div>
-          </a>
-        
-        
-          
-          <a href="../ARCHITECTURE/" class="md-footer__link md-footer__link--next" aria-label="Next: Architecture">
-            <div class="md-footer__title">
-              <span class="md-footer__direction">
-                Next
-              </span>
-              <div class="md-ellipsis">
-                Architecture
-              </div>
-            </div>
-            <div class="md-footer__button md-icon">
-              
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
-            </div>
-          </a>
-        
-      </nav>
     
   
   <div class="md-footer-meta md-typeset">

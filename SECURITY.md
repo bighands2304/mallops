@@ -6,7 +6,7 @@ Only the latest minor release receives security fixes until 1.0.
 
 ## Scope
 
-The full trust boundaries and hardening recommendations are documented in the [Security & trust model](https://bighands2304.github.io/mallops/latest/security/) (`docs/security.md`, aligned with [ADR-0007 D7](docs/adr/0007-core-contracts-revision.md)).
+The full trust boundaries and hardening recommendations are documented in the [Security & trust model](docs/security.md) (aligned with [ADR-0007 D7](docs/adr/0007-core-contracts-revision.md)).
 
 ### In scope
 

@@ -4,9 +4,9 @@
 
 ## Prebuilt binaries (GitHub Releases)
 
-> **Note:** No release has been published yet. Prebuilt binaries and `SHA256SUMS` will be attached to [GitHub Releases](https://github.com/bighands2304/mallops/releases) **starting with `v0.1.0`**. Until `v0.1.0` is released, install from source with Cargo (see below).
+> **Note:** Prebuilt binaries and `SHA256SUMS` are published to [GitHub Releases](https://github.com/bighands2304/mallops/releases) **starting with `v0.1.0`**. Before `v0.1.0`, install from a local checkout with Cargo (see below).
 
-Each release publishes archives for five targets together with a `SHA256SUMS` file:
+Each release publishes archives for five targets together with `SHA256SUMS`:
 
 | Target | Archive |
 |---|---|
@@ -16,13 +16,11 @@ Each release publishes archives for five targets together with a `SHA256SUMS` fi
 | macOS `aarch64` (Apple Silicon) | `mallops-<tag>-aarch64-apple-darwin.tar.gz` |
 | Windows `x86_64` | `mallops-<tag>-x86_64-pc-windows-msvc.zip` |
 
-Each archive unpacks a `mallops-<tag>-<target>/` directory containing `mallops` (`mallops.exe` on Windows), `LICENSE`, and `README.md`.
+Each archive unpacks `mallops-<tag>-<target>/` containing `mallops` (`mallops.exe` on Windows), `LICENSE`, and `README.md`.
 
 ### Download and verify (`SHA256SUMS`)
 
-Replace `TAG` and `TARGET` with the release tag (e.g. `v0.1.0`) and your target triple from the table above.
-
-**Linux:**
+Replace `TAG` and `TARGET` with the release tag (e.g. `v0.1.0`) and your target triple:
 
 ```bash
 TAG=v0.1.0
@@ -38,67 +36,18 @@ tar xzf "${ARCHIVE}"
 install -m 0755 "mallops-${TAG}-${TARGET}/mallops" "${HOME}/.local/bin/mallops"
 ```
 
-**macOS:**
-
-```bash
-TAG=v0.1.0
-TARGET=aarch64-apple-darwin
-ARCHIVE="mallops-${TAG}-${TARGET}.tar.gz"
-BASE="https://github.com/bighands2304/mallops/releases/download/${TAG}"
-
-curl -fsSLO "${BASE}/${ARCHIVE}"
-curl -fsSLO "${BASE}/SHA256SUMS"
-shasum -a 256 -c --ignore-missing SHA256SUMS
-
-tar xzf "${ARCHIVE}"
-install -m 0755 "mallops-${TAG}-${TARGET}/mallops" "${HOME}/.local/bin/mallops"
-```
-
-**Windows (PowerShell):**
-
-```powershell
-$Tag = "v0.1.0"
-$Target = "x86_64-pc-windows-msvc"
-$Archive = "mallops-$Tag-$Target.zip"
-$Base = "https://github.com/bighands2304/mallops/releases/download/$Tag"
-
-Invoke-WebRequest "$Base/$Archive" -OutFile $Archive
-Invoke-WebRequest "$Base/SHA256SUMS" -OutFile SHA256SUMS
-
-$Expected = (Select-String -Path SHA256SUMS -Pattern ([regex]::Escape($Archive))).Line.Split()[0]
-$Actual = (Get-FileHash $Archive -Algorithm SHA256).Hash.ToLower()
-if ($Actual -ne $Expected) { throw "SHA256 mismatch for $Archive" }
-
-Expand-Archive $Archive -DestinationPath .
-```
-
-Add the extracted `mallops-$Tag-$Target` directory to your `PATH`.
+- **macOS:** use `TARGET=aarch64-apple-darwin` (or `x86_64-apple-darwin`) and verify with `shasum -a 256 -c --ignore-missing SHA256SUMS`.
+- **Windows (PowerShell):** download `mallops-<tag>-x86_64-pc-windows-msvc.zip` and `SHA256SUMS`, verify with `(Get-FileHash $Archive -Algorithm SHA256).Hash.ToLower()` against the matching line in `SHA256SUMS`, unpack with `Expand-Archive`, and add the extracted directory to `PATH`.
 
 ## Install with Cargo
 
-The CLI crate is named `mallops-cli` and installs the `mallops` binary.
-
-**Requirements:** Rust **1.88** or later (MSRV `1.88`, Rust 2024 edition). Install or update Rust via [rustup](https://rustup.rs):
+The CLI crate `mallops-cli` installs the `mallops` binary. **Requirements:** Rust **1.88** or later (MSRV `1.88`, Rust 2024 edition) via [rustup](https://rustup.rs).
 
 ```bash
-rustc --version   # >= 1.88.0
-```
-
-From crates.io (available starting with `v0.1.0`):
-
-```bash
+# From crates.io (starting with v0.1.0)
 cargo install mallops-cli --locked
-```
 
-From the `dev` branch (before `v0.1.0`):
-
-```bash
-cargo install --git https://github.com/bighands2304/mallops --branch dev mallops-cli --locked
-```
-
-From a local checkout:
-
-```bash
+# From a local checkout
 cargo install --path crates/mallops-cli --locked
 ```
 
@@ -109,7 +58,7 @@ mallops --version
 mallops blocks list
 ```
 
-`mallops blocks list` prints all built-in blocks registered in the CLI (`core/noop` and the `std/*` blocks) along with their versions, stages, and input/output ports.
+`mallops blocks list` prints all built-in blocks (`core/noop` and `std/*`) with their versions, stages, and ports.
 
 ## Next steps
 

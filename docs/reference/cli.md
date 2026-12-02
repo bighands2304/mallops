@@ -32,8 +32,7 @@ Global flags are accepted either before or after the subcommand.
 | [`blocks list`](#mallops-blocks-list) | No | No | No | List every block registered in the CLI. |
 | [`store verify`](#mallops-store-verify) | Yes | No | No | Recompute and verify the BLAKE3 digest of a stored artifact. |
 
-!!! tip "Commands that never execute code"
-    `mallops validate`, `mallops graph`, `mallops blocks list`, and `mallops init` never execute blocks, never spawn subprocesses, and never create or modify the artifact store ([SPEC §4.1](../SPEC.md#41-trust-model)). `validate` and `graph` do interpolate `${env:NAME}` references in the YAML, while leaving `${secret:NAME}` symbolic without reading secret values.
+Inspection commands (`validate`, `graph`, `blocks list`, `store verify`, and `init`) never execute blocks or spawn subprocesses — see [Non-execution guarantee](../security.md#non-execution-guarantee-validate-and-graph).
 
 ---
 
@@ -94,7 +93,7 @@ Parses `--file`, expands `${env:NAME}` references, validates the DAG and every b
 mallops validate [-f <FILE>]
 ```
 
-- Reports **all** validation errors in one pass (`blocks.<node>.*`, `serve.package`, dependency cycles) instead of stopping at the first failure.
+- After YAML parsing and `${env:NAME}` interpolation succeed (which stop at the first syntax, schema, version, or missing-env error), reports **all** graph, port, config, and `serve.package` errors in one pass.
 - Rejects unsupported `store.kind` (supported: `local`, `memory`) and unsupported `lineage` sinks (supported: `json`, or `lineage: off`).
 - Never executes blocks, spawns subprocesses, or creates the store directory.
 
@@ -151,75 +150,27 @@ score succeeded 17ms
 run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 cancelled
 ```
 
-A second run reuses the content-addressed cache for every unchanged node:
-
-```bash
-mallops run -f mallops.smartcore.yaml
-```
-
-```text
-holdout succeeded (cached) 0ms
-raw succeeded (cached) 0ms
-validate succeeded (cached) 0ms
-features succeeded (cached) 0ms
-model succeeded (cached) 0ms
-eval succeeded (cached) 0ms
-package succeeded (cached) 0ms
-score succeeded (cached) 0ms
-run 01M8V9729BEN4G8NQ681GXCN21: 0 executed, 8 cached, 0 failed, 0 skipped, 0 cancelled
-```
-
-Pass `--no-cache` to force re-execution without reading or writing cache entries:
-
-```bash
-mallops run -f mallops.smartcore.yaml --no-cache
-```
-
-```text
-holdout succeeded 26ms
-raw succeeded 34ms
-validate succeeded 20ms
-features succeeded 34ms
-model succeeded 19ms
-eval succeeded 13ms
-package succeeded 25ms
-score succeeded 14ms
-run 01M8V972AD11TFPK9N0M15SFPT: 8 executed, 0 cached, 0 failed, 0 skipped, 0 cancelled
-```
+Re-running without changes hits the cache for every node (`0 executed, 8 cached`; see [Getting started](../guides/getting-started.md#run-and-observe-cache-hits)). Pass `--no-cache` to force re-execution without reading or writing cache entries.
 
 ---
 
 ## `mallops serve`
 
-Serves a packaged model over HTTP (`GET /health`, `POST /predict`). Serving runs as a long-lived process outside the batch DAG.
+Serves a packaged model over HTTP (`GET /health`, `POST /predict`) outside the batch DAG.
 
 ```bash
 mallops serve [PACKAGE_ID] [OPTIONS]
 ```
 
-| Argument / Option | Default | Description |
-|---|---|---|
-| `PACKAGE_ID` | `serve.package` from `runs/latest.json` | Explicit 64-hex `ArtifactId` of the package to serve. |
-| `--host <HOST>` | `serve.host`, then `127.0.0.1` | Bind host. |
-| `--port <PORT>` | `serve.port`, then `8080` | Bind port (`0` = OS-assigned). |
-| `--trust-unsafe-flavors` | `false` | Allow flavors that execute code on load (e.g. `sklearn-pickle`). |
-| `--max-body-bytes <N>` | `10485760` (10 MiB) | Maximum request body size in bytes. |
-| `--timeout <SECS>` | `30` | Per-request timeout in seconds. |
-| `--max-concurrency <N>` | `64` | Maximum concurrent `/predict` requests. |
-| `--auth-token-secret <NAME>` | none | Require `Authorization: Bearer <token>` loaded from `MALLOPS_SECRET_<NAME>`. |
-
-- **Precedence:** CLI flags > `serve:` in `mallops.yaml` > defaults.
-- **Persistent store required:** fails if `store.kind` is `memory` or if the local store directory does not exist.
-- **Signals:** `Ctrl-C` / `SIGTERM` shuts down gracefully; on Unix, `SIGHUP` reloads `runs/latest.json` and hot-swaps the active package (ignored when an explicit `PACKAGE_ID` was given).
-- **Logging:** defaults to `INFO` on stderr (one line per request) so traffic is visible without `-v`.
-
-See the [`mallops serve` reference](serve.md) for HTTP endpoints, request/response schemas, bearer auth, `SIGHUP` hot-swap behavior, and reverse-proxy guidance.
+- **Precedence:** CLI flags > `serve:` in `mallops.yaml` > defaults. Requires a persistent store (`store.kind: local`) and logs at `INFO` by default.
+- **Signals:** `Ctrl-C` / `SIGTERM` shuts down gracefully; on Unix, `SIGHUP` reloads `runs/latest.json` (ignored when an explicit `PACKAGE_ID` was given).
+- See the [`mallops serve` reference](serve.md) for all flags, defaults, endpoints, bearer auth, `SIGHUP` hot-swap behavior, and reverse-proxy guidance.
 
 ---
 
 ## `mallops graph`
 
-Validates `--file` without executing blocks and prints the DAG in topological node order.
+Validates `--file` without executing blocks and prints the DAG in topological node order. Unlike `validate` and `run`, `graph` does **not** check `store.kind` or `lineage` sink support.
 
 ```bash
 mallops graph [-f <FILE>] [--format <mermaid|dot>]
@@ -232,7 +183,7 @@ mallops graph [-f <FILE>] [--format <mermaid|dot>]
 !!! note "`serve:` is not in the DAG"
     `mallops graph` validates `serve.package` if present, but `serve:` is never rendered as a DAG node.
 
-### Mermaid example
+### Example
 
 ```bash
 mallops graph
@@ -260,33 +211,13 @@ flowchart TD
   package -->|package| score
 ```
 
-### Graphviz DOT example
+Pass `--format dot` for Graphviz DOT output:
 
 ```bash
 mallops graph -f mallops.smartcore.yaml --format dot
-```
-
-```dot
-digraph "churn-smartcore" {
-  "holdout" [label="holdout\nstd/ingest.csv"];
-  "raw" [label="raw\nstd/ingest.csv"];
-  "validate" [label="validate\nstd/validate.tabular"];
-  "features" [label="features\nstd/preprocess.tabular"];
-  "model" [label="model\nstd/train.smartcore"];
-  "eval" [label="eval\nstd/evaluate.classification"];
-  "package" [label="package\nstd/package"];
-  "score" [label="score\nstd/predict.batch"];
-  "raw" -> "validate" [label="data"];
-  "validate" -> "features" [label="data"];
-  "features" -> "model" [label="train"];
-  "model" -> "eval" [label="model"];
-  "features" -> "eval" [label="test"];
-  "eval" -> "package" [label="metrics"];
-  "model" -> "package" [label="model"];
-  "features" -> "package" [label="preprocess"];
-  "holdout" -> "score" [label="data"];
-  "package" -> "score" [label="package"];
-}
+# digraph "churn-smartcore" {
+#   "holdout" [label="holdout\nstd/ingest.csv"];
+#   ...
 ```
 
 ---

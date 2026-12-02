@@ -112,33 +112,25 @@ eval:
 | Syntax | Allowed locations | Valid `NAME` | When resolved | Where values go |
 |---|---|---|---|---|
 | `${env:NAME}` | `store.path`, `lineage[*].with`, `blocks.<node>.with` | `[A-Za-z0-9_]+` | At YAML load time | Substituted into config strings, cache keys, and `config.json`. |
-| `${secret:NAME}` | `lineage[*].with`, `blocks.<node>.with` | `[A-Za-z0-9_]+` | On demand via `Context::secret(NAME)` | Never expanded at load time; kept literal in config, cache keys, and lineage. |
+| `${secret:NAME}` | `lineage[*].with`, `blocks.<node>.with` (in `store.path`, syntax-checked and kept literal) | `[A-Za-z0-9_]+` | On demand via `Context::secret(NAME)` | Never expanded at load time; kept literal in config, cache keys, and lineage. |
 
-- **Scope:** interpolation applies **only** to `store.path`, `lineage[*].with`, and `blocks.<node>.with` (recursively across string values in nested objects and arrays; object keys, booleans, numbers, `name`, `use`, `in`, and `serve` are untouched).
-- **Missing env vars:** an unset `${env:NAME}` fails loading immediately and names the file, section/block, and variable.
-- **No re-scanning:** text substituted from `${env:NAME}` is never re-parsed for nested `${env:...}` or `${secret:...}` tokens.
-- **Other `${...}` syntax:** expressions without the `env:` or `secret:` prefix (such as `${HOME}` or `${USER:-root}`) stay literal.
-- **Secret isolation:** `${secret:NAME}` is syntax-checked at load time (`[A-Za-z0-9_]+`, closing `}` required) and left symbolic so secret values never leak into `config_hash`, `config.json`, or lineage. At runtime, the default `EnvSecretProvider` resolves `NAME` from the `MALLOPS_SECRET_<NAME>` environment variable into an opaque `Secret` that prints as `***` and cannot be serialized.
+- **Scope:** applies only to string values (recursively in objects/arrays) inside `store.path`, `lineage[*].with`, and `blocks.<node>.with`. Object keys, primitives, `name`, `use`, `in`, and `serve` are untouched.
+- **Missing env vars & no re-scanning:** an unset `${env:NAME}` fails loading immediately; expanded text is never re-parsed for nested `${env:...}` or `${secret:...}` tokens.
+- **Other `${...}` syntax:** expressions without `env:` or `secret:` (such as `${HOME}` or `${USER:-root}`) stay literal.
+- **Secret isolation:** `${secret:NAME}` is syntax-checked at load time (`[A-Za-z0-9_]+`, closing `}` required) and left symbolic. At runtime, the CLI's `EnvSecretProvider` reads `MALLOPS_SECRET_<NAME>` into an opaque `Secret` (prints `***`, cannot be serialized) — see [Security: Secret handling](../security.md#secret-handling).
 
 !!! warning "Never pass secrets through `${env:NAME}`"
-    `${env:NAME}` values are expanded into `with:` at load time and can end up in block working files (`config.json` for `std/external`) or logs. Always use `${secret:NAME}` (backed by `MALLOPS_SECRET_<NAME>`) for credentials and tokens.
+    `${env:NAME}` values are expanded into `with:` at load time and can end up in `config.json` (`std/external`), cache keys, or logs. Always use `${secret:NAME}` (backed by `MALLOPS_SECRET_<NAME>`) for credentials and tokens.
 
 ---
 
 ## `serve`
 
-Optional top-level section consumed by [`mallops serve`](../reference/serve.md).
+Optional top-level section read by [`mallops serve`](../reference/serve.md#precedence-and-defaults) — it sits **outside `blocks:`** ([ADR-0007 D5](../adr/0007-core-contracts-revision.md#d5-serve-outside-the-batch-dag)), since online HTTP serving is not a finite batch step.
 
-| Field | Type | Default | Required | Description |
-|---|---|---|:---:|---|
-| `package` | `string` | — | Yes | Reference `<node>.<output>` to a `package`-kind output port in `blocks:`. |
-| `host` | `string` | `"127.0.0.1"` | No | Bind address. Overridden by `mallops serve --host`. |
-| `port` | `u16` | `8080` | No | Bind port (`0` = OS-assigned). Overridden by `mallops serve --port`. |
-
-!!! warning "`serve:` sits outside `blocks:`"
-    Online serving is a long-running HTTP server, not a finite batch step ([ADR-0007 D5](../adr/0007-core-contracts-revision.md#d5-serve-outside-the-batch-dag)). Placing `serve:` under `blocks:` fails schema parsing with `blocks.serve: unknown field 'package'`, and registering a `Stage::Serve` block in `blocks:` is rejected by `mallops validate`.
-
-`mallops run` never starts a server; it executes the batch DAG and updates `runs/latest.json` when all nodes succeed with zero skips. `mallops serve` then resolves `serve.package` from `runs/latest.json` (or accepts an explicit `PACKAGE_ID` on the command line).
+- Fields: `package` (required `<node>.<output>` referencing a `package` output port), `host` (default `"127.0.0.1"`), and `port` (default `8080`; `0` = OS-assigned). CLI flags override `serve:`.
+- `mallops run` never starts a server; it updates `runs/latest.json` when every node succeeds with zero skips, and `mallops serve` resolves `serve.package` from there (or from an explicit `PACKAGE_ID`).
+- Placing `serve:` under `blocks:` fails schema parsing, and `Stage::Serve` blocks inside `blocks:` are rejected by `mallops validate`.
 
 ---
 
@@ -207,55 +199,38 @@ serve: { package: package.package }
 
 ### Node-by-node walkthrough
 
-- **Top-level (`version`, `name`, `store`)**: declares schema version `1` and pipeline `churn-python`. `store.kind` defaults to `local` and `store.path` is overridden to `.mallops/python` (resolved relative to `examples/churn/`). `lineage` is omitted, so it defaults to `[{ sink: json }]`.
-- **`raw` ([`std/ingest.csv`](../reference/ingest.md))**: reads `data/customers.csv` (relative to `mallops.yaml`) and emits a Parquet `dataset` artifact on output port `dataset`.
-- **`holdout` ([`std/ingest.csv`](../reference/ingest.md))**: reads `data/holdout.csv` (unlabelled customers for batch scoring) in parallel with `raw` since neither depends on the other.
-- **`validate` ([`std/validate.tabular`](../reference/validate.md))**: takes `raw.dataset` on input `data`, enforces exact column names/types (`allow_extra_columns: false`), at least 100 rows, uniqueness on `customer_id`, numeric bounds/null limits, and allowed values on `contract` and `churned`. Emits `data` (validated dataset) and `report` (metrics).
-- **`features` ([`std/preprocess.tabular`](../reference/preprocess.md))**: takes `validate.data`, keeps `churned` as the target, drops `customer_id` via `select`, splits 75%/25% deterministically (`seed: 42`), fits a standard scaler and one-hot encoder on the training split, and emits `train` (`features`), `test` (`features`), and `transform` (`transform`).
-- **`model` ([`std/external`](../reference/external.md))**: wires `features.train` into dynamic input `train`, runs `["python3", "./train.py"]`, and commits its output as `model` with flavor `sklearn-pickle`. `watch_files: [train.py]` hashes `train.py` into the cache key so code edits invalidate the cache. (The pure-Rust variant `examples/churn/mallops.smartcore.yaml` swaps only this node for [`std/train.smartcore`](../reference/train-smartcore.md).)
-- **`eval` ([`std/evaluate.classification`](../reference/evaluate.md))**: evaluates `model.model` against `features.test` and enforces the quality gate `f1 >= 0.65` (default `on_fail: skip`). If the gate fails, `eval` is skipped, which propagates skip to `package` and `score` and leaves `runs/latest.json` untouched.
-- **`package` ([`std/package`](../reference/package.md))**: bundles `model.model`, optional `features.transform`, and optional `eval.metrics` into a self-contained `package` artifact (`package.package`).
-- **`score` ([`std/predict.batch`](../reference/predict-batch.md))**: loads `package.package` (including its fitted preprocessing transform) and runs batch inference on `holdout.dataset`, carrying `customer_id` into the output `predictions` dataset.
-- **`serve` ([`mallops serve`](../reference/serve.md))**: top-level section outside `blocks:`. Points to `package.package` with default `host: 127.0.0.1` and `port: 8080`.
-
-### Standard block references
-
-| Block(s) | Reference |
-|---|---|
-| [`std/ingest.csv`, `std/ingest.parquet`](../reference/ingest.md) | Ingest blocks (CSV and Parquet ingestion) |
-| [`std/preprocess.tabular`](../reference/preprocess.md) | Tabular preprocessing block |
-| `std/validate.tabular` | [`std/validate.tabular`](../reference/validate.md) |
-| `std/train.smartcore` | [`std/train.smartcore`](../reference/train-smartcore.md) |
-| `std/external` | [`std/external`](../reference/external.md) |
-| `std/evaluate.classification`, `std/evaluate.regression`, `std/evaluate.clustering` | [`std/evaluate`](../reference/evaluate.md) |
-| `std/package` | [`std/package`](../reference/package.md) |
-| `std/predict.batch` | [`std/predict.batch`](../reference/predict-batch.md) |
+| Section / Node | Block | What it does |
+|---|---|---|
+| Top-level | — | Schema `version: 1`, pipeline `churn-python`, local store at `.mallops/python` (relative to `examples/churn/`), default `[{ sink: json }]` lineage. |
+| `raw` | [`std/ingest.csv`](../reference/ingest.md) | Reads `data/customers.csv` and emits a Parquet `dataset` artifact (`raw.dataset`). |
+| `holdout` | [`std/ingest.csv`](../reference/ingest.md) | Reads `data/holdout.csv` (unlabelled rows) in parallel with `raw`. |
+| `validate` | [`std/validate.tabular`](../reference/validate.md) | Enforces schema, `allow_extra_columns: false`, `min_rows: 100`, uniqueness, ranges, and allowed values; emits `data` and `report`. |
+| `features` | [`std/preprocess.tabular`](../reference/preprocess.md) | Keeps `churned` as target, selects 4 features, splits 75%/25% (`seed: 42`), fits `standard` scaling + `one_hot` encoding on `train`; emits `train`, `test`, and `transform`. |
+| `model` | [`std/external`](../reference/external.md) | Runs `python3 ./train.py` with `flavor: sklearn-pickle` and `watch_files: [train.py]` for cache invalidation. (`mallops.smartcore.yaml` swaps only this node for [`std/train.smartcore`](../reference/train-smartcore.md).) |
+| `eval` | [`std/evaluate.classification`](../reference/evaluate.md) | Scores `model.model` on `features.test` with gate `f1 >= 0.65` (default `on_fail: skip`). On gate failure, `eval` is skipped while still emitting its failed-gate `metrics` artifact. |
+| `package` | [`std/package`](../reference/package.md) | Bundles `model.model`, optional `features.transform`, and optional `eval.metrics` into `package.package`. If `eval.metrics` carries a failed gate, `std/package` skips itself (`metrics gate failed`), leaving `runs/latest.json` untouched. |
+| `score` | [`std/predict.batch`](../reference/predict-batch.md) | Runs batch inference on `holdout.dataset` using `package.package` (including its transform) and keeps `customer_id`. If `package` is skipped, skip propagates to `score` because `package` is a required input. |
+| `serve` | [`mallops serve`](../reference/serve.md) | Top-level section outside `blocks:`; serves `package.package` on `127.0.0.1:8080` by default. |
 
 ---
 
 ## Common `validate` errors
 
-`mallops validate` runs in two phases: YAML parsing + `${env:NAME}` interpolation (fails on the first syntax/schema error with file, line, and column), followed by single-pass pipeline validation (prints **every** DAG, port, config, and `serve.package` error at once) and backend checks.
+`mallops validate` runs in two phases:
 
-| Problem | Example diagnostic | Fix |
-|---|---|---|
-| `serve:` placed inside `blocks:` | ``error: config error: mallops.yaml:5:5: blocks.serve: unknown field `package`, expected one of `use`, `in`, `with`, `cache`, `seed` `` | Move `serve:` to the top level outside `blocks:`. |
-| Unsupported `version` | `error: config error: mallops.yaml: unsupported version 2 (expected 1)` | Set `version: 1`. |
-| Duplicate node or input port | ``error: config error: mallops.yaml:...: duplicate key `raw` `` | Give every node in `blocks:` and every port in `in:` a unique name. |
-| Missing `${env:NAME}` variable | ``error: config error: mallops.yaml: block `raw`: missing environment variable `DATA_DIR` `` | Export `DATA_DIR` before running `validate`, `graph`, or `run`. |
-| Malformed `${env:}` / `${secret:}` | ``error: config error: mallops.yaml: block `a`: invalid name `A-B` in `${secret:A-B}`: expected [A-Za-z0-9_]+`` | Use only ASCII letters, digits, and underscores, with a closing `}`. |
-| Reserved `use:` prefix | `error: config error: ... wasm:, grpc: and plugin/ blocks are not supported in v0.1` | Use a registered `std/*` or `core/*` block (or `std/external`). |
-| Unknown block ID | ``error: blocks.a.use: unknown block `std/nonexistent` `` | Check available IDs with `mallops blocks list`. |
-| Bad port reference format | ``error: blocks.b.in.data: invalid reference `raw`: expected `<node>.<output>` `` | Reference both node and output port (`raw.dataset`). |
-| Unknown upstream node or output port | ``error: blocks.b.in.model: unknown upstream node `missing` `` / ``unknown output port `foo` on node `raw` `` | Match an existing node key under `blocks:` and one of its declared outputs. |
-| Missing required input | `error: blocks.pkg.in.model: required input is not connected` | Wire the required port under `in:`. |
-| Port kind / format / flavor mismatch | ``error: blocks.pkg.in.model: kind mismatch: `raw.dataset` produces kind `dataset`, ... input `model` accepts kind `model`, ...`` | Connect an output port whose `kind`, `format`, and `flavor` match the input port. |
-| Dependency cycle | ``error: blocks.c: dependency cycle between nodes `c`, `d` `` | Break the cycle so `blocks:` forms a DAG. |
-| `serve.package` wrong kind | ``error: serve.package: `d.out` has kind `blob`, expected `package` `` | Point `serve.package` at a `std/package` output (e.g. `package.package`). |
-| Unsupported store or lineage sink | ``error: unsupported store kind `s3` (supported: `local`, `memory`)`` | Use `local` or `memory` for `store.kind`, and `json` or `off` for `lineage`. |
+1. **Parse & interpolate:** YAML parsing, `version` check, and `${env:NAME}` expansion — stops at the first error.
+2. **Validate & check backends:** single-pass DAG, port, config, and `serve.package` validation (prints **every** error at once), followed by store/lineage backend checks.
 
-!!! tip "All errors in one pass"
-    Once YAML syntax and `${env:NAME}` expansion succeed, `mallops validate` collects every graph, config, and port error in one pass and prints one `error: <path>: <message>` line per issue before exiting with code `1`.
+| Phase | Problem | Literal diagnostic | Fix |
+|---|---|---|---|
+| Parse | `serve:` inside `blocks:` | ``error: config error: mallops.yaml:5:5: blocks.serve: unknown field `package`, expected one of `use`, `in`, `with`, `cache`, `seed` at line 5 column 5`` | Move `serve:` to the top level outside `blocks:`. |
+| Parse | Duplicate node or port | ``error: config error: mallops.yaml:4:3: blocks: duplicate key `raw` at line 4 column 3`` | Use unique names in `blocks:` and `in:`. |
+| Parse | Missing `${env:NAME}` | ``error: config error: mallops.yaml: block `raw`: missing environment variable `DATA_DIR` `` | Export `DATA_DIR` before running `validate`, `graph`, or `run`. |
+| Parse | Reserved `use:` prefix | ``error: config error: mallops.yaml:4:6: blocks.a: block reference `wasm:x.wasm`: wasm:, grpc: and plugin/ blocks are not supported in v0.1 at line 4 column 6`` | Use a registered `std/*` or `core/*` block (or `std/external`). |
+| Validate | Missing required input | `error: blocks.pkg.in.model: required input is not connected` | Wire the required port under `in:`. |
+| Validate | Port kind/format/flavor mismatch | ``error: blocks.pkg.in.model: kind mismatch: `raw.dataset` produces kind `dataset`, formats ["parquet"], flavors [], input `model` accepts kind `model`, formats [], flavors []`` | Connect an output matching the input's `kind`, `formats`, and `flavors`. |
+| Validate | Dependency cycle | ``error: blocks.c: dependency cycle between nodes `c`, `d` `` | Break the cycle so `blocks:` is a DAG. |
+| Backends | Unsupported store or lineage sink | ``error: unsupported store kind `s3` (supported: `local`, `memory`)`` | Use `local`/`memory` for `store.kind` and `json`/`off` for `lineage`. |
 
 ## See also
 

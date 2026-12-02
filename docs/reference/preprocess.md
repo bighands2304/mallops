@@ -211,7 +211,10 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 
 | Situation | Error |
 |---|---|
-| Unknown field in `with:` or any step, empty `target`, missing or duplicate `split`, `split.test` or `split.validation` outside `(0, 1)` or `test + validation >= 1`, stateful step (`impute`, `scale`, `encode`) before `split`, empty or duplicate `select.columns`, invalid `filter.value` or `impute.value` combination | `Error::Config` (caught by `mallops validate`) |
+| Unknown field in `with:` or any step, or empty `target` | `Error::Config` (caught by `mallops validate`) |
+| Missing or duplicate `split`, or `split.test`/`split.validation` outside `(0, 1)` or `test + validation >= 1` | `Error::Config` (caught by `mallops validate`) |
+| Stateful step (`impute`, `scale`, `encode`) placed before `split` | `Error::Config` (caught by `mallops validate`) |
+| Empty or duplicate `select.columns`, or invalid `filter.value`/`impute.value` combination | `Error::Config` (caught by `mallops validate`) |
 | Unreadable or corrupted input Parquet file | `Error::Runtime` |
 | `target` column missing from input dataset | `Error::Runtime` |
 | Unsupported Arrow column type (outside `bool`, `int64`, `float64`, `string`, `date32`) | `Error::Runtime` |

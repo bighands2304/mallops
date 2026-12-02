@@ -1,12 +1,6 @@
 # Security and trust model
 
-mallops enforces explicit trust boundaries rather than claiming universal sandboxing. This page documents what mallops trusts, what it isolates, and how to harden deployments — see [ADR-0007 D7](adr/0007-core-contracts-revision.md#d7-explicit-trust-model-and-corrected-nfr-4) and [SPEC §4.1 Trust model](SPEC.md#41-trust-model).
-
-!!! note "Summary"
-    - **`mallops.yaml` and artifact stores are trusted code**: `mallops run` executes with your user's privileges.
-    - **Inspection commands never execute**: `validate`, `graph`, `blocks list`, and `store verify` never run blocks, spawn external processes, or create the store.
-    - **No sandbox in v0.1**: native blocks, `std/external`, and code-executing model flavors run unsandboxed; isolate untrusted workloads with a container, VM, or unprivileged OS user.
-    - **Harden `mallops serve`**: it blocks code-executing flavors by default, speaks plain HTTP/1.1, and must sit behind a TLS-terminating reverse proxy in production.
+mallops enforces explicit trust boundaries rather than claiming universal sandboxing — see [ADR-0007 D7](adr/0007-core-contracts-revision.md#d7-explicit-trust-model-and-corrected-nfr-4) and [SPEC §4.1 Trust model](SPEC.md#41-trust-model). In v0.1, there is no built-in sandbox: isolate untrusted workloads with a container, VM, or unprivileged OS user, and deploy `mallops serve` behind a TLS-terminating reverse proxy.
 
 ## Trust and isolation boundaries
 
@@ -85,10 +79,7 @@ Every [`Predictor`](reference/predictor.md) declares `executes_code() -> bool`:
 
 ## Secret handling
 
-| Syntax | Resolution | Enters `config_hash` / cache keys? |
-|---|---|---|
-| `${env:NAME}` | Expanded at YAML load time from the host environment. | Yes |
-| `${secret:NAME}` | Stays symbolic in YAML; resolved on demand via `ctx.secret("NAME")` (reading `MALLOPS_SECRET_<NAME>` in the CLI). | No |
+For `${env:NAME}` and `${secret:NAME}` syntax, scope, and load-time rules, see [Pipeline YAML: Environment variables and secrets](guides/pipeline-yaml.md#environment-variables-and-secrets).
 
 Runtime protections for secrets:
 

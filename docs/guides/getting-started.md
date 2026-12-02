@@ -38,7 +38,7 @@ mallops validate -f mallops.smartcore.yaml
 # ok: churn-smartcore (8 blocks)
 ```
 
-`mallops validate` (like `mallops graph`) checks YAML, ports, types, and `with:` configs without executing code, spawning subprocesses, or creating the store directory.
+`mallops validate` checks YAML, ports, types, and `with:` configs statically without executing code (see [Non-execution guarantee](../security.md#non-execution-guarantee-validate-and-graph)).
 
 ### Run and observe cache hits
 

@@ -113,6 +113,10 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(doctest)]
+#[doc = include_str!("../../../docs/guides/write-rust-block.md")]
+pub mod write_rust_block_guide {}
+
 #[cfg(test)]
 mod tests {
     use mallops_core::{BlockRef, BlockRegistry, Error};

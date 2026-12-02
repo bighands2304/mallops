@@ -208,10 +208,10 @@ serve: { package: package.package }
 ### Node-by-node walkthrough
 
 - **Top-level (`version`, `name`, `store`)**: declares schema version `1` and pipeline `churn-python`. `store.kind` defaults to `local` and `store.path` is overridden to `.mallops/python` (resolved relative to `examples/churn/`). `lineage` is omitted, so it defaults to `[{ sink: json }]`.
-- **`raw` (`std/ingest.csv`)**: reads `data/customers.csv` (relative to `mallops.yaml`) and emits a Parquet `dataset` artifact on output port `dataset`.
-- **`holdout` (`std/ingest.csv`)**: reads `data/holdout.csv` (unlabelled customers for batch scoring) in parallel with `raw` since neither depends on the other.
+- **`raw` ([`std/ingest.csv`](../reference/ingest.md))**: reads `data/customers.csv` (relative to `mallops.yaml`) and emits a Parquet `dataset` artifact on output port `dataset`.
+- **`holdout` ([`std/ingest.csv`](../reference/ingest.md))**: reads `data/holdout.csv` (unlabelled customers for batch scoring) in parallel with `raw` since neither depends on the other.
 - **`validate` ([`std/validate.tabular`](../reference/validate.md))**: takes `raw.dataset` on input `data`, enforces exact column names/types (`allow_extra_columns: false`), at least 100 rows, uniqueness on `customer_id`, numeric bounds/null limits, and allowed values on `contract` and `churned`. Emits `data` (validated dataset) and `report` (metrics).
-- **`features` (`std/preprocess.tabular`)**: takes `validate.data`, keeps `churned` as the target, drops `customer_id` via `select`, splits 75%/25% deterministically (`seed: 42`), fits a standard scaler and one-hot encoder on the training split, and emits `train` (`features`), `test` (`features`), and `transform` (`transform`).
+- **`features` ([`std/preprocess.tabular`](../reference/preprocess.md))**: takes `validate.data`, keeps `churned` as the target, drops `customer_id` via `select`, splits 75%/25% deterministically (`seed: 42`), fits a standard scaler and one-hot encoder on the training split, and emits `train` (`features`), `test` (`features`), and `transform` (`transform`).
 - **`model` ([`std/external`](../reference/external.md))**: wires `features.train` into dynamic input `train`, runs `["python3", "./train.py"]`, and commits its output as `model` with flavor `sklearn-pickle`. `watch_files: [train.py]` hashes `train.py` into the cache key so code edits invalidate the cache. (The pure-Rust variant `examples/churn/mallops.smartcore.yaml` swaps only this node for [`std/train.smartcore`](../reference/train-smartcore.md).)
 - **`eval` ([`std/evaluate.classification`](../reference/evaluate.md))**: evaluates `model.model` against `features.test` and enforces the quality gate `f1 >= 0.65` (default `on_fail: skip`). If the gate fails, `eval` is skipped, which propagates skip to `package` and `score` and leaves `runs/latest.json` untouched.
 - **`package` ([`std/package`](../reference/package.md))**: bundles `model.model`, optional `features.transform`, and optional `eval.metrics` into a self-contained `package` artifact (`package.package`).
@@ -222,8 +222,8 @@ serve: { package: package.package }
 
 | Block(s) | Reference |
 |---|---|
-| `std/ingest.csv`, `std/ingest.parquet` | Ingest blocks (CSV and Parquet ingestion) |
-| `std/preprocess.tabular` | Tabular preprocessing block |
+| [`std/ingest.csv`, `std/ingest.parquet`](../reference/ingest.md) | Ingest blocks (CSV and Parquet ingestion) |
+| [`std/preprocess.tabular`](../reference/preprocess.md) | Tabular preprocessing block |
 | `std/validate.tabular` | [`std/validate.tabular`](../reference/validate.md) |
 | `std/train.smartcore` | [`std/train.smartcore`](../reference/train-smartcore.md) |
 | `std/external` | [`std/external`](../reference/external.md) |

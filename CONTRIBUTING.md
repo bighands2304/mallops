@@ -70,13 +70,17 @@ The `dco` CI job blocks PRs with unsigned commits and rejects merge commits in f
 cargo fmt --all
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps
+cargo deny check --all-features
+cargo +1.88 check --workspace --locked   # MSRV 1.88
 ```
 
 CI also runs, and `ci-ok` requires:
 
 - **Coverage:** `cargo llvm-cov --workspace --all-features --fail-under-lines 85` (install with `cargo install cargo-llvm-cov`).
 - **SAST:** CodeQL (`security-and-quality`) on Rust and on the workflows; any error or warning fails the PR. Alerts are in the Security tab.
-- **SCA:** `cargo deny check` on the whole dependency tree (advisories, licenses, sources), plus GitHub dependency review on the dependencies a PR adds or updates.
+- **SCA:** `cargo deny check --all-features` on the whole dependency tree (advisories, licenses, sources), plus GitHub dependency review on the dependencies a PR adds or updates.
+- **MSRV:** `cargo +1.88 check --workspace --locked` against Rust 1.88 (`rust-version` in `Cargo.toml`).
 - **Workflow security:** [zizmor](https://docs.zizmor.sh) on `.github/` (`uvx zizmor .`; config in `.github/zizmor.yml`).
 
 ## Documentation

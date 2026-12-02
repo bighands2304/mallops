@@ -12,10 +12,10 @@
 
 ## Why mallops
 
-- **Every MLOps step is a block** — ingestion, storage, preprocessing, training, model engineering, evaluation, packaging, versioning, deploy, serving, monitoring, retrain. Add, remove or replace any of them.
+- **Every MLOps step is a block** — ingestion, data storage, preprocessing, training, model engineering, evaluation, packaging, versioning, deploy, serving, monitoring, retrain. Add, remove or replace any of them.
 - **Bring any model, any library** — ONNX, safetensors, TorchScript, pickle, GGUF, XGBoost, your own format.
 - **Three ways to use it** — Rust library, plugins (WASM or external processes in any language), or standalone with YAML and the `mallops` CLI.
-- **Edge-ready** — local serving, distributed monitoring and federated learning on devices.
+- **Edge-ready** — local serving, distributed monitoring and federated learning on devices (planned v0.4).
 - **Reproducible** — content-addressed artifacts, lineage for every run, cached re-runs.
 
 ```mermaid

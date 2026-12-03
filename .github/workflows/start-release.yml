@@ -6,10 +6,10 @@ on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Version bump (ignored for the very first release, which ships the current version)
+        description: "auto = from Conventional Commits (cliff.toml [bump]); patch/minor/major override it"
         type: choice
-        options: [patch, minor, major]
-        default: minor
+        options: [auto, patch, minor, major]
+        default: auto
 
 permissions: {}
 
@@ -26,22 +26,24 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Compute next version
+      # Writes CHANGELOG.md for the next version and outputs it; no tag yet -> initial_tag (v0.1.0).
+      - uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
+        id: cliff
+        with:
+          config: cliff.toml
+          args: --bump ${{ inputs.bump }}
+        env:
+          OUTPUT: CHANGELOG.md
+
+      - name: Check version
         id: v
         env:
-          BUMP: ${{ inputs.bump }}
+          TAG: ${{ steps.cliff.outputs.version }}
         run: |
-          cur=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          if [ -z "$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*')" ]; then
-            echo "version=$cur" >> "$GITHUB_OUTPUT"; exit 0
+          if git rev-parse -q --verify "refs/tags/$TAG" >/dev/null; then
+            echo "::error::$TAG already exists: no releasable commit since it, or the main -> dev back-merge is missing"; exit 1
           fi
-          IFS=. read -r major minor patch <<< "$cur"
-          case "$BUMP" in
-            major) major=$((major+1)); minor=0; patch=0 ;;
-            minor) minor=$((minor+1)); patch=0 ;;
-            patch) patch=$((patch+1)) ;;
-          esac
-          echo "version=$major.$minor.$patch" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
         with:
@@ -53,13 +55,6 @@ jobs:
         run: |
           sed -i "s/^version = \".*\"/version = \"$V\"/" Cargo.toml
           cargo update --workspace
-
-      - uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff # v4.9.1
-        with:
-          config: cliff.toml
-          args: --tag v${{ steps.v.outputs.version }}
-        env:
-          OUTPUT: CHANGELOG.md
 
       - name: Create branch and PR
         env:

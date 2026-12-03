@@ -22,3 +22,10 @@ commit_parsers = [
   { message = "^chore\\(release\\)", skip = true },
   { message = "^(chore|ci|build|test|style)", group = "<!-- 5 -->Maintenance" },
 ]
+
+# Next version from the commits since the last vX.Y.Z tag (start-release.yml).
+# Before 1.0: "!" -> minor, everything else -> patch. From 1.0: "!" -> major, feat -> minor.
+[bump]
+features_always_bump_minor = false
+breaking_always_bump_major = false
+initial_tag = "v0.1.0"

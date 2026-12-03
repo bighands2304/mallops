@@ -63,15 +63,27 @@ markdown_extensions:
 
 nav:
   - Home: index.md
-  - Specification: SPEC.md
-  - Architecture: ARCHITECTURE.md
-  - Decisions (ADR):
-      - adr/README.md
-      - adr/0001-modular-workspace.md
-      - adr/0002-arrow-default-interchange.md
-      - adr/0003-plugins-wasm-and-grpc.md
-      - adr/0004-agnostic-artifacts-and-flavors.md
-      - adr/0005-gitflow-and-release.md
-      - adr/0006-store-and-lineage-contracts.md
+  - Guides:
+      - Installation: guides/installation.md
+      - Getting started: guides/getting-started.md
+      - Pipeline YAML: guides/pipeline-yaml.md
+      - Write a Rust block: guides/write-rust-block.md
+      - Write an external block: guides/write-external-block.md
+  - Reference:
+      - CLI:
+          - mallops commands: reference/cli.md
+          - mallops serve: reference/serve.md
+      - Blocks:
+          - std/ingest: reference/ingest.md
+          - std/validate.tabular: reference/validate.md
+          - std/preprocess.tabular: reference/preprocess.md
+          - std/train.smartcore: reference/train-smartcore.md
+          - std/external: reference/external.md
+          - std/evaluate: reference/evaluate.md
+          - std/package: reference/package.md
+          - std/predict.batch: reference/predict-batch.md
+      - Contracts:
+          - Predictor contract: reference/predictor.md
+  - Security: security.md
   - Contributing: contributing.md
   - API reference: https://docs.rs/mallops-core

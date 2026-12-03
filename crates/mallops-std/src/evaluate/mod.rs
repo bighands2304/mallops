@@ -1,0 +1,1605 @@
+//! `std/evaluate.classification`, `std/evaluate.regression` and `std/evaluate.clustering`: score a
+//! model on a held-out `features` artifact and emit a `metrics` artifact (flat JSON
+//! `metric → number`), with an optional quality gate.
+//!
+//! The model is loaded through the [`PredictorRegistry`] by its `flavor`, so any model format with
+//! a registered predictor can be evaluated. In `run` the pipeline is trusted, so code-executing
+//! flavors (pickle, …) are allowed (ADR-0007 D7). Without a `predict-*` feature the blocks are
+//! registered but fail at run time with "no predictor for flavor".
+//!
+//! Limits (v0.1): the whole test set is read into memory and predicted in one `predict_batch`;
+//! cancellation is checked before and after it, not during it (a slow predictor is bounded by its
+//! own request timeout).
+
+use std::sync::Arc;
+
+use mallops_core::{
+    ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, Context, DraftPayload, Error, Inputs,
+    Manifest, OutputDraft, OutputDrafts, Port, Stage,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::has_secret_ref;
+use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
+use crate::metrics::{
+    self, CLASSIFICATION_METRICS, CLUSTERING_METRICS, Label, Metrics, REGRESSION_METRICS,
+};
+use crate::predictor::{PredictInput, Predictions, PredictorRegistry, parse_outputs};
+use crate::rows::{Col, feature_names, rows};
+
+const MODEL: &str = "model";
+const TEST: &str = "test";
+const METRICS: &str = "metrics";
+/// File name of the `metrics` payload.
+const METRICS_FILE: &str = "metrics.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Task {
+    Classification,
+    Regression,
+    Clustering,
+}
+
+impl Task {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Classification => "std/evaluate.classification",
+            Self::Regression => "std/evaluate.regression",
+            Self::Clustering => "std/evaluate.clustering",
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Classification => "classification",
+            Self::Regression => "regression",
+            Self::Clustering => "clustering",
+        }
+    }
+
+    fn metrics(self) -> &'static [&'static str] {
+        match self {
+            Self::Classification => CLASSIFICATION_METRICS,
+            Self::Regression => REGRESSION_METRICS,
+            Self::Clustering => CLUSTERING_METRICS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum OnFail {
+    #[default]
+    Skip,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Gate {
+    metric: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    min: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max: Option<f64>,
+    #[serde(default)]
+    on_fail: OnFail,
+}
+
+impl Gate {
+    /// `Ok(())` when `value` is inside `[min, max]`; the failure reason otherwise. Written so a
+    /// NaN fails the gate instead of slipping through.
+    fn check(&self, value: f64) -> Result<(), String> {
+        let passed = self.min.is_none_or(|m| value >= m) && self.max.is_none_or(|m| value <= m);
+        if passed {
+            return Ok(());
+        }
+        let bound = match (self.min, self.max) {
+            (Some(m), _) if value < m => format!("< min {m}"),
+            (_, Some(m)) if value > m => format!("> max {m}"),
+            _ => "out of range".to_owned(),
+        };
+        Err(format!("gate failed: {} = {value} {bound}", self.metric))
+    }
+
+    /// The `gate` manifest metadata: the gate itself plus its verdict.
+    fn to_json(&self, passed: bool) -> Result<Value, Error> {
+        let mut g = serde_json::to_value(self)
+            .map_err(|e| Error::Runtime(format!("failed to serialize gate: {e}")))?;
+        g["passed"] = json!(passed);
+        Ok(g)
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawConfig {
+    target: Option<String>,
+    label: Option<String>,
+    positive: Option<Value>,
+    gate: Option<Gate>,
+}
+
+/// Validated `with:` configuration.
+#[derive(Debug)]
+struct Config {
+    target: Option<String>,
+    label: Option<String>,
+    positive: Option<Label>,
+    gate: Option<Gate>,
+}
+
+impl Config {
+    fn parse(task: Task, config: &Value) -> Result<Self, Error> {
+        if has_secret_ref(config) {
+            return Err(Error::Config(format!(
+                "`${{secret:...}}` is not supported in `{}` config",
+                task.id()
+            )));
+        }
+        let raw: RawConfig = parse_config(config)?;
+        match task {
+            Task::Clustering => {
+                if raw.target.is_some() {
+                    return Err(Error::Config(
+                        "`target` is not valid for clustering; use `label`".into(),
+                    ));
+                }
+                match raw.label.as_deref() {
+                    None => {
+                        return Err(Error::Config("`label` is required for clustering".into()));
+                    }
+                    Some("") => {
+                        return Err(Error::Config("label must not be empty".into()));
+                    }
+                    Some(_) => {}
+                }
+            }
+            Task::Classification | Task::Regression => {
+                if raw.label.is_some() {
+                    return Err(Error::Config("`label` is only valid for clustering".into()));
+                }
+                if raw.target.as_deref().is_some_and(str::is_empty) {
+                    return Err(Error::Config("target must not be empty".into()));
+                }
+            }
+        }
+        let positive = match raw.positive {
+            None => None,
+            Some(_) if task != Task::Classification => {
+                return Err(Error::Config(
+                    "`positive` is only valid for classification".into(),
+                ));
+            }
+            Some(v) => Some(Label::from_json(&v).ok_or_else(|| {
+                Error::Config("`positive` must be an integer, boolean or string".into())
+            })?),
+        };
+        if let Some(g) = &raw.gate {
+            if !task.metrics().contains(&g.metric.as_str()) {
+                return Err(Error::Config(format!(
+                    "gate metric `{}` is not a {} metric (one of: {})",
+                    g.metric,
+                    task.name(),
+                    task.metrics().join(", ")
+                )));
+            }
+            if g.min.is_none() && g.max.is_none() {
+                return Err(Error::Config("gate needs `min` and/or `max`".into()));
+            }
+            if g.min.into_iter().chain(g.max).any(|v| !v.is_finite()) {
+                return Err(Error::Config("gate bounds must be finite".into()));
+            }
+            if g.min.zip(g.max).is_some_and(|(lo, hi)| lo > hi) {
+                return Err(Error::Config("gate `min` must not exceed `max`".into()));
+            }
+        }
+        Ok(Self {
+            target: raw.target,
+            label: raw.label,
+            positive,
+            gate: raw.gate,
+        })
+    }
+}
+
+/// The `std/evaluate.classification` / `std/evaluate.regression` / `std/evaluate.clustering` block.
+pub(crate) struct Evaluate {
+    spec: BlockSpec,
+    task: Task,
+    predictors: Arc<PredictorRegistry>,
+}
+
+impl Evaluate {
+    /// Creates `std/evaluate.classification`.
+    ///
+    /// Note: bump `BlockSpec.version` when the semantics of a metric change.
+    pub(crate) fn classification(predictors: Arc<PredictorRegistry>) -> Self {
+        Self::new(Task::Classification, predictors)
+    }
+
+    /// Creates `std/evaluate.regression`.
+    ///
+    /// Note: bump `BlockSpec.version` when the semantics of a metric change.
+    pub(crate) fn regression(predictors: Arc<PredictorRegistry>) -> Self {
+        Self::new(Task::Regression, predictors)
+    }
+
+    /// Creates `std/evaluate.clustering`.
+    ///
+    /// Note: bump `BlockSpec.version` when the semantics of a metric change.
+    pub(crate) fn clustering(predictors: Arc<PredictorRegistry>) -> Self {
+        Self::new(Task::Clustering, predictors)
+    }
+
+    fn new(task: Task, predictors: Arc<PredictorRegistry>) -> Self {
+        let spec = BlockSpec::new(task.id(), "0.1.0", Stage::Evaluate)
+            .with_input(Port::new(MODEL, ArtifactKind::Model))
+            .with_input(Port::new(TEST, ArtifactKind::Features).with_format("parquet"))
+            .with_output(Port::new(METRICS, ArtifactKind::Metrics).with_format("json"));
+        Self {
+            spec,
+            task,
+            predictors,
+        }
+    }
+}
+
+/// Target / label extraction, used only by evaluate.
+impl Col<'_> {
+    fn labels(&self, task: Task, name: &str) -> Result<Vec<Label>, Error> {
+        let role = match task {
+            Task::Clustering => "label",
+            Task::Classification | Task::Regression => "target",
+        };
+        let cells: Vec<Option<Label>> = match self {
+            Self::I(a) => a.iter().map(|v| v.map(Label::I64)).collect(),
+            Self::B(a) => a.iter().map(|v| v.map(Label::Bool)).collect(),
+            Self::S(a) => a
+                .iter()
+                .map(|v| v.map(|s| Label::Str(s.to_owned())))
+                .collect(),
+            Self::F(_) => {
+                return Err(Error::Runtime(format!(
+                    "{} {role} `{name}` must be int64, bool or string, not float64",
+                    task.name()
+                )));
+            }
+        };
+        cells
+            .into_iter()
+            .enumerate()
+            .map(|(i, l)| {
+                l.ok_or_else(|| Error::Runtime(format!("{role} `{name}` is null at row {i}")))
+            })
+            .collect()
+    }
+
+    fn numbers(&self, name: &str) -> Result<Vec<f64>, Error> {
+        let cells: Vec<Option<f64>> = match self {
+            Self::I(a) => a.iter().map(|v| v.map(|x| x as f64)).collect(),
+            Self::F(a) => a.iter().collect(),
+            _ => {
+                return Err(Error::Runtime(format!(
+                    "regression target `{name}` must be int64 or float64"
+                )));
+            }
+        };
+        cells
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| {
+                v.filter(|x| x.is_finite()).ok_or_else(|| {
+                    Error::Runtime(format!("target `{name}` is null or not finite at row {i}"))
+                })
+            })
+            .collect()
+    }
+}
+
+enum Truth {
+    Classification(Vec<Label>),
+    Regression(Vec<f64>),
+    Clustering(Vec<Label>),
+}
+
+struct TestSet {
+    rows: Vec<Value>,
+    truth: Truth,
+}
+
+fn resolve_target(cfg: &Config, manifest: &Manifest) -> Result<String, Error> {
+    let meta = manifest
+        .metadata
+        .get("target")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty());
+    match (cfg.target.as_deref(), meta) {
+        (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
+            "with.target `{c}` differs from the test set's metadata target `{m}`"
+        ))),
+        (Some(t), _) | (None, Some(t)) => Ok(t.to_owned()),
+        (None, None) => Err(Error::Runtime(
+            "target column not specified in `with.target` or test set manifest metadata".into(),
+        )),
+    }
+}
+
+fn load_test_set(
+    task: Task,
+    path: &std::path::Path,
+    model: &Manifest,
+    truth_col_name: &str,
+    cancel: &mallops_core::CancelToken,
+) -> Result<TestSet, Error> {
+    let batch = read_parquet_batch(path, cancel)?;
+    if batch.num_rows() == 0 {
+        return Err(Error::Runtime("the test set has no rows".into()));
+    }
+    let truth_col = Col::new(&batch, truth_col_name)?;
+    let truth = match task {
+        Task::Classification => Truth::Classification(truth_col.labels(task, truth_col_name)?),
+        Task::Regression => Truth::Regression(truth_col.numbers(truth_col_name)?),
+        Task::Clustering => Truth::Clustering(truth_col.labels(task, truth_col_name)?),
+    };
+    let names = feature_names(model, &batch, truth_col_name)?;
+    let rows = rows(&batch, &names)?;
+    Ok(TestSet { rows, truth })
+}
+
+fn score(truth: &Truth, positive: Option<&Label>, pred: &Predictions) -> Result<Metrics, Error> {
+    match truth {
+        Truth::Classification(y_true) => {
+            let y_pred = pred
+                .values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    Label::from_json(v).ok_or_else(|| {
+                        Error::Runtime(format!(
+                            "prediction {i} is not an integer, boolean or string: {v}"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            metrics::classification(y_true, &y_pred, pred.proba.as_deref(), positive)
+        }
+        Truth::Regression(y_true) => {
+            let y_pred = pred
+                .values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    v.as_f64().filter(|x| x.is_finite()).ok_or_else(|| {
+                        Error::Runtime(format!("prediction {i} is not a finite number: {v}"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            metrics::regression(y_true, &y_pred)
+        }
+        Truth::Clustering(y_true) => {
+            let y_pred = pred
+                .values
+                .iter()
+                .enumerate()
+                .map(|(i, v)| {
+                    v.as_i64().ok_or_else(|| {
+                        Error::Runtime(format!(
+                            "clustering prediction {i} must be an integer cluster id, got {v}"
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            metrics::clustering(y_true, &y_pred)
+        }
+    }
+}
+
+impl Block for Evaluate {
+    fn spec(&self) -> &BlockSpec {
+        &self.spec
+    }
+
+    fn validate_config(&self, config: &Value) -> Result<(), Error> {
+        Config::parse(self.task, config).map(|_| ())
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a Context,
+        inputs: Inputs,
+    ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+        Box::pin(async move {
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let cfg = Config::parse(self.task, ctx.config())?;
+            let model = inputs.get(MODEL)?;
+            let test = inputs.get(TEST)?;
+            let model_manifest = model.manifest().clone();
+            let flavor = model_manifest
+                .flavor
+                .clone()
+                .ok_or_else(|| Error::Runtime("model artifact has no `flavor`".into()))?;
+            let truth_col = match self.task {
+                Task::Clustering => cfg
+                    .label
+                    .clone()
+                    .ok_or_else(|| Error::Config("`label` is required for clustering".into()))?,
+                Task::Classification | Task::Regression => resolve_target(&cfg, test.manifest())?,
+            };
+
+            // The pipeline is trusted at run time (ADR-0007 D7): code-executing flavors allowed.
+            // Resolved before the fetches so an unsupported flavor fails without copying data.
+            let predictor = self.predictors.get(&flavor, true)?;
+
+            let model_dir = ctx.workdir().join(MODEL);
+            let test_dir = ctx.workdir().join(TEST);
+            let model_dir = ctx.store().fetch(&model.id(), &model_dir).await?;
+            let test_dir = ctx.store().fetch(&test.id(), &test_dir).await?;
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+
+            let loaded = predictor.load(model, &model_dir).await?;
+
+            let (task, cancel) = (self.task, ctx.cancel().clone());
+            let (file, col, mm) = (test_dir.join(DATA_FILE), truth_col.clone(), model_manifest);
+            let set = blocking(move || load_test_set(task, &file, &mm, &col, &cancel)).await?;
+            let rows = set.rows.len();
+            let inputs = set.rows.into_iter().map(PredictInput::Json).collect();
+            let outputs = loaded.predict_batch(inputs).await?;
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+
+            let pred = parse_outputs(outputs, rows)?;
+            let scored = score(&set.truth, cfg.positive.as_ref(), &pred)?;
+
+            let verdict = match &cfg.gate {
+                None => None,
+                Some(g) => {
+                    let v = *scored.values.get(&g.metric).ok_or_else(|| {
+                        Error::Config(format!(
+                            "gate metric `{}` is not available for this run (e.g. `roc_auc` needs `probability` and both classes)",
+                            g.metric
+                        ))
+                    })?;
+                    Some((g, g.check(v)))
+                }
+            };
+
+            let payload = serde_json::to_vec(&scored.values)
+                .map_err(|e| Error::Runtime(format!("failed to serialize metrics: {e}")))?;
+            let metrics_path = ctx.workdir().join(METRICS_FILE);
+            std::fs::write(&metrics_path, payload)
+                .map_err(|e| Error::Runtime(format!("{}: {e}", metrics_path.display())))?;
+            let truth_meta_key = match self.task {
+                Task::Clustering => "label",
+                Task::Classification | Task::Regression => "target",
+            };
+            let mut manifest = Manifest::new(ArtifactKind::Metrics, "json")
+                .with_metadata_entry("task", json!(self.task.name()))
+                .with_metadata_entry(truth_meta_key, json!(truth_col))
+                .with_metadata_entry("rows", json!(rows));
+            if let Some(p) = &scored.positive {
+                manifest = manifest.with_metadata_entry("positive", p.to_json());
+            }
+            if let Some((g, res)) = &verdict {
+                manifest = manifest.with_metadata_entry("gate", g.to_json(res.is_ok())?);
+            }
+            let drafts = OutputDrafts::new().with(
+                METRICS,
+                OutputDraft::new(manifest, DraftPayload::File(metrics_path)),
+            );
+            match verdict {
+                Some((g, Err(reason))) => match g.on_fail {
+                    OnFail::Skip => Ok(BlockOutcome::Skipped {
+                        reason,
+                        outputs: drafts,
+                    }),
+                    OnFail::Fail => Err(Error::Block {
+                        id: self.spec.id.to_string(),
+                        source: reason.into(),
+                    }),
+                },
+                _ => Ok(BlockOutcome::Produced(drafts)),
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+
+    use arrow_array::{
+        ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchIterator,
+        StringArray,
+    };
+    use mallops_core::{
+        Artifact, ArtifactStore, BlockRegistry, CancelSource, MemorySecretProvider, MemoryStore,
+        PayloadSource, PipelineBuilder, RelPath, RunId, Runtime, RuntimeConfig, Status,
+    };
+
+    use super::*;
+    use crate::ingest::write_parquet;
+    use crate::predictor::{LoadedPredictor, Predictor};
+
+    const FLAVOR: &str = "mock";
+
+    /// Echoes column `p` as the prediction and column `q` (when non-null) as the probability, so
+    /// fixtures are analytic. `drop_last` makes it return one output too few.
+    struct Mock {
+        drop_last: bool,
+        /// When set, every row must carry exactly these (sorted) keys.
+        keys: Option<&'static [&'static str]>,
+    }
+
+    struct MockLoaded {
+        drop_last: bool,
+        keys: Option<&'static [&'static str]>,
+    }
+
+    impl Predictor for Mock {
+        fn flavors(&self) -> &[&str] {
+            &[FLAVOR]
+        }
+        fn executes_code(&self) -> bool {
+            true // proves `run` passes trust to the registry
+        }
+        fn load<'a>(
+            &'a self,
+            _: &'a Artifact,
+            _: &'a Path,
+        ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
+            let (drop_last, keys) = (self.drop_last, self.keys);
+            Box::pin(async move {
+                Ok(Box::new(MockLoaded { drop_last, keys }) as Box<dyn LoadedPredictor>)
+            })
+        }
+    }
+
+    impl LoadedPredictor for MockLoaded {
+        fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
+            Box::pin(async move {
+                let PredictInput::Json(row) = input else {
+                    return Err(Error::Runtime("json only".into()));
+                };
+                if let Some(want) = self.keys {
+                    let got: Vec<&str> = row
+                        .as_object()
+                        .map(|o| o.keys().map(String::as_str).collect())
+                        .unwrap_or_default();
+                    // serde_json keeps keys sorted (no `preserve_order`)
+                    if got != want {
+                        return Err(Error::Runtime(format!("keys {got:?}, expected {want:?}")));
+                    }
+                }
+                let mut out = json!({ "prediction": row["p"] });
+                if !row["q"].is_null() {
+                    out["probability"] = row["q"].clone();
+                }
+                Ok(PredictInput::Json(out))
+            })
+        }
+        fn predict_batch(
+            &self,
+            inputs: Vec<PredictInput>,
+        ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
+            Box::pin(async move {
+                let mut out = Vec::new();
+                for i in inputs {
+                    out.push(self.predict(i).await?);
+                }
+                if self.drop_last {
+                    out.pop();
+                }
+                Ok(out)
+            })
+        }
+    }
+
+    fn registry(drop_last: bool) -> Arc<PredictorRegistry> {
+        registry_with(drop_last, None)
+    }
+
+    fn registry_with(
+        drop_last: bool,
+        keys: Option<&'static [&'static str]>,
+    ) -> Arc<PredictorRegistry> {
+        let mut r = PredictorRegistry::new();
+        r.register(Arc::new(Mock { drop_last, keys })).unwrap();
+        Arc::new(r)
+    }
+
+    fn model_manifest() -> Manifest {
+        Manifest::new(ArtifactKind::Model, "mock").with_flavor(FLAVOR)
+    }
+
+    fn write_test_parquet(batch: &RecordBatch, path: &Path) {
+        let cancel = CancelSource::new().token();
+        let iter = RecordBatchIterator::new([Ok(batch.clone())], batch.schema());
+        write_parquet(iter, path, path, &cancel).unwrap();
+    }
+
+    fn features_manifest(target: Option<&str>) -> Manifest {
+        let m = Manifest::new(ArtifactKind::Features, "parquet");
+        target.map_or(m.clone(), |t| m.with_metadata_entry("target", json!(t)))
+    }
+
+    /// Stores a mock model and a test set; returns the block inputs.
+    async fn stage(store: &Arc<MemoryStore>, batch: &RecordBatch, target: Option<&str>) -> Inputs {
+        stage_model(store, model_manifest(), batch, target).await
+    }
+
+    async fn stage_model(
+        store: &Arc<MemoryStore>,
+        model: Manifest,
+        batch: &RecordBatch,
+        target: Option<&str>,
+    ) -> Inputs {
+        let mid = store
+            .put(model.clone(), PayloadSource::Bytes(b"m"))
+            .await
+            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATA_FILE);
+        write_test_parquet(batch, &path);
+        let tm = features_manifest(target);
+        let tid = store
+            .put(tm.clone(), PayloadSource::File(&path))
+            .await
+            .unwrap();
+        Inputs::new()
+            .with(MODEL, Artifact::new(mid, model))
+            .with(TEST, Artifact::new(tid, tm))
+    }
+
+    fn ctx(store: &Arc<MemoryStore>, workdir: PathBuf, config: Value) -> (Context, CancelSource) {
+        let cancel = CancelSource::new();
+        let ctx = Context::new(
+            RunId::new(),
+            workdir,
+            Arc::clone(store) as Arc<dyn ArtifactStore>,
+            config,
+            cancel.token(),
+            Arc::new(MemorySecretProvider::default()),
+        );
+        (ctx, cancel)
+    }
+
+    async fn run_with(
+        block: &Evaluate,
+        batch: &RecordBatch,
+        meta_target: Option<&str>,
+        config: Value,
+    ) -> Result<BlockOutcome, Error> {
+        run_model(block, model_manifest(), batch, meta_target, config).await
+    }
+
+    async fn run_model(
+        block: &Evaluate,
+        model: Manifest,
+        batch: &RecordBatch,
+        meta_target: Option<&str>,
+        config: Value,
+    ) -> Result<BlockOutcome, Error> {
+        let store = Arc::new(MemoryStore::new());
+        let inputs = stage_model(&store, model, batch, meta_target).await;
+        // kept (leaked) so tests can still read the `metrics.json` the draft points to
+        let wd = tempfile::tempdir().unwrap().keep();
+        let (ctx, _c) = ctx(&store, wd, config);
+        block.run(&ctx, inputs).await
+    }
+
+    fn drafts(o: BlockOutcome) -> OutputDrafts {
+        match o {
+            BlockOutcome::Produced(d) => d,
+            BlockOutcome::Skipped { reason, .. } => panic!("skipped: {reason}"),
+            _ => panic!("unexpected outcome"),
+        }
+    }
+
+    fn metrics_raw(d: &OutputDrafts) -> String {
+        let DraftPayload::File(p) = &d.get(METRICS).unwrap().payload else {
+            panic!("expected a file payload");
+        };
+        assert_eq!(p.file_name().unwrap(), "metrics.json");
+        std::fs::read_to_string(p).unwrap()
+    }
+
+    fn metrics_of(d: &OutputDrafts) -> BTreeMap<String, f64> {
+        serde_json::from_str(&metrics_raw(d)).unwrap()
+    }
+
+    fn close(m: &BTreeMap<String, f64>, k: &str, want: f64) {
+        assert!((m[k] - want).abs() < 1e-12, "{k}: {} != {want}", m[k]);
+    }
+
+    fn cls_batch() -> RecordBatch {
+        RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Int64Array::from(vec![1, 2, 3, 4])) as ArrayRef,
+            ),
+            ("p", Arc::new(Int64Array::from(vec![0, 1, 1, 1])) as _),
+            (
+                "q",
+                Arc::new(Float64Array::from(vec![0.1, 0.6, 0.4, 0.9])) as _,
+            ),
+            ("y", Arc::new(Int64Array::from(vec![0, 0, 1, 1])) as _),
+        ])
+        .unwrap()
+    }
+
+    fn reg_batch(p: Vec<f64>) -> RecordBatch {
+        RecordBatch::try_from_iter([
+            ("p", Arc::new(Float64Array::from(p)) as ArrayRef),
+            (
+                "y",
+                Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])) as _,
+            ),
+        ])
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn evaluate_classification_metrics() {
+        let b = Evaluate::classification(registry(false));
+        let out = run_with(&b, &cls_batch(), Some("y"), json!({}))
+            .await
+            .unwrap();
+        let d = drafts(out);
+        let m = metrics_of(&d);
+        let raw: Value = serde_json::from_str(&metrics_raw(&d)).unwrap();
+        assert_eq!(
+            raw.as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["accuracy", "f1", "precision", "recall", "roc_auc"]
+        );
+        assert!(
+            metrics_raw(&d).starts_with(r#"{"accuracy":0.75,"f1":"#),
+            "{}",
+            metrics_raw(&d)
+        );
+        close(&m, "accuracy", 0.75);
+        close(&m, "precision", 2.0 / 3.0);
+        close(&m, "recall", 1.0);
+        close(&m, "f1", 0.8);
+        close(&m, "roc_auc", 0.75);
+        let man = &d.get(METRICS).unwrap().manifest;
+        assert_eq!(man.kind, ArtifactKind::Metrics);
+        assert_eq!(man.format, "json");
+        assert_eq!(man.metadata["task"], "classification");
+        assert_eq!(man.metadata["target"], "y");
+        assert_eq!(man.metadata["rows"], 4);
+        assert_eq!(man.metadata["positive"], 1);
+        assert!(!man.metadata.contains_key("gate"));
+    }
+
+    #[tokio::test]
+    async fn evaluate_classification_metrics_positive_and_target_override() {
+        let b = Evaluate::classification(registry(false));
+        // no metadata target: with.target is required and with.positive flips the roles
+        let cfg = json!({ "target": "y", "positive": 0 });
+        let m = metrics_of(&drafts(
+            run_with(&b, &cls_batch(), None, cfg).await.unwrap(),
+        ));
+        close(&m, "recall", 0.5);
+        close(&m, "roc_auc", 0.75);
+        // a different with.target is rejected
+        let e = run_with(&b, &cls_batch(), Some("y"), json!({ "target": "x" })).await;
+        assert!(matches!(e, Err(Error::Runtime(_))));
+        // neither source names the target
+        let e = run_with(&b, &cls_batch(), None, json!({})).await;
+        assert!(matches!(e, Err(Error::Runtime(_))));
+    }
+
+    #[tokio::test]
+    async fn evaluate_classification_metrics_rejects_bad_outputs() {
+        let short = Evaluate::classification(registry(true));
+        let e = run_with(&short, &cls_batch(), Some("y"), json!({})).await;
+        assert!(matches!(e, Err(Error::Runtime(m)) if m.contains("outputs for")));
+
+        // probability on some rows only
+        let batch = RecordBatch::try_from_iter([
+            ("p", Arc::new(Int64Array::from(vec![0, 1])) as ArrayRef),
+            (
+                "q",
+                Arc::new(Float64Array::from(vec![Some(0.5), None])) as _,
+            ),
+            ("y", Arc::new(Int64Array::from(vec![0, 1])) as _),
+        ])
+        .unwrap();
+        let b = Evaluate::classification(registry(false));
+        let e = run_with(&b, &batch, Some("y"), json!({})).await;
+        assert!(matches!(e, Err(Error::Runtime(m)) if m.contains("only some")));
+
+        // float target is not a class label
+        let e = run_with(&b, &reg_batch(vec![1.0; 4]), Some("y"), json!({})).await;
+        assert!(matches!(e, Err(Error::Runtime(_))));
+    }
+
+    #[tokio::test]
+    async fn evaluate_regression_metrics() {
+        let b = Evaluate::regression(registry(false));
+        // MSE 2.25 != RMSE 1.5, so a missing sqrt is caught
+        let batch = reg_batch(vec![1.0, 2.0, 3.0, 7.0]);
+        let d = drafts(run_with(&b, &batch, Some("y"), json!({})).await.unwrap());
+        let m = metrics_of(&d);
+        assert_eq!(m.len(), 3);
+        close(&m, "mae", 0.75);
+        close(&m, "rmse", 1.5);
+        close(&m, "r2", -0.8);
+        let man = &d.get(METRICS).unwrap().manifest;
+        assert_eq!(man.metadata["task"], "regression");
+        assert!(!man.metadata.contains_key("positive"));
+
+        // overflowing squared error must fail, not produce NaN/inf metrics
+        let huge = reg_batch(vec![1e200, -1e200, 1e200, -1e200]);
+        let e = run_with(
+            &b,
+            &huge,
+            Some("y"),
+            json!({ "gate": { "metric": "rmse", "max": 1.0 } }),
+        )
+        .await;
+        assert!(matches!(e, Err(Error::Runtime(_))), "{e:?}");
+    }
+
+    #[test]
+    fn evaluate_config_validation() {
+        let b = Evaluate::classification(registry(false));
+        let r = Evaluate::regression(registry(false));
+        let ok = |blk: &Evaluate, v: Value| blk.validate_config(&v).is_ok();
+        assert!(ok(&b, json!({})));
+        assert!(ok(
+            &b,
+            json!({ "positive": "yes", "gate": { "metric": "f1", "min": 0.5, "max": 1.0 } })
+        ));
+        assert!(!ok(&b, json!({ "bogus": 1 })));
+        assert!(!ok(&b, json!({ "target": "" })));
+        assert!(!ok(&b, json!({ "positive": 1.5 })));
+        assert!(!ok(&r, json!({ "positive": 1 })));
+        assert!(!ok(&b, json!({ "target": "${secret:T}" })));
+        assert!(!ok(&b, json!({ "gate": { "metric": "rmse", "min": 1 } })));
+        assert!(!ok(&r, json!({ "gate": { "metric": "f1", "min": 1 } })));
+        assert!(!ok(&b, json!({ "gate": { "metric": "f1" } })));
+        assert!(!ok(
+            &b,
+            json!({ "gate": { "metric": "f1", "min": 0.9, "max": 0.1 } })
+        ));
+        assert!(!ok(
+            &b,
+            json!({ "gate": { "metric": "f1", "min": 0.1, "on_fail": "nope" } })
+        ));
+        assert!(ok(
+            &r,
+            json!({ "gate": { "metric": "rmse", "max": 2, "on_fail": "fail" } })
+        ));
+    }
+
+    #[tokio::test]
+    async fn evaluate_unavailable_gate_metric_is_config_error() {
+        // no probability from the predictor -> roc_auc omitted -> gate cannot be evaluated
+        let batch = RecordBatch::try_from_iter([
+            ("p", Arc::new(Int64Array::from(vec![0, 1])) as ArrayRef),
+            ("y", Arc::new(Int64Array::from(vec![0, 1])) as _),
+        ])
+        .unwrap();
+        let b = Evaluate::classification(registry(false));
+        for on_fail in ["skip", "fail"] {
+            let cfg = json!({ "gate": { "metric": "roc_auc", "min": 0.5, "on_fail": on_fail } });
+            let e = run_with(&b, &batch, Some("y"), cfg).await;
+            assert!(matches!(e, Err(Error::Config(_))), "{e:?}");
+        }
+    }
+
+    #[test]
+    fn evaluate_gate_check_bounds() {
+        let gate = |min, max| Gate {
+            metric: "f1".into(),
+            min,
+            max,
+            on_fail: OnFail::Skip,
+        };
+        // bounds are inclusive
+        assert!(gate(Some(0.5), None).check(0.5).is_ok());
+        assert!(gate(Some(0.5), None).check(0.49).is_err());
+        assert!(gate(None, Some(0.5)).check(0.5).is_ok());
+        assert!(gate(None, Some(0.5)).check(0.51).is_err());
+        let range = gate(Some(0.2), Some(0.8));
+        assert!(range.check(0.2).is_ok() && range.check(0.5).is_ok() && range.check(0.8).is_ok());
+        assert!(range.check(0.19).is_err() && range.check(0.81).is_err());
+        // NaN fails closed
+        assert!(gate(Some(0.5), None).check(f64::NAN).is_err());
+        assert!(gate(None, Some(0.5)).check(f64::NAN).is_err());
+        assert!(range.check(f64::NAN).is_err());
+    }
+
+    #[tokio::test]
+    async fn evaluate_sends_exact_feature_columns() {
+        let keys =
+            |k: &'static [&'static str]| Evaluate::classification(registry_with(false, Some(k)));
+        let meta = |input: Value| model_manifest().with_io_schema(json!({ "input": input }));
+
+        // (a) no io_schema: every column but the target
+        let b = keys(&["p", "q", "x"]);
+        run_with(&b, &cls_batch(), Some("y"), json!({}))
+            .await
+            .unwrap();
+
+        // (b) objects {name,type}: only the declared columns, `x` is not sent
+        let b = keys(&["p", "q"]);
+        let m = meta(json!([{ "name": "p", "type": "int64" }, { "name": "q", "type": "float64" }]));
+        run_model(&b, m, &cls_batch(), Some("y"), json!({}))
+            .await
+            .unwrap();
+
+        // (c) plain strings
+        let m = meta(json!(["p", "q"]));
+        run_model(&b, m, &cls_batch(), Some("y"), json!({}))
+            .await
+            .unwrap();
+
+        // (d) a declared column missing from the test set
+        let m = meta(json!(["p", "nope"]));
+        let e = run_model(&b, m, &cls_batch(), Some("y"), json!({})).await;
+        assert!(matches!(e, Err(Error::Runtime(m)) if m.contains("`nope` not found")));
+
+        // an empty declaration is an error, not rows of `{}`
+        let e = run_model(&b, meta(json!([])), &cls_batch(), Some("y"), json!({})).await;
+        assert!(matches!(e, Err(Error::Runtime(m)) if m.contains("empty")));
+    }
+
+    #[tokio::test]
+    async fn evaluate_metrics_payload_is_metrics_json_in_the_store() {
+        let b = Evaluate::classification(registry(false));
+        let d = drafts(
+            run_with(&b, &cls_batch(), Some("y"), json!({}))
+                .await
+                .unwrap(),
+        );
+        let draft = d.get(METRICS).unwrap();
+        let store = MemoryStore::new();
+        let id = store
+            .put(draft.manifest.clone(), draft.payload.as_source())
+            .await
+            .unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let dir = store.fetch(&id, &out.path().join("m")).await.unwrap();
+        let m: BTreeMap<String, f64> =
+            serde_json::from_slice(&std::fs::read(dir.join("metrics.json")).unwrap()).unwrap();
+        close(&m, "accuracy", 0.75);
+    }
+
+    #[tokio::test]
+    async fn evaluate_rejects_empty_test_set_and_bad_probability() {
+        let b = Evaluate::classification(registry(false));
+        let empty = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(Int64Array::from(Vec::<i64>::new())) as ArrayRef,
+            ),
+            ("y", Arc::new(Int64Array::from(Vec::<i64>::new())) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &empty, Some("y"), json!({})).await;
+        assert!(
+            matches!(&e, Err(Error::Runtime(m)) if m.contains("no rows")),
+            "{e:?}"
+        );
+
+        for bad in [1.5, -0.1] {
+            let batch = RecordBatch::try_from_iter([
+                ("p", Arc::new(Int64Array::from(vec![0, 1])) as ArrayRef),
+                ("q", Arc::new(Float64Array::from(vec![0.5, bad])) as _),
+                ("y", Arc::new(Int64Array::from(vec![0, 1])) as _),
+            ])
+            .unwrap();
+            let e = run_with(&b, &batch, Some("y"), json!({})).await;
+            assert!(matches!(e, Err(Error::Runtime(m)) if m.contains("[0, 1]")));
+        }
+    }
+
+    // ---- AC3: the gate inside the runtime ----
+
+    struct Src {
+        spec: BlockSpec,
+        batch: Option<RecordBatch>,
+    }
+
+    impl Block for Src {
+        fn spec(&self) -> &BlockSpec {
+            &self.spec
+        }
+        fn run<'a>(
+            &'a self,
+            ctx: &'a Context,
+            _: Inputs,
+        ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+            Box::pin(async move {
+                let draft = match &self.batch {
+                    None => OutputDraft::new(model_manifest(), DraftPayload::Bytes(b"m".to_vec())),
+                    Some(b) => {
+                        let path = ctx.workdir().join(DATA_FILE);
+                        write_test_parquet(b, &path);
+                        OutputDraft::new(features_manifest(Some("y")), DraftPayload::File(path))
+                    }
+                };
+                Ok(BlockOutcome::Produced(
+                    OutputDrafts::new().with("out", draft),
+                ))
+            })
+        }
+    }
+
+    struct Down(BlockSpec);
+
+    impl Block for Down {
+        fn spec(&self) -> &BlockSpec {
+            &self.0
+        }
+        fn run<'a>(
+            &'a self,
+            _: &'a Context,
+            _: Inputs,
+        ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+            Box::pin(async {
+                let d = OutputDraft::new(
+                    Manifest::new(ArtifactKind::Blob, "text"),
+                    DraftPayload::Bytes(b"x".to_vec()),
+                );
+                Ok(BlockOutcome::Produced(OutputDrafts::new().with("out", d)))
+            })
+        }
+    }
+
+    async fn gate_run(gate: Value) -> (mallops_core::RunSummary, Arc<MemoryStore>) {
+        let mut reg = BlockRegistry::new();
+        let src = |id: &'static str, kind, fmt: Option<&'static str>, batch| {
+            let mut port = Port::new("out", kind);
+            if let Some(f) = fmt {
+                port = port.with_format(f);
+            }
+            Arc::new(Src {
+                spec: BlockSpec::new(id, "1", Stage::Preprocess).with_output(port),
+                batch,
+            })
+        };
+        reg.register(src("t/model", ArtifactKind::Model, None, None))
+            .unwrap();
+        reg.register(src(
+            "t/test",
+            ArtifactKind::Features,
+            Some("parquet"),
+            Some(cls_batch()),
+        ))
+        .unwrap();
+        reg.register(Arc::new(Evaluate::classification(registry(false))))
+            .unwrap();
+        reg.register(Arc::new(Down(
+            BlockSpec::new("t/down", "1", Stage::Package)
+                .with_input(Port::new("metrics", ArtifactKind::Metrics))
+                .with_output(Port::new("out", ArtifactKind::Blob)),
+        )))
+        .unwrap();
+        let mut b = PipelineBuilder::new("gate");
+        b.block("src_model", "t/model".parse().unwrap());
+        b.block("src_test", "t/test".parse().unwrap());
+        b.block("eval", "std/evaluate.classification".parse().unwrap())
+            .input("model", "src_model.out")
+            .input("test", "src_test.out")
+            .with(json!({ "gate": gate }));
+        b.block("down", "t/down".parse().unwrap())
+            .input("metrics", "eval.metrics");
+        let p = b.build(&reg).unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let rt = Runtime::new(RuntimeConfig::new(
+            Arc::clone(&store) as Arc<dyn ArtifactStore>
+        ));
+        let s = rt.run(&p).await.unwrap();
+        (s, store)
+    }
+
+    async fn lineage_status(
+        s: &mallops_core::RunSummary,
+        store: &MemoryStore,
+        node: &str,
+    ) -> String {
+        let key = RelPath::parse(&format!("runs/{}/lineage.json", s.run_id)).unwrap();
+        let doc: Value =
+            serde_json::from_slice(&store.get_meta(&key).await.unwrap().unwrap()).unwrap();
+        doc["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["event"] == "block_finished" && e["node"] == node)
+            .unwrap()["status"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    }
+
+    #[tokio::test]
+    async fn evaluate_gate_skip_and_fail() {
+        // f1 = 0.8: passes
+        let (s, store) = gate_run(json!({ "metric": "f1", "min": 0.5 })).await;
+        assert!(s.is_success());
+        assert_eq!(s.nodes["eval"].status, Status::Succeeded);
+        assert_eq!(s.nodes["down"].status, Status::Succeeded);
+        let a = store
+            .get(&s.nodes["eval"].outputs["metrics"])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(a.manifest().metadata["gate"]["passed"], true);
+
+        // skip (default on_fail): metrics kept, required consumer skipped, run still succeeds
+        let (s, store) = gate_run(json!({ "metric": "f1", "min": 0.9 })).await;
+        assert!(s.is_success());
+        assert_eq!(s.nodes["eval"].status, Status::Skipped);
+        assert_eq!(
+            s.nodes["eval"].reason.as_deref(),
+            Some("gate failed: f1 = 0.8 < min 0.9")
+        );
+        assert_eq!(s.nodes["down"].status, Status::Skipped);
+        let id = s.nodes["eval"].outputs["metrics"];
+        let a = store.get(&id).await.unwrap().unwrap();
+        assert_eq!(a.manifest().metadata["gate"]["passed"], false);
+        assert_eq!(lineage_status(&s, &store, "eval").await, "skipped");
+        assert_eq!(lineage_status(&s, &store, "down").await, "skipped");
+
+        // fail: node fails, descendants cancelled, nothing committed for eval
+        let (s, store) = gate_run(json!({ "metric": "f1", "max": 0.1, "on_fail": "fail" })).await;
+        assert!(!s.is_success());
+        assert_eq!(s.nodes["eval"].status, Status::Failed);
+        assert!(s.nodes["eval"].outputs.is_empty());
+        assert_eq!(s.nodes["down"].status, Status::Cancelled);
+        assert_eq!(lineage_status(&s, &store, "eval").await, "failed");
+    }
+
+    #[tokio::test]
+    async fn evaluate_cancelled_before_run() {
+        let store = Arc::new(MemoryStore::new());
+        let inputs = stage(&store, &cls_batch(), Some("y")).await;
+        let wd = tempfile::tempdir().unwrap();
+        let (ctx, cancel) = ctx(&store, wd.path().to_path_buf(), json!({}));
+        cancel.cancel();
+        let e = Evaluate::classification(registry(false))
+            .run(&ctx, inputs)
+            .await;
+        assert!(matches!(e, Err(Error::Cancelled)));
+    }
+
+    #[tokio::test]
+    async fn evaluate_unknown_flavor_is_config_error() {
+        let b = Evaluate::classification(Arc::new(PredictorRegistry::new()));
+        let e = run_with(&b, &cls_batch(), Some("y"), json!({})).await;
+        assert!(matches!(e, Err(Error::Config(m)) if m.contains("no predictor")));
+    }
+
+    // ---- Clustering evaluation ----
+
+    fn cluster_batch() -> RecordBatch {
+        RecordBatch::try_from_iter([
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.0, 2.0, 3.0, 4.0])) as ArrayRef,
+            ),
+            ("p", Arc::new(Int64Array::from(vec![0, 0, 1, 2])) as _),
+            (
+                "species",
+                Arc::new(StringArray::from(vec!["a", "a", "b", "b"])) as _,
+            ),
+        ])
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn evaluate_clustering_metrics_and_feature_selection() {
+        // Label column must not be sent to the predictor; io_schema.input selects the exact columns.
+        let b = Evaluate::clustering(registry_with(false, Some(&["p", "x"])));
+        let model = model_manifest().with_io_schema(json!({
+            "input": [{ "name": "x", "type": "float64" }, { "name": "p", "type": "int64" }]
+        }));
+        let out = run_model(
+            &b,
+            model,
+            &cluster_batch(),
+            None,
+            json!({ "label": "species" }),
+        )
+        .await
+        .unwrap();
+        let d = drafts(out);
+        let m = metrics_of(&d);
+        let raw: Value = serde_json::from_str(&metrics_raw(&d)).unwrap();
+        assert_eq!(
+            raw.as_object()
+                .unwrap()
+                .keys()
+                .map(String::as_str)
+                .collect::<Vec<_>>(),
+            ["completeness", "homogeneity", "v_measure"]
+        );
+        close(&m, "homogeneity", 1.0);
+        close(&m, "completeness", 2.0 / 3.0);
+        close(&m, "v_measure", 0.8);
+
+        let man = &d.get(METRICS).unwrap().manifest;
+        assert_eq!(man.kind, ArtifactKind::Metrics);
+        assert_eq!(man.format, "json");
+        assert_eq!(man.metadata["task"], "clustering");
+        assert_eq!(man.metadata["label"], "species");
+        assert_eq!(man.metadata["rows"], 4);
+        assert!(!man.metadata.contains_key("target"));
+        assert!(!man.metadata.contains_key("positive"));
+        assert!(!man.metadata.contains_key("gate"));
+
+        // Without io_schema.input, every column except `with.label` is sent.
+        run_with(&b, &cluster_batch(), None, json!({ "label": "species" }))
+            .await
+            .unwrap();
+
+        // Int and bool label columns are also accepted.
+        let bool_batch = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(Int64Array::from(vec![10, 10, 20, 20])) as ArrayRef,
+            ),
+            (
+                "lbl",
+                Arc::new(BooleanArray::from(vec![false, false, true, true])) as _,
+            ),
+        ])
+        .unwrap();
+        let b_plain = Evaluate::clustering(registry(false));
+        let m = metrics_of(&drafts(
+            run_with(&b_plain, &bool_batch, None, json!({ "label": "lbl" }))
+                .await
+                .unwrap(),
+        ));
+        close(&m, "v_measure", 1.0);
+    }
+
+    #[test]
+    fn evaluate_clustering_config_validation() {
+        let c = Evaluate::clustering(registry(false));
+        let cls = Evaluate::classification(registry(false));
+        let reg = Evaluate::regression(registry(false));
+        let ok = |blk: &Evaluate, v: Value| blk.validate_config(&v).is_ok();
+
+        assert!(ok(&c, json!({ "label": "species" })));
+        for metric in ["homogeneity", "completeness", "v_measure"] {
+            assert!(ok(
+                &c,
+                json!({ "label": "species", "gate": { "metric": metric, "min": 0.5 } })
+            ));
+        }
+        // label is required and non-empty
+        assert!(!ok(&c, json!({})));
+        assert!(!ok(&c, json!({ "label": "" })));
+        // target, positive, unknown fields and secrets are rejected
+        assert!(!ok(&c, json!({ "label": "species", "target": "y" })));
+        assert!(!ok(&c, json!({ "label": "species", "positive": 1 })));
+        assert!(!ok(&c, json!({ "label": "species", "bogus": 1 })));
+        assert!(!ok(&c, json!({ "label": "${secret:L}" })));
+        // non-clustering gate metrics are rejected
+        assert!(!ok(
+            &c,
+            json!({ "label": "species", "gate": { "metric": "f1", "min": 0.5 } })
+        ));
+        assert!(!ok(
+            &c,
+            json!({ "label": "species", "gate": { "metric": "rmse", "max": 1.0 } })
+        ));
+        // `label` is rejected on classification and regression
+        assert!(!ok(&cls, json!({ "label": "species" })));
+        assert!(!ok(&reg, json!({ "label": "species" })));
+    }
+
+    #[tokio::test]
+    async fn evaluate_clustering_rejects_bad_predictions_and_labels() {
+        let b = Evaluate::clustering(registry(false));
+
+        // Missing label in config -> Error::Config
+        let e = run_with(&b, &cluster_batch(), None, json!({})).await;
+        assert!(matches!(e, Err(Error::Config(_))), "{e:?}");
+
+        // Missing label column in test parquet -> Error::Runtime
+        let e = run_with(&b, &cluster_batch(), None, json!({ "label": "nope" })).await;
+        assert!(matches!(e, Err(Error::Runtime(m)) if m.contains("`nope` not found")));
+
+        // Float label column -> Error::Runtime
+        let float_lbl = RecordBatch::try_from_iter([
+            ("p", Arc::new(Int64Array::from(vec![0, 1])) as ArrayRef),
+            ("lbl", Arc::new(Float64Array::from(vec![0.0, 1.0])) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &float_lbl, None, json!({ "label": "lbl" })).await;
+        assert!(matches!(e, Err(Error::Runtime(_))), "{e:?}");
+
+        // Non-integer predictions (float, string, bool) -> clear Error::Runtime
+        let float_pred = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(Float64Array::from(vec![0.0, 1.5])) as ArrayRef,
+            ),
+            ("lbl", Arc::new(Int64Array::from(vec![0, 1])) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &float_pred, None, json!({ "label": "lbl" })).await;
+        assert!(
+            matches!(&e, Err(Error::Runtime(m)) if m.contains("integer cluster id")),
+            "{e:?}"
+        );
+
+        let str_pred = RecordBatch::try_from_iter([
+            ("p", Arc::new(StringArray::from(vec!["0", "1"])) as ArrayRef),
+            ("lbl", Arc::new(Int64Array::from(vec![0, 1])) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &str_pred, None, json!({ "label": "lbl" })).await;
+        assert!(
+            matches!(&e, Err(Error::Runtime(m)) if m.contains("integer cluster id")),
+            "{e:?}"
+        );
+
+        let bool_pred = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(BooleanArray::from(vec![false, true])) as ArrayRef,
+            ),
+            ("lbl", Arc::new(Int64Array::from(vec![0, 1])) as _),
+        ])
+        .unwrap();
+        let e = run_with(&b, &bool_pred, None, json!({ "label": "lbl" })).await;
+        assert!(
+            matches!(&e, Err(Error::Runtime(m)) if m.contains("integer cluster id")),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn evaluate_clustering_gate_pass_skip_and_fail() {
+        let b = Evaluate::clustering(registry(false));
+
+        // v_measure = 0.8 -> passes min 0.7
+        let out = run_with(
+            &b,
+            &cluster_batch(),
+            None,
+            json!({ "label": "species", "gate": { "metric": "v_measure", "min": 0.7 } }),
+        )
+        .await
+        .unwrap();
+        let d = drafts(out);
+        assert_eq!(
+            d.get(METRICS).unwrap().manifest.metadata["gate"]["passed"],
+            true
+        );
+
+        // v_measure = 0.8 < min 0.9 -> default on_fail = skip, keeps metrics draft
+        let out = run_with(
+            &b,
+            &cluster_batch(),
+            None,
+            json!({ "label": "species", "gate": { "metric": "v_measure", "min": 0.9 } }),
+        )
+        .await
+        .unwrap();
+        let BlockOutcome::Skipped { reason, outputs } = out else {
+            panic!("expected Skipped, got {out:?}");
+        };
+        assert_eq!(reason, "gate failed: v_measure = 0.8 < min 0.9");
+        assert_eq!(
+            outputs.get(METRICS).unwrap().manifest.metadata["gate"]["passed"],
+            false
+        );
+
+        // on_fail = fail -> Error::Block
+        let e = run_with(
+            &b,
+            &cluster_batch(),
+            None,
+            json!({
+                "label": "species",
+                "gate": { "metric": "completeness", "min": 0.9, "on_fail": "fail" }
+            }),
+        )
+        .await;
+        assert!(
+            matches!(&e, Err(Error::Block { id, .. }) if id == "std/evaluate.clustering"),
+            "{e:?}"
+        );
+    }
+
+    // ---- AC4: a real trained model, scored through the real predictor ----
+
+    #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]
+    #[tokio::test]
+    async fn evaluate_with_smartcore_predictor() {
+        use crate::train::smartcore::tests::{
+            run_block, separable_logistic_batch_int64, store_features,
+        };
+
+        let store = Arc::new(MemoryStore::new());
+        let batch = separable_logistic_batch_int64();
+        let train_in = store_features(&store, &batch, Some("y")).await;
+        // A binary native classifier also emits `probability`: `roc_auc` is computed and gateable.
+        for (algorithm, gate) in [
+            ("logistic_regression", "accuracy"),
+            ("decision_tree_classifier", "roc_auc"),
+        ] {
+            let (_w, trained) = run_block(&store, &train_in, json!({ "algorithm": algorithm }))
+                .await
+                .unwrap();
+            let d = trained.get("model").unwrap();
+            let mid = store
+                .put(d.manifest.clone(), d.payload.as_source())
+                .await
+                .unwrap();
+            let model = Artifact::new(mid, d.manifest.clone());
+            // same data as the held-out set: the problem is separable, so the fit is near perfect
+            let test = train_in.get("train").unwrap().clone();
+            let inputs = Inputs::new().with(MODEL, model).with(TEST, test);
+
+            let mut preds = PredictorRegistry::new();
+            crate::predictor::register_std_predictors(&mut preds).unwrap();
+            let b = Evaluate::classification(Arc::new(preds));
+            let wd = tempfile::tempdir().unwrap();
+            let (ctx, _c) = ctx(
+                &store,
+                wd.path().to_path_buf(),
+                json!({ "gate": { "metric": gate, "min": 0.9 } }),
+            );
+            let out = drafts(b.run(&ctx, inputs).await.unwrap());
+            let m = metrics_of(&out);
+            assert!(m["accuracy"] >= 0.9, "{algorithm}: {m:?}");
+            assert!(m["roc_auc"] >= 0.95, "{algorithm}: {m:?}");
+            assert_eq!(out.get(METRICS).unwrap().manifest.metadata["positive"], 1);
+        }
+    }
+
+    #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]
+    #[tokio::test]
+    async fn evaluate_multiclass_with_smartcore_predictor() {
+        use crate::train::smartcore::tests::{
+            run_block, separable_multiclass_batch_string, store_features,
+        };
+
+        let store = Arc::new(MemoryStore::new());
+        let batch = separable_multiclass_batch_string();
+        let train_in = store_features(&store, &batch, Some("y")).await;
+        let (_w, trained) = run_block(
+            &store,
+            &train_in,
+            json!({ "algorithm": "logistic_regression" }),
+        )
+        .await
+        .unwrap();
+        let d = trained.get("model").unwrap();
+        let mid = store
+            .put(d.manifest.clone(), d.payload.as_source())
+            .await
+            .unwrap();
+        let model = Artifact::new(mid, d.manifest.clone());
+        let test = train_in.get("train").unwrap().clone();
+        let inputs = Inputs::new().with(MODEL, model).with(TEST, test);
+
+        let mut preds = PredictorRegistry::new();
+        crate::predictor::register_std_predictors(&mut preds).unwrap();
+        let b = Evaluate::classification(Arc::new(preds));
+        let wd = tempfile::tempdir().unwrap();
+        let (ctx, _c) = ctx(
+            &store,
+            wd.path().to_path_buf(),
+            json!({ "gate": { "metric": "f1", "min": 0.9 } }),
+        );
+        let out = drafts(b.run(&ctx, inputs).await.unwrap());
+        let m = metrics_of(&out);
+        assert!((0.9..=1.0).contains(&m["accuracy"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["precision"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["recall"]), "{m:?}");
+        assert!((0.9..=1.0).contains(&m["f1"]), "{m:?}");
+        assert!(
+            !m.contains_key("roc_auc"),
+            "multiclass has no roc_auc: {m:?}"
+        );
+    }
+
+    /// AC3: k-means trained on unlabeled features, scored against a label column the model never sees.
+    #[cfg(all(feature = "train-smartcore", feature = "predict-smartcore"))]
+    #[tokio::test]
+    async fn evaluate_clustering_with_smartcore_kmeans() {
+        use crate::train::smartcore::tests::{run_block, store_features};
+
+        // three well separated blobs of four points
+        let x1: Vec<f64> = [0.0, 10.0, 20.0]
+            .iter()
+            .flat_map(|c| [0.0, 0.2, 0.1, 0.3].map(|d| c + d))
+            .collect();
+        let x2: Vec<f64> = [0.0, 10.0, 0.0]
+            .iter()
+            .flat_map(|c| [0.1, 0.0, 0.3, 0.2].map(|d| c + d))
+            .collect();
+        let labels: Vec<&str> = ["a", "b", "c"].iter().flat_map(|l| [*l; 4]).collect();
+        let train = RecordBatch::try_from_iter([
+            ("x1", Arc::new(Float64Array::from(x1.clone())) as ArrayRef),
+            ("x2", Arc::new(Float64Array::from(x2.clone())) as _),
+        ])
+        .unwrap();
+        let test = RecordBatch::try_from_iter([
+            ("x1", Arc::new(Float64Array::from(x1)) as ArrayRef),
+            ("x2", Arc::new(Float64Array::from(x2)) as _),
+            ("species", Arc::new(StringArray::from(labels)) as _),
+        ])
+        .unwrap();
+
+        let store = Arc::new(MemoryStore::new());
+        let train_in = store_features(&store, &train, None).await;
+        let (_w, trained) = run_block(
+            &store,
+            &train_in,
+            json!({ "algorithm": "kmeans", "seed": 7, "hyperparameters": { "k": 3 } }),
+        )
+        .await
+        .unwrap();
+        let d = trained.get("model").unwrap();
+        assert!(!d.manifest.metadata.contains_key("target"));
+        let mid = store
+            .put(d.manifest.clone(), d.payload.as_source())
+            .await
+            .unwrap();
+        let model = Artifact::new(mid, d.manifest.clone());
+        let test_art = store_features(&store, &test, None)
+            .await
+            .get("train")
+            .unwrap()
+            .clone();
+
+        let mut preds = PredictorRegistry::new();
+        crate::predictor::register_std_predictors(&mut preds).unwrap();
+        let b = Evaluate::clustering(Arc::new(preds));
+        let run = |config: Value| {
+            let inputs = Inputs::new()
+                .with(MODEL, model.clone())
+                .with(TEST, test_art.clone());
+            let store = Arc::clone(&store);
+            let b = &b;
+            async move {
+                let wd = tempfile::tempdir().unwrap().keep();
+                let (ctx, _c) = ctx(&store, wd, config);
+                b.run(&ctx, inputs).await.unwrap()
+            }
+        };
+
+        let out = drafts(run(json!({ "label": "species" })).await);
+        let m = metrics_of(&out);
+        // perfect clusters score 1 whatever ids k-means gave them
+        close(&m, "homogeneity", 1.0);
+        close(&m, "completeness", 1.0);
+        close(&m, "v_measure", 1.0);
+        let man = &out.get(METRICS).unwrap().manifest;
+        assert_eq!(man.kind, ArtifactKind::Metrics);
+        assert_eq!(man.metadata["task"], "clustering");
+        assert_eq!(man.metadata["label"], "species");
+        assert_eq!(man.metadata["rows"], 12);
+        assert!(!man.metadata.contains_key("gate"));
+
+        let out = drafts(
+            run(json!({ "label": "species", "gate": { "metric": "v_measure", "min": 0.9 } })).await,
+        );
+        assert_eq!(
+            out.get(METRICS).unwrap().manifest.metadata["gate"]["passed"],
+            true
+        );
+    }
+}

@@ -58,56 +58,155 @@ mallops/
 
 Crates are created only when implemented. Splitting `mallops-std` into per-stage crates is deferred until compile times or dependency weight demand it ([ADR-0001](adr/0001-modular-workspace.md)).
 
-| Crate | Depends on | Heavy deps |
+| Crate | Depends on | Dependencies |
 |---|---|---|
-| `mallops-core` | — | `tokio`, `serde`, `blake3`, `tracing` |
-| `mallops-std` | core | per feature: `arrow`, `polars`, `linfa`, `ort`, `axum`, `object_store` (`store-s3`, `store-gcs`, `store-azure`), `rusqlite` (`lineage-sqlite`), … |
-| `mallops-cli` | core, std | `clap` |
-| `mallops-edge` | core, std (subset) | `tonic` |
+| `mallops-core` | — | Core allowlist: `tokio`, `serde`, `serde_json`, `blake3`, `tracing`, `thiserror`, `ulid`, `tempfile`; optional features: `yaml` (`yaml_serde`, default), `schema` (`schemars`) ([ADR-0007](adr/0007-core-contracts-revision.md)) |
+| `mallops-std` | core | workspace `blake3`, `serde`, `serde_json`, `tokio` (already in the graph via core); optional behind per-block Cargo features (`--no-default-features` pulls in no Arrow or Parquet crate): `ingest-csv` (`arrow-csv` `60`), `ingest-parquet`, meta-feature `ingest = ["ingest-csv", "ingest-parquet"]` (default), `preprocess-tabular` (default; `arrow-cast` `60`, `arrow-ord` `60`, `arrow-select` `60`, internal SplitMix64+Fisher-Yates PRNG with no `rand`), `external` (`tracing`, `tokio` features `io-util`, `process`, `time`; Unix only: `nix` `0.32` with `default-features = false, features = ["signal"]` for a safe `killpg`), `predictor` (the `Predictor` contract and registry, no extra dependency), `predict-smartcore` (`predictor`, `smartcore` `0.7` with `default-features = false, features = ["std", "serde"]` — pulls in transitive `typetag`, `typetag-impl`, `erased-serde`, `inventory`, `typeid` in `mallops-std` only, [ADR-0010](adr/0010-smartcore-model-format.md)), `predict-external` (Python worker over NDJSON; `tokio` features `io-util`, `process`, `time`), `train-smartcore` (`smartcore` `0.7` with `default-features = false, features = ["std", "serde"]`, `std_rand` disabled for determinism, plus `arrow-cast` `60` and `arrow-select` `60`; [ADR-0010](adr/0010-smartcore-model-format.md)), `evaluate` (`predictor`, `_ingest`, `arrow-select` `60`, no new dependency), `package` (no extra dependency), `predict-batch` (`package`, `predictor`, `_ingest`, `_read_parquet`, `arrow-select` `60`, no new dependency), `validate` (`_ingest`, `arrow-select` `60`, no new dependency), the Arrow blocks all sharing internal `_ingest` (`arrow-array` `60`, `arrow-schema` `60`, `parquet` `60` with `default-features = false, features = ["arrow", "snap", "lz4", "flate2-zlib-rs", "zstd"]` — codecs are for reading external Parquet files while outputs stay uncompressed); future features: `ort`, `axum`, `object_store` (`store-s3`, `store-gcs`, `store-azure`), `rusqlite` (`lineage-sqlite`), … |
+| `mallops-cli` | core, std (features `external`, `train-smartcore`, `evaluate`, `package`, `predict-batch`, `validate`, `predict-smartcore`, `predict-external`, `serve-http`) | `clap` (`derive`), `anyhow`, `serde_json`, `tracing-subscriber` (`fmt`), `tokio` (`rt-multi-thread`, `signal` for Ctrl-C cancellation); dev: `insta`, `tempfile` |
+| `mallops-edge` | core, std (`profile-edge`, [ADR-0008](adr/0008-edge-build-profiles-and-on-device-training.md); the external-process feature excluded from `profile-edge` now refers to `external`) | `tonic`, `rumqttc` (via `serve-mqtt`) |
+
+`mallops-std` exposes `pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error>`, registering only the blocks whose Cargo features are enabled and returning `Error::Validation` if a block id is already registered. `std/ingest.csv` and `std/ingest.parquet` share the internal `ingest` module: expected `schema` columns (`bool | int64 | float64 | string | date32`), uncompressed `data.parquet` output with fixed `created_by: "mallops-std"` (`kind: dataset`, `format: parquet`; deterministic per `mallops-std` version, source schema/field metadata stripped), streamed BLAKE3 `extra_hash` in `CachePolicy::Deterministic`, and `tokio::task::spawn_blocking` with between-batch `CancelToken` checks for file I/O and conversion (relative paths resolve against the process cwd, which `mallops run` sets to the directory of `mallops.yaml`). Known v0.1 limitations are documented in [SPEC §3.1](SPEC.md#31-data-ingestion) (TOCTOU between `cache_policy` and `run`, and inferred CSV types `Null`/`Timestamp` outside the `schema:` subset).
+
+Behind the `preprocess-tabular` feature, `mallops-std` provides the `preprocess` module implementing `std/preprocess.tabular`: `mod.rs` (config validation, dynamic `validation` output port via `resolve_ports`, and `spawn_blocking` orchestration; v0.1 loads the full input Parquet dataset into memory), `split.rs` (seeded SplitMix64 + Fisher-Yates row partitioning with `floor(n * ratio)` counts in `f64`), `steps.rs` (trait-free Arrow kernels for `filter`, `fit`, and `FittedStep::apply`), and `transform.rs`. `mallops-std` re-exports `FittedTransform` and `TRANSFORM_FILE` (`"transform.json"`) so `package` (#16) and `serve` (#17) can reload the canonical artifact `{"v":1,"target":…,"input":[…],"steps":[…]}` with `FittedTransform::from_dir` and replay the exact training preprocessing on Arrow batches (`apply_batch`, projecting onto `input` with type checks) or JSON inference rows (`apply_json`, target optional, missing non-target keys rejected, explicit `null` allowed, unknown keys ignored).
+
+Behind the `validate` feature (`validate = ["_ingest", "_read_parquet", "dep:arrow-select"]`, not in `default`, no new dependency; enabled in `mallops-cli`), `mallops-std` provides `std/validate.tabular` (`Stage::Preprocess`, version `0.1.0`, `CachePolicy::Deterministic`): it loads the input `data` Parquet in memory, evaluates all configured `schema`, `min_rows`, and per-column `checks` (`max_null_fraction`, `min`, `max`, `allowed`, `unique`; every data mismatch is a failed check rather than a runtime error), emits a deterministic `report.json` (`kind: metrics`) plus a pass-through `data` output (same payload and manifest, new `ArtifactId` via runtime-injected `parents`, ADR-0007 D3), and enforces `on_fail: fail | skip` (default `fail`, returning `Error::Validation` with report paths; `skip` returning `BlockOutcome::Skipped` so downstream consumers with required inputs are skipped; see [`std/validate.tabular`](reference/validate.md)).
+
+Behind the `evaluate` feature, `mallops-std` provides `std/evaluate.classification`, `std/evaluate.regression`, and `std/evaluate.clustering` sharing a single `PredictorRegistry` populated via `register_std_predictors`: they load the `test` Parquet in memory, run one `predict_batch`, compute standard metrics (`metrics.json`), and enforce an optional threshold gate (`skip` via `BlockOutcome::Skipped` with committed `metrics`, or `fail` via `Error::Block`; see [`std/evaluate`](reference/evaluate.md)).
+
+Behind the `package` feature (`package = []`, no extra dependency), `mallops-std` provides the `package` module implementing `std/package` and re-exporting `Package`: it skips packaging when a wired `metrics` input carries `metadata.gate.passed == false`, materializes `model` and optional `preprocess`/`metrics` via `store.fetch` into a deterministic `format: dir` layout with a self-contained `package.json` (embedded source manifests, `flavor`, and target-filtered `io_schema` validated for transform→model schema coherence), and exposes `Package::load(store, id, dest)` (calling `store.verify(id)` before `fetch` and checking `package.json` against the manifest, leaving predictor trust policy to consumers; see [`std/package`](reference/package.md)).
+
+Behind the `predict-batch` feature (`predict-batch = ["package", "predictor", "_ingest", "_read_parquet", "dep:arrow-select"]`, not in `default`, no new dependency; enabled in `mallops-cli`), `mallops-std` provides `std/predict.batch` (`Stage::Deploy`) sharing the same `PredictorRegistry` as `std/evaluate.*`: it loads a `package` via `Package::load` and a raw Parquet `data` dataset in memory, optionally replays the bundled `FittedTransform::apply_batch`, runs one `predict_batch`, and writes an uncompressed `data.parquet` (`kind: dataset`, `metadata.role: "predictions"`, `metadata.rows`) with columns `[keep_columns…, prediction, probability?]` (see [`std/predict.batch`](reference/predict-batch.md)).
 
 ## 3. Core abstractions
 
+Extensible public structs and enums are marked `#[non_exhaustive]` with dedicated constructors/builders so new fields and variants remain semver-compatible toward 1.0 ([ADR-0007](adr/0007-core-contracts-revision.md)).
+
 ```rust
-/// Static description of a block: identity, I/O ports, config schema.
+/// Static description of a block: identity, version, I/O ports, optional config schema.
+#[non_exhaustive]
 pub struct BlockSpec {
-    pub id: &'static str,            // "std/train.external"
-    pub stage: Stage,                // Ingest, Preprocess, Train, …
-    pub inputs: Vec<Port>,           // name + accepted kind/formats/flavors
+    pub id: Cow<'static, str>,               // "std/external"
+    pub version: Cow<'static, str>,          // "0.1.0" (included in cache key & lineage)
+    pub stage: Stage,                        // Ingest, Preprocess, Train, …
+    pub inputs: Vec<Port>,                   // name + kind + accepted formats/flavors (empty = any) + required
     pub outputs: Vec<Port>,
-    pub config_schema: schemars::Schema,
+    pub config_schema: Option<serde_json::Value>, // decoupled from `schemars`
 }
 
-#[async_trait]
+#[non_exhaustive]
+pub enum BlockOutcome {
+    Produced(OutputDrafts),                  // runtime commits drafts to ArtifactStore
+    Skipped { reason: String, outputs: OutputDrafts },
+}
+
+#[non_exhaustive]
+pub enum CachePolicy {
+    Deterministic { extra_hash: Option<Digest> },
+    Uncacheable,
+}
+
 pub trait Block: Send + Sync {
-    fn spec(&self) -> BlockSpec;
-    async fn run(&self, ctx: &Context, inputs: Inputs) -> Result<Outputs>;
+    fn spec(&self) -> &BlockSpec;
+    fn validate_config(&self, config: &serde_json::Value) -> Result<(), Error> { Ok(()) }
+    fn resolve_ports(&self, config: &serde_json::Value) -> Result<ResolvedPorts, Error> { /* default: spec ports */ }
+    // `'a` on self and ctx: the future may use `ctx` (cancel, secrets, config, workdir).
+    fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>>;
+    fn run<'a>(&'a self, ctx: &'a Context, inputs: Inputs) -> BoxFuture<'a, Result<BlockOutcome, Error>>;
 }
 
-/// Given to each block during execution.
-pub struct Context {
-    pub run_id: RunId,
-    pub workdir: PathBuf,            // scratch dir, also mounted for external blocks
-    pub store: Arc<dyn ArtifactStore>,
-    pub config: serde_json::Value,   // the block's `with:` section, already validated
-    pub span: tracing::Span,
-}
-// Blocks never touch lineage: the runtime records it around `run()`.
+/// `name` + `kind` + accepted `formats`/`flavors` (empty = any; several = any of them).
+/// `required` defaults to `true`; `Port::optional()` clears it (read with `Inputs::try_get`).
+#[non_exhaustive]
+pub struct Port { pub name: Cow<'static, str>, pub kind: ArtifactKind,
+    pub formats: Vec<Cow<'static, str>>, pub flavors: Vec<Cow<'static, str>>, pub required: bool }
 
+/// Owned payload of an `OutputDraft` (`PayloadSource` borrows, so it cannot live in a draft).
+/// The runtime must confine `File`/`Dir` paths inside `ctx.workdir()` before `put`.
+#[non_exhaustive]
+pub enum DraftPayload { File(PathBuf), Dir(PathBuf), Bytes(Vec<u8>), Files(BTreeMap<RelPath, Vec<u8>>) }
+
+/// Given to each block during execution (runtime instruments `run()` with a tracing span).
+/// Fields are private; blocks read them through accessors.
+#[non_exhaustive]
+pub struct Context { /* run_id, workdir, store, config, cancel, secrets */ }
+impl Context {
+    pub fn run_id(&self) -> RunId;
+    pub fn workdir(&self) -> &Path;                          // scratch dir, also mounted for external blocks
+    pub fn store(&self) -> &Arc<dyn ArtifactStore>;
+    pub fn config(&self) -> &serde_json::Value;              // `with:` with `${env:…}` resolved; NEVER contains secrets
+    pub fn cancel(&self) -> &CancelToken;                    // cooperative cancellation (`watch::Receiver<bool>`)
+    pub fn secret(&self, name: &str) -> Result<Secret, Error>;
+    pub fn config_as<T: DeserializeOwned>(&self) -> Result<T, Error>;
+}
+// Blocks never touch lineage and never call `store.put()` for outputs:
+// the runtime commits outputs, injects `parents`, validates ports, and emits lineage events.
+
+#[non_exhaustive]
 pub struct Artifact {
-    pub id: ArtifactId,              // BLAKE3 of manifest + payload
-    pub manifest: Manifest,          // kind, format, flavor, signature, metadata, parents
+    pub id: ArtifactId,                      // validated 32-byte canonical BLAKE3 digest
+    pub manifest: Manifest,                  // schema_version, kind, format, flavor, io_schema, metadata, parents
 }
+
+#[non_exhaustive]
+pub enum ArtifactKind { Dataset, Features, Transform, Model, Metrics, Package, Blob }
+
+#[non_exhaustive]
+pub enum Error {
+    Config(String),
+    Validation(Vec<ValidationError>),        // all problems of one pass; ValidationError { path, message }
+    Store(StoreError),
+    Runtime(String),
+    Cancelled,
+    Secret(String),
+    InvalidArtifactId(String),
+    InvalidPath(String),
+    Block { id: String, source: Box<dyn std::error::Error + Send + Sync> },
+}
+
+/// Runtime settings: `new(store)` defaults to available parallelism, `EnvSecretProvider`,
+/// `std::env::temp_dir()`, a cancel token that never fires, one `JsonSink` on `store`,
+/// `SystemTime::now`, `HostInfo::current()`, and `git_commit: None`.
+#[non_exhaustive]
+pub struct RuntimeConfig {
+    pub max_jobs: usize,                     // `--jobs`; 0 counts as 1
+    pub store: Arc<dyn ArtifactStore>,
+    pub secret_provider: Arc<dyn SecretProvider>,
+    pub workdir_root: PathBuf,               // per-run temporary workdirs are created here
+    pub cancel: CancelToken,                 // external cancellation, seen by blocks via ctx.cancel()
+    pub no_cache: bool,                      // `--no-cache`: every node runs, no cache entry read or written
+    pub lineage: Vec<Arc<dyn LineageSink>>,  // empty = `lineage: off`; YAML mapping lives in `mallops-cli`
+    pub clock: fn() -> SystemTime,           // injectable for deterministic tests
+    pub host: HostInfo,                      // recorded in `RunStarted`
+    pub git_commit: Option<String>,          // `None` in core; set by `mallops run` via `git rev-parse HEAD`
+}
+
+pub struct Runtime { /* config */ }
+impl Runtime {
+    pub fn new(config: RuntimeConfig) -> Self;
+    // Err only for runtime failures; node outcomes are in the summary.
+    pub async fn run(&self, pipeline: &ValidatedPipeline) -> Result<RunSummary, Error>;
+}
+
+#[non_exhaustive]
+pub struct RunSummary { pub run_id: RunId, pub nodes: BTreeMap<String, NodeSummary> } // is_success()
+
+#[non_exhaustive]
+pub struct NodeSummary {
+    pub status: Status,
+    pub duration: Duration,                  // zero if the node never started or its task panicked
+    pub outputs: BTreeMap<String, ArtifactId>, // committed outputs by port
+    pub reason: Option<String>,              // why skipped / cancelled
+    pub error: Option<Error>,                // Failed node, or Error::Cancelled from a cancelled block
+    pub cached: bool,                        // outputs served from the cache, block not run
+}
+
+#[non_exhaustive]
+pub enum Status { Succeeded, Failed, Skipped, Cancelled }
 ```
 
-Serving uses one more trait, implemented by backend crates/plugins and selected by `flavor`:
-
-```rust
-#[async_trait]
-pub trait Predictor: Send + Sync {
-    fn flavors(&self) -> &[&str];                       // e.g. ["onnx"], ["sklearn-pickle"]
-    async fn load(&self, pkg: &Artifact, ctx: &Context) -> Result<Box<dyn Loaded>>;
-}
-```
+- **Validation**: `PipelineConfig::validate(&BlockRegistry) -> Result<ValidatedPipeline, Error>` checks DAG, resolved ports, `with:` configs and `serve.package` in one pass without running any block, aggregating `ValidationError { path, message }` (dotted paths such as `blocks.eval.in.test`, see SPEC §5). `ValidatedPipeline` holds nodes in topological order (ties by id), each with its `Arc<dyn Block>`, `BlockConfig` and `ResolvedPorts`. `PipelineBuilder` builds the same `PipelineConfig` in Rust, available without the `yaml` feature, and `build(&registry)` goes through the same validator.
+- **Secrets (`Secret`)**: opaque newtype whose `Debug`/`Display` renders `"***"` and which does not implement `Serialize`. Resolved on demand via `ctx.secret("NAME")` (backed in v0.1 by `MALLOPS_SECRET_<NAME>` env vars) and excluded from `config.json`, cache keys, `config_hash`, logs, and lineage.
+- **`Predictor` placement**: in v0.1, the minimal `Predictor` / `LoadedPredictor` contract lives in `mallops-std` (shared by `evaluate`, `predict.batch`, and `serve`; see [§7 Serving](#7-serving)) and will be promoted to `mallops-core` before 1.0 once validated across backends ([ADR-0007](adr/0007-core-contracts-revision.md)).
 
 No ML type appears in core signatures: tensors and dataframes are payload files or plugin-internal types. This is what keeps mallops library-agnostic ([ADR-0004](adr/0004-agnostic-artifacts-and-flavors.md)).
 
@@ -120,31 +219,43 @@ sequenceDiagram
     participant Store
     participant B as Block
     CLI->>Core: run(mallops.yaml)
-    Core->>Core: parse, validate schemas & port compatibility, topo-sort
+    Core->>Core: parse, validate config & resolved ports, topo-sort (PipelineConfig::validate)
+    Core->>Core: emit RunStarted → sinks
     loop each ready node (parallel when independent)
-        Core->>Core: cache key = hash(block id, version, config, input artifact ids)
-        alt cache hit
-            Core->>Store: reuse outputs
+        Core->>Core: emit BlockStarted → sinks (after job slot & cancel check)
+        Core->>B: cache_policy(ctx)
+        Core->>Core: cache key = hash(block id, version, config_hash, seed, input ids, extra_hash) [skipped if Uncacheable, cache: false or no_cache]
+        Core->>Store: lookup(cache/<key>)
+        alt cache hit (entry readable, all outputs exist)
+            Core->>Core: outputs from entry, NodeSummary.cached = true, block not run
         else
-            Core->>B: run(ctx, inputs)
-            B->>Store: put(payload, manifest)
-            Store-->>B: ArtifactId
-            B-->>Core: outputs
+            Core->>B: run(ctx, inputs) [instrumented with node span]
+            B-->>Core: BlockOutcome (Produced drafts | Skipped)
+            Core->>Store: put(manifest + parents, payload)
+            Store-->>Core: ArtifactId
+            Core->>Store: record(cache/<key>) [Succeeded only]
         end
-        Core->>Core: emit lineage event → sinks
+        Core->>Core: emit ArtifactProduced (per output, incl. cache hit) + BlockFinished → sinks
     end
+    Core->>Core: emit RunFinished → sinks
     Core-->>CLI: run summary
 ```
 
-- Scheduler: `tokio` tasks, bounded concurrency (`--jobs`).
-- Failure: a failed node cancels its descendants; other branches finish. Re-running resumes from cache.
-- Quality gates are blocks that return an error (stop) or a `skip` signal for downstream nodes.
+- Scheduler: nodes in topological order start as soon as all their upstream nodes have finished, as `tokio` tasks in a `JoinSet`, bounded by a `Semaphore` of `max_jobs` permits (`--jobs`); `spawn_blocking` for heavy CPU/hashing/filesystem work (+ `kill_on_drop` for external child processes). Each node runs through one function (`run_node`: job slot → cancel check → `BlockStarted` → instrumented `execute` (`Context` → `cache_policy` → cache lookup → on a miss load inputs with `store.get` → `block.run` → commit → cache record) → `ArtifactProduced` per output (including cache hits) → `BlockFinished`), the single place where caching (#8) and lineage (#9) hook in. Once the node holds a job slot and the run is not cancelled, `execute` is wrapped with `.instrument(info_span!("node", id, block))`; the span never lives in `Context`. Nodes that never start (stopped by `gate` as `Skipped` or `Cancelled`, or cancelled before starting) emit only `BlockFinished` with `duration: Duration::ZERO`. A block that panics makes its node `Failed` (`Error::Runtime`, duration 0) and emits `BlockFinished` instead of crashing the run. `RunStarted` is emitted before scheduling any node, and `RunFinished` after all nodes settle and the workdir is cleaned up.
+- Cache (`runtime/cache.rs`): The cache is bypassed (no lookup, no record) when the node has `cache: false` or `RuntimeConfig::no_cache` is set; `cache_policy` is then not called. Otherwise `cache_policy` is asked (an error fails the node) and an `Uncacheable` policy bypasses it too. `extra_hash` must not depend on secret values (NFR-4). A hit makes the node `Succeeded` with `NodeSummary::cached = true` and outputs from the entry; the block does not run and inputs are not loaded (the node span still exists). On a miss the node runs as usual and, only if `Succeeded`, `record` stores the entry; `Skipped`, `Failed` and `Cancelled` are never cached. A `record` error, or a store error during `lookup`, is a `tracing::warn!` (the lookup error counts as a miss and the entry is rewritten), never a node failure. An unreadable or other-version entry, or one referencing an artifact missing from the store (`exists`), is a miss and gets overwritten.
+- Failure: a node whose block or commit fails is `Status::Failed` (with its `error`); all its descendants are `Cancelled` without running, with a reason naming the failed node. Independent branches still finish. Re-running resumes from cache.
+- Skipping: `BlockOutcome::Skipped` (e.g. a failed quality gate) marks the node `Skipped`; outputs it still returns are committed. A consumer with any **required** input from a `Skipped` node, or whose required upstream output was not committed, is `Skipped` without running, even when its other inputs succeeded (fan-in). Optional inputs without a committed artifact are absent from `Inputs`. A failed or cancelled parent wins over a skipped one (`Cancelled`).
+- Cancellation: cooperative through `RuntimeConfig::cancel`, the token blocks see as `ctx.cancel()`. Once it fires no new node starts (`Cancelled`, reason `run cancelled`); a block that returns `Error::Cancelled` is `Cancelled` with that error, not `Failed`. In-flight tasks are never aborted.
+- Commit (`runtime/commit.rs`): drafts are checked before any `store.put`, and all violations are reported at once as `Error::Validation` with paths `out.<port>`: unknown output port, `Port::accepts_manifest` mismatch (kind/format/flavor), missing required output on `Produced` (optional on `Skipped`), `File`/`Dir` payloads that do not canonicalize inside the node workdir (no `..` or symlink escapes) or are not a regular file / a directory. `put` receives the canonical path; the window between check and `put` is accepted by the trust model (ADR-0007 D7). `manifest.parents` is replaced by the node's input ids, sorted and deduplicated. Payload content (nested symlinks, special files in a `Dir`) is rejected by the store during `put` (`ArtifactStore` contract); outputs of the same node committed before stay as unreferenced, immutable artifacts until a later GC.
+- Workdir: each run creates a `tempfile::TempDir` (prefix `mallops-run-<run_id>-`) in `workdir_root` and canonicalizes it, so `ctx.workdir()` (one subdirectory per node, named by its index) is absolute and canonical even for a relative or symlinked root; it is removed with `spawn_blocking` when the run ends.
+- Result: `run` returns `Err` only for runtime-level failures (e.g. the run workdir cannot be created); node outcomes go to the `RunSummary`.
+- Batch DAG only: `serve` is not a batch DAG node. `mallops run` executes `blocks:` and produces a `package` artifact; `mallops serve` consumes that package separately ([ADR-0007](adr/0007-core-contracts-revision.md)).
 
 ## 5. Plugin model
 
 ```mermaid
 flowchart TB
-    R[Runtime] --> N[Native Rust block<br/>compile-time, inventory]
+    R[Runtime] --> N[Native Rust block<br/>explicit registry in v0.1]
     R --> W[WASM component<br/>wasmtime, sandboxed]
     R --> X[External process<br/>gRPC or CLI contract]
     X --> PY[Python / R / Julia / containers]
@@ -152,11 +263,12 @@ flowchart TB
 
 | Kind | Use when | Isolation | Overhead |
 |---|---|---|---|
-| Native | Rust, performance critical | none | zero |
-| WASM | portable, untrusted, light compute | strong | low |
-| External | other languages, GPUs, heavy frameworks | process/container | process spawn + IPC |
+| Native | Rust, performance critical | none (trusted) | zero |
+| WASM | portable, untrusted, light compute | strong (sandboxed, post-v0.1) | low |
+| External | other languages, GPUs, heavy frameworks | process/container (trusted, not a sandbox) | process spawn + IPC |
 
-The **external CLI contract** is the simplest: mallops writes `inputs.json` (artifact paths + manifests) and `config.json` into the workdir, runs the command, and collects files declared in `outputs.json`. Any language can implement it in a few lines. The gRPC variant adds long-lived workers and streaming. See [ADR-0003](adr/0003-plugins-wasm-and-grpc.md).
+- **Explicit registry in v0.1**: `BlockRegistry` is an explicit, instance-local map populated via `registry.register(...)`. `mallops-cli` registers the built-in `core/noop` block and calls `mallops_std::register_std(&mut registry)` (returning `Result<(), Error>` so duplicate block ids fail with `Error::Validation`). This supersedes compile-time `inventory` registration from [ADR-0003](adr/0003-plugins-wasm-and-grpc.md) for v0.1 to avoid linker stripping and global test state ([ADR-0007](adr/0007-core-contracts-revision.md)). Blocks are keyed by their `spec().id`, parsed as a `BlockRef` (grammar in SPEC §5); registering an id twice returns `Error::Validation` and keeps the original, and `list()` returns specs sorted by id.
+- **External CLI contract** (`std/external`, details in [reference](reference/external.md)): mallops materializes read-only inputs into the node workdir (the child's cwd), writes `inputs.json` and `config.json` (both `protocol_version: 1`; `config.json` never contains secrets) and runs `command` as `argv` (never `sh -c`) with a cleared environment (`env_clear` + allowlist: `PATH`, `SYSTEMROOT` on Windows, `MALLOPS_PIPELINE_DIR`, the names in `env`, and `secrets` as env vars only), in its own process group killed on timeout or cancel (on Windows only the direct child is killed, grandchildren may survive). The command writes `outputs.json`; mallops validates every path with `RelPath`, rejects symlinks and accepts only regular files or directories before the runtime commits the outputs. The command is trusted, not sandboxed (ADR-0007 D7). The gRPC variant adds long-lived workers and streaming. See [ADR-0003](adr/0003-plugins-wasm-and-grpc.md).
 
 ## 6. Artifact store and lineage
 
@@ -172,57 +284,154 @@ Two kinds of "storage" exist and must not be confused:
 ### 6.1 Artifact store
 
 ```rust
-#[async_trait]
 pub trait ArtifactStore: Send + Sync {
-    async fn put(&self, manifest: Manifest, payload: &Path) -> Result<ArtifactId>;
-    async fn get(&self, id: &ArtifactId) -> Result<Artifact>;
-    /// Materialize the payload locally (no-op for `local`, download for remote).
-    async fn fetch(&self, id: &ArtifactId, dest: &Path) -> Result<PathBuf>;
-    async fn exists(&self, id: &ArtifactId) -> Result<bool>;
+    // Immutable content-addressed artifacts (ArtifactId = canonical BLAKE3 digest)
+    fn put(&self, manifest: Manifest, payload: PayloadSource<'_>) -> BoxFuture<'_, Result<ArtifactId, Error>>;
+    fn get(&self, id: &ArtifactId) -> BoxFuture<'_, Result<Option<Artifact>, Error>>;
+    /// Materialize the payload into `dest` (isolated writable copy locally; download + verify remotely).
+    /// Never returns a writable path inside the store itself.
+    fn fetch(&self, id: &ArtifactId, dest: &Path) -> BoxFuture<'_, Result<PathBuf, Error>>;
+    fn verify(&self, id: &ArtifactId) -> BoxFuture<'_, Result<(), Error>>;
+    fn exists(&self, id: &ArtifactId) -> BoxFuture<'_, Result<bool, Error>>;
+
+    // Auxiliary metadata keyed by validated RelPath (cache index, lineage.json, runs/latest.json, v0.2 registry)
+    fn put_meta(&self, key: &RelPath, data: &[u8]) -> BoxFuture<'_, Result<(), Error>>;
+    fn get_meta(&self, key: &RelPath) -> BoxFuture<'_, Result<Option<Vec<u8>>, Error>>;
+    fn list_meta(&self, prefix: &RelPath) -> BoxFuture<'_, Result<Vec<RelPath>, Error>>;
+    fn delete_meta(&self, key: &RelPath) -> BoxFuture<'_, Result<(), Error>>;
 }
 ```
 
-- Core implementations: `LocalStore` (filesystem, default, `./.mallops`) and `MemoryStore` (ephemeral; tests and throwaway runs).
+- Validated types: `ArtifactId` (strict 64 lowercase hex) and `RelPath` (normalized POSIX UTF-8 relative path, no `..`, no root prefixes) prevent path traversal across all store operations.
+- Immutability: `put` writes atomically (temp dir + idempotent rename), rejects symlinks and special files, and marks stored payloads read-only on `LocalStore` (`0444` files / `0555` dirs where supported). `fetch` always materializes an isolated writable copy into `dest` so no block can mutate stored artifacts in place.
+- Core implementations: `LocalStore` (filesystem, default, `./.mallops`, resolved by the CLI relative to the directory of `mallops.yaml`) and `MemoryStore` (ephemeral; tests and throwaway runs).
 - Optional: `ObjectStore` adapter over the `object_store` crate (S3, GCS, Azure) behind `mallops-std` features; anything else as a plugin.
-- What depends on it: data hand-off between nodes and processes, caching (cache key → output ids), resume after failure, model registry (v0.2).
-- Layout: `artifacts/<hash>/…`, `registry/<model>/<version>.json` (v0.2).
+- What depends on it: data hand-off between nodes and processes, caching (`cache/<key>.json`), resume via cached re-runs, `JsonSink` (`runs/<run-id>/lineage.json`), latest run pointer (`runs/latest.json`), and model registry (v0.2).
+- Layout (`LocalStore`): `artifacts/<hash>/…`, `meta/cache/<key>.json`, `meta/runs/<run-id>/lineage.json`, `meta/runs/latest.json`, `meta/registry/<model>/<version>.json` (v0.2), `.tmp/` (staging).
+- Latest run pointer (`runs/latest.json`): written by `mallops run` via `put_meta` only when every node is `Succeeded`, as `{"v":1,"pipeline":"<name>","run":"<run-id>","outputs":{"<node>":{"<port>":"<artifact-id>"}}}` (deterministic `BTreeMap` key ordering). Runs with `Skipped` nodes leave any previous `runs/latest.json` untouched, print `latest.json not updated: <S> skipped`, and exit `0`; failed runs leave it untouched and exit `1`.
+- Cache key (`cache_key`, domain-separated BLAKE3): block id, `BlockSpec.version`, `config_hash` (canonical JSON of `with:`, secrets stay as literal `${secret:NAME}` so rotating a value does not invalidate), `seed`, the sorted `(port, input artifact id)` pairs, and `extra_hash` of `CachePolicy::Deterministic`. Node id and `use:` are not part of it. Entry: `cache/<key-hex>.json` = `{"v":1,"outputs":{"<port>":"<artifact-id>"}}`, stored through `put_meta`.
 
 ### 6.2 Lineage
 
 ```rust
-pub enum LineageEvent {
-    RunStarted { run: RunId, pipeline_hash: Hash, git_commit: Option<String>, host: HostInfo },
-    BlockStarted { run: RunId, node: String, block: BlockRef, config_hash: Hash, inputs: Vec<ArtifactId> },
-    ArtifactProduced { run: RunId, node: String, artifact: ArtifactId },
-    BlockFinished { run: RunId, node: String, status: Status, duration: Duration, cached: bool },
-    RunFinished { run: RunId, status: Status },
+/// Wall-clock instant; serializes as RFC 3339 UTC with millisecond precision.
+pub struct Timestamp(SystemTime);
+
+#[non_exhaustive]
+pub struct HostInfo {
+    pub os: String,              // std::env::consts::OS
+    pub arch: String,            // std::env::consts::ARCH
+    pub hostname: String,        // HOSTNAME / COMPUTERNAME env var, or "unknown"
+    pub mallops_version: String, // CARGO_PKG_VERSION
 }
 
-#[async_trait]
+#[non_exhaustive]
+#[serde(tag = "event", rename_all = "snake_case")]
+pub enum LineageEvent {
+    #[non_exhaustive]
+    RunStarted {
+        run: RunId,
+        timestamp: Timestamp,
+        pipeline_hash: Digest,
+        git_commit: Option<String>,
+        host: HostInfo,
+    },
+    #[non_exhaustive]
+    BlockStarted {
+        run: RunId,
+        timestamp: Timestamp,
+        node: String,
+        block: BlockRef,         // serialized via Display as a string (e.g. "std/external")
+        block_version: String,
+        config_hash: Digest,
+        seed: Option<u64>,
+        inputs: Vec<ArtifactId>,
+    },
+    #[non_exhaustive]
+    ArtifactProduced { run: RunId, timestamp: Timestamp, node: String, artifact: ArtifactId },
+    #[non_exhaustive]
+    BlockFinished {
+        run: RunId,
+        timestamp: Timestamp,
+        node: String,
+        status: Status,          // snake_case: succeeded | failed | skipped | cancelled
+        duration: Duration,      // serialized as `duration_ms: u64`
+        cached: bool,
+    },
+    #[non_exhaustive]
+    RunFinished { run: RunId, timestamp: Timestamp, status: Status },
+}
+
 pub trait LineageSink: Send + Sync {
-    async fn record(&self, event: &LineageEvent) -> Result<()>;
+    fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>>;
 }
 ```
 
 - The runtime is the only producer: it alone sees the whole graph. Blocks stay unaware of lineage.
-- Core sink: `JsonSink`, writing `runs/<run-id>/lineage.json` into the artifact store.
-- Optional sinks: SQLite (queryable), OpenLineage (Marquez, DataHub…), MLflow — `mallops-std` features or plugins.
-- Zero or more sinks; `lineage: off` disables it. A failing sink logs a warning and never fails the run.
-- Caching does **not** depend on lineage: it uses artifact hashes in the store.
+- Document format (`JsonSink`): writes `runs/<run-id>/lineage.json` through `ArtifactStore::put_meta` (on `LocalStore`: `meta/runs/<run-id>/lineage.json`) as `{"v":1,"run":"<run-id>","events":[...]}`. Events use an internally tagged `snake_case` `"event"` field (`run_started`, `block_started`, `artifact_produced`, `block_finished`, `run_finished`); `timestamp` is RFC 3339 UTC with millisecond precision (`YYYY-MM-DDTHH:MM:SS.mmmZ`, computed from `UNIX_EPOCH` without an external date crate); `BlockStarted.block` serializes as a string; `BlockFinished.duration` serializes as `duration_ms` (`u64`); `Status` serializes in `snake_case`. `JsonSink` buffers events per run and rewrites the file on every event so it remains valid JSON after a crash, freeing the run's buffer on `RunFinished`.
+- Configuration (`RuntimeConfig`): `lineage` defaults to `[JsonSink::new(store)]` (empty `Vec` disables lineage, corresponding to `lineage: off`; `mallops-cli` maps `off` → `vec![]` and `sink: json` → `JsonSink::new(store)`, rejecting unknown sinks in `validate`, `run`, and `store verify`), `clock` defaults to `SystemTime::now` (injectable for deterministic tests), `host` defaults to `HostInfo::current()` (reads `HOSTNAME`, falling back to `COMPUTERNAME` or `"unknown"` — env-only, no unsafe/libc), and `git_commit` defaults to `None` in the core library (`mallops run` populates it via best-effort `git rev-parse HEAD` in the directory of `mallops.yaml` with stderr suppressed; never spawned by `validate`, `graph`, or `store verify`).
+- `pipeline_hash`: `blake3::derive_key("mallops pipeline v1", ...)` over the canonical JSON array of validated nodes in topological order (`id`, `use`, `BlockSpec.version`, `config_hash`, `in`, `seed`).
+- Event order and statuses:
+  - Started node: `BlockStarted` → one `ArtifactProduced` per output in `NodeSummary.outputs` → `BlockFinished`. Cache hits still emit `BlockStarted`, `ArtifactProduced` for every cached output, and `BlockFinished` with `cached: true`.
+  - Node that never starts (stopped by `gate`, cancelled before starting, or unscheduled): only `BlockFinished` with `duration_ms: 0` and `cached: false`.
+  - Panicking node task: `BlockStarted` (already emitted) followed by `BlockFinished` (`status: "failed"`, `duration_ms: 0`, `cached: false`).
+  - `RunFinished.status`: `Cancelled` if `RuntimeConfig::cancel` fired, else `Succeeded` if `RunSummary::is_success()`, else `Failed`.
+- Dispatch and fault isolation: every event is sent to each sink in `RuntimeConfig::lineage` in order; if a sink returns `Err`, the runtime logs `tracing::warn!` and continues to the remaining sinks — a failing sink never fails the run.
+- Conformance suite: `mallops_core::lineage::conformance::check_sink` verifies a full event sequence covering all four `Status` variants and interleaved concurrent runs (supporting both read-back and write-only sinks), reusable by future sink backends (SQLite, OpenLineage, MLflow — `mallops-std` features or plugins in v0.2+).
+- Caching does **not** depend on lineage: it uses artifact hashes and `cache/<key>.json` in the store.
 
 ## 7. Serving
 
+Serving runs outside the batch DAG via `mallops serve [package-id]` (using the package artifact produced by `mallops run` or configured in the top-level `serve:` section of `mallops.yaml`). Transports: HTTP (v0.1), gRPC (v0.2) and MQTT (v0.3, `serve.transport: mqtt`: request topic in, prediction topic out, see [ADR-0009](adr/0009-mqtt-blocks-and-serve-transport.md)).
+
 ```mermaid
 flowchart LR
-    C[Client] -->|HTTP/gRPC| S[mallops serve]
+    C[Client] -->|HTTP/gRPC/MQTT| S[mallops serve]
     S --> T[Preprocess transform<br/>from package]
     T --> P{Predictor by flavor}
+    P --> SC[smartcore]
     P --> O[ort]
     P --> TR[tract]
     P --> CA[candle]
     P --> EXT[external Python worker]
     S --> M[metrics / logs]
 ```
+
+In v0.1, the minimal `Predictor` contract lives in `mallops-std` (shared by `evaluate`, `predict.batch`, and `serve`) before promotion to `mallops-core` ahead of 1.0 ([ADR-0007](adr/0007-core-contracts-revision.md)):
+
+```rust
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum PredictInput {
+    Json(serde_json::Value),
+    Bytes { content_type: String, data: Vec<u8> },
+}
+
+pub trait Predictor: Send + Sync {
+    fn flavors(&self) -> &[&str];
+    fn executes_code(&self) -> bool;
+    fn load<'a>(
+        &'a self,
+        artifact: &'a Artifact,
+        payload_dir: &'a Path,
+    ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>>;
+}
+
+pub trait LoadedPredictor: Send + Sync {
+    fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>>;
+    fn predict_batch(
+        &self,
+        inputs: Vec<PredictInput>,
+    ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>>;
+}
+```
+
+Consumers resolve a predictor through `PredictorRegistry`, which registers predictors by flavor atomically and enforces trust policy: flavors where `executes_code()` is `true` (such as `sklearn-pickle`) are rejected by `PredictorRegistry::get` with `Error::Config` unless `trust_unsafe_flavors` is explicitly passed (CLI: `--trust-unsafe-flavors`). See the full [Predictor contract reference](reference/predictor.md).
+
+Behind the `serve-http` feature, `mallops-std` provides `mallops_std::serve` (`ServeOptions`, `Server`, `ServeHandle`) over `axum` (HTTP/1.1):
+
+- **Request flow:** `GET /health` bypasses auth, timeout, and concurrency limits so probes stay responsive under load. `POST /predict` passes through metadata-only logging → timeout (`504`) → optional constant-time BLAKE3 bearer auth (`401`, before body read) → semaphore concurrency permit (`503`) → body size limit (`413`) → JSON decode → optional `FittedTransform::apply_json` → `LoadedPredictor`.
+- **Zero-downtime hot-swap:** `Server::handle()` yields a `Clone` `ServeHandle` with `async fn swap(store, id, predictors) -> Result<bool, Error>`. Swaps are serialized with an async mutex; the replacement state (`Package::load` in a fresh tempdir, trust-gate check, transform, and `Predictor::load`) is built completely before atomically replacing the `Arc<State>` behind a `RwLock` (never held across `.await`). In-flight requests finish on the previous `Arc<State>`, dropping the old predictor and tempdir only after the last request completes; any load or trust error logs a `tracing` `warn` and keeps the active package untouched. `mallops-std` stays signal-agnostic: on Unix, `mallops-cli` installs a `SIGHUP` handler before initial load, re-reads `runs/latest.json`, and calls `ServeHandle::swap` (ignoring `SIGHUP` with a `warning: ...` line on stderr when an explicit `PACKAGE_ID` was given; the CLI does not depend on `tracing`). See the [`mallops serve` reference](reference/serve.md).
 
 ## 8. Edge and federated learning (v0.4)
 
@@ -234,18 +443,23 @@ flowchart TB
         COL[Metrics collector]
     end
     subgraph Edge["Edge node (mallops-edge)"]
-        SV[Local serving]
-        LT[Local training]
+        SV[Local serving HTTP/MQTT]
+        OL[Online learning DAG]
+        LT[FL local training]
         BUF[Metrics buffer]
     end
     REGI -- signed model pull --> SV
     AGG -- global weights --> LT
     LT -- weight deltas only --> AGG
+    SEN[Sensor] -- MQTT readings --> SV -- MQTT predictions --> CON[Consumer]
+    SEN -- labelled samples --> OL -- new package if gate passes --> SV
     SV --> BUF -- push when online --> COL
     COL -- drift alert --> RT[Retrain trigger]
 ```
 
-- Transport: gRPC (`tonic`) with mTLS; nodes initiate connections (NAT-friendly).
+- Transport: gRPC (`tonic`) with mTLS for the fleet control plane and FL; nodes initiate connections (NAT-friendly). MQTT for device data: serving reads requests from a topic and publishes predictions ([ADR-0009](adr/0009-mqtt-blocks-and-serve-transport.md)).
+- Build: `mallops-edge` is inference-only by default (`profile-edge`); `online` and `fl` add only the training backends they need ([ADR-0008](adr/0008-edge-build-profiles-and-on-device-training.md)).
+- Online learning: a finite DAG on the device produces a new immutable package from the current model (`base` input of incremental train blocks); serving hot-swaps only after the evaluate gate passes, keeps the previous accepted and base packages for rollback, and never mutates a served model.
 - Aggregation strategies are blocks (FedAvg default); privacy techniques plug in at the aggregator.
 - Model weights exchanged in whatever format the flavor defines; the aggregator delegates averaging to a flavor-aware plugin.
 
@@ -253,9 +467,9 @@ flowchart TB
 
 | Concern | Choice |
 |---|---|
-| Errors | `thiserror` in libraries, `anyhow` only in the CLI |
-| Logging/tracing | `tracing`; OpenTelemetry exporter behind a feature |
-| Config | `serde` + `serde_yaml` + `schemars` |
-| Async | `tokio` |
-| CLI | `clap` derive |
+| Errors | `thiserror` in libraries (`mallops_core::Error`), `anyhow` only in the CLI |
+| Logging/tracing | `tracing` (`tracing-subscriber` fmt on stderr in `mallops-cli`: `WARN` default, `DEBUG` with `-v`/`--verbose`); OpenTelemetry exporter behind a feature |
+| Config | `serde` + `serde_json` + `yaml_serde` (`yaml` feature, enabled by default) + optional `schemars` (`schema` feature); `${env:NAME}` interpolated at load time in `with`/`store.path` only, `${secret:NAME}` stays symbolic |
+| Async | `tokio` (`rt-multi-thread` and `signal` in `mallops-cli`) |
+| CLI | `clap` derive (exit codes: `0` success, `1` error, `2` usage error) |
 | Testing | unit tests per crate, integration tests running example pipelines, `insta` snapshots for CLI output |

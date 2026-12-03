@@ -1,0 +1,1814 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Modular MLOps in Rust — from data ingestion to edge devices, one block at a time.">
+      
+      
+      
+        <link rel="canonical" href="https://bighands2304.github.io/mallops/0.1/guides/write-rust-block/">
+      
+      
+        <link rel="prev" href="../pipeline-yaml/">
+      
+      
+        <link rel="next" href="../write-external-block/">
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/mallops-logo.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>Write a Rust block - mallops</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  <script>
+    // Material renders Mermaid inside a *closed* shadow root. Force it open so
+    // docs/javascripts/mermaid-zoom.js can copy the rendered diagram.
+    (() => {
+      const attach = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (init) {
+        return attach.call(this, { ...init, mode: "open" });
+      };
+    })();
+  </script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="brown" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#writing-a-native-rust-block" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="mallops" class="md-header__button md-logo" aria-label="mallops" data-md-component="logo">
+      
+  <img src="../../assets/mallops-logo-dark.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            mallops
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              Write a Rust block
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="brown" data-md-color-accent="deep-orange"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="brown" data-md-color-accent="deep-orange"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/bighands2304/mallops" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    bighands2304/mallops
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="mallops" class="md-nav__button md-logo" aria-label="mallops" data-md-component="logo">
+      
+  <img src="../../assets/mallops-logo-dark.svg" alt="logo">
+
+    </a>
+    mallops
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/bighands2304/mallops" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    bighands2304/mallops
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+    
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--active md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" checked>
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../pipeline-yaml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pipeline YAML
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+    
+  
+  
+  
+    <li class="md-nav__item md-nav__item--active">
+      
+      <input class="md-nav__toggle md-toggle" type="checkbox" id="__toc">
+      
+      
+        
+      
+      
+        <label class="md-nav__link md-nav__link--active" for="__toc">
+          
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write a Rust block
+  
+
+    
+  </span>
+  
+  
+
+          <span class="md-nav__icon md-icon"></span>
+        </label>
+      
+      <a href="./" class="md-nav__link md-nav__link--active">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write a Rust block
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+      
+        
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#dependencies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dependencies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-block-contract-and-blockspec" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The Block contract and BlockSpec
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#implementing-a-block" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Implementing a block
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#runtime-owned-commits-and-skipping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runtime-owned commits and skipping
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#caching-cache_policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Caching (cache_policy)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#secrets-ctxsecret" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Secrets (ctx.secret())
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#registration-blockregistry-and-library-mode-pipelinebuilder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Registration (BlockRegistry) and library mode (PipelineBuilder)
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../write-external-block/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write an external block
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_1" id="__nav_3_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    CLI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops commands
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/serve/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops serve
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_2" id="__nav_3_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blocks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Blocks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/ingest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/ingest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/validate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/validate.tabular
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/preprocess/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/preprocess.tabular
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/train-smartcore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/train.smartcore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/external/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/external
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/evaluate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/evaluate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/package/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/package
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/predict-batch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/predict.batch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_3" id="__nav_3_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contracts
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Contracts
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/predictor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Predictor contract
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://docs.rs/mallops-core" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#dependencies" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Dependencies
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-block-contract-and-blockspec" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The Block contract and BlockSpec
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#implementing-a-block" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Implementing a block
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#runtime-owned-commits-and-skipping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runtime-owned commits and skipping
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#caching-cache_policy" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Caching (cache_policy)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#secrets-ctxsecret" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Secrets (ctx.secret())
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#registration-blockregistry-and-library-mode-pipelinebuilder" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Registration (BlockRegistry) and library mode (PipelineBuilder)
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/bighands2304/mallops/edit/dev/docs/guides/write-rust-block.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="writing-a-native-rust-block">Writing a native Rust block<a class="headerlink" href="#writing-a-native-rust-block" title="Permanent link">&para;</a></h1>
+<p>Native Rust blocks implement <a href="../../ARCHITECTURE/#3-core-abstractions"><code>mallops_core::Block</code></a> and
+run in-process on <code>tokio</code> without serialization overhead. They stay format-agnostic
+(<a href="../../adr/0004-agnostic-artifacts-and-flavors/">ADR-0004</a>), register explicitly in a local
+<code>BlockRegistry</code> (<a href="../../adr/0007-core-contracts-revision/#d8-explicit-blockregistry-in-v01-no-inventory">ADR-0007 D8</a>),
+and compose with standard blocks in library mode via <code>PipelineBuilder</code> and <code>Runtime</code>.</p>
+<h2 id="dependencies">Dependencies<a class="headerlink" href="#dependencies" title="Permanent link">&para;</a></h2>
+<p>Requires Rust 1.88+ (edition 2024). <code>PipelineBuilder</code> and <code>Runtime</code> work with
+<code>default-features = false</code> on <code>mallops-core</code> (no YAML parser needed):</p>
+<div class="highlight"><pre><span></span><code><span class="k">[dependencies]</span>
+<span class="n">mallops-core</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">version</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"0.1"</span><span class="p">,</span><span class="w"> </span><span class="n">default-features</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>
+<span class="n">mallops-std</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.1"</span><span class="w"> </span><span class="c1"># optional: standard blocks via register_std</span>
+<span class="n">serde</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">version</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"1"</span><span class="p">,</span><span class="w"> </span><span class="n">features</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"derive"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="n">serde_json</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"1"</span>
+<span class="n">tokio</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">version</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"1"</span><span class="p">,</span><span class="w"> </span><span class="n">features</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"macros"</span><span class="p">,</span><span class="w"> </span><span class="s2">"rt-multi-thread"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="n">tempfile</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"3"</span><span class="w"> </span><span class="c1"># only needed for the tempdir demo below</span>
+</code></pre></div>
+<h2 id="the-block-contract-and-blockspec">The <code>Block</code> contract and <code>BlockSpec</code><a class="headerlink" href="#the-block-contract-and-blockspec" title="Permanent link">&para;</a></h2>
+<p><code>Block</code> is a dyn-compatible trait (<code>Send + Sync</code>, stored as <code>Arc&lt;dyn Block&gt;</code>). Async methods return
+<code>BoxFuture&lt;'a, Result&lt;..., Error&gt;&gt;</code> rather than using <code>async-trait</code>
+(<a href="../../adr/0007-core-contracts-revision/#d2-explicit-mallops-core-dependency-allowlist-yaml-parser-and-schema-isolation">ADR-0007 D2</a>):</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Default</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>spec(&amp;self) -&gt; &amp;BlockSpec</code></td>
+<td>required</td>
+<td>Static metadata: <code>id</code>, <code>version</code>, <code>stage</code>, <code>inputs</code>/<code>outputs</code>, optional <code>config_schema</code>.</td>
+</tr>
+<tr>
+<td><code>validate_config(&amp;self, config: &amp;Value) -&gt; Result&lt;(), Error&gt;</code></td>
+<td><code>Ok(())</code></td>
+<td>Validates <code>with:</code> during pipeline validation without executing the block.</td>
+</tr>
+<tr>
+<td><code>resolve_ports(&amp;self, config: &amp;Value) -&gt; Result&lt;ResolvedPorts, Error&gt;</code></td>
+<td><code>ResolvedPorts::from(self.spec())</code></td>
+<td>Derives config-dependent ports during validation.</td>
+</tr>
+<tr>
+<td><code>cache_policy(&amp;self, ctx: &amp;Context) -&gt; BoxFuture&lt;...&gt;</code></td>
+<td><code>Deterministic { extra_hash: None }</code></td>
+<td>Declares cacheability and any <code>extra_hash</code> of external state.</td>
+</tr>
+<tr>
+<td><code>run(&amp;self, ctx: &amp;Context, inputs: Inputs) -&gt; BoxFuture&lt;...&gt;</code></td>
+<td>required</td>
+<td>Runs the step and returns <code>Produced(OutputDrafts)</code> or <code>Skipped</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>Key <code>BlockSpec</code> / <code>Port</code> rules:</p>
+<ul>
+<li><strong><code>id</code></strong> (<code>&lt;namespace&gt;/&lt;stage&gt;[.&lt;variant&gt;]</code>): validated as a <code>BlockRef</code> on registration; <code>wasm:</code>, <code>grpc:</code>, and <code>plugin/</code> prefixes are reserved in v0.1 (<code>Error::Config</code>).</li>
+<li><strong><code>version</code></strong>: part of the cache key — bump whenever output semantics or serialization change.</li>
+<li><strong><code>stage</code></strong>: <code>Stage::Serve</code> is rejected inside <code>blocks:</code> (<a href="../../adr/0007-core-contracts-revision/#d5-serve-outside-the-batch-dag">ADR-0007 D5</a>).</li>
+<li><strong><code>inputs</code> / <code>outputs</code></strong>: <code>Port::new(name, kind)</code> accepts any format/flavor; narrow with <code>.with_format(...)</code>, <code>.with_flavor(...)</code>, or <code>.optional()</code>. An unconstrained output does not satisfy a constrained input.</li>
+</ul>
+<h2 id="implementing-a-block">Implementing a block<a class="headerlink" href="#implementing-a-block" title="Permanent link">&para;</a></h2>
+<p>This minimal block validates <code>with:</code> strictly (<code>validate_config</code>), adds an optional <code>stats</code> output
+port (<code>resolve_ports</code>), hashes an external source file into <code>cache_policy</code>, and returns
+<code>BlockOutcome::Produced(OutputDrafts)</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">path</span><span class="p">::</span><span class="n">PathBuf</span><span class="p">;</span>
+<span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">sync</span><span class="p">::</span><span class="n">Arc</span><span class="p">;</span>
+
+<span class="k">use</span><span class="w"> </span><span class="n">mallops_core</span><span class="p">::{</span>
+<span class="w">    </span><span class="n">ArtifactKind</span><span class="p">,</span><span class="w"> </span><span class="n">Block</span><span class="p">,</span><span class="w"> </span><span class="n">BlockOutcome</span><span class="p">,</span><span class="w"> </span><span class="n">BlockSpec</span><span class="p">,</span><span class="w"> </span><span class="n">BoxFuture</span><span class="p">,</span><span class="w"> </span><span class="n">CachePolicy</span><span class="p">,</span><span class="w"> </span><span class="n">CancelSource</span><span class="p">,</span><span class="w"> </span><span class="n">Context</span><span class="p">,</span>
+<span class="w">    </span><span class="n">Digest</span><span class="p">,</span><span class="w"> </span><span class="n">DraftPayload</span><span class="p">,</span><span class="w"> </span><span class="n">Error</span><span class="p">,</span><span class="w"> </span><span class="n">Inputs</span><span class="p">,</span><span class="w"> </span><span class="n">Manifest</span><span class="p">,</span><span class="w"> </span><span class="n">MemorySecretProvider</span><span class="p">,</span><span class="w"> </span><span class="n">MemoryStore</span><span class="p">,</span><span class="w"> </span><span class="n">OutputDraft</span><span class="p">,</span>
+<span class="w">    </span><span class="n">OutputDrafts</span><span class="p">,</span><span class="w"> </span><span class="n">Port</span><span class="p">,</span><span class="w"> </span><span class="n">ResolvedPorts</span><span class="p">,</span><span class="w"> </span><span class="n">RunId</span><span class="p">,</span><span class="w"> </span><span class="n">Stage</span><span class="p">,</span>
+<span class="p">};</span>
+<span class="k">use</span><span class="w"> </span><span class="n">serde</span><span class="p">::</span><span class="n">Deserialize</span><span class="p">;</span>
+<span class="k">use</span><span class="w"> </span><span class="n">serde_json</span><span class="p">::</span><span class="n">json</span><span class="p">;</span>
+
+<span class="cp">#[derive(Deserialize)]</span>
+<span class="cp">#[serde(deny_unknown_fields)]</span>
+<span class="k">struct</span><span class="w"> </span><span class="nc">ReadConfig</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="n">path</span><span class="p">:</span><span class="w"> </span><span class="nc">PathBuf</span><span class="p">,</span>
+<span class="w">    </span><span class="cp">#[serde(default)]</span>
+<span class="w">    </span><span class="n">emit_stats</span><span class="p">:</span><span class="w"> </span><span class="kt">bool</span><span class="p">,</span>
+<span class="p">}</span>
+
+<span class="k">impl</span><span class="w"> </span><span class="n">ReadConfig</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">parse</span><span class="p">(</span><span class="n">v</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">serde_json</span><span class="p">::</span><span class="n">Value</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="bp">Self</span><span class="p">,</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="bp">Self</span><span class="p">::</span><span class="n">deserialize</span><span class="p">(</span><span class="n">v</span><span class="p">).</span><span class="n">map_err</span><span class="p">(</span><span class="o">|</span><span class="n">e</span><span class="o">|</span><span class="w"> </span><span class="n">Error</span><span class="p">::</span><span class="n">Config</span><span class="p">(</span><span class="n">e</span><span class="p">.</span><span class="n">to_string</span><span class="p">()))</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">struct</span><span class="w"> </span><span class="nc">ReadLines</span><span class="p">(</span><span class="n">BlockSpec</span><span class="p">);</span>
+
+<span class="k">impl</span><span class="w"> </span><span class="n">ReadLines</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">new</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">Self</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="bp">Self</span><span class="p">(</span>
+<span class="w">            </span><span class="n">BlockSpec</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"acme/ingest.lines"</span><span class="p">,</span><span class="w"> </span><span class="s">"0.1.0"</span><span class="p">,</span><span class="w"> </span><span class="n">Stage</span><span class="p">::</span><span class="n">Ingest</span><span class="p">)</span>
+<span class="w">                </span><span class="p">.</span><span class="n">with_output</span><span class="p">(</span><span class="n">Port</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"lines"</span><span class="p">,</span><span class="w"> </span><span class="n">ArtifactKind</span><span class="p">::</span><span class="n">Dataset</span><span class="p">).</span><span class="n">with_format</span><span class="p">(</span><span class="s">"text"</span><span class="p">)),</span>
+<span class="w">        </span><span class="p">)</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">}</span>
+
+<span class="k">impl</span><span class="w"> </span><span class="n">Block</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">ReadLines</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">spec</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">BlockSpec</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="o">&amp;</span><span class="bp">self</span><span class="p">.</span><span class="mi">0</span>
+<span class="w">    </span><span class="p">}</span>
+
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">validate_config</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">config</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">serde_json</span><span class="p">::</span><span class="n">Value</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="n">ReadConfig</span><span class="p">::</span><span class="n">parse</span><span class="p">(</span><span class="n">config</span><span class="p">).</span><span class="n">map</span><span class="p">(</span><span class="o">|</span><span class="n">_</span><span class="o">|</span><span class="w"> </span><span class="p">())</span>
+<span class="w">    </span><span class="p">}</span>
+
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">resolve_ports</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">config</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">serde_json</span><span class="p">::</span><span class="n">Value</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">ResolvedPorts</span><span class="p">,</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ReadConfig</span><span class="p">::</span><span class="n">parse</span><span class="p">(</span><span class="n">config</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+<span class="w">        </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">ports</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ResolvedPorts</span><span class="p">::</span><span class="n">from</span><span class="p">(</span><span class="bp">self</span><span class="p">.</span><span class="n">spec</span><span class="p">());</span>
+<span class="w">        </span><span class="k">if</span><span class="w"> </span><span class="n">cfg</span><span class="p">.</span><span class="n">emit_stats</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="n">ports</span><span class="p">.</span><span class="n">outputs</span><span class="p">.</span><span class="n">push</span><span class="p">(</span><span class="n">Port</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"stats"</span><span class="p">,</span><span class="w"> </span><span class="n">ArtifactKind</span><span class="p">::</span><span class="n">Metrics</span><span class="p">).</span><span class="n">with_format</span><span class="p">(</span><span class="s">"json"</span><span class="p">));</span>
+<span class="w">        </span><span class="p">}</span>
+<span class="w">        </span><span class="nb">Ok</span><span class="p">(</span><span class="n">ports</span><span class="p">)</span>
+<span class="w">    </span><span class="p">}</span>
+
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">cache_policy</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="p">(</span><span class="o">&amp;'</span><span class="na">a</span><span class="w"> </span><span class="bp">self</span><span class="p">,</span><span class="w"> </span><span class="n">ctx</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="nc">Context</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">BoxFuture</span><span class="o">&lt;'</span><span class="na">a</span><span class="p">,</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">CachePolicy</span><span class="p">,</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nb">Box</span><span class="p">::</span><span class="n">pin</span><span class="p">(</span><span class="k">async</span><span class="w"> </span><span class="k">move</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">path</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">config_as</span><span class="p">::</span><span class="o">&lt;</span><span class="n">ReadConfig</span><span class="o">&gt;</span><span class="p">()</span><span class="o">?</span><span class="p">.</span><span class="n">path</span><span class="p">;</span>
+<span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">bytes</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">tokio</span><span class="p">::</span><span class="n">task</span><span class="p">::</span><span class="n">spawn_blocking</span><span class="p">(</span><span class="k">move</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">fs</span><span class="p">::</span><span class="n">read</span><span class="p">(</span><span class="o">&amp;</span><span class="n">path</span><span class="p">))</span>
+<span class="w">                </span><span class="p">.</span><span class="k">await</span>
+<span class="w">                </span><span class="p">.</span><span class="n">map_err</span><span class="p">(</span><span class="o">|</span><span class="n">e</span><span class="o">|</span><span class="w"> </span><span class="n">Error</span><span class="p">::</span><span class="n">Runtime</span><span class="p">(</span><span class="n">e</span><span class="p">.</span><span class="n">to_string</span><span class="p">()))</span><span class="o">?</span>
+<span class="w">                </span><span class="p">.</span><span class="n">map_err</span><span class="p">(</span><span class="o">|</span><span class="n">e</span><span class="o">|</span><span class="w"> </span><span class="n">Error</span><span class="p">::</span><span class="n">Runtime</span><span class="p">(</span><span class="n">e</span><span class="p">.</span><span class="n">to_string</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+<span class="w">            </span><span class="nb">Ok</span><span class="p">(</span><span class="n">CachePolicy</span><span class="p">::</span><span class="n">Deterministic</span><span class="w"> </span><span class="p">{</span>
+<span class="w">                </span><span class="n">extra_hash</span><span class="p">:</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="n">Digest</span><span class="p">::</span><span class="n">hash</span><span class="p">(</span><span class="o">&amp;</span><span class="n">bytes</span><span class="p">)),</span>
+<span class="w">            </span><span class="p">})</span>
+<span class="w">        </span><span class="p">})</span>
+<span class="w">    </span><span class="p">}</span>
+
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">run</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="p">(</span>
+<span class="w">        </span><span class="o">&amp;'</span><span class="na">a</span><span class="w"> </span><span class="bp">self</span><span class="p">,</span>
+<span class="w">        </span><span class="n">ctx</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="nc">Context</span><span class="p">,</span>
+<span class="w">        </span><span class="n">_inputs</span><span class="p">:</span><span class="w"> </span><span class="nc">Inputs</span><span class="p">,</span>
+<span class="w">    </span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">BoxFuture</span><span class="o">&lt;'</span><span class="na">a</span><span class="p">,</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">BlockOutcome</span><span class="p">,</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nb">Box</span><span class="p">::</span><span class="n">pin</span><span class="p">(</span><span class="k">async</span><span class="w"> </span><span class="k">move</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">cancel</span><span class="p">().</span><span class="n">is_cancelled</span><span class="p">()</span><span class="w"> </span><span class="p">{</span>
+<span class="w">                </span><span class="k">return</span><span class="w"> </span><span class="nb">Err</span><span class="p">(</span><span class="n">Error</span><span class="p">::</span><span class="n">Cancelled</span><span class="p">);</span>
+<span class="w">            </span><span class="p">}</span>
+<span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">config_as</span><span class="p">::</span><span class="o">&lt;</span><span class="n">ReadConfig</span><span class="o">&gt;</span><span class="p">()</span><span class="o">?</span><span class="p">;</span>
+<span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">out_path</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">workdir</span><span class="p">().</span><span class="n">join</span><span class="p">(</span><span class="s">"lines.txt"</span><span class="p">);</span>
+<span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">data</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">fs</span><span class="p">::</span><span class="n">read</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">.</span><span class="n">path</span><span class="p">).</span><span class="n">map_err</span><span class="p">(</span><span class="o">|</span><span class="n">e</span><span class="o">|</span><span class="w"> </span><span class="n">Error</span><span class="p">::</span><span class="n">Runtime</span><span class="p">(</span><span class="n">e</span><span class="p">.</span><span class="n">to_string</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+<span class="w">            </span><span class="n">std</span><span class="p">::</span><span class="n">fs</span><span class="p">::</span><span class="n">write</span><span class="p">(</span><span class="o">&amp;</span><span class="n">out_path</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">data</span><span class="p">).</span><span class="n">map_err</span><span class="p">(</span><span class="o">|</span><span class="n">e</span><span class="o">|</span><span class="w"> </span><span class="n">Error</span><span class="p">::</span><span class="n">Runtime</span><span class="p">(</span><span class="n">e</span><span class="p">.</span><span class="n">to_string</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+
+<span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">drafts</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OutputDrafts</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">with</span><span class="p">(</span>
+<span class="w">                </span><span class="s">"lines"</span><span class="p">,</span>
+<span class="w">                </span><span class="n">OutputDraft</span><span class="p">::</span><span class="n">new</span><span class="p">(</span>
+<span class="w">                    </span><span class="n">Manifest</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">ArtifactKind</span><span class="p">::</span><span class="n">Dataset</span><span class="p">,</span><span class="w"> </span><span class="s">"text"</span><span class="p">),</span>
+<span class="w">                    </span><span class="n">DraftPayload</span><span class="p">::</span><span class="n">File</span><span class="p">(</span><span class="n">out_path</span><span class="p">),</span>
+<span class="w">                </span><span class="p">),</span>
+<span class="w">            </span><span class="p">);</span>
+<span class="w">            </span><span class="k">if</span><span class="w"> </span><span class="n">cfg</span><span class="p">.</span><span class="n">emit_stats</span><span class="w"> </span><span class="p">{</span>
+<span class="w">                </span><span class="kd">let</span><span class="w"> </span><span class="n">stats</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">serde_json</span><span class="p">::</span><span class="n">to_vec</span><span class="p">(</span><span class="o">&amp;</span><span class="n">json</span><span class="o">!</span><span class="p">({</span><span class="w"> </span><span class="s">"bytes"</span><span class="p">:</span><span class="w"> </span><span class="nc">data</span><span class="p">.</span><span class="n">len</span><span class="p">()</span><span class="w"> </span><span class="p">}))</span>
+<span class="w">                    </span><span class="p">.</span><span class="n">map_err</span><span class="p">(</span><span class="o">|</span><span class="n">e</span><span class="o">|</span><span class="w"> </span><span class="n">Error</span><span class="p">::</span><span class="n">Runtime</span><span class="p">(</span><span class="n">e</span><span class="p">.</span><span class="n">to_string</span><span class="p">()))</span><span class="o">?</span><span class="p">;</span>
+<span class="w">                </span><span class="n">drafts</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">drafts</span><span class="p">.</span><span class="n">with</span><span class="p">(</span>
+<span class="w">                    </span><span class="s">"stats"</span><span class="p">,</span>
+<span class="w">                    </span><span class="n">OutputDraft</span><span class="p">::</span><span class="n">new</span><span class="p">(</span>
+<span class="w">                        </span><span class="n">Manifest</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">ArtifactKind</span><span class="p">::</span><span class="n">Metrics</span><span class="p">,</span><span class="w"> </span><span class="s">"json"</span><span class="p">),</span>
+<span class="w">                        </span><span class="n">DraftPayload</span><span class="p">::</span><span class="n">Bytes</span><span class="p">(</span><span class="n">stats</span><span class="p">),</span>
+<span class="w">                    </span><span class="p">),</span>
+<span class="w">                </span><span class="p">);</span>
+<span class="w">            </span><span class="p">}</span>
+<span class="w">            </span><span class="nb">Ok</span><span class="p">(</span><span class="n">BlockOutcome</span><span class="p">::</span><span class="n">Produced</span><span class="p">(</span><span class="n">drafts</span><span class="p">))</span>
+<span class="w">        </span><span class="p">})</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">}</span>
+
+<span class="cp">#[tokio::main]</span>
+<span class="k">async</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">dir</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">tempfile</span><span class="p">::</span><span class="n">tempdir</span><span class="p">().</span><span class="n">expect</span><span class="p">(</span><span class="s">"tempdir"</span><span class="p">);</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">src</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">dir</span><span class="p">.</span><span class="n">path</span><span class="p">().</span><span class="n">join</span><span class="p">(</span><span class="s">"input.txt"</span><span class="p">);</span>
+<span class="w">    </span><span class="n">std</span><span class="p">::</span><span class="n">fs</span><span class="p">::</span><span class="n">write</span><span class="p">(</span><span class="o">&amp;</span><span class="n">src</span><span class="p">,</span><span class="w"> </span><span class="s">"hello</span><span class="se">\n</span><span class="s">world</span><span class="se">\n</span><span class="s">"</span><span class="p">).</span><span class="n">expect</span><span class="p">(</span><span class="s">"write"</span><span class="p">);</span>
+
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">block</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ReadLines</span><span class="p">::</span><span class="n">new</span><span class="p">();</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">json</span><span class="o">!</span><span class="p">({</span><span class="w"> </span><span class="s">"path"</span><span class="p">:</span><span class="w"> </span><span class="nc">src</span><span class="p">,</span><span class="w"> </span><span class="s">"emit_stats"</span><span class="p">:</span><span class="w"> </span><span class="nc">true</span><span class="w"> </span><span class="p">});</span>
+<span class="w">    </span><span class="n">block</span><span class="p">.</span><span class="n">validate_config</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">block</span><span class="p">.</span><span class="n">resolve_ports</span><span class="p">(</span><span class="o">&amp;</span><span class="n">cfg</span><span class="p">)</span><span class="o">?</span><span class="p">.</span><span class="n">outputs</span><span class="p">.</span><span class="n">len</span><span class="p">(),</span><span class="w"> </span><span class="mi">2</span><span class="p">);</span>
+
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">ctx</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Context</span><span class="p">::</span><span class="n">new</span><span class="p">(</span>
+<span class="w">        </span><span class="n">RunId</span><span class="p">::</span><span class="n">new</span><span class="p">(),</span>
+<span class="w">        </span><span class="n">dir</span><span class="p">.</span><span class="n">path</span><span class="p">().</span><span class="n">to_path_buf</span><span class="p">(),</span>
+<span class="w">        </span><span class="n">Arc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">MemoryStore</span><span class="p">::</span><span class="n">new</span><span class="p">()),</span>
+<span class="w">        </span><span class="n">cfg</span><span class="p">,</span>
+<span class="w">        </span><span class="n">CancelSource</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">token</span><span class="p">(),</span>
+<span class="w">        </span><span class="n">Arc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">MemorySecretProvider</span><span class="p">::</span><span class="n">default</span><span class="p">()),</span>
+<span class="w">    </span><span class="p">);</span>
+<span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="fm">matches!</span><span class="p">(</span>
+<span class="w">        </span><span class="n">block</span><span class="p">.</span><span class="n">cache_policy</span><span class="p">(</span><span class="o">&amp;</span><span class="n">ctx</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">,</span>
+<span class="w">        </span><span class="n">CachePolicy</span><span class="p">::</span><span class="n">Deterministic</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">extra_hash</span><span class="p">:</span><span class="w"> </span><span class="nb">Some</span><span class="p">(</span><span class="n">_</span><span class="p">)</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="p">));</span>
+
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">BlockOutcome</span><span class="p">::</span><span class="n">Produced</span><span class="p">(</span><span class="n">drafts</span><span class="p">)</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">block</span><span class="p">.</span><span class="n">run</span><span class="p">(</span><span class="o">&amp;</span><span class="n">ctx</span><span class="p">,</span><span class="w"> </span><span class="n">Inputs</span><span class="p">::</span><span class="n">new</span><span class="p">()).</span><span class="k">await</span><span class="o">?</span><span class="w"> </span><span class="k">else</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="fm">panic!</span><span class="p">(</span><span class="s">"expected Produced"</span><span class="p">);</span>
+<span class="w">    </span><span class="p">};</span>
+<span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">drafts</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="s">"lines"</span><span class="p">).</span><span class="n">is_some</span><span class="p">()</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="n">drafts</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="s">"stats"</span><span class="p">).</span><span class="n">is_some</span><span class="p">());</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(())</span>
+<span class="p">}</span>
+</code></pre></div>
+<ul>
+<li><strong>Non-execution &amp; cancellation:</strong> <code>PipelineConfig::validate</code> / <code>PipelineBuilder::build</code> only call
+  <code>validate_config</code> and <code>resolve_ports</code>, never <code>cache_policy</code> or <code>run</code>. Offload heavy CPU or I/O
+  with <code>tokio::task::spawn_blocking</code>, check <code>ctx.cancel().is_cancelled()</code>, and return
+  <code>Err(Error::Cancelled)</code> when signalled.</li>
+<li><strong>Reading inputs:</strong> use <code>inputs.get("port")?</code> (required) or <code>inputs.try_get("port")</code> (optional),
+  and materialize payloads into <code>ctx.workdir()</code> with <code>ctx.store().fetch(&amp;artifact.id(), &amp;dest).await?</code>.</li>
+</ul>
+<h2 id="runtime-owned-commits-and-skipping">Runtime-owned commits and skipping<a class="headerlink" href="#runtime-owned-commits-and-skipping" title="Permanent link">&para;</a></h2>
+<p>Blocks <strong>never</strong> call <code>ctx.store().put(...)</code>, emit lineage events, or set <code>Manifest.parents</code>
+(<a href="../../ARCHITECTURE/#3-core-abstractions">ARCHITECTURE §3</a>,
+<a href="../../adr/0007-core-contracts-revision/#d4-core-signatures-blockspec-block-context-error-non_exhaustive-transform-io_schema">ADR-0007 D4</a>).
+Returning <code>BlockOutcome::Produced(OutputDrafts)</code> lets the runtime validate every draft against
+<code>ResolvedPorts</code>, enforce <code>ctx.workdir()</code> confinement for <code>DraftPayload::File</code>/<code>Dir</code> (in-memory
+alternatives are <code>DraftPayload::Bytes</code> and <code>DraftPayload::Files</code>), inject sorted input <code>parents</code>,
+commit atomically, and emit <code>LineageEvent::ArtifactProduced</code>. Keep manifests and payloads
+deterministic (no timestamps or <code>ctx.run_id()</code>).</p>
+<p>Returning <code>BlockOutcome::Skipped { reason, outputs }</code> (as in
+<a href="../../reference/package/#execution-and-directory-layout"><code>std/package</code></a>) skips downstream nodes with
+required inputs from this node, while nodes with optional inputs still run; skipped runs are never
+cached.</p>
+<h2 id="caching-cache_policy">Caching (<code>cache_policy</code>)<a class="headerlink" href="#caching-cache_policy" title="Permanent link">&para;</a></h2>
+<p>The BLAKE3 cache key combines <code>spec.id</code>, <code>spec.version</code>, canonical <code>with:</code> JSON (with
+<code>${secret:NAME}</code> kept literal), node <code>seed</code>, sorted <code>(input_port, ArtifactId)</code> pairs, and
+<code>extra_hash</code>. Node IDs are excluded, so renaming a node preserves cache hits.</p>
+<ul>
+<li><code>CachePolicy::Deterministic { extra_hash: None }</code> (default): pure function of inputs, <code>with:</code>, <code>seed</code>, and <code>version</code>.</li>
+<li><code>CachePolicy::Deterministic { extra_hash: Some(digest) }</code>: hash external files or scripts so edits invalidate the cache.</li>
+<li><code>CachePolicy::Uncacheable</code>: non-deterministic or side-effecting blocks.</li>
+<li><strong>Never</strong> mix secret values into <code>extra_hash</code> (<a href="../../SPEC/#4-non-functional-requirements">SPEC NFR-4</a>).</li>
+</ul>
+<h2 id="secrets-ctxsecret">Secrets (<code>ctx.secret()</code>)<a class="headerlink" href="#secrets-ctxsecret" title="Permanent link">&para;</a></h2>
+<p>Resolve secrets on demand via <code>ctx.secret(name)</code> (the CLI reads <code>MALLOPS_SECRET_&lt;NAME&gt;</code> via
+<code>EnvSecretProvider</code>; tests use <code>MemorySecretProvider</code>). <code>Secret</code> formats as <code>"***"</code> for both
+<code>Debug</code> and <code>Display</code>, does not implement <code>serde::Serialize</code>, and requires <code>.expose()</code> to read
+<code>&amp;str</code>. Never write exposed secrets into manifests, outputs, <code>extra_hash</code>, logs, or errors.</p>
+<div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">sync</span><span class="p">::</span><span class="n">Arc</span><span class="p">;</span>
+
+<span class="k">use</span><span class="w"> </span><span class="n">mallops_core</span><span class="p">::{</span>
+<span class="w">    </span><span class="n">CancelSource</span><span class="p">,</span><span class="w"> </span><span class="n">Context</span><span class="p">,</span><span class="w"> </span><span class="n">Error</span><span class="p">,</span><span class="w"> </span><span class="n">MemorySecretProvider</span><span class="p">,</span><span class="w"> </span><span class="n">MemoryStore</span><span class="p">,</span><span class="w"> </span><span class="n">RunId</span><span class="p">,</span>
+<span class="p">};</span>
+
+<span class="k">fn</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">secrets</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">MemorySecretProvider</span><span class="p">::</span><span class="n">default</span><span class="p">().</span><span class="n">with_secret</span><span class="p">(</span><span class="s">"API_TOKEN"</span><span class="p">,</span><span class="w"> </span><span class="s">"top-secret-value"</span><span class="p">);</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">ctx</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Context</span><span class="p">::</span><span class="n">new</span><span class="p">(</span>
+<span class="w">        </span><span class="n">RunId</span><span class="p">::</span><span class="n">new</span><span class="p">(),</span>
+<span class="w">        </span><span class="n">std</span><span class="p">::</span><span class="n">env</span><span class="p">::</span><span class="n">temp_dir</span><span class="p">(),</span>
+<span class="w">        </span><span class="n">Arc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">MemoryStore</span><span class="p">::</span><span class="n">new</span><span class="p">()),</span>
+<span class="w">        </span><span class="n">serde_json</span><span class="p">::</span><span class="n">json</span><span class="o">!</span><span class="p">({</span><span class="w"> </span><span class="s">"secret_name"</span><span class="p">:</span><span class="w"> </span><span class="s">"API_TOKEN"</span><span class="w"> </span><span class="p">}),</span>
+<span class="w">        </span><span class="n">CancelSource</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">token</span><span class="p">(),</span>
+<span class="w">        </span><span class="n">Arc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">secrets</span><span class="p">),</span>
+<span class="w">    </span><span class="p">);</span>
+
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">secret</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">secret</span><span class="p">(</span><span class="s">"API_TOKEN"</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="fm">format!</span><span class="p">(</span><span class="s">"{secret}"</span><span class="p">),</span><span class="w"> </span><span class="s">"***"</span><span class="p">);</span>
+<span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="fm">format!</span><span class="p">(</span><span class="s">"{secret:?}"</span><span class="p">),</span><span class="w"> </span><span class="s">"***"</span><span class="p">);</span>
+<span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">secret</span><span class="p">.</span><span class="n">expose</span><span class="p">(),</span><span class="w"> </span><span class="s">"top-secret-value"</span><span class="p">);</span>
+<span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="o">!</span><span class="fm">format!</span><span class="p">(</span><span class="s">"{ctx:?}"</span><span class="p">).</span><span class="n">contains</span><span class="p">(</span><span class="s">"top-secret-value"</span><span class="p">));</span>
+<span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="fm">matches!</span><span class="p">(</span><span class="n">ctx</span><span class="p">.</span><span class="n">secret</span><span class="p">(</span><span class="s">"MISSING"</span><span class="p">),</span><span class="w"> </span><span class="nb">Err</span><span class="p">(</span><span class="n">Error</span><span class="p">::</span><span class="n">Secret</span><span class="p">(</span><span class="n">_</span><span class="p">))));</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(())</span>
+<span class="p">}</span>
+</code></pre></div>
+<h2 id="registration-blockregistry-and-library-mode-pipelinebuilder">Registration (<code>BlockRegistry</code>) and library mode (<code>PipelineBuilder</code>)<a class="headerlink" href="#registration-blockregistry-and-library-mode-pipelinebuilder" title="Permanent link">&para;</a></h2>
+<p><code>BlockRegistry</code> is explicit and instance-local (no global registry or <code>inventory</code>). Register your
+blocks alongside standard blocks (<code>mallops_std::register_std</code>), build a <code>ValidatedPipeline</code> with
+<code>PipelineBuilder</code>, and execute it with <code>Runtime</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">sync</span><span class="p">::</span><span class="n">Arc</span><span class="p">;</span>
+
+<span class="k">use</span><span class="w"> </span><span class="n">mallops_core</span><span class="p">::{</span>
+<span class="w">    </span><span class="n">ArtifactKind</span><span class="p">,</span><span class="w"> </span><span class="n">ArtifactStore</span><span class="p">,</span><span class="w"> </span><span class="n">Block</span><span class="p">,</span><span class="w"> </span><span class="n">BlockOutcome</span><span class="p">,</span><span class="w"> </span><span class="n">BlockRegistry</span><span class="p">,</span><span class="w"> </span><span class="n">BlockSpec</span><span class="p">,</span><span class="w"> </span><span class="n">BoxFuture</span><span class="p">,</span><span class="w"> </span><span class="n">Context</span><span class="p">,</span>
+<span class="w">    </span><span class="n">DraftPayload</span><span class="p">,</span><span class="w"> </span><span class="n">Error</span><span class="p">,</span><span class="w"> </span><span class="n">Inputs</span><span class="p">,</span><span class="w"> </span><span class="n">Manifest</span><span class="p">,</span><span class="w"> </span><span class="n">MemorySecretProvider</span><span class="p">,</span><span class="w"> </span><span class="n">MemoryStore</span><span class="p">,</span><span class="w"> </span><span class="n">OutputDraft</span><span class="p">,</span>
+<span class="w">    </span><span class="n">OutputDrafts</span><span class="p">,</span><span class="w"> </span><span class="n">PipelineBuilder</span><span class="p">,</span><span class="w"> </span><span class="n">Port</span><span class="p">,</span><span class="w"> </span><span class="n">Runtime</span><span class="p">,</span><span class="w"> </span><span class="n">RuntimeConfig</span><span class="p">,</span><span class="w"> </span><span class="n">Stage</span><span class="p">,</span><span class="w"> </span><span class="n">Status</span><span class="p">,</span>
+<span class="p">};</span>
+<span class="k">use</span><span class="w"> </span><span class="n">serde_json</span><span class="p">::</span><span class="n">json</span><span class="p">;</span>
+
+<span class="k">struct</span><span class="w"> </span><span class="nc">Emit</span><span class="p">(</span><span class="n">BlockSpec</span><span class="p">);</span>
+
+<span class="k">impl</span><span class="w"> </span><span class="n">Block</span><span class="w"> </span><span class="k">for</span><span class="w"> </span><span class="n">Emit</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">spec</span><span class="p">(</span><span class="o">&amp;</span><span class="bp">self</span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="kp">&amp;</span><span class="nc">BlockSpec</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="o">&amp;</span><span class="bp">self</span><span class="p">.</span><span class="mi">0</span>
+<span class="w">    </span><span class="p">}</span>
+
+<span class="w">    </span><span class="k">fn</span><span class="w"> </span><span class="nf">run</span><span class="o">&lt;'</span><span class="na">a</span><span class="o">&gt;</span><span class="p">(</span>
+<span class="w">        </span><span class="o">&amp;'</span><span class="na">a</span><span class="w"> </span><span class="bp">self</span><span class="p">,</span>
+<span class="w">        </span><span class="n">ctx</span><span class="p">:</span><span class="w"> </span><span class="kp">&amp;</span><span class="o">'</span><span class="na">a</span><span class="w"> </span><span class="nc">Context</span><span class="p">,</span>
+<span class="w">        </span><span class="n">_inputs</span><span class="p">:</span><span class="w"> </span><span class="nc">Inputs</span><span class="p">,</span>
+<span class="w">    </span><span class="p">)</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">BoxFuture</span><span class="o">&lt;'</span><span class="na">a</span><span class="p">,</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="n">BlockOutcome</span><span class="p">,</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nb">Box</span><span class="p">::</span><span class="n">pin</span><span class="p">(</span><span class="k">async</span><span class="w"> </span><span class="k">move</span><span class="w"> </span><span class="p">{</span>
+<span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">text</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ctx</span><span class="p">.</span><span class="n">config</span><span class="p">()[</span><span class="s">"text"</span><span class="p">].</span><span class="n">as_str</span><span class="p">().</span><span class="n">unwrap_or</span><span class="p">(</span><span class="s">"hello"</span><span class="p">);</span>
+<span class="w">            </span><span class="kd">let</span><span class="w"> </span><span class="n">draft</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">OutputDraft</span><span class="p">::</span><span class="n">new</span><span class="p">(</span>
+<span class="w">                </span><span class="n">Manifest</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">ArtifactKind</span><span class="p">::</span><span class="n">Blob</span><span class="p">,</span><span class="w"> </span><span class="s">"text"</span><span class="p">),</span>
+<span class="w">                </span><span class="n">DraftPayload</span><span class="p">::</span><span class="n">Bytes</span><span class="p">(</span><span class="n">text</span><span class="p">.</span><span class="n">as_bytes</span><span class="p">().</span><span class="n">to_vec</span><span class="p">()),</span>
+<span class="w">            </span><span class="p">);</span>
+<span class="w">            </span><span class="nb">Ok</span><span class="p">(</span><span class="n">BlockOutcome</span><span class="p">::</span><span class="n">Produced</span><span class="p">(</span><span class="n">OutputDrafts</span><span class="p">::</span><span class="n">new</span><span class="p">().</span><span class="n">with</span><span class="p">(</span><span class="s">"raw"</span><span class="p">,</span><span class="w"> </span><span class="n">draft</span><span class="p">)))</span>
+<span class="w">        </span><span class="p">})</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="p">}</span>
+
+<span class="cp">#[tokio::main]</span>
+<span class="k">async</span><span class="w"> </span><span class="k">fn</span><span class="w"> </span><span class="nf">main</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nb">Result</span><span class="o">&lt;</span><span class="p">(),</span><span class="w"> </span><span class="n">Error</span><span class="o">&gt;</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">registry</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">BlockRegistry</span><span class="p">::</span><span class="n">new</span><span class="p">();</span>
+<span class="w">    </span><span class="n">mallops_std</span><span class="p">::</span><span class="n">register_std</span><span class="p">(</span><span class="o">&amp;</span><span class="k">mut</span><span class="w"> </span><span class="n">registry</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="n">registry</span><span class="p">.</span><span class="n">register</span><span class="p">(</span><span class="n">Arc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">Emit</span><span class="p">(</span>
+<span class="w">        </span><span class="n">BlockSpec</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"acme/emit"</span><span class="p">,</span><span class="w"> </span><span class="s">"0.1.0"</span><span class="p">,</span><span class="w"> </span><span class="n">Stage</span><span class="p">::</span><span class="n">Ingest</span><span class="p">)</span>
+<span class="w">            </span><span class="p">.</span><span class="n">with_output</span><span class="p">(</span><span class="n">Port</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"raw"</span><span class="p">,</span><span class="w"> </span><span class="n">ArtifactKind</span><span class="p">::</span><span class="n">Blob</span><span class="p">).</span><span class="n">with_format</span><span class="p">(</span><span class="s">"text"</span><span class="p">)),</span>
+<span class="w">    </span><span class="p">)))</span><span class="o">?</span><span class="p">;</span>
+
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">builder</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">PipelineBuilder</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="s">"emit-demo"</span><span class="p">);</span>
+<span class="w">    </span><span class="n">builder</span>
+<span class="w">        </span><span class="p">.</span><span class="n">block</span><span class="p">(</span><span class="s">"src"</span><span class="p">,</span><span class="w"> </span><span class="s">"acme/emit"</span><span class="p">.</span><span class="n">parse</span><span class="p">()</span><span class="o">?</span><span class="p">)</span>
+<span class="w">        </span><span class="p">.</span><span class="n">with</span><span class="p">(</span><span class="n">json</span><span class="o">!</span><span class="p">({</span><span class="w"> </span><span class="s">"text"</span><span class="p">:</span><span class="w"> </span><span class="s">"mallops"</span><span class="w"> </span><span class="p">}));</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">pipeline</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">builder</span><span class="p">.</span><span class="n">build</span><span class="p">(</span><span class="o">&amp;</span><span class="n">registry</span><span class="p">)</span><span class="o">?</span><span class="p">;</span>
+
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">store</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Arc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">MemoryStore</span><span class="p">::</span><span class="n">new</span><span class="p">());</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">rt_cfg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">RuntimeConfig</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">Arc</span><span class="p">::</span><span class="n">clone</span><span class="p">(</span><span class="o">&amp;</span><span class="n">store</span><span class="p">)</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="n">Arc</span><span class="o">&lt;</span><span class="k">dyn</span><span class="w"> </span><span class="n">ArtifactStore</span><span class="o">&gt;</span><span class="p">);</span>
+<span class="w">    </span><span class="n">rt_cfg</span><span class="p">.</span><span class="n">secret_provider</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Arc</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">MemorySecretProvider</span><span class="p">::</span><span class="n">default</span><span class="p">());</span>
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">runtime</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Runtime</span><span class="p">::</span><span class="n">new</span><span class="p">(</span><span class="n">rt_cfg</span><span class="p">);</span>
+
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">first</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">runtime</span><span class="p">.</span><span class="n">run</span><span class="p">(</span><span class="o">&amp;</span><span class="n">pipeline</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">first</span><span class="p">.</span><span class="n">is_success</span><span class="p">());</span>
+<span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">first</span><span class="p">.</span><span class="n">nodes</span><span class="p">[</span><span class="s">"src"</span><span class="p">].</span><span class="n">status</span><span class="p">,</span><span class="w"> </span><span class="n">Status</span><span class="p">::</span><span class="n">Succeeded</span><span class="p">);</span>
+<span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="o">!</span><span class="n">first</span><span class="p">.</span><span class="n">nodes</span><span class="p">[</span><span class="s">"src"</span><span class="p">].</span><span class="n">cached</span><span class="p">);</span>
+
+<span class="w">    </span><span class="kd">let</span><span class="w"> </span><span class="n">second</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">runtime</span><span class="p">.</span><span class="n">run</span><span class="p">(</span><span class="o">&amp;</span><span class="n">pipeline</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<span class="w">    </span><span class="fm">assert!</span><span class="p">(</span><span class="n">second</span><span class="p">.</span><span class="n">nodes</span><span class="p">[</span><span class="s">"src"</span><span class="p">].</span><span class="n">cached</span><span class="p">);</span>
+<span class="w">    </span><span class="fm">assert_eq!</span><span class="p">(</span><span class="n">second</span><span class="p">.</span><span class="n">nodes</span><span class="p">[</span><span class="s">"src"</span><span class="p">].</span><span class="n">outputs</span><span class="p">[</span><span class="s">"raw"</span><span class="p">],</span><span class="w"> </span><span class="n">first</span><span class="p">.</span><span class="n">nodes</span><span class="p">[</span><span class="s">"src"</span><span class="p">].</span><span class="n">outputs</span><span class="p">[</span><span class="s">"raw"</span><span class="p">]);</span>
+<span class="w">    </span><span class="nb">Ok</span><span class="p">(())</span>
+<span class="p">}</span>
+</code></pre></div>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+      
+      <nav class="md-footer__inner md-grid" aria-label="Footer" >
+        
+          
+          <a href="../pipeline-yaml/" class="md-footer__link md-footer__link--prev" aria-label="Previous: Pipeline YAML">
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+            </div>
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Previous
+              </span>
+              <div class="md-ellipsis">
+                Pipeline YAML
+              </div>
+            </div>
+          </a>
+        
+        
+          
+          <a href="../write-external-block/" class="md-footer__link md-footer__link--next" aria-label="Next: Write an external block">
+            <div class="md-footer__title">
+              <span class="md-footer__direction">
+                Next
+              </span>
+              <div class="md-ellipsis">
+                Write an external block
+              </div>
+            </div>
+            <div class="md-footer__button md-icon">
+              
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M4 11v2h12l-5.5 5.5 1.42 1.42L19.84 12l-7.92-7.92L10.5 5.5 16 11z"/></svg>
+            </div>
+          </a>
+        
+      </nav>
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 The mallops contributors — Apache-2.0
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.suggest", "search.highlight", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+      
+        <script src="../../javascripts/mermaid-zoom.js"></script>
+      
+    
+  </body>
+</html>

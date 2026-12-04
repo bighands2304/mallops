@@ -5,36 +5,22 @@
 
 #[cfg(feature = "ingest-csv")]
 pub(crate) mod csv;
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+pub(crate) mod normalize;
 #[cfg(feature = "ingest-parquet")]
 pub(crate) mod parquet;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-use std::sync::Arc;
 
 use ::parquet::arrow::ArrowWriter;
 #[cfg(feature = "_read_parquet")]
 use ::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use ::parquet::basic::Compression;
 use ::parquet::file::properties::WriterProperties;
-#[cfg(all(
-    feature = "_read_parquet",
-    not(any(feature = "ingest-csv", feature = "ingest-parquet"))
-))]
+#[cfg(feature = "_read_parquet")]
 use arrow_array::RecordBatch;
 use arrow_array::RecordBatchReader;
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-use arrow_array::cast::AsArray;
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-use arrow_array::types::{
-    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-    TimestampSecondType,
-};
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-use arrow_array::{ArrayRef, RecordBatch};
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-use arrow_schema::{ArrowError, Schema, SchemaRef};
 use arrow_schema::{DataType, TimeUnit};
 #[cfg(feature = "_read_parquet")]
 use arrow_select::concat::concat_batches;
@@ -54,7 +40,7 @@ pub(crate) const DATA_FILE: &str = "data.parquet";
 /// patch upgrades of the `parquet` crate.
 pub(crate) const CREATED_BY: &str = "mallops-std";
 
-/// Column type accepted in an expected `schema:` (v0.1 subset).
+/// Column type accepted in an expected `schema:`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ColumnType {
@@ -79,7 +65,7 @@ impl ColumnType {
         }
     }
 
-    /// Inverse of [`Self::data_type`]; `None` for types outside the v0.1 subset.
+    /// Inverse of [`Self::data_type`]; `None` for types outside the supported subset.
     #[cfg(any(feature = "preprocess-tabular", feature = "train-smartcore"))]
     pub(crate) fn from_data_type(dt: &DataType) -> Option<Self> {
         Some(match dt {
@@ -103,99 +89,6 @@ pub(crate) struct Column {
     pub(crate) name: String,
     #[serde(rename = "type")]
     pub(crate) ty: ColumnType,
-}
-
-/// Schema with field metadata dropped and every `Timestamp` column relabelled `Timestamp(ms, UTC)`.
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-pub(crate) fn normalize_schema(schema: &Schema) -> Schema {
-    let ts = ColumnType::Timestamp.data_type();
-    Schema::new(
-        schema
-            .fields()
-            .iter()
-            .map(|f| {
-                let f = f
-                    .as_ref()
-                    .clone()
-                    .with_metadata(std::collections::HashMap::new());
-                if matches!(f.data_type(), DataType::Timestamp(..)) {
-                    f.with_data_type(ts.clone())
-                } else {
-                    f
-                }
-            })
-            .collect::<Vec<_>>(),
-    )
-}
-
-/// Converts a `Timestamp` array of any unit and time zone to `Timestamp(ms, UTC)`; other arrays
-/// pass through. Sub-millisecond precision is truncated toward zero. Timestamps are stored as
-/// UTC instants, so the source time zone only affects the label, never the value.
-///
-/// Done by hand because arrow cannot parse the zone name `"UTC"` without `chrono-tz`.
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-pub(crate) fn to_ms_utc(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
-    let overflow =
-        |v: i64| ArrowError::ComputeError(format!("timestamp {v} overflows milliseconds"));
-    let DataType::Timestamp(unit, _) = array.data_type() else {
-        return Ok(Arc::clone(array));
-    };
-    let out = match unit {
-        TimeUnit::Second => array
-            .as_primitive::<TimestampSecondType>()
-            .try_unary::<_, TimestampMillisecondType, _>(|v| {
-                v.checked_mul(1000).ok_or_else(|| overflow(v))
-            })?,
-        TimeUnit::Millisecond => array.as_primitive::<TimestampMillisecondType>().clone(),
-        TimeUnit::Microsecond => array
-            .as_primitive::<TimestampMicrosecondType>()
-            .unary::<_, TimestampMillisecondType>(|v| v / 1_000),
-        TimeUnit::Nanosecond => array
-            .as_primitive::<TimestampNanosecondType>()
-            .unary::<_, TimestampMillisecondType>(|v| v / 1_000_000),
-    };
-    Ok(Arc::new(out.with_timezone("UTC")))
-}
-
-/// Reader wrapper that drops source schema and field key-value metadata (e.g. `pandas`) so
-/// identical data from different writers produces identical Parquet bytes, and normalizes every
-/// `Timestamp` column to `Timestamp(ms, UTC)` ([`to_ms_utc`]).
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-pub(crate) struct Normalize<R> {
-    inner: R,
-    schema: SchemaRef,
-}
-
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-impl<R: RecordBatchReader> Normalize<R> {
-    pub(crate) fn new(inner: R) -> Self {
-        let schema = Arc::new(normalize_schema(&inner.schema()));
-        Self { inner, schema }
-    }
-}
-
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-impl<R: RecordBatchReader> Iterator for Normalize<R> {
-    type Item = Result<RecordBatch, ArrowError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|res| {
-            let batch = res?;
-            let cols = batch
-                .columns()
-                .iter()
-                .map(to_ms_utc)
-                .collect::<Result<Vec<_>, _>>()?;
-            RecordBatch::try_new(Arc::clone(&self.schema), cols)
-        })
-    }
-}
-
-#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
-impl<R: RecordBatchReader> RecordBatchReader for Normalize<R> {
-    fn schema(&self) -> SchemaRef {
-        Arc::clone(&self.schema)
-    }
 }
 
 /// Parses an RFC 3339 / ISO-8601 timestamp to milliseconds since the Unix epoch (UTC). Offsets are

@@ -10,9 +10,10 @@ use mallops_core::{
 };
 use serde::Deserialize;
 
+use super::normalize::{Normalize, normalize_schema};
 use super::{
-    Column, DATA_FILE, Normalize, blocking, dataset_outcome, dataset_port, normalize_schema,
-    parse_config, source_policy, write_parquet,
+    Column, DATA_FILE, blocking, dataset_outcome, dataset_port, parse_config, source_policy,
+    write_parquet,
 };
 
 #[derive(Debug, Deserialize)]
@@ -246,27 +247,33 @@ mod tests {
             (
                 "ns",
                 Arc::new(TimestampNanosecondArray::from(vec![
-                    1_704_067_200_123_456_789,
-                    -1_500_000,
+                    Some(1_704_067_200_123_456_789),
+                    Some(-1_500_000),
+                    None,
                 ])) as ArrayRef,
             ),
             (
                 "us",
                 Arc::new(TimestampMicrosecondArray::from(vec![
-                    1_704_067_200_123_456,
-                    -1_500,
+                    Some(1_704_067_200_123_456),
+                    Some(-1_500),
+                    None,
                 ])) as _,
             ),
             (
                 "tz",
                 Arc::new(
-                    TimestampMillisecondArray::from(vec![1_704_067_200_123, -1])
+                    TimestampMillisecondArray::from(vec![Some(1_704_067_200_123), Some(-1), None])
                         .with_timezone("+02:00"),
                 ) as _,
             ),
             (
                 "s",
-                Arc::new(TimestampSecondArray::from(vec![1_704_067_200, -1])) as _,
+                Arc::new(TimestampSecondArray::from(vec![
+                    Some(1_704_067_200),
+                    Some(-1),
+                    None,
+                ])) as _,
             ),
         ])
         .unwrap();
@@ -292,13 +299,13 @@ mod tests {
             let c = out[0].column_by_name(n).unwrap();
             assert_eq!(c.data_type(), &utc);
             c.as_primitive::<arrow_array::types::TimestampMillisecondType>()
-                .values()
-                .to_vec()
+                .iter()
+                .collect::<Vec<_>>()
         };
-        assert_eq!(col("ns"), vec![1_704_067_200_123, -1]);
-        assert_eq!(col("us"), vec![1_704_067_200_123, -1]);
-        assert_eq!(col("tz"), vec![1_704_067_200_123, -1]);
-        assert_eq!(col("s"), vec![1_704_067_200_000, -1000]);
+        assert_eq!(col("ns"), vec![Some(1_704_067_200_123), Some(-1), None]);
+        assert_eq!(col("us"), vec![Some(1_704_067_200_123), Some(-1), None]);
+        assert_eq!(col("tz"), vec![Some(1_704_067_200_123), Some(-1), None]);
+        assert_eq!(col("s"), vec![Some(1_704_067_200_000), Some(-1000), None]);
     }
 
     #[tokio::test]

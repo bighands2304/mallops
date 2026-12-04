@@ -312,13 +312,13 @@ fn columns_from_schema(schema: &Schema, target: &str) -> Result<Vec<Column>, Err
             let ty = ColumnType::from_data_type(f.data_type()).ok_or_else(|| {
                 if f.name() == target {
                     Error::Runtime(format!(
-                        "target column `{}` has unsupported type `{}`; supported types are bool, int64, float64, string, date32",
+                        "target column `{}` has unsupported type `{}`; supported types are bool, int64, float64, string, date32, timestamp",
                         f.name(),
                         f.data_type()
                     ))
                 } else {
                     Error::Runtime(format!(
-                        "column `{}` has unsupported type `{}`; supported types are bool, int64, float64, string, date32 — use a `select` step before `split` to exclude it",
+                        "column `{}` has unsupported type `{}`; supported types are bool, int64, float64, string, date32, timestamp — use a `select` step before `split` to exclude it",
                         f.name(),
                         f.data_type()
                     ))
@@ -528,7 +528,11 @@ mod tests {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
-    use arrow_array::{Array, ArrayRef, Float64Array, Int32Array, Int64Array, StringArray};
+    use arrow_array::{
+        Array, ArrayRef, Float64Array, Int32Array, Int64Array, StringArray,
+        TimestampMillisecondArray,
+    };
+    use arrow_schema::{DataType, TimeUnit};
     use mallops_core::{
         Artifact, ArtifactId, ArtifactStore, CachePolicy, CancelSource, MemorySecretProvider,
         MemoryStore, PayloadFile, PayloadSource, RelPath, RunId,
@@ -633,6 +637,52 @@ mod tests {
             panic!("expected Produced");
         };
         (workdir, drafts)
+    }
+
+    #[tokio::test]
+    async fn preprocess_timestamp_column_filtered_and_kept_in_output() {
+        let store = Arc::new(MemoryStore::new());
+        let ts: Vec<i64> = (0..10)
+            .map(|i| 1_704_067_200_000 + i * 86_400_000)
+            .collect();
+        let batch = RecordBatch::try_from_iter([
+            (
+                "id",
+                Arc::new(Int64Array::from((0..10).collect::<Vec<i64>>())) as ArrayRef,
+            ),
+            (
+                "ts",
+                Arc::new(TimestampMillisecondArray::from(ts).with_timezone("UTC")) as _,
+            ),
+            ("score", Arc::new(Float64Array::from(vec![1.0; 10])) as _),
+            ("y", Arc::new(Int64Array::from(vec![0; 10])) as _),
+        ])
+        .unwrap();
+        let inputs = store_dataset(&store, &batch).await;
+        let config = json!({
+            "target": "y",
+            "steps": [
+                { "filter": { "column": "ts", "op": "ge", "value": "2024-01-03T00:00:00+00:00" } },
+                { "split": { "test": 0.25, "seed": 7 } },
+                { "scale": { "method": "standard", "columns": ["score"] } },
+            ]
+        });
+        let (_w, drafts) = run_block(&store, &inputs, config).await;
+        let mut ids = Vec::new();
+        for port in [TRAIN, TEST] {
+            let DraftPayload::File(path) = &drafts.get(port).unwrap().payload else {
+                panic!("expected DraftPayload::File");
+            };
+            let out = read_parquet_batch(path, &CancelSource::new().token()).unwrap();
+            let idx = out.schema().index_of("ts").unwrap();
+            assert_eq!(
+                out.schema().field(idx).data_type(),
+                &DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()))
+            );
+            ids.extend(read_ids(drafts.get(port).unwrap()));
+        }
+        ids.sort_unstable();
+        assert_eq!(ids, (2..10).collect::<Vec<i64>>());
     }
 
     #[test]

@@ -31,12 +31,10 @@ pub(crate) fn normalize_schema(schema: &Schema) -> Schema {
     )
 }
 
-/// Converts a `Timestamp` array of any unit and time zone to `Timestamp(ms, UTC)`; other arrays
-/// pass through. Sub-millisecond precision is truncated toward zero. Timestamps are stored as
-/// UTC instants, so the source time zone only affects the label, never the value.
-///
-/// Cast to `Timestamp(ms, None)` (a zone-free target never parses the source zone name) and
-/// relabel as UTC; `safe: false` turns an overflow into an error instead of a silent null.
+/// Converts a `Timestamp` array of any unit and time zone to `Timestamp(ms, UTC)` (other arrays
+/// pass through): cast to `Timestamp(ms, None)`, which never parses the source zone and keeps the
+/// UTC instant, then relabel as UTC. Sub-millisecond precision is truncated toward zero; an
+/// overflow is an error (`safe: false`), never a silent null.
 pub(crate) fn to_ms_utc(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
     if !matches!(array.data_type(), DataType::Timestamp(..)) {
         return Ok(Arc::clone(array));

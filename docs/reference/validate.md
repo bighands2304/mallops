@@ -57,7 +57,7 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `schema` | list of `{ name, type }` | none | Expected columns and their Arrow types (`bool` \| `int64` \| `float64` \| `string` \| `date32`). |
+| `schema` | list of `{ name, type }` | none | Expected columns and their Arrow types (`bool` \| `int64` \| `float64` \| `string` \| `date32` \| `timestamp`). |
 | `allow_extra_columns` | `bool` | `true` | Whether columns present in the dataset but not listed in `schema` are allowed. Requires `schema`: `false` without a `schema` is rejected (`Error::Config`). |
 | `min_rows` | non-negative integer | none | Minimum number of rows required in the dataset (`rows >= min_rows`). |
 | `checks` | map `<column>` → object | none | Per-column data quality expectations (see below). |
@@ -68,17 +68,18 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 | Key | Type | Constraints |
 |---|---|---|
 | `max_null_fraction` | `f64` | Finite value in `[0.0, 1.0]`. Passes iff `null_count / row_count <= max_null_fraction`. |
-| `min` | `f64` | Finite inclusive lower bound (`value >= min`) for numeric columns (`int64`, `float64`). |
-| `max` | `f64` | Finite inclusive upper bound (`value <= max`) for numeric columns (`int64`, `float64`). |
+| `min` | `f64` or RFC 3339 string | Inclusive lower bound (`value >= min`): finite number for numeric columns (`int64`, `float64`), or RFC 3339 / ISO-8601 timestamp string for `timestamp` columns (compared in UTC milliseconds). |
+| `max` | `f64` or RFC 3339 string | Inclusive upper bound (`value <= max`): finite number for numeric columns (`int64`, `float64`), or RFC 3339 / ISO-8601 timestamp string for `timestamp` columns (compared in UTC milliseconds). |
 | `allowed` | list of JSON scalars | Set of permitted non-null values. Supported only on `string`, `int64`, and `bool` columns. |
-| `unique` | `bool` | When `true`, all non-null values in the column must be distinct (supported on `string`, `int64`, `float64`, `bool`, `date32`; `-0.0` equals `0.0` and all `NaN` are one value). `unique: false` is not an active check. |
+| `unique` | `bool` | When `true`, all non-null values in the column must be distinct (supported on `string`, `int64`, `float64`, `bool`, `date32`, `timestamp`; `-0.0` equals `0.0` and all `NaN` are one value). `unique: false` is not an active check. |
 
 Validation rules (`validate_config`):
 
 - Unknown fields anywhere in `with:` are rejected (`deny_unknown_fields`).
-- `min > max` on the same column is rejected.
+- `min > max` on the same column is rejected (numeric comparison for numbers; UTC millisecond comparison for timestamps).
+- Mixing a numeric bound and a timestamp bound for `min` and `max` on the same column is rejected.
 - `max_null_fraction` outside `[0.0, 1.0]` or non-finite (`NaN`, `±inf`) is rejected.
-- Non-finite `min` or `max` values (`NaN`, `±inf`) are rejected.
+- Non-finite numeric `min` or `max` values (`NaN`, `±inf`) and unparseable timestamp strings are rejected.
 - A `checks.<column>` object needs at least one **active** check: `{}` and `{ unique: false }` alone are rejected (`unique: false` next to another check is accepted).
 - `allow_extra_columns: false` without a `schema` is rejected.
 - `allowed` must be a non-empty list of strings, integers or booleans (floats, `null`, objects, `[]` are rejected).
@@ -107,7 +108,7 @@ Validation rules (`validate_config`):
   - a column declared in `schema` or referenced in `checks` that is missing from the dataset;
   - a column whose Arrow type does not match the type declared in `schema`;
   - extra columns present when `allow_extra_columns: false`;
-  - `min` or `max` configured on a non-numeric column;
+  - `min` or `max` configured with a numeric bound on a non-numeric column, or a timestamp bound on a non-timestamp column;
   - `allowed` configured on a `float64` (or other unsupported) column.
 - **Exhaustive evaluation:** all configured checks are evaluated on the dataset; validation does
   not stop at the first failure.
@@ -119,7 +120,7 @@ Validation rules (`validate_config`):
 - **`NaN` values:** `NaN` always fails `min` and `max` checks (same rule as
   [`std/evaluate`](evaluate.md)).
 - **`allowed` types:** `allowed` is valid only on `string`, `int64`, and `bool` columns. Applying
-  `allowed` to a `float64` (or `date32`) column records a failed check.
+  `allowed` to a `float64` (or `date32` / `timestamp`) column records a failed check.
 - **In-memory loading:** the entire input Parquet file is loaded into memory via the shared
   `ingest` Parquet reader.
 
@@ -179,8 +180,8 @@ and check ordering:
   3. per-column `checks`, with columns sorted **alphabetically** and, within a column, in the fixed order `max_null_fraction`, `min`, `max`, `allowed`, `unique`.
 - **Non-finite floats:** `NaN`, `+inf`, and `-inf` are serialized as JSON strings `"NaN"`, `"inf"`,
   and `"-inf"` so `report.json` is always valid JSON.
-- **`observed` for `allowed` and `unique`:** `{ "count", "examples" }` with at most **5** distinct offending values in ascending order. For `allowed`, `count` is the number of rows with a disallowed value and `expected` is the allowed list. For `unique`, `count` is the number of occurrences beyond the first of a repeated value and `expected` is `{ "count": 0 }`.
-- **`observed` for `min` / `max`:** the observed minimum / maximum (`null` for an empty or all-null column, `"NaN"` if the column holds a `NaN`); for a non-numeric column, a text naming the type. `observed` is `"missing column"` when the column does not exist.
+- **`observed` for `allowed` and `unique`:** `{ "count", "examples" }` with at most **5** distinct offending values in ascending order (`timestamp` examples are formatted as RFC 3339 UTC strings `YYYY-MM-DDTHH:MM:SS.mmmZ`). For `allowed`, `count` is the number of rows with a disallowed value and `expected` is the allowed list. For `unique`, `count` is the number of occurrences beyond the first of a repeated value and `expected` is `{ "count": 0 }`.
+- **`observed` for `min` / `max`:** the observed minimum / maximum (`null` for an empty or all-null column, `"NaN"` if the column holds a `NaN`, or an RFC 3339 UTC string `YYYY-MM-DDTHH:MM:SS.mmmZ` for `timestamp` columns, with `expected` equal to the configured string); for a mismatched column type (numeric bound on a non-numeric column, or timestamp bound on a non-timestamp column), a text naming the type. `observed` is `"missing column"` when the column does not exist.
 - **Manifest:** the `report` manifest carries `metadata.passed` (bool), mirroring the report's `passed`.
 - No timestamps, run IDs, or block-written `parents` (the runtime injects `parents` on commit).
 
@@ -217,12 +218,12 @@ and check ordering:
 
 | Situation | Error |
 |---|---|
-| Unknown field, `min > max`, `max_null_fraction` outside `[0.0, 1.0]` or non-finite, non-finite `min`/`max`, `checks.<col>` without an active check, `allowed` empty or with non-string/int64/bool items, `allow_extra_columns: false` without `schema`, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
+| Unknown field, `min > max`, mixed numeric/timestamp `min`/`max`, `max_null_fraction` outside `[0.0, 1.0]` or non-finite, non-finite numeric or unparseable timestamp `min`/`max`, `checks.<col>` without an active check, `allowed` empty or with non-string/int64/bool items, `allow_extra_columns: false` without `schema`, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
 | One or more data checks failed with `on_fail: fail` | `Error::Validation` (one item per failed check, per offending column for `schema`; report paths `schema.<col>`, `min_rows`, `checks.<col>.<check>`) |
 | Unreadable or corrupted input Parquet file | `Error::Runtime` |
 | Cancellation via `ctx.cancel()` | `Error::Cancelled` |
 
-Missing columns, type mismatches, `min`/`max` on non-numeric columns, and `allowed` on `float64`
+Missing columns, type mismatches, `min`/`max` on non-numeric or non-timestamp columns, and `allowed` on `float64`
 are **failed checks** (handled by the `on_fail` gate), not `Error::Runtime`.
 
 ## Known limitations

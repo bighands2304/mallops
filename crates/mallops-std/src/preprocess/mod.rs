@@ -303,7 +303,10 @@ impl PreprocessTabular {
     }
 }
 
-/// Maps every Arrow field of `schema` into the v0.1 [`Column`] subset.
+/// Column types the preprocess steps support, as listed in error messages.
+const SUPPORTED_TYPES: &str = "bool, int64, float64, string, date32, timestamp";
+
+/// Maps every Arrow field of `schema` into the supported [`Column`] subset.
 fn columns_from_schema(schema: &Schema, target: &str) -> Result<Vec<Column>, Error> {
     schema
         .fields()
@@ -312,13 +315,13 @@ fn columns_from_schema(schema: &Schema, target: &str) -> Result<Vec<Column>, Err
             let ty = ColumnType::from_data_type(f.data_type()).ok_or_else(|| {
                 if f.name() == target {
                     Error::Runtime(format!(
-                        "target column `{}` has unsupported type `{}`; supported types are bool, int64, float64, string, date32, timestamp",
+                        "target column `{}` has unsupported type `{}`; supported types are {SUPPORTED_TYPES}",
                         f.name(),
                         f.data_type()
                     ))
                 } else {
                     Error::Runtime(format!(
-                        "column `{}` has unsupported type `{}`; supported types are bool, int64, float64, string, date32, timestamp — use a `select` step before `split` to exclude it",
+                        "column `{}` has unsupported type `{}`; supported types are {SUPPORTED_TYPES} — use a `select` step before `split` to exclude it",
                         f.name(),
                         f.data_type()
                     ))

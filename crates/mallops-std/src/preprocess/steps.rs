@@ -948,43 +948,30 @@ mod tests {
                 Arc::new(TimestampMillisecondArray::from(vec![1, 2]).with_timezone("UTC")),
             ),
         ]);
-        let steps = [
-            Step::Impute(ImputeStep {
-                strategy: ImputeStrategy::Median,
-                value: None,
-                columns: None,
-            }),
-            Step::Scale(ScaleStep {
-                method: ScaleMethod::Standard,
-                columns: None,
-            }),
-            Step::Encode(EncodeStep {
-                method: EncodeMethod::Ordinal,
-                columns: None,
-            }),
-        ];
-        for step in &steps {
+        // Untouched with `columns: None`; rejected by name when listed explicitly.
+        let steps = |columns: Option<Vec<String>>| {
+            [
+                Step::Impute(ImputeStep {
+                    strategy: ImputeStrategy::Median,
+                    value: None,
+                    columns: columns.clone(),
+                }),
+                Step::Scale(ScaleStep {
+                    method: ScaleMethod::Standard,
+                    columns: columns.clone(),
+                }),
+                Step::Encode(EncodeStep {
+                    method: EncodeMethod::Ordinal,
+                    columns,
+                }),
+            ]
+        };
+        for step in &steps(None) {
             let out = fit(step, "y", &train).unwrap().apply(&train).unwrap();
             let idx = out.schema().index_of("ts").unwrap();
             assert_eq!(out.column(idx).as_ref(), train.column(2).as_ref());
         }
-        let explicit = Some(vec!["ts".to_owned()]);
-        let steps = [
-            Step::Impute(ImputeStep {
-                strategy: ImputeStrategy::Median,
-                value: None,
-                columns: explicit.clone(),
-            }),
-            Step::Scale(ScaleStep {
-                method: ScaleMethod::Standard,
-                columns: explicit.clone(),
-            }),
-            Step::Encode(EncodeStep {
-                method: EncodeMethod::Ordinal,
-                columns: explicit,
-            }),
-        ];
-        for step in &steps {
+        for step in &steps(Some(vec!["ts".to_owned()])) {
             let err = fit(step, "y", &train).unwrap_err();
             assert!(matches!(err, Error::Runtime(_)), "{step:?}: {err:?}");
             assert!(err.to_string().contains("ts"), "{err}");

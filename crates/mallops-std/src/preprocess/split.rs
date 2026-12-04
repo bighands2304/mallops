@@ -12,6 +12,8 @@
 
 use std::ops::Range;
 
+use arrow_array::cast::AsArray;
+use arrow_array::types::Float64Type;
 use arrow_array::{Array, RecordBatch, UInt64Array};
 use arrow_ord::ord::make_comparator;
 use arrow_schema::{DataType, SortOptions};
@@ -126,6 +128,14 @@ fn time_plan(
             "split.by column `{by}` contains nulls"
         )));
     }
+    if col
+        .as_primitive_opt::<Float64Type>()
+        .is_some_and(|f| f.values().iter().any(|v| !v.is_finite()))
+    {
+        return Err(Error::Runtime(format!(
+            "split.by column `{by}` contains non-finite value"
+        )));
+    }
     let cmp = make_comparator(col, col, SortOptions::default())
         .map_err(|e| Error::Runtime(format!("split: cannot compare `{by}`: {e}")))?;
     let mut order: Vec<usize> = (0..n).collect();
@@ -139,19 +149,7 @@ fn time_plan(
     };
     let (a, b) = (snap(train_end), snap(val_end));
     let perm = order.into_iter().map(|i| i as u64).collect();
-    let plan = (perm, 0..a, a..b, b..n);
-    for (name, r) in [
-        ("train", &plan.1),
-        ("validation", &plan.2),
-        ("test", &plan.3),
-    ] {
-        if r.is_empty() && (name != "validation" || val_end > train_end) {
-            return Err(Error::Runtime(format!(
-                "empty `{name}` partition (0 rows): rows tied on `{by}` at a boundary all go to the later partition (ties)"
-            )));
-        }
-    }
-    Ok(plan)
+    Ok((perm, 0..a, a..b, b..n))
 }
 
 /// Splits `batch` deterministically according to `step`.
@@ -183,22 +181,18 @@ pub(crate) fn split_batch(batch: &RecordBatch, step: &SplitStep) -> Result<Split
 
     ensure_non_empty("train", n.saturating_sub(test_len + val_len))?;
 
-    let (perm, train_r, val_r, test_r) = match (&step.by, step.seed) {
-        (Some(by), _) => time_plan(batch, by, n, n - test_len - val_len, n - test_len)?,
-        (None, Some(seed)) => {
+    let (perm, train_r, val_r, test_r) = match &step.by {
+        Some(by) => time_plan(batch, by, n, n - test_len - val_len, n - test_len)?,
+        None => {
+            // `seed` is guaranteed by `PreprocessConfig::check` when `by` is absent.
+            let mut rng = SplitMix64::new(step.seed.unwrap_or_default());
             let mut perm: Vec<u64> = (0..n as u64).collect();
-            let mut rng = SplitMix64::new(seed);
             for i in (1..n).rev() {
                 let j = rng.gen_range(i + 1);
                 perm.swap(i, j);
             }
             let (t, v) = (test_len, test_len + val_len);
             (perm, v..n, t..v, 0..t)
-        }
-        (None, None) => {
-            return Err(Error::Config(
-                "split.seed is required without split.by".into(),
-            ));
         }
     };
 
@@ -208,11 +202,20 @@ pub(crate) fn split_batch(batch: &RecordBatch, step: &SplitStep) -> Result<Split
         take_rows(batch, idx)
     };
 
-    Ok(SplitBatches {
+    let batches = SplitBatches {
         train: slice(train_r)?,
         validation: step.validation.map(|_| slice(val_r)).transpose()?,
         test: slice(test_r)?,
-    })
+    };
+    if step.by.is_some() {
+        batches.check_non_empty().map_err(|e| match e {
+            Error::Runtime(m) => Error::Runtime(format!(
+                "{m}: rows tied on `by` at a boundary all go to the later partition (ties)"
+            )),
+            e => e,
+        })?;
+    }
+    Ok(batches)
 }
 
 #[cfg(test)]
@@ -332,6 +335,25 @@ mod tests {
         // Original row order is preserved inside each partition.
         assert!(ids(&s.train).windows(2).all(|w| w[0] < w[1]));
         assert!(ids(&s.test).windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn preprocess_split_by_rejects_non_finite_float() {
+        let b = RecordBatch::try_from_iter([(
+            "ts",
+            Arc::new(arrow_array::Float64Array::from(vec![
+                1.0,
+                f64::NAN,
+                3.0,
+                4.0,
+                5.0,
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let Err(Error::Runtime(m)) = split_batch(&b, &by_step(None)) else {
+            panic!("expected Runtime error");
+        };
+        assert!(m.contains("non-finite"), "{m}");
     }
 
     #[test]

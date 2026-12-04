@@ -5,7 +5,6 @@
 //! every result is written back at the row's original position. Rows without enough history get
 //! null. Steps are not fitted: they are stored as-is in `transform.json` and replayed on any batch.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -91,8 +90,23 @@ fn check_keys(
     order_by: &str,
     group_by: Option<&[String]>,
 ) -> Result<(), String> {
+    if column.is_empty() || order_by.is_empty() {
+        return Err(format!(
+            "{name}.column and {name}.order_by must not be empty"
+        ));
+    }
     if column == order_by {
         return Err(format!("{name}.column must differ from {name}.order_by"));
+    }
+    if let Some(g) = group_by {
+        if g.is_empty() {
+            return Err(format!(
+                "{name}.group_by must not be empty (omit it instead)"
+            ));
+        }
+        if g.iter().enumerate().any(|(i, c)| g[..i].contains(c)) {
+            return Err(format!("{name}.group_by contains duplicate columns"));
+        }
     }
     if group_by.is_some_and(|g| g.iter().any(|c| c == column || c == order_by)) {
         return Err(format!(
@@ -107,14 +121,15 @@ fn check_offsets(field: &str, values: &[usize]) -> Result<(), String> {
     if values.is_empty() {
         return Err(format!("{field} must not be empty"));
     }
-    let mut seen = HashSet::new();
-    for &v in values {
-        if v == 0 {
-            return Err(format!("{field} values must be >= 1"));
-        }
-        if !seen.insert(v) {
-            return Err(format!("{field} contains duplicate value {v}"));
-        }
+    if values.contains(&0) {
+        return Err(format!("{field} values must be >= 1"));
+    }
+    if let Some(v) = values
+        .iter()
+        .enumerate()
+        .find_map(|(i, v)| values[..i].contains(v).then_some(v))
+    {
+        return Err(format!("{field} contains duplicate value {v}"));
     }
     Ok(())
 }
@@ -142,24 +157,18 @@ impl WindowStep {
         if self.aggs.is_empty() {
             return Err("window.aggs must not be empty".into());
         }
-        let mut seen = HashSet::new();
-        if let Some(a) = self.aggs.iter().find(|a| !seen.insert(**a)) {
+        let aggs = &self.aggs;
+        if let Some(a) = aggs
+            .iter()
+            .enumerate()
+            .find_map(|(i, a)| aggs[..i].contains(a).then_some(a))
+        {
             return Err(format!("window.aggs contains duplicate `{}`", a.name()));
         }
-        let min = if self.aggs.contains(&WindowAgg::Std) {
-            2
-        } else {
-            1
-        };
-        if self.size < min {
-            return Err(format!(
-                "window.size must be >= {min}{}",
-                if min == 2 {
-                    " with `std` (sample standard deviation)"
-                } else {
-                    ""
-                }
-            ));
+        if self.size == 0 || (self.size == 1 && aggs.contains(&WindowAgg::Std)) {
+            return Err(
+                "window.size must be >= 1 (>= 2 with `std`, the sample standard deviation)".into(),
+            );
         }
         Ok(())
     }
@@ -270,10 +279,16 @@ fn source<'a>(
 
 /// Source values as `f64` in original row order (int64 / float64 only).
 fn float_values(name: &str, column: &str, array: &ArrayRef) -> Result<Vec<Option<f64>>, Error> {
-    Ok(to_float64(name, column, array)?
+    let values: Vec<Option<f64>> = to_float64(name, column, array)?
         .as_primitive::<Float64Type>()
         .iter()
-        .collect())
+        .collect();
+    if values.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(Error::Runtime(format!(
+            "{name}: column '{column}' contains non-finite value"
+        )));
+    }
+    Ok(values)
 }
 
 /// Appends `columns` to `batch`, rejecting names already in its schema.
@@ -296,10 +311,6 @@ fn append(
     }
     RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)
         .map_err(|e| Error::Runtime(format!("{name}: {e}")))
-}
-
-fn f64_column(values: Vec<Option<f64>>) -> ArrayRef {
-    Arc::new(Float64Array::from(values))
 }
 
 /// Applies `lag`; output columns keep the source type.
@@ -356,7 +367,7 @@ pub(super) fn apply_window(
             });
             (
                 format!("{}_{}{size}", step.column, agg.name()),
-                f64_column(col),
+                Arc::new(Float64Array::from(col)) as ArrayRef,
             )
         })
         .collect();
@@ -372,21 +383,25 @@ pub(super) fn apply_diff(
     let src = source("diff", batch, &step.column, target)?;
     let vals = float_values("diff", &step.column, src)?;
     let tl = Timeline::new("diff", batch, &step.order_by, step.group_by.as_deref())?;
-    let at = |i: usize, back: usize| tl.back(i, back).and_then(|j| vals[tl.perm[j]]);
+    let at = |i: usize, back: Option<usize>| tl.back(i, back?).and_then(|j| vals[tl.perm[j]]);
     let out = step
         .periods
         .iter()
         .map(|&p| {
             let col = tl.scatter(|i| {
-                let (a, b) = (at(i, 1)?, at(i, 1 + p)?);
+                let (a, b) = (at(i, Some(1))?, at(i, p.checked_add(1))?);
                 if step.order == 1 {
                     Some(a - b)
                 } else {
-                    Some(a - 2.0 * b + at(i, 1 + 2 * p)?)
+                    let far = p.checked_mul(2).and_then(|v| v.checked_add(1));
+                    Some(a - 2.0 * b + at(i, far)?)
                 }
             });
             let suffix = if step.order == 1 { "" } else { "_o2" };
-            (format!("{}_diff{p}{suffix}", step.column), f64_column(col))
+            (
+                format!("{}_diff{p}{suffix}", step.column),
+                Arc::new(Float64Array::from(col)) as ArrayRef,
+            )
         })
         .collect();
     append("diff", batch, out)
@@ -623,6 +638,68 @@ mod tests {
             ]
         );
         assert!(o2.column_by_name("x_diff1").is_none());
+
+        // Non-linear past (squares, rows shuffled): the sign and the `p > 1` offsets matter.
+        let sq = RecordBatch::try_from_iter([
+            (
+                "t",
+                Arc::new(Int64Array::from(vec![5, 0, 3, 1, 4, 2])) as ArrayRef,
+            ),
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![36.0, 1.0, 16.0, 4.0, 25.0, 9.0])) as _,
+            ),
+        ])
+        .unwrap();
+        let sq_step = |order, periods: Vec<usize>| DiffStep {
+            column: "x".into(),
+            periods,
+            order,
+            order_by: "t".into(),
+            group_by: None,
+        };
+        let none = None;
+        // Output rows follow input rows (t = 5, 0, 3, 1, 4, 2).
+        let o2 = apply_diff(&sq_step(2, vec![1, 2]), None, &sq).unwrap();
+        assert_eq!(
+            f64s(&o2, "x_diff1_o2"),
+            vec![Some(2.0), none, Some(2.0), none, Some(2.0), none]
+        );
+        // t = 5 only: 25 - 2*9 + 1 = 8.
+        assert_eq!(
+            f64s(&o2, "x_diff2_o2"),
+            vec![Some(8.0), none, none, none, none, none]
+        );
+        let o1 = apply_diff(&sq_step(1, vec![2]), None, &sq).unwrap();
+        assert_eq!(
+            f64s(&o1, "x_diff2"),
+            vec![Some(16.0), none, Some(8.0), none, Some(12.0), none]
+        );
+        // Huge periods must not overflow: just no history.
+        let huge = apply_diff(&sq_step(2, vec![usize::MAX]), None, &sq).unwrap();
+        assert!(
+            f64s(&huge, "x_diff18446744073709551615_o2")
+                .iter()
+                .all(Option::is_none)
+        );
+    }
+
+    #[test]
+    fn preprocess_series_check_keys_rejects_degenerate_roles() {
+        let lag = |column: &str, order_by: &str, group_by: Option<Vec<String>>| LagStep {
+            column: column.into(),
+            lags: vec![1],
+            order_by: order_by.into(),
+            group_by,
+        };
+        let err = |s: LagStep| s.check().unwrap_err();
+        assert!(err(lag("", "t", None)).contains("must not be empty"));
+        assert!(err(lag("x", "", None)).contains("must not be empty"));
+        assert!(err(lag("x", "t", Some(vec![]))).contains("must not be empty"));
+        assert!(
+            err(lag("x", "t", Some(vec!["g".into(), "g".into()]))).contains("duplicate columns")
+        );
+        assert!(lag("x", "t", Some(vec!["g".into()])).check().is_ok());
     }
 
     #[test]
@@ -651,6 +728,23 @@ mod tests {
             msg(apply_lag(&lag(group(), "t"), Some("x"), &no_x)).contains("needs history rows")
         );
         assert!(msg(apply_lag(&lag(group(), "t"), None, &no_x)).contains("missing column 'x'"));
+        // Non-finite sources are rejected like in `impute` / `scale`.
+        let nan = RecordBatch::try_from_iter([
+            ("t", Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef),
+            (
+                "x",
+                Arc::new(Float64Array::from(vec![1.0, f64::NAN, 3.0])) as _,
+            ),
+        ])
+        .unwrap();
+        let w = WindowStep {
+            column: "x".into(),
+            size: 1,
+            aggs: vec![WindowAgg::Sum],
+            order_by: "t".into(),
+            group_by: None,
+        };
+        assert!(msg(apply_window(&w, None, &nan)).contains("non-finite"));
         // window / diff need numeric sources.
         let w = WindowStep {
             column: "g".into(),

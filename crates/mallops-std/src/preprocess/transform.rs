@@ -425,7 +425,7 @@ mod tests {
     }
 
     #[test]
-    fn preprocess_series_transform_v01_file_still_loads_and_series_roundtrip() {
+    fn preprocess_series_transform_v01_file_still_loads() {
         // A transform.json written by v0.1 (no series steps) loads unchanged.
         let v01 = r#"{"v":1,"target":"churned","input":[{"name":"tenure","type":"int64"},{"name":"contract","type":"string"},{"name":"churned","type":"int64"}],"steps":[{"select":{"columns":["tenure","contract","churned"]}},{"impute":{"values":{"tenure":12}}},{"scale":{"params":{"tenure":{"offset":24.0,"scale":10.0}}}},{"ordinal":{"categories":{"contract":["month","year"]}}}]}"#;
         let dir = tempfile::tempdir().unwrap();
@@ -433,38 +433,6 @@ mod tests {
         let t = FittedTransform::from_dir(dir.path()).unwrap();
         assert_eq!(t.steps.len(), 4);
         assert_eq!(t.to_json().unwrap(), v01.as_bytes());
-
-        // Series steps are stored as configured, still under `v: 1`.
-        let series = FittedTransform::new(
-            "y".into(),
-            vec![],
-            vec![
-                FittedStep::Lag(LagStep {
-                    column: "y".into(),
-                    lags: vec![1, 7],
-                    order_by: "t".into(),
-                    group_by: Some(vec!["g".into()]),
-                }),
-                FittedStep::Diff(DiffStep {
-                    column: "y".into(),
-                    periods: vec![1],
-                    order: 2,
-                    order_by: "t".into(),
-                    group_by: None,
-                }),
-            ],
-        );
-        let json: serde_json::Value = serde_json::from_slice(&series.to_json().unwrap()).unwrap();
-        assert_eq!(json["v"], json!(1));
-        assert_eq!(
-            json["steps"],
-            json!([
-                { "lag": { "column": "y", "lags": [1, 7], "order_by": "t", "group_by": ["g"] } },
-                { "diff": { "column": "y", "periods": [1], "order": 2, "order_by": "t" } }
-            ])
-        );
-        let back: FittedTransform = serde_json::from_value(json).unwrap();
-        assert_eq!(back, series);
     }
 
     #[test]

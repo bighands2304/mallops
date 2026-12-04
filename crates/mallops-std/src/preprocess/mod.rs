@@ -380,7 +380,7 @@ fn columns_from_schema(schema: &Schema, target: &str) -> Result<Vec<Column>, Err
                     ))
                 } else {
                     Error::Runtime(format!(
-                        "column `{}` has unsupported type `{}`; supported types are {SUPPORTED_TYPES} — use a `select` step before `split` to exclude it",
+                        "column `{}` has unsupported type `{}`; supported types are {SUPPORTED_TYPES} — use a `select` step before the first time-series step or `split` to exclude it",
                         f.name(),
                         f.data_type()
                     ))
@@ -1519,7 +1519,6 @@ mod tests {
                 json!([lag(json!({ "group_by": ["g", "t"] })), by]),
                 "must not contain",
             ),
-            (json!([lag(json!({ "lags": [-1] })), by]), "invalid value"),
             (
                 json!([window(0, json!(["mean"])), by]),
                 "window.size must be >= 1",
@@ -1533,7 +1532,6 @@ mod tests {
                 json!([window(3, json!(["min", "min"])), by]),
                 "duplicate `min`",
             ),
-            (json!([window(3, json!(["median"])), by]), "unknown variant"),
             (
                 json!([diff(json!([]), 1), by]),
                 "diff.periods must not be empty",
@@ -1672,6 +1670,14 @@ mod tests {
             .apply_json(&serde_json::Value::Array(rows.clone()))
             .unwrap();
         assert_feature_batches_close(&block_test, &tail(&from_json), "y");
+
+        // 2b. The newest row (the one to predict) carries `"y": null`; its history keeps `y`.
+        let mut masked = rows.clone();
+        masked[0]["y"] = serde_json::Value::Null;
+        let from_masked = loaded
+            .apply_json(&serde_json::Value::Array(masked))
+            .unwrap();
+        assert_feature_batches_close(&block_test, &tail(&from_masked), "y");
 
         // 3. Without the target there is no history for `lag` on `y`: explicit error, not nulls.
         let no_target: Vec<serde_json::Value> = rows

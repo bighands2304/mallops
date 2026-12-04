@@ -117,7 +117,7 @@ before execution.
 Columns present immediately before the first time-series step (or before `split` when there is
 none; after the pre-split `select`/`filter` before it) and in the final output must use the Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`
 (`Timestamp(ms, "UTC")`). Any other column type fails with `Error::Runtime` (use a `select` step
-before `split` to exclude unsupported columns).
+before the first time-series step or `split` to exclude unsupported columns).
 
 `timestamp` columns pass through unchanged: the default column sets of `impute`, `scale` and
 `encode` skip them, and naming one explicitly in `columns:` fails with `Error::Runtime`.
@@ -181,7 +181,7 @@ appear **exactly once** in `steps`. `split` is **not** recorded in `transform.js
     **later** partition, so every `train` value is strictly smaller than every `validation` value,
     and every `validation` value is strictly smaller than every `test` value. Row order inside each
     partition is the original one. `by` must be `int64`, `float64`, `date32` or `timestamp` and
-    must not contain nulls. If ties leave a partition empty the block fails (the message mentions
+    must not contain nulls or non-finite values. If ties leave a partition empty the block fails (the message mentions
     `ties`).
 
 ### `lag`
@@ -193,7 +193,7 @@ Adds the value of `column` `k` rows back in the same series, for each `k` in `la
 | `column` | column name | required | Source column, any supported type (the output keeps it). May be the `target`. |
 | `lags` | non-empty list of unique integers `>= 1` | required | One output column `<column>_lag<k>` per value. |
 | `order_by` | column name | required | Time order of the series (must differ from `column`). |
-| `group_by` | list of column names | none | One series per distinct key (must not contain `column` or `order_by`). |
+| `group_by` | non-empty list of unique column names | none | One series per distinct key (must not contain `column` or `order_by`). |
 
 ### `window`
 
@@ -335,7 +335,7 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 | Unknown field in `with:` or any step, or empty `target` | `Error::Config` (caught by `mallops validate`) |
 | Missing or duplicate `split`, `split.seed` together with `split.by` or missing without it, or `split.test`/`split.validation` outside `(0, 1)` or `test + validation >= 1` | `Error::Config` (caught by `mallops validate`) |
 | Stateful step (`impute`, `scale`, `encode`) placed before `split` | `Error::Config` (caught by `mallops validate`) |
-| `lag`, `window` or `diff` after `split`, or with a `split` without `by`; empty, zero or duplicate `lags`/`periods`/`aggs`; `size` below 1 (2 with `std`); `order` not 1 or 2; `column` equal to `order_by` or `group_by` containing either | `Error::Config` (caught by `mallops validate`) |
+| `lag`, `window` or `diff` after `split`, or with a `split` without `by`; empty, zero or duplicate `lags`/`periods`/`aggs`; `size` below 1 (2 with `std`); `order` not 1 or 2; empty `column`/`order_by`; `column` equal to `order_by` or `group_by` (empty, with duplicates, or containing either) | `Error::Config` (caught by `mallops validate`) |
 | Empty or duplicate `select.columns`, or invalid `filter.value`/`impute.value` combination | `Error::Config` (caught by `mallops validate`) |
 | Unreadable or corrupted input Parquet file | `Error::Runtime` |
 | `target` column missing from input dataset | `Error::Runtime` |
@@ -346,5 +346,5 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 | Incompatible column type or value in `filter`, `impute`, `scale`, or `encode` | `Error::Runtime` |
 | All-null column in `impute` (`mean`/`median`) or `scale`; non-finite numeric values (`NaN`, `±inf`) or `f64` range overflow | `Error::Runtime` |
 | Generated `one_hot` column name (`<col>=<category>`) collides with an existing or generated column | `Error::Runtime` |
-| `lag`/`window`/`diff`: null in `order_by`/`group_by`, duplicate `order_by` in a series, output column already present, non-numeric source for `window`/`diff`, or target source missing at inference | `Error::Runtime` |
+| `lag`/`window`/`diff`: null in `order_by`/`group_by`, duplicate `order_by` in a series, output column already present, non-numeric or non-finite source for `window`/`diff`, or target source missing at inference | `Error::Runtime` |
 | Cancellation via `ctx.cancel()` | `Error::Cancelled` |

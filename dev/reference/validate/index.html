@@ -1444,6 +1444,7 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-4</a>.</p>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">plan</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">churned</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">bool</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">customer_id</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">int64</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">signed_up</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">timestamp</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">      </span><span class="nt">allow_extra_columns</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
 <span class="w">      </span><span class="nt">min_rows</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">100</span>
 <span class="w">      </span><span class="nt">checks</span><span class="p">:</span>
@@ -1458,6 +1459,9 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-4</a>.</p>
 <span class="w">          </span><span class="nt">allowed</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"free"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"pro"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"enterprise"</span><span class="p p-Indicator">]</span>
 <span class="w">        </span><span class="nt">customer_id</span><span class="p">:</span>
 <span class="w">          </span><span class="nt">unique</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+<span class="w">        </span><span class="nt">signed_up</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">min</span><span class="p">:</span><span class="w"> </span><span class="s">"2020-01-01T00:00:00Z"</span>
+<span class="w">          </span><span class="nt">max</span><span class="p">:</span><span class="w"> </span><span class="s">"2030-01-01T00:00:00+01:00"</span>
 <span class="w">      </span><span class="nt">on_fail</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">fail</span>
 </code></pre></div>
 <p>To skip downstream nodes instead of failing the run when validation fails:</p>
@@ -1489,7 +1493,7 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-4</a>.</p>
 <td><code>schema</code></td>
 <td>list of <code>{ name, type }</code></td>
 <td>none</td>
-<td>Expected columns and their Arrow types (<code>bool</code> | <code>int64</code> | <code>float64</code> | <code>string</code> | <code>date32</code>).</td>
+<td>Expected columns and their Arrow types (<code>bool</code> | <code>int64</code> | <code>float64</code> | <code>string</code> | <code>date32</code> | <code>timestamp</code>).</td>
 </tr>
 <tr>
 <td><code>allow_extra_columns</code></td>
@@ -1534,13 +1538,13 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-4</a>.</p>
 </tr>
 <tr>
 <td><code>min</code></td>
-<td><code>f64</code></td>
-<td>Finite inclusive lower bound (<code>value &gt;= min</code>) for numeric columns (<code>int64</code>, <code>float64</code>).</td>
+<td><code>f64</code> or RFC 3339 string</td>
+<td>Inclusive lower bound (<code>value &gt;= min</code>): finite number for numeric columns (<code>int64</code>, <code>float64</code>), or RFC 3339 / ISO-8601 timestamp string for <code>timestamp</code> columns (compared in UTC milliseconds).</td>
 </tr>
 <tr>
 <td><code>max</code></td>
-<td><code>f64</code></td>
-<td>Finite inclusive upper bound (<code>value &lt;= max</code>) for numeric columns (<code>int64</code>, <code>float64</code>).</td>
+<td><code>f64</code> or RFC 3339 string</td>
+<td>Inclusive upper bound (<code>value &lt;= max</code>): finite number for numeric columns (<code>int64</code>, <code>float64</code>), or RFC 3339 / ISO-8601 timestamp string for <code>timestamp</code> columns (compared in UTC milliseconds).</td>
 </tr>
 <tr>
 <td><code>allowed</code></td>
@@ -1550,16 +1554,17 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-4</a>.</p>
 <tr>
 <td><code>unique</code></td>
 <td><code>bool</code></td>
-<td>When <code>true</code>, all non-null values in the column must be distinct (supported on <code>string</code>, <code>int64</code>, <code>float64</code>, <code>bool</code>, <code>date32</code>; <code>-0.0</code> equals <code>0.0</code> and all <code>NaN</code> are one value). <code>unique: false</code> is not an active check.</td>
+<td>When <code>true</code>, all non-null values in the column must be distinct (supported on <code>string</code>, <code>int64</code>, <code>float64</code>, <code>bool</code>, <code>date32</code>, <code>timestamp</code>; <code>-0.0</code> equals <code>0.0</code> and all <code>NaN</code> are one value). <code>unique: false</code> is not an active check.</td>
 </tr>
 </tbody>
 </table>
 <p>Validation rules (<code>validate_config</code>):</p>
 <ul>
 <li>Unknown fields anywhere in <code>with:</code> are rejected (<code>deny_unknown_fields</code>).</li>
-<li><code>min &gt; max</code> on the same column is rejected.</li>
+<li><code>min &gt; max</code> on the same column is rejected (numeric comparison for numbers; UTC millisecond comparison for timestamps).</li>
+<li>Mixing a numeric bound and a timestamp bound for <code>min</code> and <code>max</code> on the same column is rejected.</li>
 <li><code>max_null_fraction</code> outside <code>[0.0, 1.0]</code> or non-finite (<code>NaN</code>, <code>±inf</code>) is rejected.</li>
-<li>Non-finite <code>min</code> or <code>max</code> values (<code>NaN</code>, <code>±inf</code>) are rejected.</li>
+<li>Non-finite numeric <code>min</code> or <code>max</code> values (<code>NaN</code>, <code>±inf</code>) and unparseable timestamp strings are rejected.</li>
 <li>A <code>checks.&lt;column&gt;</code> object needs at least one <strong>active</strong> check: <code>{}</code> and <code>{ unique: false }</code> alone are rejected (<code>unique: false</code> next to another check is accepted).</li>
 <li><code>allow_extra_columns: false</code> without a <code>schema</code> is rejected.</li>
 <li><code>allowed</code> must be a non-empty list of strings, integers or booleans (floats, <code>null</code>, objects, <code>[]</code> are rejected).</li>
@@ -1587,7 +1592,7 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-4</a>.</p>
 <li>a column declared in <code>schema</code> or referenced in <code>checks</code> that is missing from the dataset;</li>
 <li>a column whose Arrow type does not match the type declared in <code>schema</code>;</li>
 <li>extra columns present when <code>allow_extra_columns: false</code>;</li>
-<li><code>min</code> or <code>max</code> configured on a non-numeric column;</li>
+<li><code>min</code> or <code>max</code> configured with a numeric bound on a non-numeric column, or a timestamp bound on a non-timestamp column;</li>
 <li><code>allowed</code> configured on a <code>float64</code> (or other unsupported) column.</li>
 <li><strong>Exhaustive evaluation:</strong> all configured checks are evaluated on the dataset; validation does
   not stop at the first failure.</li>
@@ -1599,7 +1604,7 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-4</a>.</p>
 <li><strong><code>NaN</code> values:</strong> <code>NaN</code> always fails <code>min</code> and <code>max</code> checks (same rule as
   <a href="../evaluate/"><code>std/evaluate</code></a>).</li>
 <li><strong><code>allowed</code> types:</strong> <code>allowed</code> is valid only on <code>string</code>, <code>int64</code>, and <code>bool</code> columns. Applying
-  <code>allowed</code> to a <code>float64</code> (or <code>date32</code>) column records a failed check.</li>
+  <code>allowed</code> to a <code>float64</code> (or <code>date32</code> / <code>timestamp</code>) column records a failed check.</li>
 <li><strong>In-memory loading:</strong> the entire input Parquet file is loaded into memory via the shared
   <code>ingest</code> Parquet reader.</li>
 </ul>
@@ -1656,8 +1661,8 @@ and check ordering:</p>
 <li>per-column <code>checks</code>, with columns sorted <strong>alphabetically</strong> and, within a column, in the fixed order <code>max_null_fraction</code>, <code>min</code>, <code>max</code>, <code>allowed</code>, <code>unique</code>.</li>
 <li><strong>Non-finite floats:</strong> <code>NaN</code>, <code>+inf</code>, and <code>-inf</code> are serialized as JSON strings <code>"NaN"</code>, <code>"inf"</code>,
   and <code>"-inf"</code> so <code>report.json</code> is always valid JSON.</li>
-<li><strong><code>observed</code> for <code>allowed</code> and <code>unique</code>:</strong> <code>{ "count", "examples" }</code> with at most <strong>5</strong> distinct offending values in ascending order. For <code>allowed</code>, <code>count</code> is the number of rows with a disallowed value and <code>expected</code> is the allowed list. For <code>unique</code>, <code>count</code> is the number of occurrences beyond the first of a repeated value and <code>expected</code> is <code>{ "count": 0 }</code>.</li>
-<li><strong><code>observed</code> for <code>min</code> / <code>max</code>:</strong> the observed minimum / maximum (<code>null</code> for an empty or all-null column, <code>"NaN"</code> if the column holds a <code>NaN</code>); for a non-numeric column, a text naming the type. <code>observed</code> is <code>"missing column"</code> when the column does not exist.</li>
+<li><strong><code>observed</code> for <code>allowed</code> and <code>unique</code>:</strong> <code>{ "count", "examples" }</code> with at most <strong>5</strong> distinct offending values in ascending order (<code>timestamp</code> examples are formatted as RFC 3339 UTC strings <code>YYYY-MM-DDTHH:MM:SS.mmmZ</code>). For <code>allowed</code>, <code>count</code> is the number of rows with a disallowed value and <code>expected</code> is the allowed list. For <code>unique</code>, <code>count</code> is the number of occurrences beyond the first of a repeated value and <code>expected</code> is <code>{ "count": 0 }</code>.</li>
+<li><strong><code>observed</code> for <code>min</code> / <code>max</code>:</strong> the observed minimum / maximum (<code>null</code> for an empty or all-null column, <code>"NaN"</code> if the column holds a <code>NaN</code>, or an RFC 3339 UTC string <code>YYYY-MM-DDTHH:MM:SS.mmmZ</code> for <code>timestamp</code> columns, with <code>expected</code> equal to the configured string); for a mismatched column type (numeric bound on a non-numeric column, or timestamp bound on a non-timestamp column), a text naming the type. <code>observed</code> is <code>"missing column"</code> when the column does not exist.</li>
 <li><strong>Manifest:</strong> the <code>report</code> manifest carries <code>metadata.passed</code> (bool), mirroring the report's <code>passed</code>.</li>
 <li>No timestamps, run IDs, or block-written <code>parents</code> (the runtime injects <code>parents</code> on commit).</li>
 </ul>
@@ -1699,7 +1704,7 @@ and check ordering:</p>
 </thead>
 <tbody>
 <tr>
-<td>Unknown field, <code>min &gt; max</code>, <code>max_null_fraction</code> outside <code>[0.0, 1.0]</code> or non-finite, non-finite <code>min</code>/<code>max</code>, <code>checks.&lt;col&gt;</code> without an active check, <code>allowed</code> empty or with non-string/int64/bool items, <code>allow_extra_columns: false</code> without <code>schema</code>, <code>${secret:</code> in config</td>
+<td>Unknown field, <code>min &gt; max</code>, mixed numeric/timestamp <code>min</code>/<code>max</code>, <code>max_null_fraction</code> outside <code>[0.0, 1.0]</code> or non-finite, non-finite numeric or unparseable timestamp <code>min</code>/<code>max</code>, <code>checks.&lt;col&gt;</code> without an active check, <code>allowed</code> empty or with non-string/int64/bool items, <code>allow_extra_columns: false</code> without <code>schema</code>, <code>${secret:</code> in config</td>
 <td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated into <code>Error::Validation</code> under <code>blocks.&lt;id&gt;.with</code>)</td>
 </tr>
 <tr>
@@ -1716,7 +1721,7 @@ and check ordering:</p>
 </tr>
 </tbody>
 </table>
-<p>Missing columns, type mismatches, <code>min</code>/<code>max</code> on non-numeric columns, and <code>allowed</code> on <code>float64</code>
+<p>Missing columns, type mismatches, <code>min</code>/<code>max</code> on non-numeric or non-timestamp columns, and <code>allowed</code> on <code>float64</code>
 are <strong>failed checks</strong> (handled by the <code>on_fail</code> gate), not <code>Error::Runtime</code>.</p>
 <h2 id="known-limitations">Known limitations<a class="headerlink" href="#known-limitations" title="Permanent link">&para;</a></h2>
 <ul>

@@ -1477,7 +1477,7 @@ the batch DAG.</p>
     bundled transform, all other columns — including <code>keep_columns</code> — are sent to the predictor.</li>
 <li>Supported Arrow feature column types are <code>Int64</code>, <code>Float64</code>, <code>Boolean</code>, and <code>Utf8</code>. Nulls and
     non-finite <code>Float64</code> values (<code>NaN</code>, <code>±inf</code>) are encoded as JSON <code>null</code>; any other Arrow type
-    (including <code>Date32</code>) fails with <code>Error::Runtime</code>.</li>
+    (including <code>Date32</code> and <code>Timestamp</code>) fails with <code>Error::Runtime</code>.</li>
 <li><strong>Prediction call:</strong> each row is encoded as <code>PredictInput::Json</code> (<code>{ "&lt;col&gt;": &lt;val&gt;, ... }</code>) and
   evaluated in a single <code>LoadedPredictor::predict_batch</code> call.
   Output shape violations (see <a href="#errors">Errors</a>) are <code>Error::Runtime</code>.</li>

@@ -1690,7 +1690,7 @@ See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
 <li>Otherwise, every column in the <code>test</code> Parquet schema except the target/label column is sent.</li>
 <li>Supported Arrow feature column types are <code>Int64</code>, <code>Float64</code>, <code>Boolean</code>, and <code>Utf8</code>. Nulls are
     encoded as JSON <code>null</code>; non-finite <code>Float64</code> values (<code>NaN</code>, <code>±inf</code>) are also encoded as JSON
-    <code>null</code> (leaving handling to the predictor). Any other Arrow type (including <code>Date32</code>) fails with
+    <code>null</code> (leaving handling to the predictor). Any other Arrow type (including <code>Date32</code> and <code>Timestamp</code>) fails with
     <code>Error::Runtime</code>.</li>
 <li><strong>Prediction call:</strong> each row is encoded as <code>PredictInput::Json</code> (<code>{ "&lt;col&gt;": &lt;val&gt;, ... }</code>) and
   evaluated in a single <code>LoadedPredictor::predict_batch</code> call.</li>

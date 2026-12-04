@@ -1585,6 +1585,18 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC §3.3 Preprocessin
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">scale</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> method</span><span class="p">:</span><span class="w"> </span><span class="nv">minmax</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">encode</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> method</span><span class="p">:</span><span class="w"> </span><span class="nv">ordinal</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
+<p>Keeping only the rows from 2024 on, then dropping the timestamp before training:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/preprocess.tabular</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">validate.data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churned</span>
+<span class="w">      </span><span class="nt">steps</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">filter</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> column</span><span class="p">:</span><span class="w"> </span><span class="nv">signed_up_at</span><span class="p p-Indicator">,</span><span class="nt"> op</span><span class="p">:</span><span class="w"> </span><span class="nv">ge</span><span class="p p-Indicator">,</span><span class="nt"> value</span><span class="p">:</span><span class="w"> </span><span class="s">"2024-01-01T00:00:00Z"</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">tenure_months</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_charges</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">0.2</span><span class="p p-Indicator">,</span><span class="nt"> seed</span><span class="p">:</span><span class="w"> </span><span class="nv">42</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
 <h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
 <p><code>version: "0.1.0"</code>, <code>Stage::Preprocess</code>, block ID <code>std/preprocess.tabular</code>:</p>
 <table>
@@ -1678,9 +1690,17 @@ Placing a stateful step before <code>split</code> fails validation with <code>Er
 </div>
 <h3 id="supported-column-types">Supported column types<a class="headerlink" href="#supported-column-types" title="Permanent link">&para;</a></h3>
 <p>Columns present immediately before <code>split</code> (after pre-split <code>select</code>/<code>filter</code>) and in the final
-output must use the v0.1 Arrow type subset: <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>. Any
-other column type fails with <code>Error::Runtime</code> (use a <code>select</code> step before <code>split</code> to exclude
-unsupported columns).</p>
+output must use the Arrow type subset: <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>, <code>timestamp</code>
+(<code>Timestamp(ms, "UTC")</code>). Any other column type fails with <code>Error::Runtime</code> (use a <code>select</code> step
+before <code>split</code> to exclude unsupported columns).</p>
+<p><code>timestamp</code> columns pass through unchanged: the default column sets of <code>impute</code>, <code>scale</code> and
+<code>encode</code> skip them, and naming one explicitly in <code>columns:</code> fails with <code>Error::Runtime</code>.</p>
+<div class="admonition warning">
+<p class="admonition-title">Timestamp columns do not reach training</p>
+<p><code>train.smartcore</code>, <code>evaluate</code>, <code>predict-batch</code> and <code>serve</code> reject <code>timestamp</code> columns with an
+explicit error. Drop them with a <code>select</code> step before training (they can still be used by an
+earlier <code>filter</code>).</p>
+</div>
 <h2 id="steps">Steps<a class="headerlink" href="#steps" title="Permanent link">&para;</a></h2>
 <h3 id="select"><code>select</code><a class="headerlink" href="#select" title="Permanent link">&para;</a></h3>
 <p>Keeps only the listed feature columns in the declared order. <code>target</code> is always preserved (appended
@@ -1739,8 +1759,10 @@ time.</p>
 </table>
 <ul>
 <li>Supported column types for comparisons: <code>int64</code> (accepts integer or float <code>value</code>, casting to
-  <code>float64</code> when <code>value</code> is a float), <code>float64</code> (numeric), <code>string</code> (string), <code>bool</code> (<code>bool</code>).
-  Other types (such as <code>date32</code>) fail with <code>Error::Runtime</code> on comparisons.</li>
+  <code>float64</code> when <code>value</code> is a float), <code>float64</code> (numeric), <code>string</code> (string), <code>bool</code> (<code>bool</code>), <code>timestamp</code> (RFC 3339 string, e.g. <code>"2024-01-01T00:00:00Z"</code>;
+  an offset such as <code>+02:00</code> is converted to UTC, a naive value or a date-only value is read as UTC;
+  sub-millisecond digits are truncated; an unparsable or non-string value fails with
+  <code>Error::Runtime</code>). Other types (such as <code>date32</code>) fail with <code>Error::Runtime</code> on comparisons.</li>
 <li>If a post-split <code>filter</code> empties any partition (<code>train</code>, <code>test</code>, or <code>validation</code>), execution fails
   with <code>Error::Runtime</code>.</li>
 </ul>
@@ -1955,7 +1977,7 @@ appear after <code>split</code>.</p>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
-<td>Unsupported Arrow column type (outside <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>)</td>
+<td>Unsupported Arrow column type (outside <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>, <code>timestamp</code>)</td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>

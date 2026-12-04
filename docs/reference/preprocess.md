@@ -43,6 +43,21 @@ blocks:
         - encode: { method: ordinal }
 ```
 
+Keeping only the rows from 2024 on, then dropping the timestamp before training:
+
+```yaml
+blocks:
+  features:
+    use: std/preprocess.tabular
+    in: { data: validate.data }
+    with:
+      target: churned
+      steps:
+        - filter: { column: signed_up_at, op: ge, value: "2024-01-01T00:00:00Z" }
+        - select: { columns: [tenure_months, monthly_charges] }
+        - split: { test: 0.2, seed: 42 }
+```
+
 ## Ports
 
 `version: "0.1.0"`, `Stage::Preprocess`, block ID `std/preprocess.tabular`:
@@ -75,9 +90,17 @@ before execution.
 ### Supported column types
 
 Columns present immediately before `split` (after pre-split `select`/`filter`) and in the final
-output must use the v0.1 Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`. Any
-other column type fails with `Error::Runtime` (use a `select` step before `split` to exclude
-unsupported columns).
+output must use the v0.1 Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`
+(`Timestamp(ms, "UTC")`). Any other column type fails with `Error::Runtime` (use a `select` step
+before `split` to exclude unsupported columns).
+
+`timestamp` columns pass through unchanged: the default column sets of `impute`, `scale` and
+`encode` skip them, and naming one explicitly in `columns:` fails with `Error::Runtime`.
+
+!!! warning "Timestamp columns do not reach training"
+    `train.smartcore`, `evaluate`, `predict-batch` and `serve` reject `timestamp` columns with an
+    explicit error. Drop them with a `select` step before training (they can still be used by an
+    earlier `filter`).
 
 ## Steps
 
@@ -103,8 +126,10 @@ time.
 | `value` | number \| string \| `bool` | none | Required for comparison operators; forbidden for `is_null` and `not_null`. |
 
 - Supported column types for comparisons: `int64` (accepts integer or float `value`, casting to
-  `float64` when `value` is a float), `float64` (numeric), `string` (string), `bool` (`bool`).
-  Other types (such as `date32`) fail with `Error::Runtime` on comparisons.
+  `float64` when `value` is a float), `float64` (numeric), `string` (string), `bool` (`bool`), `timestamp` (RFC 3339 string, e.g. `"2024-01-01T00:00:00Z"`;
+  an offset such as `+02:00` is converted to UTC, a naive value or a date-only value is read as UTC;
+  sub-millisecond digits are truncated; an unparsable or non-string value fails with
+  `Error::Runtime`). Other types (such as `date32`) fail with `Error::Runtime` on comparisons.
 - If a post-split `filter` empties any partition (`train`, `test`, or `validation`), execution fails
   with `Error::Runtime`.
 

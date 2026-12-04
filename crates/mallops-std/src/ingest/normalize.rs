@@ -86,6 +86,7 @@ impl<R: RecordBatchReader> Normalize<R> {
 
     /// Declares the columns at `indexes` as `Timestamp(ms, UTC)` in the output and lets `pre`
     /// produce every column of each batch (e.g. parsing `Utf8` timestamps) before normalization.
+    #[cfg(feature = "ingest-csv")]
     pub(crate) fn with_pre(
         mut self,
         indexes: &[usize],

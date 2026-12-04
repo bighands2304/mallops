@@ -5,11 +5,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{
-    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
-    TimestampSecondType,
-};
+use arrow_array::types::TimestampMillisecondType;
 use arrow_array::{ArrayRef, RecordBatch, RecordBatchReader};
+use arrow_cast::{CastOptions, cast_with_options};
 use arrow_schema::{ArrowError, DataType, Schema, SchemaRef, TimeUnit};
 
 use super::ColumnType;
@@ -37,29 +35,26 @@ pub(crate) fn normalize_schema(schema: &Schema) -> Schema {
 /// pass through. Sub-millisecond precision is truncated toward zero. Timestamps are stored as
 /// UTC instants, so the source time zone only affects the label, never the value.
 ///
-/// Done by hand because `arrow-cast` is not part of the ingest features and arrow cannot parse
-/// the zone name `"UTC"` without `chrono-tz`.
+/// Cast to `Timestamp(ms, None)` (a zone-free target never parses the source zone name) and
+/// relabel as UTC; `safe: false` turns an overflow into an error instead of a silent null.
 pub(crate) fn to_ms_utc(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
-    let overflow =
-        |v: i64| ArrowError::ComputeError(format!("timestamp {v} overflows milliseconds"));
-    let DataType::Timestamp(unit, _) = array.data_type() else {
+    if !matches!(array.data_type(), DataType::Timestamp(..)) {
         return Ok(Arc::clone(array));
+    }
+    let opts = CastOptions {
+        safe: false,
+        ..CastOptions::default()
     };
-    let out = match unit {
-        TimeUnit::Second => array
-            .as_primitive::<TimestampSecondType>()
-            .try_unary::<_, TimestampMillisecondType, _>(|v| {
-                v.checked_mul(1000).ok_or_else(|| overflow(v))
-            })?,
-        TimeUnit::Millisecond => array.as_primitive::<TimestampMillisecondType>().clone(),
-        TimeUnit::Microsecond => array
-            .as_primitive::<TimestampMicrosecondType>()
-            .unary::<_, TimestampMillisecondType>(|v| v / 1_000),
-        TimeUnit::Nanosecond => array
-            .as_primitive::<TimestampNanosecondType>()
-            .unary::<_, TimestampMillisecondType>(|v| v / 1_000_000),
-    };
-    Ok(Arc::new(out.with_timezone("UTC")))
+    let ms = cast_with_options(
+        array,
+        &DataType::Timestamp(TimeUnit::Millisecond, None),
+        &opts,
+    )?;
+    Ok(Arc::new(
+        ms.as_primitive::<TimestampMillisecondType>()
+            .clone()
+            .with_timezone("UTC"),
+    ))
 }
 
 /// Per-batch hook turning source columns into their final arrays (see [`Normalize::with_pre`]).
@@ -126,5 +121,22 @@ impl<R: RecordBatchReader> Iterator for Normalize<R> {
 impl<R: RecordBatchReader> RecordBatchReader for Normalize<R> {
     fn schema(&self) -> SchemaRef {
         Arc::clone(&self.schema)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use arrow_array::TimestampSecondArray;
+
+    use super::*;
+
+    #[test]
+    fn ingest_to_ms_utc_overflow_is_an_error_not_a_null() {
+        let a: ArrayRef = Arc::new(TimestampSecondArray::from(vec![Some(1), None]));
+        let ok = to_ms_utc(&a).unwrap();
+        let ok = ok.as_primitive::<TimestampMillisecondType>();
+        assert_eq!(ok.iter().collect::<Vec<_>>(), [Some(1000), None]);
+        let big: ArrayRef = Arc::new(TimestampSecondArray::from(vec![i64::MAX]));
+        assert!(to_ms_utc(&big).is_err());
     }
 }

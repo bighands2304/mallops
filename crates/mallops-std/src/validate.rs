@@ -16,9 +16,9 @@ use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Date32Type, Float64Type, Int64Type};
+use arrow_array::types::{Date32Type, Float64Type, Int64Type, TimestampMillisecondType};
 use arrow_array::{Array, ArrayRef, RecordBatch};
-use arrow_schema::DataType;
+use arrow_schema::{DataType, TimeUnit};
 use mallops_core::{
     ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, Context, DraftPayload, Error, Inputs,
     Manifest, OutputDraft, OutputDrafts, Port, Stage, ValidationError,
@@ -27,7 +27,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Number, Value, json};
 
 use crate::has_secret_ref;
-use crate::ingest::{Column, DATA_FILE, blocking, parse_config, read_parquet_batch};
+use crate::ingest::{
+    Column, DATA_FILE, blocking, ms_to_rfc3339, parse_config, parse_rfc3339_ms, read_parquet_batch,
+};
 
 const DATA: &str = "data";
 const REPORT: &str = "report";
@@ -44,13 +46,30 @@ enum OnFail {
     Skip,
 }
 
+/// Numeric or RFC 3339 timestamp bound for `min` / `max`.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+enum Bound {
+    Num(Number),
+    Ts(String),
+}
+
+impl Bound {
+    fn to_value(&self) -> Value {
+        match self {
+            Self::Num(n) => Value::Number(n.clone()),
+            Self::Ts(s) => Value::String(s.clone()),
+        }
+    }
+}
+
 /// Checks of one column; at least one must be active.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ColumnChecks {
     max_null_fraction: Option<f64>,
-    min: Option<Number>,
-    max: Option<Number>,
+    min: Option<Bound>,
+    max: Option<Bound>,
     allowed: Option<Vec<Value>>,
     #[serde(default)]
     unique: bool,
@@ -102,13 +121,39 @@ impl Config {
                     "`checks.{col}.max_null_fraction` must be in [0, 1]"
                 ));
             }
-            if let (Some(lo), Some(hi)) = (&c.min, &c.max)
-                && lo
-                    .as_i64()
-                    .zip(hi.as_i64())
-                    .map_or_else(|| lo.as_f64() > hi.as_f64(), |(a, b)| a > b)
-            {
-                return err(format!("`checks.{col}.min` must not exceed `max`"));
+            let parse_ts = |field: &str, b: &Option<Bound>| -> Result<Option<i64>, Error> {
+                match b {
+                    Some(Bound::Ts(s)) => parse_rfc3339_ms(s).map(Some).ok_or_else(|| {
+                        Error::Config(format!(
+                            "`checks.{col}.{field}` is not a valid RFC 3339 timestamp: {s:?}"
+                        ))
+                    }),
+                    _ => Ok(None),
+                }
+            };
+            let lo_ts = parse_ts("min", &c.min)?;
+            let hi_ts = parse_ts("max", &c.max)?;
+            match (&c.min, &c.max) {
+                (Some(Bound::Num(lo)), Some(Bound::Num(hi))) => {
+                    if lo
+                        .as_i64()
+                        .zip(hi.as_i64())
+                        .map_or_else(|| lo.as_f64() > hi.as_f64(), |(a, b)| a > b)
+                    {
+                        return err(format!("`checks.{col}.min` must not exceed `max`"));
+                    }
+                }
+                (Some(Bound::Ts(_)), Some(Bound::Ts(_))) => {
+                    if lo_ts > hi_ts {
+                        return err(format!("`checks.{col}.min` must not exceed `max`"));
+                    }
+                }
+                (Some(_), Some(_)) => {
+                    return err(format!(
+                        "`checks.{col}.min` and `max` must both be numbers or both be timestamps"
+                    ));
+                }
+                _ => {}
             }
             if let Some(al) = &c.allowed
                 && (al.is_empty()
@@ -221,37 +266,63 @@ fn float_from_key(k: i64) -> f64 {
 
 /// `min` / `max` check of one column: `(passed, observed extremum)`. NaN always fails; nulls are
 /// ignored and an all-null column passes.
-fn bound(a: &ArrayRef, b: &Number, is_min: bool) -> (bool, Value) {
-    let want = b.as_f64().unwrap_or(f64::NAN);
-    let ok_f = |x: f64| if is_min { x >= want } else { x <= want };
-    match a.data_type() {
-        DataType::Int64 => {
-            let vals = a.as_primitive::<Int64Type>().iter().flatten();
-            let Some(x) = (if is_min { vals.min() } else { vals.max() }) else {
-                return (true, Value::Null);
-            };
-            let ord = match b.as_i64() {
-                Some(bi) => x.cmp(&bi),
-                None if b.is_u64() => Ordering::Less, // bound above i64::MAX
-                None => (x as f64).total_cmp(&want),
-            };
-            let passed = if is_min { ord.is_ge() } else { ord.is_le() };
-            (passed, json!(x))
-        }
-        DataType::Float64 => {
-            let vals: Vec<f64> = a.as_primitive::<Float64Type>().iter().flatten().collect();
-            if vals.iter().any(|v| v.is_nan()) {
-                return (false, json!("NaN"));
+fn bound(a: &ArrayRef, b: &Bound, is_min: bool) -> (bool, Value) {
+    match b {
+        Bound::Num(n) => {
+            let want = n.as_f64().unwrap_or(f64::NAN);
+            let ok_f = |x: f64| if is_min { x >= want } else { x <= want };
+            match a.data_type() {
+                DataType::Int64 => {
+                    let vals = a.as_primitive::<Int64Type>().iter().flatten();
+                    let Some(x) = (if is_min { vals.min() } else { vals.max() }) else {
+                        return (true, Value::Null);
+                    };
+                    let ord = match n.as_i64() {
+                        Some(bi) => x.cmp(&bi),
+                        None if n.is_u64() => Ordering::Less, // bound above i64::MAX
+                        None => (x as f64).total_cmp(&want),
+                    };
+                    let passed = if is_min { ord.is_ge() } else { ord.is_le() };
+                    (passed, json!(x))
+                }
+                DataType::Float64 => {
+                    let vals: Vec<f64> = a.as_primitive::<Float64Type>().iter().flatten().collect();
+                    if vals.iter().any(|v| v.is_nan()) {
+                        return (false, json!("NaN"));
+                    }
+                    let ext = vals
+                        .into_iter()
+                        .reduce(|p, q| if is_min == (q < p) { q } else { p });
+                    ext.map_or((true, Value::Null), |x| (ok_f(x), fnum(x)))
+                }
+                dt => (
+                    false,
+                    json!(format!("non-numeric column of type {}", type_name(dt))),
+                ),
             }
-            let ext = vals
-                .into_iter()
-                .reduce(|p, q| if is_min == (q < p) { q } else { p });
-            ext.map_or((true, Value::Null), |x| (ok_f(x), fnum(x)))
         }
-        dt => (
-            false,
-            json!(format!("non-numeric column of type {}", type_name(dt))),
-        ),
+        Bound::Ts(s) => {
+            let Some(want) = parse_rfc3339_ms(s) else {
+                return (false, json!(format!("invalid timestamp bound {s:?}")));
+            };
+            match a.data_type() {
+                DataType::Timestamp(TimeUnit::Millisecond, _) => {
+                    let vals = a
+                        .as_primitive::<TimestampMillisecondType>()
+                        .iter()
+                        .flatten();
+                    let Some(x) = (if is_min { vals.min() } else { vals.max() }) else {
+                        return (true, Value::Null);
+                    };
+                    let passed = if is_min { x >= want } else { x <= want };
+                    (passed, json!(ms_to_rfc3339(x)))
+                }
+                dt => (
+                    false,
+                    json!(format!("non-timestamp column of type {}", type_name(dt))),
+                ),
+            }
+        }
     }
 }
 
@@ -298,6 +369,11 @@ fn unique(a: &ArrayRef) -> (bool, Value) {
         DataType::Utf8 => dups(a.as_string::<i32>().iter(), |v| json!(v)),
         DataType::Int64 => dups(a.as_primitive::<Int64Type>().iter(), |v| json!(v)),
         DataType::Date32 => dups(a.as_primitive::<Date32Type>().iter(), |v| json!(v)),
+        DataType::Timestamp(TimeUnit::Millisecond, _) => {
+            dups(a.as_primitive::<TimestampMillisecondType>().iter(), |v| {
+                json!(ms_to_rfc3339(*v))
+            })
+        }
         DataType::Boolean => dups(a.as_boolean().iter(), |v| json!(v)),
         DataType::Float64 => dups(
             a.as_primitive::<Float64Type>()
@@ -320,6 +396,7 @@ fn type_name(dt: &DataType) -> String {
         DataType::Float64 => "float64".into(),
         DataType::Utf8 => "string".into(),
         DataType::Date32 => "date32".into(),
+        DataType::Timestamp(TimeUnit::Millisecond, _) => "timestamp".into(),
         other => other.to_string(),
     }
 }
@@ -402,10 +479,10 @@ fn evaluate(batch: &RecordBatch, cfg: &Config) -> Vec<Check> {
             });
         }
         if let Some(b) = &c.min {
-            push("min", Value::Number(b.clone()), &|a| bound(a, b, true));
+            push("min", b.to_value(), &|a| bound(a, b, true));
         }
         if let Some(b) = &c.max {
-            push("max", Value::Number(b.clone()), &|a| bound(a, b, false));
+            push("max", b.to_value(), &|a| bound(a, b, false));
         }
         if let Some(list) = &c.allowed {
             push("allowed", json!(list), &|a| allowed(a, list));
@@ -518,6 +595,7 @@ mod tests {
 
     use arrow_array::{
         BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatchIterator, StringArray,
+        TimestampMillisecondArray,
     };
     use mallops_core::{
         ArtifactStore, BlockRegistry, CancelSource, MemorySecretProvider, MemoryStore,
@@ -829,6 +907,124 @@ mod tests {
         assert!(!ok(json!({"checks": {"x": {"allowed": ["${secret:K}"]}}})));
         let e = Config::parse(&json!({"checks": {"x": {}}})).unwrap_err();
         assert!(matches!(e, Error::Config(_)));
+    }
+
+    fn timestamps(v: Vec<Option<i64>>) -> RecordBatch {
+        let arr = TimestampMillisecondArray::from(v).with_timezone("UTC");
+        RecordBatch::try_from_iter([("ts", Arc::new(arr) as ArrayRef)]).unwrap()
+    }
+
+    #[test]
+    fn validate_tabular_checks_timestamp_schema_bounds_and_unique() {
+        let t1 = parse_rfc3339_ms("2024-01-01T00:00:00Z").unwrap();
+        let t2 = parse_rfc3339_ms("2024-06-15T12:30:00.500Z").unwrap();
+        let t3 = parse_rfc3339_ms("2024-12-31T23:59:59Z").unwrap();
+        let b = timestamps(vec![Some(t2), None, Some(t1), Some(t3)]);
+
+        // schema accepts "timestamp" and reports "timestamp" on mismatch
+        assert!(one(&b, json!({ "schema": [{"name":"ts","type":"timestamp"}] })).0);
+        let (ok, obs, _) = one(&b, json!({ "schema": [{"name":"ts","type":"int64"}] }));
+        assert!(!ok);
+        assert_eq!(
+            obs["mismatched"],
+            json!([{"column":"ts","found":"timestamp"}])
+        );
+
+        // min: pass and fail (nulls ignored, expected = config string, observed = RFC 3339)
+        assert!(one(&b, col("ts", json!({"min": "2024-01-01T00:00:00Z"}))).0);
+        let (ok, obs, exp) = one(&b, col("ts", json!({"min": "2024-02-01T00:00:00+02:00"})));
+        assert!(!ok);
+        assert_eq!(obs, json!("2024-01-01T00:00:00.000Z"));
+        assert_eq!(exp, json!("2024-02-01T00:00:00+02:00"));
+
+        // max: pass and fail
+        assert!(one(&b, col("ts", json!({"max": "2024-12-31T23:59:59Z"}))).0);
+        let (ok, obs, exp) = one(&b, col("ts", json!({"max": "2024-06-30T00:00:00Z"})));
+        assert!(!ok);
+        assert_eq!(obs, json!("2024-12-31T23:59:59.000Z"));
+        assert_eq!(exp, json!("2024-06-30T00:00:00Z"));
+
+        // all-null and empty timestamp columns pass min/max with null observed
+        let all_null = timestamps(vec![None, None]);
+        let c = run_checks(
+            &all_null,
+            col(
+                "ts",
+                json!({"min": "2024-01-01T00:00:00Z", "max": "2024-12-31T00:00:00Z"}),
+            ),
+        );
+        assert!(c.iter().all(|c| c.passed && c.observed.is_null()));
+
+        let empty = timestamps(vec![]);
+        let (ok, obs, _) = one(&empty, col("ts", json!({"min": "2024-01-01T00:00:00Z"})));
+        assert!(ok);
+        assert!(obs.is_null());
+
+        // wrong column type for bound = failed check, not error
+        let (ok, obs, _) = one(&b, col("ts", json!({"min": 0})));
+        assert!(!ok);
+        assert_eq!(obs, json!("non-numeric column of type timestamp"));
+
+        let num_batch = batch();
+        let (ok, obs, _) = one(&num_batch, col("x", json!({"min": "2024-01-01T00:00:00Z"})));
+        assert!(!ok);
+        assert_eq!(obs, json!("non-timestamp column of type int64"));
+
+        // unique: pass without duplicates, fail with RFC 3339 duplicate examples
+        assert!(one(&b, col("ts", json!({"unique": true}))).0);
+        let dup = timestamps(vec![Some(t2), None, Some(t1), Some(t2), Some(t1), None]);
+        let (ok, obs, _) = one(&dup, col("ts", json!({"unique": true})));
+        assert!(!ok);
+        assert_eq!(
+            obs,
+            json!({
+                "count": 2,
+                "examples": ["2024-01-01T00:00:00.000Z", "2024-06-15T12:30:00.500Z"]
+            })
+        );
+    }
+
+    #[test]
+    fn validate_tabular_timestamp_config_validation() {
+        let ok = |v: Value| Config::parse(&v).is_ok();
+        let is_cfg_err = |v: Value| matches!(Config::parse(&v), Err(Error::Config(_)));
+
+        // valid timestamp schema and bounds (including equal instant across offsets)
+        assert!(ok(json!({
+            "schema": [{"name": "ts", "type": "timestamp"}],
+            "checks": {"ts": {
+                "min": "2024-01-01T02:00:00+02:00",
+                "max": "2024-01-01T00:00:00Z",
+                "unique": true
+            }}
+        })));
+        assert!(ok(
+            json!({"checks": {"ts": {"min": "2024-01-01", "max": "2024-12-31T23:59:59Z"}}})
+        ));
+
+        // unparseable timestamp string in min or max
+        assert!(is_cfg_err(
+            json!({"checks": {"ts": {"min": "not-a-timestamp"}}})
+        ));
+        assert!(is_cfg_err(
+            json!({"checks": {"ts": {"max": "not-a-timestamp"}}})
+        ));
+
+        // mixed numeric and timestamp bounds
+        assert!(is_cfg_err(
+            json!({"checks": {"ts": {"min": 0, "max": "2024-01-01T00:00:00Z"}}})
+        ));
+        assert!(is_cfg_err(
+            json!({"checks": {"ts": {"min": "2024-01-01T00:00:00Z", "max": 100}}})
+        ));
+
+        // min > max in UTC milliseconds (including with timezone offsets)
+        assert!(is_cfg_err(
+            json!({"checks": {"ts": {"min": "2024-01-02T00:00:00Z", "max": "2024-01-01T00:00:00Z"}}})
+        ));
+        assert!(is_cfg_err(
+            json!({"checks": {"ts": {"min": "2024-01-01T03:00:00+02:00", "max": "2024-01-01T00:00:00Z"}}})
+        ));
     }
 
     // ---- block + gate inside the runtime ----

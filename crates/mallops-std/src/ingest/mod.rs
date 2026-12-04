@@ -213,7 +213,6 @@ pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
 
 /// Formats milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 #[cfg(feature = "validate")]
-#[allow(dead_code)] // first caller: std/validate.tabular timestamp bounds (#79)
 pub(crate) fn ms_to_rfc3339(ms: i64) -> String {
     use arrow_array::temporal_conversions::as_datetime;
     match as_datetime::<arrow_array::types::TimestampMillisecondType>(ms) {

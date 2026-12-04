@@ -56,7 +56,7 @@ blocks:
 
 ## Ports
 
-Both blocks have `version: "0.1.0"`, `Stage::Ingest`, no input ports, and one output port:
+Both blocks have `version: "0.2.0"`, `Stage::Ingest`, no input ports, and one output port:
 
 | Block ID | Direction | Port | Kind | Format | Notes |
 |---|---|---|---|---|---|
@@ -76,14 +76,15 @@ catches configuration errors before execution.
 | `path` | string (path) | required | Local path to the input CSV file. |
 | `delimiter` | single ASCII char | `,` | Field separator. Must be an ASCII character other than `\n`, `\r`, or `"`. |
 | `has_header` | `bool` | `true` | Whether the first row contains column names. When `false` and `schema` is omitted, columns are named `column_1`, `column_2`, … |
-| `schema` | list of `{ name, type }` | none (infer) | Expected columns in exact order. Supported types: `bool`, `int64`, `float64`, `string`, `date32`. All declared fields are nullable. |
+| `schema` | list of `{ name, type }` | none (infer) | Expected columns in exact order. Supported types: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`. All declared fields are nullable. |
+| `timestamp_format` | string (chrono strftime) | none | Layout of every `timestamp` column of `schema`, e.g. `"%d/%m/%Y %H:%M"`. Requires at least one `timestamp` column in `schema` (`Error::Config` otherwise). |
 
 ### `std/ingest.parquet`
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `path` | string (path) | required | Local path to the input Parquet file. Supports uncompressed files as well as Snappy, LZ4_RAW, GZIP, and ZSTD compression. |
-| `schema` | list of `{ name, type }` | none | Optional expected columns in exact order. Column names and Arrow types must match; nullability is ignored. Supported types: `bool`, `int64`, `float64`, `string`, `date32`. |
+| `schema` | list of `{ name, type }` | none | Optional expected columns in exact order. Column names and Arrow types must match; nullability is ignored. Supported types: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp` (any `Timestamp` unit or time zone in the file matches `timestamp`). |
 
 ## Execution semantics
 
@@ -91,9 +92,25 @@ catches configuration errors before execution.
 
 - **Full-file inference:** when `schema` is omitted, Arrow infers column types across the entire
   file rather than a fixed prefix sample.
-- **Parquet-native timestamps:** inferred `Timestamp(Second)` columns are promoted to
-  `Timestamp(Millisecond)` so non-Arrow readers (such as pandas or pyarrow) read them as timestamps
-  instead of bare `INT64` values.
+- **Timestamps:** every timestamp column, declared (`type: timestamp`) or inferred, is written as
+  `Timestamp(Millisecond, UTC)`, which non-Arrow readers (such as pandas or pyarrow) read as a
+  timestamp. The parser accepts ISO-8601 / RFC 3339 (`2024-01-01T00:00:00Z`, `+02:00` offsets are
+  converted to UTC), a space instead of `T`, and plain `YYYY-MM-DD`. A value without an offset is
+  read as UTC. Sub-millisecond digits are truncated.
+- **`timestamp_format`:** for other layouts, give a chrono strftime pattern shared by all
+  `timestamp` columns; the columns are then parsed row by row. With `%z` the offset is honoured,
+  otherwise the value is read as UTC; date-only patterns mean midnight UTC; `%s` is epoch seconds.
+  An unparsable value fails with an error naming the column, the (1-based, header excluded) row and
+  the value. Empty cells stay `null`.
+
+  ```yaml
+  with:
+    path: data/meter.csv
+    schema:
+      - { name: id, type: int64 }
+      - { name: read_at, type: timestamp }
+    timestamp_format: "%d/%m/%Y %H:%M"   # 01/02/2024 13:30 -> 2024-02-01T13:30:00Z
+  ```
 - **Explicit `schema`:**
   - With `has_header: true`, header names must match `schema` in exact order (no missing, extra, or
     reordered columns).
@@ -111,8 +128,11 @@ catches configuration errors before execution.
 - **Metadata stripping:** source schema and field key-value metadata (such as `pandas` or `polars`
   metadata) is stripped before writing, so identical rows from different writers produce
   byte-identical Parquet artifacts.
+- **Timestamps:** every `Timestamp` column, whatever its unit (s/ms/µs/ns) or time zone (or none,
+  read as UTC), is written as `Timestamp(Millisecond, UTC)`. Sub-millisecond precision is truncated
+  toward zero (so `-1.5 ms` becomes `-1 ms`).
 - **Schema check:** when `schema` is set, the source Parquet schema is checked before any batches
-  are read.
+  are read, after timestamp normalization (a `Timestamp(ns)` file matches `type: timestamp`).
 
 !!! note "Blocking I/O and cancellation"
     File reading, BLAKE3 hashing, and Parquet writing run on `tokio::task::spawn_blocking`.

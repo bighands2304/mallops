@@ -17,7 +17,7 @@ workspace = true
 [features]
 default = ["ingest", "preprocess-tabular"]
 ingest = ["ingest-csv", "ingest-parquet"]
-ingest-csv = ["dep:arrow-csv", "dep:chrono", "_ingest"]
+ingest-csv = ["dep:arrow-csv", "dep:jiff", "_ingest"]
 ingest-parquet = ["_ingest"]
 preprocess-tabular = ["_ingest", "_read_parquet", "dep:arrow-ord", "dep:arrow-select"]
 external = ["dep:nix", "dep:tracing", "tokio/io-util", "tokio/process", "tokio/time"]
@@ -52,8 +52,8 @@ arrow-csv = { version = "60", optional = true }
 arrow-ord = { version = "60", optional = true }
 arrow-schema = { version = "60", optional = true }
 arrow-select = { version = "60", optional = true }
-# `timestamp_format` of std/ingest.csv (strftime parsing); version already in Cargo.lock via arrow.
-chrono = { version = "0.4.45", default-features = false, features = ["std"], optional = true }
+# `timestamp_format` of std/ingest.csv (strftime parsing); no time zone database.
+jiff = { version = "1.1", default-features = false, features = ["std"], optional = true }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "lz4", "flate2-zlib-rs", "zstd"], optional = true }
 # Native classic ML for std/train.smartcore and the smartcore predictor (pure Rust, no BLAS).
 # `serde` persists the non-linear models (ADR-0010); `std_rand` stays off: an unset seed is 0.

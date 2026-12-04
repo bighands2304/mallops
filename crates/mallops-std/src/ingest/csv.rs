@@ -39,7 +39,7 @@ struct CsvConfig {
     #[serde(default = "default_has_header")]
     has_header: bool,
     schema: Option<Vec<Column>>,
-    /// chrono strftime pattern shared by every `timestamp` column of `schema`.
+    /// strftime pattern (jiff `strtime`) shared by every `timestamp` column of `schema`.
     timestamp_format: Option<String>,
 }
 
@@ -56,10 +56,14 @@ impl CsvConfig {
                 "timestamp_format requires at least one `type: timestamp` column in schema".into(),
             ));
         }
+        // Formatting a fixed instant rejects unknown or dangling directives.
         if let Some(fmt) = &self.timestamp_format
             && (fmt.is_empty()
-                || chrono::format::StrftimeItems::new(fmt)
-                    .any(|i| matches!(i, chrono::format::Item::Error)))
+                || jiff::fmt::strtime::format(
+                    fmt.as_bytes(),
+                    &jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC),
+                )
+                .is_err())
         {
             return Err(Error::Config(format!(
                 "timestamp_format {fmt:?} is not a valid strftime pattern"
@@ -98,21 +102,24 @@ fn arrow_schema(columns: &[Column], custom_format: bool) -> Schema {
     )
 }
 
-/// Parses `s` with a chrono strftime `format` to ms since the epoch: when the format yields an
-/// offset (`%z`, `%:z`, `%#z`, `%+`, ...) it is honoured, otherwise the value is naive UTC
+/// Parses `s` with a strftime `format` (jiff `strtime`) to ms since the epoch: when the format
+/// yields an offset (`%z`, `%:z`, ...) it is honoured, otherwise the value is naive UTC
 /// (date-only formats mean midnight).
 fn parse_with_format(s: &str, format: &str) -> Option<i64> {
-    use chrono::format::{Parsed, StrftimeItems, parse};
-    let mut p = Parsed::new();
-    parse(&mut p, s, StrftimeItems::new(format)).ok()?;
-    let dt = if p.offset.is_some() {
-        p.to_datetime().ok()?.naive_utc()
+    let tm = jiff::fmt::strtime::parse(format, s).ok()?;
+    let ts = if tm.offset().is_some() || tm.timestamp().is_some() {
+        tm.to_timestamp().ok()?
     } else {
-        p.to_naive_datetime_with_offset(0)
-            .ok()
-            .or_else(|| p.to_naive_date().ok()?.and_hms_opt(0, 0, 0))?
+        let dt = tm
+            .to_datetime()
+            .or_else(|_| {
+                tm.to_date()
+                    .map(|d| d.to_datetime(jiff::civil::Time::midnight()))
+            })
+            .ok()?;
+        jiff::tz::TimeZone::UTC.to_timestamp(dt).ok()?
     };
-    Some(dt.and_utc().timestamp_millis())
+    Some(ts.as_millisecond())
 }
 
 /// Converts the `Utf8` columns at `indexes` of `batch` to `Timestamp(ms, UTC)` with a custom
@@ -662,7 +669,7 @@ mod tests {
 
     #[test]
     fn ingest_csv_timestamp_format_rejects_invalid_patterns() {
-        for fmt in ["", "%Q", "%"] {
+        for fmt in ["", "%J", "%"] {
             let cfg = json!({ "path": "a.csv", "timestamp_format": fmt, "schema": [{ "name": "x", "type": "timestamp" }] });
             let err = IngestCsv::new().validate_config(&cfg).unwrap_err();
             assert!(matches!(err, Error::Config(_)), "{fmt:?}: {err}");

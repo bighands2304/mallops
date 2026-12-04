@@ -2,9 +2,11 @@
 //! fitted, serializable `transform` artifact (FR-PRE-1, FR-PRE-3).
 //!
 //! Steps run in declared order. `split` appears exactly once; only stateless steps (`select`,
-//! `filter`) may precede it, so stateful steps (`impute`, `scale`, `encode`) are always fitted on
-//! the training partition only (no leakage) and applied to every partition.
+//! `filter`) and time-series steps (`lag`, `window`, `diff`, which need a time-ordered `split.by`)
+//! may precede it, so stateful steps (`impute`, `scale`, `encode`) are always fitted on the
+//! training partition only (no leakage) and applied to every partition.
 
+mod series;
 mod split;
 pub(crate) mod steps;
 pub mod transform;
@@ -24,7 +26,8 @@ use serde_json::json;
 use crate::ingest::{
     Column, ColumnType, DATA_FILE, blocking, parse_config, read_parquet_batch, write_parquet,
 };
-use transform::{FittedTransform, TRANSFORM_FILE};
+use series::{DiffStep, LagStep, WindowStep};
+use transform::{FittedStep, FittedTransform, TRANSFORM_FILE};
 
 /// Input port: the dataset to transform.
 pub(crate) const INPUT: &str = "data";
@@ -63,6 +66,12 @@ pub(crate) enum Step {
     Encode(EncodeStep),
     /// Row split into train / validation / test (seeded shuffle, or ordered by a column).
     Split(SplitStep),
+    /// Past values of a column per series (before `split` only).
+    Lag(LagStep),
+    /// Rolling aggregates over past rows per series (before `split` only).
+    Window(WindowStep),
+    /// Differences over past rows per series (before `split` only).
+    Diff(DiffStep),
 }
 
 impl Step {
@@ -74,11 +83,24 @@ impl Step {
             Self::Scale(_) => "scale",
             Self::Encode(_) => "encode",
             Self::Split(_) => "split",
+            Self::Lag(_) => "lag",
+            Self::Window(_) => "window",
+            Self::Diff(_) => "diff",
         }
     }
 
     fn is_fitted(&self) -> bool {
         matches!(self, Self::Impute(_) | Self::Scale(_) | Self::Encode(_))
+    }
+
+    /// The replayed form of a time-series step (`None` for every other step).
+    fn series(&self) -> Option<FittedStep> {
+        match self {
+            Self::Lag(s) => Some(FittedStep::Lag(s.clone())),
+            Self::Window(s) => Some(FittedStep::Window(s.clone())),
+            Self::Diff(s) => Some(FittedStep::Diff(s.clone())),
+            _ => None,
+        }
     }
 }
 
@@ -195,7 +217,8 @@ impl PreprocessConfig {
     }
 
     fn check(&self) -> Result<(), Error> {
-        let err = |i: usize, msg: String| Err(Error::Config(format!("steps[{i}]: {msg}")));
+        let step_err = |i: usize, msg: String| Error::Config(format!("steps[{i}]: {msg}"));
+        let err = |i: usize, msg: String| Err(step_err(i, msg));
         if self.target.is_empty() {
             return Err(Error::Config("target must not be empty".into()));
         }
@@ -237,6 +260,15 @@ impl PreprocessConfig {
                             ),
                         );
                     }
+                }
+                s if s.series().is_some() && split_at.is_some() => {
+                    return err(
+                        i,
+                        format!(
+                            "`{}` must come before `split`: series steps see the whole history",
+                            s.name()
+                        ),
+                    );
                 }
                 s if s.is_fitted() && split_at.is_none() => {
                     return err(
@@ -292,11 +324,19 @@ impl PreprocessConfig {
                     }
                     _ => {}
                 },
+                Step::Lag(s) => s.check().map_err(|m| step_err(i, m))?,
+                Step::Window(s) => s.check().map_err(|m| step_err(i, m))?,
+                Step::Diff(s) => s.check().map_err(|m| step_err(i, m))?,
                 _ => {}
             }
         }
-        if split_at.is_none() {
+        let Some(split) = self.split() else {
             return Err(Error::Config("steps: a `split` step is required".into()));
+        };
+        if split.by.is_none() && self.steps.iter().any(|s| s.series().is_some()) {
+            return Err(Error::Config(
+                "steps: `lag`, `window` and `diff` need a time-ordered `split.by` (a shuffled split leaks test targets into train features)".into(),
+            ));
         }
         Ok(())
     }
@@ -313,7 +353,7 @@ pub(crate) struct PreprocessTabular(BlockSpec);
 impl PreprocessTabular {
     pub(crate) fn new() -> Self {
         Self(
-            BlockSpec::new("std/preprocess.tabular", "0.1.0", Stage::Preprocess)
+            BlockSpec::new("std/preprocess.tabular", "0.2.0", Stage::Preprocess)
                 .with_input(Port::new(INPUT, ArtifactKind::Dataset).with_format("parquet"))
                 .with_output(features_port(TRAIN))
                 .with_output(features_port(TEST))
@@ -400,10 +440,20 @@ fn execute_blocking(
     let (before_split, after_split) = (&cfg.steps[..split_pos], &cfg.steps[split_pos + 1..]);
 
     let mut fitted_steps = Vec::new();
+    // Replay starts at the first series step: its outputs are not in the raw inference input.
+    let mut transform_input = None;
 
     for step in before_split {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
+        }
+        if let Some(fitted) = step.series() {
+            if transform_input.is_none() {
+                transform_input = Some(columns_from_schema(batch.schema().as_ref(), &cfg.target)?);
+            }
+            batch = fitted.apply(&batch)?;
+            fitted_steps.push(fitted);
+            continue;
         }
         match step {
             Step::Select(_) => {
@@ -421,7 +471,10 @@ fn execute_blocking(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let transform_input = columns_from_schema(batch.schema().as_ref(), &cfg.target)?;
+    let transform_input = match transform_input {
+        Some(cols) => cols,
+        None => columns_from_schema(batch.schema().as_ref(), &cfg.target)?,
+    };
     let mut splits = split::split_batch(&batch, split_step)?;
 
     for step in after_split {
@@ -438,7 +491,7 @@ fn execute_blocking(
                 splits.map(|b| fitted.apply(b))?;
                 fitted_steps.push(fitted);
             }
-            Step::Split(_) => {}
+            Step::Split(_) | Step::Lag(_) | Step::Window(_) | Step::Diff(_) => {}
         }
     }
 
@@ -1432,6 +1485,209 @@ mod tests {
             "serving JSON output must not contain target column"
         );
         assert_feature_batches_close(&block_test, &from_json, "y");
+    }
+
+    #[test]
+    fn preprocess_series_config_rejects_invalid() {
+        let by = json!({ "split": { "test": 0.2, "by": "t" } });
+        let lag = |extra: serde_json::Value| {
+            let mut l = json!({ "column": "x", "lags": [1], "order_by": "t" });
+            l.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            json!({ "lag": l })
+        };
+        let window = |size: u64, aggs: serde_json::Value| json!({ "window": { "column": "x", "size": size, "aggs": aggs, "order_by": "t" } });
+        let diff = |periods: serde_json::Value, order: u64| json!({ "diff": { "column": "x", "periods": periods, "order": order, "order_by": "t" } });
+        for (steps, needle) in [
+            (json!([by, lag(json!({}))]), "must come before `split`"),
+            (
+                json!([lag(json!({})), { "split": { "test": 0.2, "seed": 1 } }]),
+                "time-ordered `split.by`",
+            ),
+            (
+                json!([lag(json!({ "lags": [] })), by]),
+                "lag.lags must not be empty",
+            ),
+            (json!([lag(json!({ "lags": [0] })), by]), ">= 1"),
+            (
+                json!([lag(json!({ "lags": [2, 2] })), by]),
+                "duplicate value 2",
+            ),
+            (json!([lag(json!({ "order_by": "x" })), by]), "must differ"),
+            (
+                json!([lag(json!({ "group_by": ["g", "t"] })), by]),
+                "must not contain",
+            ),
+            (json!([lag(json!({ "lags": [-1] })), by]), "invalid value"),
+            (
+                json!([window(0, json!(["mean"])), by]),
+                "window.size must be >= 1",
+            ),
+            (json!([window(1, json!(["std"])), by]), ">= 2 with `std`"),
+            (
+                json!([window(3, json!([])), by]),
+                "window.aggs must not be empty",
+            ),
+            (
+                json!([window(3, json!(["min", "min"])), by]),
+                "duplicate `min`",
+            ),
+            (json!([window(3, json!(["median"])), by]), "unknown variant"),
+            (
+                json!([diff(json!([]), 1), by]),
+                "diff.periods must not be empty",
+            ),
+            (json!([diff(json!([1]), 3), by]), "must be 1 or 2"),
+        ] {
+            let msg = config_err(steps.clone());
+            assert!(msg.contains(needle), "{steps}: {msg}");
+        }
+        let ok = cfg(json!([
+            lag(json!({ "lags": [1, 7], "group_by": ["g"] })),
+            window(2, json!(["mean", "std"])),
+            diff(json!([1, 2]), 2),
+            { "diff": { "column": "x", "periods": [1], "order_by": "t" } },
+            by,
+        ]))
+        .unwrap();
+        assert!(matches!(&ok.steps[3], Step::Diff(d) if d.order == 1));
+    }
+
+    /// `t` descending in file order (row order must be kept), `y = t^2` (target), `x = t / 2`.
+    fn series_dataset(n: i64) -> RecordBatch {
+        let t: Vec<i64> = (0..n).rev().collect();
+        RecordBatch::try_from_iter([
+            ("t", Arc::new(Int64Array::from(t.clone())) as ArrayRef),
+            (
+                "x",
+                Arc::new(Float64Array::from_iter_values(
+                    t.iter().map(|&v| v as f64 / 2.0),
+                )) as _,
+            ),
+            (
+                "y",
+                Arc::new(Int64Array::from_iter_values(t.iter().map(|&v| v * v))) as _,
+            ),
+        ])
+        .unwrap()
+    }
+
+    fn series_config() -> serde_json::Value {
+        json!({
+            "target": "y",
+            "steps": [
+                { "lag": { "column": "y", "lags": [1], "order_by": "t" } },
+                { "window": { "column": "y", "size": 2, "aggs": ["mean", "std"], "order_by": "t" } },
+                { "diff": { "column": "x", "periods": [1], "order_by": "t" } },
+                { "split": { "test": 0.25, "by": "t" } },
+                { "scale": { "method": "standard", "columns": ["x", "x_diff1"] } }
+            ]
+        })
+    }
+
+    #[tokio::test]
+    async fn preprocess_series_window_on_target_never_uses_current_row() {
+        let store = Arc::new(MemoryStore::new());
+        let inputs = store_dataset(&store, &series_dataset(12)).await;
+        let (_w, drafts) = run_block(&store, &inputs, series_config()).await;
+        let cancel = CancelSource::new().token();
+        let mut seen = 0;
+        for port in [TRAIN, TEST] {
+            let DraftPayload::File(path) = &drafts.get(port).unwrap().payload else {
+                panic!("expected file");
+            };
+            let b = read_parquet_batch(path, &cancel).unwrap();
+            let col = |n: &str| Arc::clone(b.column_by_name(n).unwrap());
+            let (t, y, lag1) = (col("t"), col("y"), col("y_lag1"));
+            let (t, y, lag1) = (
+                t.as_any().downcast_ref::<Int64Array>().unwrap(),
+                y.as_any().downcast_ref::<Int64Array>().unwrap(),
+                lag1.as_any().downcast_ref::<Int64Array>().unwrap(),
+            );
+            let mean2 = col("y_mean2");
+            let mean2 = mean2.as_any().downcast_ref::<Float64Array>().unwrap();
+            for r in 0..b.num_rows() {
+                let tv = t.value(r);
+                assert_eq!(y.value(r), tv * tv);
+                assert_eq!(lag1.is_valid(r), tv >= 1, "t={tv}");
+                if tv >= 1 {
+                    assert_eq!(lag1.value(r), (tv - 1) * (tv - 1));
+                }
+                assert_eq!(mean2.is_valid(r), tv >= 2, "t={tv}");
+                if tv >= 2 {
+                    let past = ((tv - 1).pow(2) + (tv - 2).pow(2)) as f64 / 2.0;
+                    assert_eq!(mean2.value(r), past, "t={tv}: window must stop at t-1");
+                }
+            }
+            // Row order inside each partition is the original one (t descending).
+            assert!(t.values().windows(2).all(|w| w[0] > w[1]));
+            seen += b.num_rows();
+        }
+        assert_eq!(seen, 12);
+    }
+
+    #[tokio::test]
+    async fn transform_replay_with_series_steps_matches_block_test_split() {
+        let store = Arc::new(MemoryStore::new());
+        let dataset = series_dataset(12);
+        let inputs = store_dataset(&store, &dataset).await;
+        let (_w, drafts) = run_block(&store, &inputs, series_config()).await;
+
+        let transform = drafts.get(TRANSFORM).unwrap();
+        let DraftPayload::File(t_path) = &transform.payload else {
+            panic!("expected file");
+        };
+        let loaded = FittedTransform::from_dir(t_path.parent().unwrap()).unwrap();
+        // The replay input is the raw schema, captured before the first series step.
+        let raw_cols = json!([
+            { "name": "t", "type": "int64" },
+            { "name": "x", "type": "float64" },
+            { "name": "y", "type": "int64" }
+        ]);
+        assert_eq!(
+            transform.manifest.io_schema.as_ref().unwrap()["input"],
+            raw_cols
+        );
+
+        let DraftPayload::File(test_file) = &drafts.get(TEST).unwrap().payload else {
+            panic!("expected file");
+        };
+        let block_test = read_parquet_batch(test_file, &CancelSource::new().token()).unwrap();
+        // Test = the 3 newest rows (t = 11, 10, 9), first in file order: history is the rest.
+        let tail = |b: &RecordBatch| b.slice(0, block_test.num_rows());
+
+        // 1. apply_batch on the raw rows (history + test rows).
+        let from_batch = loaded.apply_batch(&dataset).unwrap();
+        assert_feature_batches_close(&block_test, &tail(&from_batch), "y");
+
+        // 2. apply_json on the same raw rows, with the target as history.
+        let rows: Vec<serde_json::Value> = (0..dataset.num_rows())
+            .map(|r| {
+                let t = 11 - r as i64;
+                json!({ "t": t, "x": t as f64 / 2.0, "y": t * t })
+            })
+            .collect();
+        let from_json = loaded
+            .apply_json(&serde_json::Value::Array(rows.clone()))
+            .unwrap();
+        assert_feature_batches_close(&block_test, &tail(&from_json), "y");
+
+        // 3. Without the target there is no history for `lag` on `y`: explicit error, not nulls.
+        let no_target: Vec<serde_json::Value> = rows
+            .into_iter()
+            .map(|mut r| {
+                r.as_object_mut().unwrap().remove("y");
+                r
+            })
+            .collect();
+        let err = loaded
+            .apply_json(&serde_json::Value::Array(no_target))
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Runtime(m) if m.contains("lag on target `y` needs history rows")),
+            "{err:?}"
+        );
     }
 
     #[tokio::test]

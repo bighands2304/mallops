@@ -58,9 +58,27 @@ blocks:
         - split: { test: 0.2, seed: 42 }
 ```
 
+Next-day temperature per station from the last days (time-series steps, time-ordered split):
+
+```yaml
+blocks:
+  features:
+    use: std/preprocess.tabular
+    in: { data: validate.data }
+    with:
+      target: temp
+      steps:
+        - lag: { column: temp, lags: [1, 2, 7], order_by: day, group_by: [station] }
+        - window: { column: temp, size: 7, aggs: [mean, std], order_by: day, group_by: [station] }
+        - diff: { column: temp, periods: [1], order_by: day, group_by: [station] }
+        - split: { test: 0.2, by: day }
+        - select: { columns: [temp_lag1, temp_lag2, temp_lag7, temp_mean7, temp_std7, temp_diff1] }
+        - impute: { strategy: mean }
+```
+
 ## Ports
 
-`version: "0.1.0"`, `Stage::Preprocess`, block ID `std/preprocess.tabular`:
+`version: "0.2.0"`, `Stage::Preprocess`, block ID `std/preprocess.tabular`:
 
 | Direction | Port | Kind | Format | Condition | Notes |
 |---|---|---|---|---|---|
@@ -82,15 +100,22 @@ before execution.
 | `steps` | list of step objects | required | Ordered preprocessing steps (`- <step>: { … }`). Must contain **exactly one** `split` step. |
 
 !!! warning "No data leakage: stateful steps must come after `split`"
-    Only stateless steps (`select`, `filter`) may appear before `split`. Stateful steps (`impute`,
-    `scale`, `encode`) **must** appear after `split` — they are always fitted exclusively on the
-    `train` partition and then applied to `train`, `test`, and (if configured) `validation`.
-    Placing a stateful step before `split` fails validation with `Error::Config`.
+    Only stateless steps (`select`, `filter`) and time-series steps (`lag`, `window`, `diff`) may
+    appear before `split`. Stateful steps (`impute`, `scale`, `encode`) **must** appear after
+    `split` — they are always fitted exclusively on the `train` partition and then applied to
+    `train`, `test`, and (if configured) `validation`. Placing a stateful step before `split`
+    fails validation with `Error::Config`.
+
+!!! warning "Time-series steps need a time-ordered split"
+    `lag`, `window` and `diff` must appear **before** `split` (they read the whole history), and
+    `split` must then use `by` (no shuffle): with a shuffled split a `train` row would carry a
+    `test` target as a feature. Use the time column of the series (`order_by`) as `split.by`.
+    Both rules fail validation with `Error::Config`.
 
 ### Supported column types
 
-Columns present immediately before `split` (after pre-split `select`/`filter`) and in the final
-output must use the Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`
+Columns present immediately before the first time-series step (or before `split` when there is
+none; after the pre-split `select`/`filter` before it) and in the final output must use the Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`
 (`Timestamp(ms, "UTC")`). Any other column type fails with `Error::Runtime` (use a `select` step
 before `split` to exclude unsupported columns).
 
@@ -159,6 +184,65 @@ appear **exactly once** in `steps`. `split` is **not** recorded in `transform.js
     must not contain nulls. If ties leave a partition empty the block fails (the message mentions
     `ties`).
 
+### `lag`
+
+Adds the value of `column` `k` rows back in the same series, for each `k` in `lags`.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `column` | column name | required | Source column, any supported type (the output keeps it). May be the `target`. |
+| `lags` | non-empty list of unique integers `>= 1` | required | One output column `<column>_lag<k>` per value. |
+| `order_by` | column name | required | Time order of the series (must differ from `column`). |
+| `group_by` | list of column names | none | One series per distinct key (must not contain `column` or `order_by`). |
+
+### `window`
+
+Adds rolling aggregates of `column` over the `size` rows **before** the current one (`t-size`
+… `t-1`): the current row is never used, so a window on the target does not leak it.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `column` | `int64` or `float64` column | required | Source column. May be the `target`. |
+| `size` | integer `>= 1` (`>= 2` with `std`) | required | Number of past rows in the window. |
+| `aggs` | non-empty list of unique `mean` \| `min` \| `max` \| `sum` \| `std` | required | One `float64` output column `<column>_<agg><size>` per aggregate. `std` is the **sample** standard deviation (`N - 1`), unlike `scale: standard`, which uses the population one (`N`). |
+| `order_by`, `group_by` | | | As in `lag`. |
+
+The output is null while fewer than `size` past rows exist in the series, and when the window
+contains a null.
+
+### `diff`
+
+Adds differences of `column` ending at the previous row (`t-1`), for each period `p`.
+
+| Field | Type | Default | Description |
+|---|---|---|---|
+| `column` | `int64` or `float64` column | required | Source column. May be the `target`. |
+| `periods` | non-empty list of unique integers `>= 1` | required | One `float64` output column per value. |
+| `order` | `1` \| `2` | `1` | `1`: `<column>_diff<p>` = `x[t-1] - x[t-1-p]` (rate). `2`: `<column>_diff<p>_o2` = `x[t-1] - 2·x[t-1-p] + x[t-1-2p]` (acceleration); only the requested order is emitted. |
+| `order_by`, `group_by` | | | As in `lag`. |
+
+The output is null without enough history or when a value involved is null.
+
+!!! note "How the time-series steps work"
+    - Rows are ordered by `(group_by, order_by)` for the computation only: the row order of the
+      batch never changes, results are written back at each row's position. Rows without enough
+      history in their series get null (drop or impute them in later steps).
+    - A null in `order_by` or `group_by`, two rows with the same `order_by` value in one series
+      (often a forgotten `group_by`), or an output name already in the schema fail with
+      `Error::Runtime`.
+    - The steps are not fitted: they are stored as configured in `transform.json` and replayed on
+      any batch. `order_by` and `group_by` stay among the features unless a `select` after `split`
+      drops them (a `timestamp` must be dropped before training).
+    - A `filter` before a time-series step is not replayed: in training the lags skip the filtered
+      rows, at inference they do not. Filter after the time-series steps when possible.
+
+!!! warning "Serving needs history rows"
+    At inference the steps need the past rows of each series, not one row: send the history rows
+    (with the `target` set when a step reads it) followed by the rows to predict (`target: null`).
+    A step whose source is the target fails with an explicit `Error::Runtime` when the target is
+    missing from the input. Keeping that history inside `mallops serve` is tracked in
+    [#85](https://github.com/bighands2304/mallops/issues/85).
+
 ### `impute`
 
 Replaces null values with statistics or constants fitted on `train`. Must appear after `split`.
@@ -224,9 +308,12 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 }
 ```
 
-- `input` captures the schema immediately before `split` (after pre-split `select` and `filter`).
-- `steps` replays `select`, `impute`, `scale`, and `encode` (`ordinal` / `one_hot`) in order.
-  `filter` and `split` are never replayed.
+- `input` captures the schema immediately before the first time-series step, or before `split`
+  when there is none (after the pre-split `select` and `filter` before it), so it never contains
+  the generated `_lag` / `_<agg>` / `_diff` columns.
+- `steps` replays `lag`, `window`, `diff` (as configured), `select`, `impute`, `scale`, and
+  `encode` (`ordinal` / `one_hot`) in order. `filter` and `split` are never replayed. The new
+  steps are additive: the format stays `v: 1` and files written by `0.1.0` still load.
 - Reloaded by [`std/package`](package.md), [`std/predict.batch`](predict-batch.md), and
   [`mallops serve`](serve.md): at inference time, the `target` column is optional, extra input
   columns are ignored, and missing non-target columns or type mismatches fail with `Error::Runtime`.
@@ -236,7 +323,7 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 `CachePolicy::Deterministic { extra_hash: None }`.
 
 - Same input `data` artifact, config (including `split.seed` / `split.by`), node `seed:`, and block version
-  (`0.1.0`) hit the cache.
+  (`0.2.0`) hit the cache.
 - Output Parquet files are uncompressed (`created_by: "mallops-std"`) and `transform.json` uses
   deterministic field and `BTreeMap` key ordering, so identical inputs always produce identical
   bytes.
@@ -248,6 +335,7 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 | Unknown field in `with:` or any step, or empty `target` | `Error::Config` (caught by `mallops validate`) |
 | Missing or duplicate `split`, `split.seed` together with `split.by` or missing without it, or `split.test`/`split.validation` outside `(0, 1)` or `test + validation >= 1` | `Error::Config` (caught by `mallops validate`) |
 | Stateful step (`impute`, `scale`, `encode`) placed before `split` | `Error::Config` (caught by `mallops validate`) |
+| `lag`, `window` or `diff` after `split`, or with a `split` without `by`; empty, zero or duplicate `lags`/`periods`/`aggs`; `size` below 1 (2 with `std`); `order` not 1 or 2; `column` equal to `order_by` or `group_by` containing either | `Error::Config` (caught by `mallops validate`) |
 | Empty or duplicate `select.columns`, or invalid `filter.value`/`impute.value` combination | `Error::Config` (caught by `mallops validate`) |
 | Unreadable or corrupted input Parquet file | `Error::Runtime` |
 | `target` column missing from input dataset | `Error::Runtime` |
@@ -258,4 +346,5 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 | Incompatible column type or value in `filter`, `impute`, `scale`, or `encode` | `Error::Runtime` |
 | All-null column in `impute` (`mean`/`median`) or `scale`; non-finite numeric values (`NaN`, `±inf`) or `f64` range overflow | `Error::Runtime` |
 | Generated `one_hot` column name (`<col>=<category>`) collides with an existing or generated column | `Error::Runtime` |
+| `lag`/`window`/`diff`: null in `order_by`/`group_by`, duplicate `order_by` in a series, output column already present, non-numeric source for `window`/`diff`, or target source missing at inference | `Error::Runtime` |
 | Cancellation via `ctx.cancel()` | `Error::Cancelled` |

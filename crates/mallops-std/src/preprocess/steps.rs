@@ -16,6 +16,7 @@ use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
 use arrow_select::filter::filter_record_batch;
 use mallops_core::Error;
 
+use super::series;
 use super::transform::{Affine, FittedStep};
 use super::{
     EncodeMethod, EncodeStep, FilterOp, FilterStep, ImputeStep, ImputeStrategy, ScaleMethod,
@@ -120,7 +121,7 @@ fn compare_column(
 /// # Errors
 ///
 /// [`Error::Runtime`] if a named column is missing or has an unsupported type;
-/// [`Error::Config`] for `filter` / `split` (not fitted steps).
+/// [`Error::Config`] for `filter`, `split`, `lag`, `window`, `diff` (not fitted steps).
 pub(crate) fn fit(step: &Step, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {
     match step {
         Step::Select(s) => fit_select(s, target, train),
@@ -129,6 +130,10 @@ pub(crate) fn fit(step: &Step, target: &str, train: &RecordBatch) -> Result<Fitt
         Step::Encode(s) => fit_encode(s, target, train),
         Step::Filter(_) => Err(Error::Config("`filter` is not a fitted step".into())),
         Step::Split(_) => Err(Error::Config("`split` is not a fitted step".into())),
+        Step::Lag(_) | Step::Window(_) | Step::Diff(_) => Err(Error::Config(format!(
+            "`{}` is not a fitted step",
+            step.name()
+        ))),
     }
 }
 
@@ -189,7 +194,7 @@ fn resolve_columns(
     }
 }
 
-fn to_float64(step_name: &str, name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
+pub(super) fn to_float64(step_name: &str, name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
     match array.data_type() {
         DataType::Float64 => Ok(Arc::clone(array)),
         DataType::Int64 => cast(array.as_ref(), &DataType::Float64)
@@ -450,7 +455,8 @@ impl FittedStep {
     }
 
     /// Applies this fitted step to `batch`; when `target` is `Some`, a missing `target` column in
-    /// `Select` is skipped (serving), while any other missing required column returns an error.
+    /// `Select` is skipped (serving), a series step on a missing target fails with a dedicated
+    /// message, and any other missing required column returns an error.
     pub(super) fn apply_with_target(
         &self,
         batch: &RecordBatch,
@@ -462,6 +468,9 @@ impl FittedStep {
             Self::Scale { params } => apply_scale(params, batch),
             Self::Ordinal { categories } => apply_ordinal(categories, batch),
             Self::OneHot { categories } => apply_one_hot(categories, batch),
+            Self::Lag(s) => series::apply_lag(s, target, batch),
+            Self::Window(s) => series::apply_window(s, target, batch),
+            Self::Diff(s) => series::apply_diff(s, target, batch),
         }
     }
 }
@@ -1027,6 +1036,13 @@ mod tests {
         });
         assert!(matches!(fit(&filter_step, "y", &b), Err(Error::Config(_))));
         assert!(matches!(fit(&split_step, "y", &b), Err(Error::Config(_))));
+        let lag_step = Step::Lag(series::LagStep {
+            column: "x".into(),
+            lags: vec![1],
+            order_by: "t".into(),
+            group_by: None,
+        });
+        assert!(matches!(fit(&lag_step, "y", &b), Err(Error::Config(m)) if m.contains("`lag`")));
     }
 
     #[test]

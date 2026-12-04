@@ -5,6 +5,8 @@
 
 #[cfg(feature = "ingest-csv")]
 pub(crate) mod csv;
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+pub(crate) mod normalize;
 #[cfg(feature = "ingest-parquet")]
 pub(crate) mod parquet;
 
@@ -19,7 +21,7 @@ use ::parquet::file::properties::WriterProperties;
 #[cfg(feature = "_read_parquet")]
 use arrow_array::RecordBatch;
 use arrow_array::RecordBatchReader;
-use arrow_schema::DataType;
+use arrow_schema::{DataType, TimeUnit};
 #[cfg(feature = "_read_parquet")]
 use arrow_select::concat::concat_batches;
 use mallops_core::{
@@ -38,7 +40,7 @@ pub(crate) const DATA_FILE: &str = "data.parquet";
 /// patch upgrades of the `parquet` crate.
 pub(crate) const CREATED_BY: &str = "mallops-std";
 
-/// Column type accepted in an expected `schema:` (v0.1 subset).
+/// Column type accepted in an expected `schema:`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ColumnType {
@@ -47,6 +49,8 @@ pub(crate) enum ColumnType {
     Float64,
     String,
     Date32,
+    /// Arrow `Timestamp(Millisecond, Some("UTC"))`.
+    Timestamp,
 }
 
 impl ColumnType {
@@ -57,10 +61,11 @@ impl ColumnType {
             Self::Float64 => DataType::Float64,
             Self::String => DataType::Utf8,
             Self::Date32 => DataType::Date32,
+            Self::Timestamp => DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
         }
     }
 
-    /// Inverse of [`Self::data_type`]; `None` for types outside the v0.1 subset.
+    /// Inverse of [`Self::data_type`]; `None` for types outside the supported subset.
     #[cfg(any(feature = "preprocess-tabular", feature = "train-smartcore"))]
     pub(crate) fn from_data_type(dt: &DataType) -> Option<Self> {
         Some(match dt {
@@ -69,6 +74,9 @@ impl ColumnType {
             DataType::Float64 => Self::Float64,
             DataType::Utf8 => Self::String,
             DataType::Date32 => Self::Date32,
+            DataType::Timestamp(TimeUnit::Millisecond, Some(tz)) if &**tz == "UTC" => {
+                Self::Timestamp
+            }
             _ => return None,
         })
     }
@@ -81,6 +89,29 @@ pub(crate) struct Column {
     pub(crate) name: String,
     #[serde(rename = "type")]
     pub(crate) ty: ColumnType,
+}
+
+/// Parses an RFC 3339 / ISO-8601 timestamp to milliseconds since the Unix epoch (UTC). Offsets are
+/// converted; a naive value is read as UTC; `YYYY-MM-DD` and a space separator are also accepted.
+/// Sub-millisecond digits are truncated.
+#[cfg(any(feature = "validate", feature = "preprocess-tabular"))]
+pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    let utc: arrow_array::timezone::Tz = "+00:00".parse().ok()?;
+    Some(
+        arrow_cast::parse::string_to_datetime(&utc, s)
+            .ok()?
+            .timestamp_millis(),
+    )
+}
+
+/// Formats milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+#[cfg(feature = "validate")]
+pub(crate) fn ms_to_rfc3339(ms: i64) -> String {
+    use arrow_array::temporal_conversions::as_datetime;
+    match as_datetime::<arrow_array::types::TimestampMillisecondType>(ms) {
+        Some(dt) => dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        None => format!("{ms}ms"),
+    }
 }
 
 /// Writes every batch of `reader` to an uncompressed Parquet file at `path`; returns the row count.
@@ -241,6 +272,26 @@ mod tests {
         let (_, b) = write("b.parquet");
         assert_eq!(rows, 2);
         assert_eq!(a, b);
+    }
+
+    #[cfg(any(feature = "validate", feature = "preprocess-tabular"))]
+    #[test]
+    fn ingest_parse_rfc3339_ms_accepts_offsets_naive_and_rejects_garbage() {
+        let t = 1_704_067_200_000;
+        assert_eq!(parse_rfc3339_ms("2024-01-01T00:00:00Z"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01T02:00:00+02:00"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01 00:00:00"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01T00:00:00.1239Z"), Some(t + 123));
+        assert_eq!(parse_rfc3339_ms("garbage"), None);
+    }
+
+    #[cfg(feature = "validate")]
+    #[test]
+    fn ingest_ms_to_rfc3339_round_trips() {
+        let s = ms_to_rfc3339(1_704_067_200_123);
+        assert_eq!(s, "2024-01-01T00:00:00.123Z");
+        assert_eq!(parse_rfc3339_ms(&s), Some(1_704_067_200_123));
     }
 
     #[test]

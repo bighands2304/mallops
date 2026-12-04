@@ -239,8 +239,8 @@ std/evaluate.classification  0.1.0    evaluate    model:model,test:features     
 std/evaluate.clustering      0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/evaluate.regression      0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/external                 0.1.0    custom      -                                                   -
-std/ingest.csv               0.1.0    ingest      -                                                   dataset:dataset
-std/ingest.parquet           0.1.0    ingest      -                                                   dataset:dataset
+std/ingest.csv               0.2.0    ingest      -                                                   dataset:dataset
+std/ingest.parquet           0.2.0    ingest      -                                                   dataset:dataset
 std/package                  0.1.0    package     model:model,preprocess?:transform,metrics?:metrics  package:package
 std/predict.batch            0.1.0    deploy      package:package,data:dataset                        predictions:dataset
 std/preprocess.tabular       0.1.0    preprocess  data:dataset                                        train:features,test:features,transform:transform

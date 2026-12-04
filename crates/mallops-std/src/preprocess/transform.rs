@@ -11,7 +11,7 @@ use std::sync::Arc;
 use arrow_array::types::Date32Type;
 use arrow_array::{
     ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, RecordBatchOptions,
-    StringArray,
+    StringArray, TimestampMillisecondArray,
 };
 use arrow_cast::parse::Parser;
 use arrow_schema::{Field, Schema};
@@ -19,7 +19,7 @@ use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 
 use super::steps::json_as_exact_i64;
-use crate::ingest::{Column, ColumnType};
+use crate::ingest::{Column, ColumnType, parse_rfc3339_ms};
 
 /// File name of the payload of a `transform` artifact.
 pub const TRANSFORM_FILE: &str = "transform.json";
@@ -275,6 +275,16 @@ fn build_column(
             "date32 (YYYY-MM-DD)",
             |v| v.as_str().and_then(parse_iso_date32),
         )?)),
+        ColumnType::Timestamp => Arc::new(
+            TimestampMillisecondArray::from(map_column(
+                n,
+                optional,
+                rows,
+                "timestamp (RFC 3339 string)",
+                |v| v.as_str().and_then(parse_rfc3339_ms),
+            )?)
+            .with_timezone("UTC"),
+        ),
     })
 }
 
@@ -539,6 +549,54 @@ mod tests {
         assert_eq!(parse_iso_date32("2025-01-00"), None);
         assert_eq!(parse_iso_date32("2025-01-32"), None);
         assert_eq!(parse_iso_date32("+025-01-01"), None);
+    }
+
+    #[test]
+    fn preprocess_steps_timestamp_apply_json_and_apply_batch_share_schema() {
+        let t = FittedTransform::new(
+            "y".into(),
+            vec![
+                Column {
+                    name: "ts".into(),
+                    ty: ColumnType::Timestamp,
+                },
+                Column {
+                    name: "y".into(),
+                    ty: ColumnType::Int64,
+                },
+            ],
+            vec![FittedStep::Select {
+                columns: vec!["ts".into()],
+            }],
+        );
+        let from_json = t
+            .apply_json(&json!([
+                {"ts": "2024-01-01T02:00:00+02:00"},
+                {"ts": null},
+                {"ts": "2024-01-01T00:00:01"}
+            ]))
+            .unwrap();
+        let batch = RecordBatch::try_from_iter([(
+            "ts",
+            Arc::new(
+                TimestampMillisecondArray::from(vec![
+                    Some(1_704_067_200_000),
+                    None,
+                    Some(1_704_067_201_000),
+                ])
+                .with_timezone("UTC"),
+            ) as ArrayRef,
+        )])
+        .unwrap();
+        let from_batch = t.apply_batch(&batch).unwrap();
+        assert_eq!(from_json, from_batch);
+        assert_eq!(
+            from_json.schema().field(0).data_type(),
+            &ColumnType::Timestamp.data_type()
+        );
+
+        let err = t.apply_json(&json!([{"ts": "nope"}])).unwrap_err();
+        assert!(err.to_string().contains("ts"), "{err}");
     }
 
     #[test]

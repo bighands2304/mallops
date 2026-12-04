@@ -117,7 +117,7 @@ All three blocks have `version: "0.1.0"` and `Stage::Evaluate`:
   - Otherwise, every column in the `test` Parquet schema except the target/label column is sent.
   - Supported Arrow feature column types are `Int64`, `Float64`, `Boolean`, and `Utf8`. Nulls are
     encoded as JSON `null`; non-finite `Float64` values (`NaN`, `±inf`) are also encoded as JSON
-    `null` (leaving handling to the predictor). Any other Arrow type (including `Date32`) fails with
+    `null` (leaving handling to the predictor). Any other Arrow type (including `Date32` and `Timestamp`) fails with
     `Error::Runtime`.
 - **Prediction call:** each row is encoded as `PredictInput::Json` (`{ "<col>": <val>, ... }`) and
   evaluated in a single `LoadedPredictor::predict_batch` call.

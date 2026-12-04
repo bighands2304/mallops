@@ -98,7 +98,7 @@ Validation rules (`validate_config`):
     bundled transform, all other columns — including `keep_columns` — are sent to the predictor.
   - Supported Arrow feature column types are `Int64`, `Float64`, `Boolean`, and `Utf8`. Nulls and
     non-finite `Float64` values (`NaN`, `±inf`) are encoded as JSON `null`; any other Arrow type
-    (including `Date32`) fails with `Error::Runtime`.
+    (including `Date32` and `Timestamp`) fails with `Error::Runtime`.
 - **Prediction call:** each row is encoded as `PredictInput::Json` (`{ "<col>": <val>, ... }`) and
   evaluated in a single `LoadedPredictor::predict_batch` call.
   Output shape violations (see [Errors](#errors)) are `Error::Runtime`.

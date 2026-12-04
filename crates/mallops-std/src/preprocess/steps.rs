@@ -8,11 +8,11 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int64Type};
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Datum, Float64Array, Int64Array, RecordBatch,
-    RecordBatchOptions, StringArray,
+    RecordBatchOptions, Scalar, StringArray, TimestampMillisecondArray,
 };
 use arrow_cast::cast;
 use arrow_ord::cmp;
-use arrow_schema::{ArrowError, DataType, Field, Schema};
+use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
 use arrow_select::filter::filter_record_batch;
 use mallops_core::Error;
 
@@ -91,6 +91,22 @@ fn compare_column(
                 ))
             })?;
             cmp_fn(col, &BooleanArray::new_scalar(b)).map_err(map_err)
+        }
+        DataType::Timestamp(TimeUnit::Millisecond, tz) => {
+            let ms = value
+                .as_str()
+                .and_then(crate::ingest::parse_rfc3339_ms)
+                .ok_or_else(|| {
+                    Error::Runtime(format!(
+                        "filter: column '{name}' is timestamp, incompatible value {value} \
+                         (expected an RFC 3339 string)"
+                    ))
+                })?;
+            // The scalar must carry the column's timezone or arrow rejects the comparison.
+            let scalar = Scalar::new(
+                TimestampMillisecondArray::from(vec![ms]).with_timezone_opt(tz.clone()),
+            );
+            cmp_fn(col, &scalar).map_err(map_err)
         }
         dt => Err(Error::Runtime(format!(
             "filter: column '{name}' has unsupported type {dt:?}"
@@ -866,6 +882,100 @@ mod tests {
         )
         .unwrap();
         assert_eq!(i64_col(&not_null, "i"), vec![Some(1), Some(2), Some(3)]);
+    }
+
+    fn ts_batch() -> RecordBatch {
+        // 2023-12-31T23:00:00Z, 2024-01-01T00:00:00Z, null, 2024-06-01T00:00:00Z
+        let ts = TimestampMillisecondArray::from(vec![
+            Some(1_704_063_600_000),
+            Some(1_704_067_200_000),
+            None,
+            Some(1_717_200_000_000),
+        ])
+        .with_timezone("UTC");
+        batch(&[
+            ("i", Arc::new(Int64Array::from(vec![1, 2, 3, 4]))),
+            ("ts", Arc::new(ts)),
+        ])
+    }
+
+    fn ts_filter(op: FilterOp, value: Option<serde_json::Value>) -> Result<Vec<i64>, Error> {
+        let out = filter(
+            &FilterStep {
+                column: "ts".into(),
+                op,
+                value,
+            },
+            &ts_batch(),
+        )?;
+        Ok(i64_col(&out, "i").into_iter().flatten().collect())
+    }
+
+    #[test]
+    fn preprocess_steps_filter_timestamp() {
+        let z = || Some(json!("2024-01-01T00:00:00Z"));
+        assert_eq!(ts_filter(FilterOp::Ge, z()).unwrap(), [2, 4]);
+        assert_eq!(ts_filter(FilterOp::Eq, z()).unwrap(), [2]);
+        assert_eq!(ts_filter(FilterOp::Lt, z()).unwrap(), [1]);
+        // Same instant expressed with an offset.
+        let off = Some(json!("2024-01-01T02:00:00+02:00"));
+        assert_eq!(ts_filter(FilterOp::Ge, off).unwrap(), [2, 4]);
+        // Date-only value is midnight UTC.
+        assert_eq!(
+            ts_filter(FilterOp::Gt, Some(json!("2024-01-01"))).unwrap(),
+            [4]
+        );
+        assert_eq!(ts_filter(FilterOp::IsNull, None).unwrap(), [3]);
+        assert_eq!(ts_filter(FilterOp::NotNull, None).unwrap(), [1, 2, 4]);
+        for bad in [
+            json!("not a date"),
+            json!(1_704_067_200_000_i64),
+            json!(true),
+        ] {
+            let err = ts_filter(FilterOp::Ge, Some(bad)).unwrap_err();
+            assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+            assert!(err.to_string().contains("'ts'"), "{err}");
+        }
+    }
+
+    #[test]
+    fn preprocess_steps_timestamp_untouched_by_default_and_rejected_when_explicit() {
+        let train = batch(&[
+            ("n", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+            ("s", Arc::new(StringArray::from(vec!["a", "b"]))),
+            (
+                "ts",
+                Arc::new(TimestampMillisecondArray::from(vec![1, 2]).with_timezone("UTC")),
+            ),
+        ]);
+        // Untouched with `columns: None`; rejected by name when listed explicitly.
+        let steps = |columns: Option<Vec<String>>| {
+            [
+                Step::Impute(ImputeStep {
+                    strategy: ImputeStrategy::Median,
+                    value: None,
+                    columns: columns.clone(),
+                }),
+                Step::Scale(ScaleStep {
+                    method: ScaleMethod::Standard,
+                    columns: columns.clone(),
+                }),
+                Step::Encode(EncodeStep {
+                    method: EncodeMethod::Ordinal,
+                    columns,
+                }),
+            ]
+        };
+        for step in &steps(None) {
+            let out = fit(step, "y", &train).unwrap().apply(&train).unwrap();
+            let idx = out.schema().index_of("ts").unwrap();
+            assert_eq!(out.column(idx).as_ref(), train.column(2).as_ref());
+        }
+        for step in &steps(Some(vec!["ts".to_owned()])) {
+            let err = fit(step, "y", &train).unwrap_err();
+            assert!(matches!(err, Error::Runtime(_)), "{step:?}: {err:?}");
+            assert!(err.to_string().contains("ts"), "{err}");
+        }
     }
 
     #[test]

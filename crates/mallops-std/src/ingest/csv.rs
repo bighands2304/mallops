@@ -5,18 +5,21 @@ use std::io::Seek;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use arrow_array::cast::AsArray;
+use arrow_array::{ArrayRef, RecordBatch, TimestampMillisecondArray};
 use arrow_csv::ReaderBuilder;
 use arrow_csv::reader::Format;
-use arrow_schema::{DataType, Field, Schema, TimeUnit};
+use arrow_schema::{ArrowError, DataType, Field, Schema};
 use mallops_core::{
     Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, CancelToken, Context, Error, Inputs,
     Stage,
 };
 use serde::Deserialize;
 
+use super::normalize::Normalize;
 use super::{
-    Column, DATA_FILE, blocking, dataset_outcome, dataset_port, parse_config, source_policy,
-    write_parquet,
+    Column, ColumnType, DATA_FILE, blocking, dataset_outcome, dataset_port, parse_config,
+    source_policy, write_parquet,
 };
 
 fn default_delimiter() -> char {
@@ -36,10 +39,36 @@ struct CsvConfig {
     #[serde(default = "default_has_header")]
     has_header: bool,
     schema: Option<Vec<Column>>,
+    /// strftime pattern (jiff `strtime`) shared by every `timestamp` column of `schema`.
+    timestamp_format: Option<String>,
 }
 
 impl CsvConfig {
     fn check(self) -> Result<Self, Error> {
+        if self.timestamp_format.is_some()
+            && !self
+                .schema
+                .iter()
+                .flatten()
+                .any(|c| c.ty == ColumnType::Timestamp)
+        {
+            return Err(Error::Config(
+                "timestamp_format requires at least one `type: timestamp` column in schema".into(),
+            ));
+        }
+        // Formatting a fixed instant rejects unknown or dangling directives.
+        if let Some(fmt) = &self.timestamp_format
+            && (fmt.is_empty()
+                || jiff::fmt::strtime::format(
+                    fmt.as_bytes(),
+                    &jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC),
+                )
+                .is_err())
+        {
+            return Err(Error::Config(format!(
+                "timestamp_format {fmt:?} is not a valid strftime pattern"
+            )));
+        }
         if !self.delimiter.is_ascii() || matches!(self.delimiter, '\n' | '\r' | '"') {
             return Err(Error::Config(format!(
                 "delimiter {:?} must be an ASCII character other than '\\n', '\\r', or '\"'",
@@ -50,14 +79,81 @@ impl CsvConfig {
     }
 }
 
-/// Arrow schema (all columns nullable) of an expected column list.
-fn arrow_schema(columns: &[Column]) -> Schema {
+/// Arrow schema (all columns nullable) used to read the expected column list.
+///
+/// `timestamp` columns are read as naive `Timestamp(ms)` (offsets converted, naive = UTC; arrow
+/// cannot parse the zone name "UTC" without `chrono-tz`) and relabelled UTC afterwards, or as
+/// `Utf8` when `timestamp_format` converts them row by row.
+fn arrow_schema(columns: &[Column], custom_format: bool) -> Schema {
     Schema::new(
         columns
             .iter()
-            .map(|c| Field::new(&c.name, c.ty.data_type(), true))
+            .map(|c| {
+                let ty = match (c.ty, custom_format) {
+                    (ColumnType::Timestamp, true) => DataType::Utf8,
+                    (ColumnType::Timestamp, false) => {
+                        DataType::Timestamp(arrow_schema::TimeUnit::Millisecond, None)
+                    }
+                    _ => c.ty.data_type(),
+                };
+                Field::new(&c.name, ty, true)
+            })
             .collect::<Vec<_>>(),
     )
+}
+
+/// Parses `s` with a strftime `format` (jiff `strtime`) to ms since the epoch: when the format
+/// yields an offset (`%z`, `%:z`, ...) it is honoured, otherwise the value is naive UTC
+/// (date-only formats mean midnight).
+fn parse_with_format(s: &str, format: &str) -> Option<i64> {
+    let tm = jiff::fmt::strtime::parse(format, s).ok()?;
+    let ts = if tm.offset().is_some() || tm.timestamp().is_some() {
+        tm.to_timestamp().ok()?
+    } else {
+        let dt = tm
+            .to_datetime()
+            .or_else(|_| {
+                tm.to_date()
+                    .map(|d| d.to_datetime(jiff::civil::Time::midnight()))
+            })
+            .ok()?;
+        jiff::tz::TimeZone::UTC.to_timestamp(dt).ok()?
+    };
+    Some(ts.as_millisecond())
+}
+
+/// Converts the `Utf8` columns at `indexes` of `batch` to `Timestamp(ms, UTC)` with a custom
+/// strftime `format` (`null` stays `null`) and returns every column; `row` is the number of rows
+/// already read, for error messages.
+fn parse_columns(
+    batch: &RecordBatch,
+    indexes: &[usize],
+    format: &str,
+    row: usize,
+) -> Result<Vec<ArrayRef>, ArrowError> {
+    let mut cols = batch.columns().to_vec();
+    for &i in indexes {
+        let values = batch
+            .column(i)
+            .as_string::<i32>()
+            .iter()
+            .enumerate()
+            .map(|(r, v)| {
+                v.map(|v| {
+                    parse_with_format(v, format).ok_or_else(|| {
+                        ArrowError::ParseError(format!(
+                            "column '{}', row {}: cannot parse {v:?} with timestamp_format {format:?}",
+                            batch.schema().field(i).name(),
+                            row + r + 1,
+                        ))
+                    })
+                })
+                .transpose()
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        cols[i] = Arc::new(TimestampMillisecondArray::from(values).with_timezone("UTC"));
+    }
+    Ok(cols)
 }
 
 fn check_header_names(expected: &[Column], header: &Schema) -> Result<(), Error> {
@@ -71,24 +167,6 @@ fn check_header_names(expected: &[Column], header: &Schema) -> Result<(), Error>
         want.join(", "),
         found.join(", "),
     )))
-}
-
-/// Promotes inferred `Timestamp(Second)` columns to `Timestamp(Millisecond)`: Parquet has no
-/// seconds unit, so seconds would be stored as a bare `INT64` that pandas/pyarrow read as integers.
-fn parquet_native_timestamps(schema: &Schema) -> Schema {
-    Schema::new(
-        schema
-            .fields()
-            .iter()
-            .map(|f| match f.data_type() {
-                DataType::Timestamp(TimeUnit::Second, tz) => f
-                    .as_ref()
-                    .clone()
-                    .with_data_type(DataType::Timestamp(TimeUnit::Millisecond, tz.clone())),
-                _ => f.as_ref().clone(),
-            })
-            .collect::<Vec<Field>>(),
-    )
 }
 
 fn read_and_write_csv(cfg: &CsvConfig, out: &Path, cancel: &CancelToken) -> Result<(), Error> {
@@ -121,7 +199,7 @@ fn read_and_write_csv(cfg: &CsvConfig, out: &Path, cancel: &CancelToken) -> Resu
                 )));
             }
             file.rewind().map_err(|e| read_err(&e))?;
-            arrow_schema(expected)
+            arrow_schema(expected, cfg.timestamp_format.is_some())
         }
         None => {
             let (inferred, _) = format
@@ -134,7 +212,7 @@ fn read_and_write_csv(cfg: &CsvConfig, out: &Path, cancel: &CancelToken) -> Resu
                 )));
             }
             file.rewind().map_err(|e| read_err(&e))?;
-            parquet_native_timestamps(&inferred)
+            inferred
         }
     };
 
@@ -142,7 +220,23 @@ fn read_and_write_csv(cfg: &CsvConfig, out: &Path, cancel: &CancelToken) -> Resu
         .with_format(format)
         .build(file)
         .map_err(|e| read_err(&e))?;
-    write_parquet(reader, out, &cfg.path, cancel)?;
+    // Timestamps (inferred, declared, or parsed with `timestamp_format`) all end up as ms UTC.
+    let mut normalize = Normalize::new(reader);
+    if let (Some(format), Some(expected)) = (&cfg.timestamp_format, &cfg.schema) {
+        let indexes: Vec<usize> = expected
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.ty == ColumnType::Timestamp)
+            .map(|(i, _)| i)
+            .collect();
+        let (format, mut row) = (format.clone(), 0);
+        normalize = normalize.with_pre(&indexes.clone(), move |b| {
+            let cols = parse_columns(b, &indexes, &format, row);
+            row += b.num_rows();
+            cols
+        });
+    }
+    write_parquet(normalize, out, &cfg.path, cancel)?;
     Ok(())
 }
 
@@ -151,7 +245,7 @@ pub(crate) struct IngestCsv(BlockSpec);
 
 impl IngestCsv {
     pub(crate) fn new() -> Self {
-        Self(BlockSpec::new("std/ingest.csv", "0.1.0", Stage::Ingest).with_output(dataset_port()))
+        Self(BlockSpec::new("std/ingest.csv", "0.2.0", Stage::Ingest).with_output(dataset_port()))
     }
 }
 
@@ -195,10 +289,10 @@ mod tests {
 
     use ::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use arrow_array::{
-        ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch,
+        Array, ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch,
         RecordBatchReader, StringArray,
     };
-    use arrow_schema::DataType;
+    use arrow_schema::{DataType, TimeUnit};
     use mallops_core::{CancelSource, DraftPayload, MemorySecretProvider, MemoryStore, RunId};
     use serde_json::json;
 
@@ -256,7 +350,7 @@ mod tests {
                 ty: ColumnType::String,
             },
         ];
-        let s = arrow_schema(&cols);
+        let s = arrow_schema(&cols, false);
         assert_eq!(s.fields().len(), 2);
         assert_eq!(s.field(0).name(), "id");
         assert_eq!(s.field(0).data_type(), &DataType::Int64);
@@ -434,8 +528,152 @@ mod tests {
             .unwrap();
         assert_eq!(
             builder.schema().field(0).data_type(),
-            &DataType::Timestamp(TimeUnit::Millisecond, None)
+            &DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()))
         );
+    }
+
+    /// Runs the block on `csv` with `extra` merged into the config; returns the output column 0
+    /// of the Parquet file (read back with the Arrow schema hint) or the run error.
+    async fn ingest_ts(csv: &str, extra: serde_json::Value) -> Result<RecordBatch, Error> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_csv(dir.path(), "in.csv", csv);
+        let workdir = tempfile::tempdir().unwrap();
+        let mut config = json!({ "path": path });
+        config
+            .as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        let (ctx, _cancel) = make_ctx(workdir.path(), config);
+        IngestCsv::new().run(&ctx, Inputs::new()).await?;
+        let (_, mut batches) = read_parquet_batches(&workdir.path().join(DATA_FILE));
+        Ok(batches.remove(0))
+    }
+
+    fn ts_values(batch: &RecordBatch, col: usize) -> Vec<Option<i64>> {
+        let a = batch
+            .column(col)
+            .as_primitive::<arrow_array::types::TimestampMillisecondType>();
+        assert_eq!(
+            a.data_type(),
+            &DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()))
+        );
+        a.iter().collect()
+    }
+
+    fn ts_schema() -> serde_json::Value {
+        json!({ "schema": [{ "name": "id", "type": "int64" }, { "name": "ts", "type": "timestamp" }] })
+    }
+
+    #[tokio::test]
+    async fn ingest_csv_schema_timestamp_offsets_and_naive_are_utc() {
+        // 2024-01-01T00:00:00Z = 1704067200000
+        let csv = "id,ts\n1,2024-01-01T00:00:00Z\n2,2024-01-01T02:00:00+02:00\n3,2024-01-01T00:00:00\n4,2024-01-01 00:00:00.123456\n5,\n6,2024-01-01\n";
+        let b = ingest_ts(csv, ts_schema()).await.unwrap();
+        assert_eq!(
+            ts_values(&b, 1),
+            vec![
+                Some(1_704_067_200_000),
+                Some(1_704_067_200_000),
+                Some(1_704_067_200_000),
+                Some(1_704_067_200_123),
+                None,
+                Some(1_704_067_200_000),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn ingest_csv_schema_timestamp_rejects_garbage() {
+        let err = ingest_ts("id,ts\n1,nope\n", ts_schema()).await.unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)), "{err}");
+    }
+
+    #[tokio::test]
+    async fn ingest_csv_inferred_timestamps_are_ms_utc() {
+        let csv = "ts\n2024-01-01T00:00:00.123456789Z\n2024-01-01T00:00:01Z\n";
+        let b = ingest_ts(csv, json!({})).await.unwrap();
+        assert_eq!(
+            ts_values(&b, 0),
+            vec![Some(1_704_067_200_123), Some(1_704_067_201_000)]
+        );
+    }
+
+    #[tokio::test]
+    async fn ingest_csv_timestamp_format_parses_custom_layouts() {
+        // (rows, format, expected). Date-only means midnight UTC; `%s` is epoch seconds; every
+        // offset specifier is honoured (`%z`, `%:z`); `%%z` is a literal, so the value is naive.
+        let cases = [
+            (
+                "1,01/02/2024 13:30\n2,\n",
+                "%d/%m/%Y %H:%M",
+                vec![Some(1_706_794_200_000), None],
+            ),
+            (
+                "1,2024-01-01 02:00:00 +0200",
+                "%Y-%m-%d %H:%M:%S %z",
+                vec![Some(1_704_067_200_000)],
+            ),
+            (
+                "1,2024-01-01 02:00:00 +02:00",
+                "%Y-%m-%d %H:%M:%S %:z",
+                vec![Some(1_704_067_200_000)],
+            ),
+            (
+                "1,2024-01-01 00:00:00 %z",
+                "%Y-%m-%d %H:%M:%S %%z",
+                vec![Some(1_704_067_200_000)],
+            ),
+            ("1,31.12.2023", "%d.%m.%Y", vec![Some(1_703_980_800_000)]),
+            ("1,1704067200", "%s", vec![Some(1_704_067_200_000)]),
+        ];
+        for (rows, format, expected) in cases {
+            let csv = format!("id,ts\n{rows}\n");
+            let cfg = json!({ "timestamp_format": format, "schema": ts_schema()["schema"] });
+            let b = ingest_ts(&csv, cfg).await.unwrap();
+            assert_eq!(ts_values(&b, 1), expected, "{format}");
+        }
+    }
+
+    #[tokio::test]
+    async fn ingest_csv_timestamp_format_error_names_column_row_and_value() {
+        let err = ingest_ts(
+            "id,ts\n1,01/02/2024\n2,bad\n",
+            json!({ "timestamp_format": "%d/%m/%Y", "schema": ts_schema()["schema"] }),
+        )
+        .await
+        .unwrap_err();
+        let msg = err.to_string();
+        assert!(matches!(err, Error::Runtime(_)));
+        assert!(
+            msg.contains("'ts'") && msg.contains("row 2") && msg.contains("bad"),
+            "{msg}"
+        );
+    }
+
+    #[test]
+    fn ingest_csv_timestamp_format_requires_a_timestamp_column() {
+        let block = IngestCsv::new();
+        for cfg in [
+            json!({ "path": "a.csv", "timestamp_format": "%s" }),
+            json!({ "path": "a.csv", "timestamp_format": "%s", "schema": [{ "name": "x", "type": "int64" }] }),
+        ] {
+            let err = block.validate_config(&cfg).unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{err}");
+        }
+        assert!(
+            block
+                .validate_config(&json!({ "path": "a.csv", "timestamp_format": "%s", "schema": [{ "name": "x", "type": "timestamp" }] }))
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn ingest_csv_timestamp_format_rejects_invalid_patterns() {
+        for fmt in ["", "%J", "%"] {
+            let cfg = json!({ "path": "a.csv", "timestamp_format": fmt, "schema": [{ "name": "x", "type": "timestamp" }] });
+            let err = IngestCsv::new().validate_config(&cfg).unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{fmt:?}: {err}");
+        }
     }
 
     #[tokio::test]

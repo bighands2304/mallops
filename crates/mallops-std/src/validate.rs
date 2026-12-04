@@ -51,14 +51,29 @@ enum OnFail {
 #[serde(untagged)]
 enum Bound {
     Num(Number),
-    Ts(String),
+    Ts(TsBound),
+}
+
+/// RFC 3339 bound as written (`raw`, echoed in the report) and parsed once (`ms`).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(from = "String")]
+struct TsBound {
+    raw: String,
+    /// Milliseconds since the epoch; `0` until [`Config::parse`] fills it in (or rejects the config).
+    ms: i64,
+}
+
+impl From<String> for TsBound {
+    fn from(raw: String) -> Self {
+        Self { raw, ms: 0 }
+    }
 }
 
 impl Bound {
     fn to_value(&self) -> Value {
         match self {
             Self::Num(n) => Value::Number(n.clone()),
-            Self::Ts(s) => Value::String(s.clone()),
+            Self::Ts(t) => Value::String(t.raw.clone()),
         }
     }
 }
@@ -100,12 +115,12 @@ impl Config {
                 "`${secret:...}` is not supported in `std/validate.tabular` config".into(),
             ));
         }
-        let cfg: Self = parse_config(config)?;
+        let mut cfg: Self = parse_config(config)?;
         let err = |m: String| Err(Error::Config(m));
         if cfg.schema.is_none() && !cfg.allow_extra_columns {
             return err("`allow_extra_columns: false` needs a `schema`".into());
         }
-        for (col, c) in &cfg.checks {
+        for (col, c) in &mut cfg.checks {
             if c.max_null_fraction.is_none()
                 && c.min.is_none()
                 && c.max.is_none()
@@ -121,18 +136,16 @@ impl Config {
                     "`checks.{col}.max_null_fraction` must be in [0, 1]"
                 ));
             }
-            let parse_ts = |field: &str, b: &Option<Bound>| -> Result<Option<i64>, Error> {
-                match b {
-                    Some(Bound::Ts(s)) => parse_rfc3339_ms(s).map(Some).ok_or_else(|| {
+            for (field, b) in [("min", &mut c.min), ("max", &mut c.max)] {
+                if let Some(Bound::Ts(t)) = b {
+                    t.ms = parse_rfc3339_ms(&t.raw).ok_or_else(|| {
                         Error::Config(format!(
-                            "`checks.{col}.{field}` is not a valid RFC 3339 timestamp: {s:?}"
+                            "`checks.{col}.{field}` is not a valid RFC 3339 timestamp: {:?}",
+                            t.raw
                         ))
-                    }),
-                    _ => Ok(None),
+                    })?;
                 }
-            };
-            let lo_ts = parse_ts("min", &c.min)?;
-            let hi_ts = parse_ts("max", &c.max)?;
+            }
             match (&c.min, &c.max) {
                 (Some(Bound::Num(lo)), Some(Bound::Num(hi))) => {
                     if lo
@@ -143,8 +156,8 @@ impl Config {
                         return err(format!("`checks.{col}.min` must not exceed `max`"));
                     }
                 }
-                (Some(Bound::Ts(_)), Some(Bound::Ts(_))) => {
-                    if lo_ts > hi_ts {
+                (Some(Bound::Ts(lo)), Some(Bound::Ts(hi))) => {
+                    if lo.ms > hi.ms {
                         return err(format!("`checks.{col}.min` must not exceed `max`"));
                     }
                 }
@@ -301,10 +314,8 @@ fn bound(a: &ArrayRef, b: &Bound, is_min: bool) -> (bool, Value) {
                 ),
             }
         }
-        Bound::Ts(s) => {
-            let Some(want) = parse_rfc3339_ms(s) else {
-                return (false, json!(format!("invalid timestamp bound {s:?}")));
-            };
+        Bound::Ts(TsBound { ms: want, .. }) => {
+            let want = *want;
             match a.data_type() {
                 DataType::Timestamp(TimeUnit::Millisecond, _) => {
                     let vals = a
@@ -396,7 +407,9 @@ fn type_name(dt: &DataType) -> String {
         DataType::Float64 => "float64".into(),
         DataType::Utf8 => "string".into(),
         DataType::Date32 => "date32".into(),
-        DataType::Timestamp(TimeUnit::Millisecond, _) => "timestamp".into(),
+        DataType::Timestamp(TimeUnit::Millisecond, Some(tz)) if &**tz == "UTC" => {
+            "timestamp".into()
+        }
         other => other.to_string(),
     }
 }
@@ -1027,6 +1040,14 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn validate_type_name_is_timestamp_only_for_ms_utc() {
+        let ms = |tz: Option<&str>| DataType::Timestamp(TimeUnit::Millisecond, tz.map(Into::into));
+        assert_eq!(type_name(&ms(Some("UTC"))), "timestamp");
+        assert_ne!(type_name(&ms(None)), "timestamp");
+        assert_ne!(type_name(&ms(Some("+00:00"))), "timestamp");
+    }
+
     // ---- block + gate inside the runtime ----
 
     fn write_test_parquet(batch: &RecordBatch, path: &Path) {
@@ -1039,7 +1060,7 @@ mod tests {
         Manifest::new(ArtifactKind::Dataset, "parquet").with_metadata_entry("target", json!("y"))
     }
 
-    struct Src(BlockSpec);
+    struct Src(BlockSpec, RecordBatch);
 
     impl Block for Src {
         fn spec(&self) -> &BlockSpec {
@@ -1052,7 +1073,7 @@ mod tests {
         ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
             Box::pin(async move {
                 let path = ctx.workdir().join(DATA_FILE);
-                write_test_parquet(&batch(), &path);
+                write_test_parquet(&self.1, &path);
                 let d = OutputDraft::new(data_manifest(), DraftPayload::File(path));
                 Ok(BlockOutcome::Produced(OutputDrafts::new().with("out", d)))
             })
@@ -1081,12 +1102,14 @@ mod tests {
     }
 
     async fn gate_run(cfg: Value) -> (RunSummary, Arc<MemoryStore>) {
+        gate_run_with(batch(), cfg).await
+    }
+
+    async fn gate_run_with(data: RecordBatch, cfg: Value) -> (RunSummary, Arc<MemoryStore>) {
         let dataset = |n| Port::new(n, ArtifactKind::Dataset).with_format("parquet");
         let mut reg = BlockRegistry::new();
-        reg.register(Arc::new(Src(
-            BlockSpec::new("t/src", "1", Stage::Ingest).with_output(dataset("out"))
-        )))
-        .unwrap();
+        let spec = BlockSpec::new("t/src", "1", Stage::Ingest).with_output(dataset("out"));
+        reg.register(Arc::new(Src(spec, data))).unwrap();
         reg.register(Arc::new(ValidateTabular::new())).unwrap();
         reg.register(Arc::new(Down(
             BlockSpec::new("t/down", "1", Stage::Train)
@@ -1149,6 +1172,29 @@ mod tests {
             .unwrap();
         assert_eq!(report.manifest().kind, ArtifactKind::Metrics);
         assert_eq!(report.manifest().metadata["passed"], true);
+    }
+
+    #[tokio::test]
+    async fn validate_tabular_gate_reads_timestamp_parquet() {
+        let t = parse_rfc3339_ms("2024-01-01T00:00:00Z").unwrap();
+        let cfg = |min: &str| {
+            json!({
+                "schema": [{"name": "ts", "type": "timestamp"}],
+                "checks": { "ts": { "min": min, "unique": true } }
+            })
+        };
+        let data = timestamps(vec![Some(t), None, Some(t + 1000)]);
+        let (s, store) = gate_run_with(data.clone(), cfg("2024-01-01T00:00:00Z")).await;
+        assert!(s.is_success());
+        let report = store
+            .get(&s.nodes["val"].outputs["report"])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(report.manifest().metadata["passed"], true);
+
+        let (s, _) = gate_run_with(data, cfg("2024-01-01T00:00:01Z")).await;
+        assert_eq!(s.nodes["val"].status, Status::Failed);
     }
 
     #[tokio::test]

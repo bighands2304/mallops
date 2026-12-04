@@ -90,7 +90,7 @@ before execution.
 ### Supported column types
 
 Columns present immediately before `split` (after pre-split `select`/`filter`) and in the final
-output must use the v0.1 Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`
+output must use the Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`
 (`Timestamp(ms, "UTC")`). Any other column type fails with `Error::Runtime` (use a `select` step
 before `split` to exclude unsupported columns).
 
@@ -242,7 +242,7 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 | Empty or duplicate `select.columns`, or invalid `filter.value`/`impute.value` combination | `Error::Config` (caught by `mallops validate`) |
 | Unreadable or corrupted input Parquet file | `Error::Runtime` |
 | `target` column missing from input dataset | `Error::Runtime` |
-| Unsupported Arrow column type (outside `bool`, `int64`, `float64`, `string`, `date32`) | `Error::Runtime` |
+| Unsupported Arrow column type (outside `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`) | `Error::Runtime` |
 | Empty dataset or 0-row partition after `split` or post-split `filter` | `Error::Runtime` |
 | Unknown column name in a step, or explicitly naming `target` in `impute`, `scale`, or `encode` | `Error::Runtime` |
 | Incompatible column type or value in `filter`, `impute`, `scale`, or `encode` | `Error::Runtime` |

@@ -18,6 +18,7 @@ blocks:
         - { name: plan, type: string }
         - { name: churned, type: bool }
         - { name: customer_id, type: int64 }
+        - { name: signed_up, type: timestamp }
       allow_extra_columns: false
       min_rows: 100
       checks:
@@ -32,6 +33,9 @@ blocks:
           allowed: ["free", "pro", "enterprise"]
         customer_id:
           unique: true
+        signed_up:
+          min: "2020-01-01T00:00:00Z"
+          max: "2030-01-01T00:00:00+01:00"
       on_fail: fail
 ```
 

@@ -1022,7 +1022,8 @@ mod tests {
         let split_step = Step::Split(SplitStep {
             test: 0.2,
             validation: None,
-            seed: 1,
+            seed: Some(1),
+            by: None,
         });
         assert!(matches!(fit(&filter_step, "y", &b), Err(Error::Config(_))));
         assert!(matches!(fit(&split_step, "y", &b), Err(Error::Config(_))));

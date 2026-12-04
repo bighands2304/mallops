@@ -61,7 +61,7 @@ pub(crate) enum Step {
     Scale(ScaleStep),
     /// Encode string columns with categories fitted on the training partition.
     Encode(EncodeStep),
-    /// Seeded row split into train / validation / test.
+    /// Row split into train / validation / test (seeded shuffle, or ordered by a column).
     Split(SplitStep),
 }
 
@@ -164,15 +164,18 @@ pub(crate) enum EncodeMethod {
     OneHot,
 }
 
-/// `split: { test, validation?, seed }`.
-#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+/// `split: { test, validation?, seed }` (shuffled) or `split: { by, test, validation? }` (by time).
+#[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SplitStep {
     /// Fraction of rows in `test`, in `(0, 1)`.
     pub(crate) test: f64,
     /// Fraction of rows in `validation`, in `(0, 1)`; absent = no `validation` output.
     pub(crate) validation: Option<f64>,
-    pub(crate) seed: u64,
+    /// Required without `by`, forbidden with it.
+    pub(crate) seed: Option<u64>,
+    /// Order rows by this column (oldest → `train`, newest → `test`) instead of shuffling.
+    pub(crate) by: Option<String>,
 }
 
 impl PreprocessConfig {
@@ -184,9 +187,9 @@ impl PreprocessConfig {
     }
 
     /// The single `split` step (present after [`Self::parse`]).
-    pub(crate) fn split(&self) -> Option<SplitStep> {
+    pub(crate) fn split(&self) -> Option<&SplitStep> {
         self.steps.iter().find_map(|s| match s {
-            Step::Split(s) => Some(*s),
+            Step::Split(s) => Some(s),
             _ => None,
         })
     }
@@ -204,6 +207,22 @@ impl PreprocessConfig {
                         return err(i, "`split` must appear exactly once".into());
                     }
                     split_at = Some(i);
+                    match (&s.by, s.seed) {
+                        (Some(_), Some(_)) => {
+                            return err(
+                                i,
+                                "split.seed is not allowed with split.by (the split is not shuffled)"
+                                    .into(),
+                            );
+                        }
+                        (None, None) => {
+                            return err(i, "split.seed is required without split.by".into());
+                        }
+                        (Some(b), None) if b.is_empty() => {
+                            return err(i, "split.by must not be empty".into());
+                        }
+                        _ => {}
+                    }
                     let ratio_ok = |r: f64| r > 0.0 && r < 1.0;
                     if !ratio_ok(s.test) {
                         return err(i, format!("split.test {} must be in (0, 1)", s.test));
@@ -373,7 +392,7 @@ fn execute_blocking(
     }
 
     let Some((split_pos, split_step)) = cfg.steps.iter().enumerate().find_map(|(i, s)| match s {
-        Step::Split(sp) => Some((i, *sp)),
+        Step::Split(sp) => Some((i, sp)),
         _ => None,
     }) else {
         return Err(Error::Config("steps: a `split` step is required".into()));
@@ -704,10 +723,11 @@ mod tests {
         assert_eq!(c.steps.len(), 8);
         assert_eq!(
             c.split(),
-            Some(SplitStep {
+            Some(&SplitStep {
                 test: 0.2,
                 validation: Some(0.1),
-                seed: 42
+                seed: Some(42),
+                by: None
             })
         );
     }
@@ -770,6 +790,30 @@ mod tests {
             PreprocessConfig::parse(&json!({ "steps": [split] })),
             Err(Error::Config(_))
         ));
+    }
+
+    #[test]
+    fn preprocess_split_seed_by_exclusive_in_config() {
+        for (split, msg) in [
+            (
+                json!({ "test": 0.2, "by": "ts", "seed": 1 }),
+                "not allowed with split.by",
+            ),
+            (json!({ "test": 0.2 }), "split.seed is required"),
+            (
+                json!({ "test": 0.2, "by": "" }),
+                "split.by must not be empty",
+            ),
+        ] {
+            let e =
+                PreprocessConfig::parse(&json!({ "target": "y", "steps": [{ "split": split }] }))
+                    .unwrap_err();
+            assert!(matches!(&e, Error::Config(m) if m.contains(msg)), "{e}");
+        }
+        PreprocessConfig::parse(
+            &json!({ "target": "y", "steps": [{ "split": { "test": 0.2, "by": "ts" } }] }),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -1307,7 +1351,8 @@ mod tests {
         let split_step = SplitStep {
             test: 0.2,
             validation: None,
-            seed: 42,
+            seed: Some(42),
+            by: None,
         };
         let config = json!({
             "target": "y",
@@ -1344,7 +1389,7 @@ mod tests {
         let block_test = read_parquet_batch(test_file, &CancelSource::new().token()).unwrap();
 
         // Reconstruct the exact raw test rows using the same split parameters.
-        let raw_test = split::split_batch(&dataset, split_step).unwrap().test;
+        let raw_test = split::split_batch(&dataset, &split_step).unwrap().test;
         assert!(
             (0..3).any(|c| raw_test.column(c).null_count() > 0),
             "raw test split should contain at least one null"

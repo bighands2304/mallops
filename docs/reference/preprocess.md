@@ -142,91 +142,28 @@ appear **exactly once** in `steps`. `split` is **not** recorded in `transform.js
 |---|---|---|---|
 | `test` | `f64` in `(0, 1)` | required | Fraction of rows assigned to `test` (`floor(n * test)`). |
 | `validation` | `f64` in `(0, 1)` | none | Optional fraction assigned to `validation` (`floor(n * validation)`), with `test + validation < 1`. Enables the `validation` output port. |
-| `seed` | `u64` | required | PRNG seed for the Fisher-Yates shuffle. |
+| `seed` | `u64` | required without `by`, forbidden with `by` | PRNG seed for the Fisher-Yates shuffle. |
+| `by` | column name | none | Time-ordered split without shuffle: oldest values of `by` go to `train`, then `validation`, then `test`. |
 
 !!! note "Deterministic split order"
-    `split` uses an internal SplitMix64 PRNG and assigns `test` first, then `validation` (if set),
-    then `train` (the remainder). Toggling `validation` with the same `seed` leaves the `test`
-    partition unchanged. Each partition is sorted by original row index to preserve relative row
-    order.
+    Without `by`, `split` uses an internal SplitMix64 PRNG and assigns `test` first, then
+    `validation` (if set), then `train` (the remainder). Toggling `validation` with the same `seed`
+    leaves the `test` partition unchanged. Each partition is sorted by original row index to
+    preserve relative row order.
 
-### `impute`
-
-Replaces null values with statistics or constants fitted on `train`. Must appear after `split`.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `strategy` | `mean` \| `median` \| `constant` | required | Imputation strategy. |
-| `value` | number \| string | none | Fill value. Required when `strategy: constant`; forbidden for `mean` and `median`. |
-| `columns` | list of strings | auto | Columns to impute. Defaults to all non-target numeric (`int64`, `float64`) columns, or all non-target `string` columns when `strategy: constant` with a string `value`. |
-
-- Output columns are non-nullable. `int64` columns remain `int64` when filled with an exact integer
-  constant, and are promoted to `float64` otherwise (e.g. `mean`, `median`, or float constant).
-- Explicitly listing `target` in `columns`, non-finite values (`NaN`, `±inf`), all-null numeric
-  columns under `mean`/`median`, or type mismatches fail with `Error::Runtime`.
-
-### `scale`
-
-Applies affine scaling `x' = (x - offset) / scale` fitted on `train`. Must appear after `split`.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `method` | `standard` \| `minmax` | required | `standard`: z-score using `train` mean and population standard deviation (`N`). `minmax`: `(x - min) / (max - min)` using `train` min and max. |
-| `columns` | list of strings | all non-target numeric (`int64`, `float64`) | Columns to scale. |
-
-- Output columns have type `float64` (nulls are preserved).
-- When `scale == 0.0` (a constant column on `train`), non-null values map to `0.0`.
-- All-null columns, non-finite values (`NaN`, `±inf`), and `f64` range overflows fail with
-  `Error::Runtime`.
-
-### `encode`
-
-Encodes `string` columns using categories discovered on `train` (sorted lexicographically). Must
-appear after `split`.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `method` | `ordinal` \| `one_hot` | required | `ordinal`: replaces `<col>` with non-nullable `int64` category indices (`0..k-1`); unseen values and nulls map to `-1`. `one_hot`: replaces `<col>` with one non-nullable `float64` column `<col>=<category>` per category (`1.0` / `0.0`); unseen values and nulls produce all `0.0`. |
-| `columns` | list of strings | all non-target `string` columns | Columns to encode. |
-
-- Under `one_hot`, if a generated `<col>=<category>` column name collides with an existing column or
-  another generated column, execution fails with `Error::Runtime`.
-
-## Fitted transform (`transform.json`)
-
-The `transform` output is a single compact, deterministic JSON file (`v: 1`):
-
-```json
-{
-  "v": 1,
-  "target": "churned",
-  "input": [
-    { "name": "tenure_months", "type": "int64" },
-    { "name": "monthly_charges", "type": "float64" },
-    { "name": "support_calls", "type": "int64" },
-    { "name": "contract", "type": "string" },
-    { "name": "churned", "type": "int64" }
-  ],
-  "steps": [
-    { "select": { "columns": ["tenure_months", "monthly_charges", "support_calls", "contract", "churned"] } },
-    { "scale": { "params": { "monthly_charges": { "offset": 65.0, "scale": 20.0 } } } },
-    { "one_hot": { "categories": { "contract": ["month", "year"] } } }
-  ]
-}
-```
-
-- `input` captures the schema immediately before `split` (after pre-split `select` and `filter`).
-- `steps` replays `select`, `impute`, `scale`, and `encode` (`ordinal` / `one_hot`) in order.
-  `filter` and `split` are never replayed.
-- Reloaded by [`std/package`](package.md), [`std/predict.batch`](predict-batch.md), and
-  [`mallops serve`](serve.md): at inference time, the `target` column is optional, extra input
-  columns are ignored, and missing non-target columns or type mismatches fail with `Error::Runtime`.
+!!! note "Time-ordered split (`by`)"
+    Partition sizes use the same `floor` fractions. Rows tied on `by` at a boundary all go to the
+    **later** partition, so every `train` value is strictly smaller than every `validation` value,
+    and every `validation` value is strictly smaller than every `test` value. Row order inside each
+    partition is the original one. `by` must be `int64`, `float64`, `date32` or `timestamp` and
+    must not contain nulls. If ties leave a partition empty the block fails (the message mentions
+    `ties`).
 
 ## Cache
 
 `CachePolicy::Deterministic { extra_hash: None }`.
 
-- Same input `data` artifact, config (including `split.seed`), node `seed:`, and block version
+- Same input `data` artifact, config (including `split.seed` / `split.by`), node `seed:`, and block version
   (`0.1.0`) hit the cache.
 - Output Parquet files are uncompressed (`created_by: "mallops-std"`) and `transform.json` uses
   deterministic field and `BTreeMap` key ordering, so identical inputs always produce identical
@@ -237,12 +174,13 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 | Situation | Error |
 |---|---|
 | Unknown field in `with:` or any step, or empty `target` | `Error::Config` (caught by `mallops validate`) |
-| Missing or duplicate `split`, or `split.test`/`split.validation` outside `(0, 1)` or `test + validation >= 1` | `Error::Config` (caught by `mallops validate`) |
+| Missing or duplicate `split`, `split.seed` together with `split.by` or missing without it, or `split.test`/`split.validation` outside `(0, 1)` or `test + validation >= 1` | `Error::Config` (caught by `mallops validate`) |
 | Stateful step (`impute`, `scale`, `encode`) placed before `split` | `Error::Config` (caught by `mallops validate`) |
 | Empty or duplicate `select.columns`, or invalid `filter.value`/`impute.value` combination | `Error::Config` (caught by `mallops validate`) |
 | Unreadable or corrupted input Parquet file | `Error::Runtime` |
 | `target` column missing from input dataset | `Error::Runtime` |
 | Unsupported Arrow column type (outside `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`) | `Error::Runtime` |
+| `split.by` column missing, containing nulls or of another type (e.g. string) | `Error::Runtime` |
 | Empty dataset or 0-row partition after `split` or post-split `filter` | `Error::Runtime` |
 | Unknown column name in a step, or explicitly naming `target` in `impute`, `scale`, or `encode` | `Error::Runtime` |
 | Incompatible column type or value in `filter`, `impute`, `scale`, or `encode` | `Error::Runtime` |

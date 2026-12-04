@@ -10,16 +10,32 @@ pub(crate) mod parquet;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+use std::sync::Arc;
 
 use ::parquet::arrow::ArrowWriter;
 #[cfg(feature = "_read_parquet")]
 use ::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use ::parquet::basic::Compression;
 use ::parquet::file::properties::WriterProperties;
-#[cfg(feature = "_read_parquet")]
+#[cfg(all(
+    feature = "_read_parquet",
+    not(any(feature = "ingest-csv", feature = "ingest-parquet"))
+))]
 use arrow_array::RecordBatch;
 use arrow_array::RecordBatchReader;
-use arrow_schema::DataType;
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+use arrow_array::cast::AsArray;
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+use arrow_array::types::{
+    TimestampMicrosecondType, TimestampMillisecondType, TimestampNanosecondType,
+    TimestampSecondType,
+};
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+use arrow_array::{ArrayRef, RecordBatch};
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+use arrow_schema::{ArrowError, Schema, SchemaRef};
+use arrow_schema::{DataType, TimeUnit};
 #[cfg(feature = "_read_parquet")]
 use arrow_select::concat::concat_batches;
 use mallops_core::{
@@ -47,6 +63,8 @@ pub(crate) enum ColumnType {
     Float64,
     String,
     Date32,
+    /// Arrow `Timestamp(Millisecond, Some("UTC"))`.
+    Timestamp,
 }
 
 impl ColumnType {
@@ -57,6 +75,7 @@ impl ColumnType {
             Self::Float64 => DataType::Float64,
             Self::String => DataType::Utf8,
             Self::Date32 => DataType::Date32,
+            Self::Timestamp => DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
         }
     }
 
@@ -69,6 +88,9 @@ impl ColumnType {
             DataType::Float64 => Self::Float64,
             DataType::Utf8 => Self::String,
             DataType::Date32 => Self::Date32,
+            DataType::Timestamp(TimeUnit::Millisecond, Some(tz)) if &**tz == "UTC" => {
+                Self::Timestamp
+            }
             _ => return None,
         })
     }
@@ -81,6 +103,123 @@ pub(crate) struct Column {
     pub(crate) name: String,
     #[serde(rename = "type")]
     pub(crate) ty: ColumnType,
+}
+
+/// Schema with field metadata dropped and every `Timestamp` column relabelled `Timestamp(ms, UTC)`.
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+pub(crate) fn normalize_schema(schema: &Schema) -> Schema {
+    let ts = ColumnType::Timestamp.data_type();
+    Schema::new(
+        schema
+            .fields()
+            .iter()
+            .map(|f| {
+                let f = f
+                    .as_ref()
+                    .clone()
+                    .with_metadata(std::collections::HashMap::new());
+                if matches!(f.data_type(), DataType::Timestamp(..)) {
+                    f.with_data_type(ts.clone())
+                } else {
+                    f
+                }
+            })
+            .collect::<Vec<_>>(),
+    )
+}
+
+/// Converts a `Timestamp` array of any unit and time zone to `Timestamp(ms, UTC)`; other arrays
+/// pass through. Sub-millisecond precision is truncated toward zero. Timestamps are stored as
+/// UTC instants, so the source time zone only affects the label, never the value.
+///
+/// Done by hand because arrow cannot parse the zone name `"UTC"` without `chrono-tz`.
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+pub(crate) fn to_ms_utc(array: &ArrayRef) -> Result<ArrayRef, ArrowError> {
+    let overflow =
+        |v: i64| ArrowError::ComputeError(format!("timestamp {v} overflows milliseconds"));
+    let DataType::Timestamp(unit, _) = array.data_type() else {
+        return Ok(Arc::clone(array));
+    };
+    let out = match unit {
+        TimeUnit::Second => array
+            .as_primitive::<TimestampSecondType>()
+            .try_unary::<_, TimestampMillisecondType, _>(|v| {
+                v.checked_mul(1000).ok_or_else(|| overflow(v))
+            })?,
+        TimeUnit::Millisecond => array.as_primitive::<TimestampMillisecondType>().clone(),
+        TimeUnit::Microsecond => array
+            .as_primitive::<TimestampMicrosecondType>()
+            .unary::<_, TimestampMillisecondType>(|v| v / 1_000),
+        TimeUnit::Nanosecond => array
+            .as_primitive::<TimestampNanosecondType>()
+            .unary::<_, TimestampMillisecondType>(|v| v / 1_000_000),
+    };
+    Ok(Arc::new(out.with_timezone("UTC")))
+}
+
+/// Reader wrapper that drops source schema and field key-value metadata (e.g. `pandas`) so
+/// identical data from different writers produces identical Parquet bytes, and normalizes every
+/// `Timestamp` column to `Timestamp(ms, UTC)` ([`to_ms_utc`]).
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+pub(crate) struct Normalize<R> {
+    inner: R,
+    schema: SchemaRef,
+}
+
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+impl<R: RecordBatchReader> Normalize<R> {
+    pub(crate) fn new(inner: R) -> Self {
+        let schema = Arc::new(normalize_schema(&inner.schema()));
+        Self { inner, schema }
+    }
+}
+
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+impl<R: RecordBatchReader> Iterator for Normalize<R> {
+    type Item = Result<RecordBatch, ArrowError>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.inner.next().map(|res| {
+            let batch = res?;
+            let cols = batch
+                .columns()
+                .iter()
+                .map(to_ms_utc)
+                .collect::<Result<Vec<_>, _>>()?;
+            RecordBatch::try_new(Arc::clone(&self.schema), cols)
+        })
+    }
+}
+
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+impl<R: RecordBatchReader> RecordBatchReader for Normalize<R> {
+    fn schema(&self) -> SchemaRef {
+        Arc::clone(&self.schema)
+    }
+}
+
+/// Parses an RFC 3339 / ISO-8601 timestamp to milliseconds since the Unix epoch (UTC). Offsets are
+/// converted; a naive value is read as UTC; `YYYY-MM-DD` and a space separator are also accepted.
+/// Sub-millisecond digits are truncated.
+#[cfg(any(feature = "validate", feature = "preprocess-tabular"))]
+pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    let utc: arrow_array::timezone::Tz = "+00:00".parse().ok()?;
+    Some(
+        arrow_cast::parse::string_to_datetime(&utc, s)
+            .ok()?
+            .timestamp_millis(),
+    )
+}
+
+/// Formats milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+#[cfg(feature = "validate")]
+#[allow(dead_code)] // first caller: std/validate.tabular timestamp bounds (#79)
+pub(crate) fn ms_to_rfc3339(ms: i64) -> String {
+    use arrow_array::temporal_conversions::as_datetime;
+    match as_datetime::<arrow_array::types::TimestampMillisecondType>(ms) {
+        Some(dt) => dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        None => format!("{ms}ms"),
+    }
 }
 
 /// Writes every batch of `reader` to an uncompressed Parquet file at `path`; returns the row count.
@@ -241,6 +380,26 @@ mod tests {
         let (_, b) = write("b.parquet");
         assert_eq!(rows, 2);
         assert_eq!(a, b);
+    }
+
+    #[cfg(any(feature = "validate", feature = "preprocess-tabular"))]
+    #[test]
+    fn ingest_parse_rfc3339_ms_accepts_offsets_naive_and_rejects_garbage() {
+        let t = 1_704_067_200_000;
+        assert_eq!(parse_rfc3339_ms("2024-01-01T00:00:00Z"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01T02:00:00+02:00"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01 00:00:00"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01T00:00:00.1239Z"), Some(t + 123));
+        assert_eq!(parse_rfc3339_ms("garbage"), None);
+    }
+
+    #[cfg(feature = "validate")]
+    #[test]
+    fn ingest_ms_to_rfc3339_round_trips() {
+        let s = ms_to_rfc3339(1_704_067_200_123);
+        assert_eq!(s, "2024-01-01T00:00:00.123Z");
+        assert_eq!(parse_rfc3339_ms(&s), Some(1_704_067_200_123));
     }
 
     #[test]

@@ -974,6 +974,7 @@ dependencies = [
  "arrow-select",
  "axum",
  "blake3",
+ "chrono",
  "mallops-core",
  "nix",
  "parquet",

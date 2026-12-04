@@ -17,7 +17,7 @@ workspace = true
 [features]
 default = ["ingest", "preprocess-tabular"]
 ingest = ["ingest-csv", "ingest-parquet"]
-ingest-csv = ["dep:arrow-csv", "_ingest"]
+ingest-csv = ["dep:arrow-csv", "dep:chrono", "_ingest"]
 ingest-parquet = ["_ingest"]
 preprocess-tabular = ["_ingest", "_read_parquet", "dep:arrow-cast", "dep:arrow-ord", "dep:arrow-select"]
 external = ["dep:nix", "dep:tracing", "tokio/io-util", "tokio/process", "tokio/time"]
@@ -26,7 +26,7 @@ predictor = []
 package = []
 evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]
 predict-batch = ["package", "predictor", "_ingest", "_read_parquet", "dep:arrow-select"]
-validate = ["_ingest", "_read_parquet", "dep:arrow-select"]
+validate = ["_ingest", "_read_parquet", "dep:arrow-cast", "dep:arrow-select"]
 predict-smartcore = ["predictor", "dep:smartcore"]
 predict-external = ["predictor", "tokio/process", "tokio/io-util", "tokio/time"]
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
@@ -52,6 +52,8 @@ arrow-csv = { version = "60", optional = true }
 arrow-ord = { version = "60", optional = true }
 arrow-schema = { version = "60", optional = true }
 arrow-select = { version = "60", optional = true }
+# `timestamp_format` of std/ingest.csv (strftime parsing); version already in Cargo.lock via arrow.
+chrono = { version = "0.4.45", default-features = false, features = ["std"], optional = true }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "lz4", "flate2-zlib-rs", "zstd"], optional = true }
 # Native classic ML for std/train.smartcore and the smartcore predictor (pure Rust, no BLAS).
 # `serde` persists the non-linear models (ADR-0010); `std_rand` stays off: an unset seed is 0.

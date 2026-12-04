@@ -1,21 +1,18 @@
 //! `std/ingest.parquet`: reads a local Parquet file into a Parquet `dataset`.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use ::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use arrow_array::{RecordBatch, RecordBatchReader};
-use arrow_schema::{ArrowError, Schema, SchemaRef};
+use arrow_schema::Schema;
 use mallops_core::{
     Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context, Error, Inputs, Stage,
 };
 use serde::Deserialize;
 
 use super::{
-    Column, DATA_FILE, blocking, dataset_outcome, dataset_port, parse_config, source_policy,
-    write_parquet,
+    Column, DATA_FILE, Normalize, blocking, dataset_outcome, dataset_port, normalize_schema,
+    parse_config, source_policy, write_parquet,
 };
 
 #[derive(Debug, Deserialize)]
@@ -26,7 +23,7 @@ struct Config {
 }
 
 /// Checks that `actual` has exactly the `expected` column names and types, in order
-/// (nullability is ignored).
+/// (nullability is ignored). `actual` is the normalized schema: any `Timestamp` is `Timestamp(ms, UTC)`.
 fn check_schema(expected: &[Column], actual: &Schema) -> Result<(), Error> {
     let want: Vec<String> = expected
         .iter()
@@ -47,53 +44,13 @@ fn check_schema(expected: &[Column], actual: &Schema) -> Result<(), Error> {
     )))
 }
 
-/// Reader wrapper that drops source schema and field key-value metadata (e.g. `pandas`)
-/// so identical data from different writers produces identical Parquet bytes.
-struct StripSchemaMetadata<R> {
-    inner: R,
-    schema: SchemaRef,
-}
-
-impl<R: RecordBatchReader> StripSchemaMetadata<R> {
-    fn new(inner: R) -> Self {
-        let fields: Vec<_> = inner
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.as_ref().clone().with_metadata(HashMap::new()))
-            .collect();
-        Self {
-            inner,
-            schema: Arc::new(Schema::new(fields)),
-        }
-    }
-}
-
-impl<R: RecordBatchReader> Iterator for StripSchemaMetadata<R> {
-    type Item = Result<RecordBatch, ArrowError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|res| {
-            res.and_then(|batch| {
-                RecordBatch::try_new(Arc::clone(&self.schema), batch.columns().to_vec())
-            })
-        })
-    }
-}
-
-impl<R: RecordBatchReader> RecordBatchReader for StripSchemaMetadata<R> {
-    fn schema(&self) -> SchemaRef {
-        Arc::clone(&self.schema)
-    }
-}
-
 /// `std/ingest.parquet` block.
 pub(crate) struct IngestParquet(BlockSpec);
 
 impl IngestParquet {
     pub(crate) fn new() -> Self {
         Self(
-            BlockSpec::new("std/ingest.parquet", "0.1.0", Stage::Ingest)
+            BlockSpec::new("std/ingest.parquet", "0.2.0", Stage::Ingest)
                 .with_output(dataset_port()),
         )
     }
@@ -134,12 +91,12 @@ impl Block for IngestParquet {
                 let builder = ParquetRecordBatchReaderBuilder::try_new(file)
                     .map_err(|e| Error::Runtime(format!("{}: {e}", cfg.path.display())))?;
                 if let Some(expected) = &cfg.schema {
-                    check_schema(expected, builder.schema())?;
+                    check_schema(expected, &normalize_schema(builder.schema()))?;
                 }
                 let reader = builder
                     .build()
                     .map_err(|e| Error::Runtime(format!("{}: {e}", cfg.path.display())))?;
-                write_parquet(StripSchemaMetadata::new(reader), &out, &cfg.path, &cancel)?;
+                write_parquet(Normalize::new(reader), &out, &cfg.path, &cancel)?;
                 Ok(())
             })
             .await?;
@@ -150,15 +107,19 @@ impl Block for IngestParquet {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::Path;
+    use std::sync::Arc;
 
     use ::parquet::arrow::ArrowWriter;
     use ::parquet::basic::Compression;
     use ::parquet::file::properties::WriterProperties;
+    use arrow_array::RecordBatch;
+    use arrow_array::cast::AsArray;
     use arrow_array::{
         ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatchIterator, StringArray,
     };
-    use arrow_schema::Field;
+    use arrow_schema::{DataType, Field, TimeUnit};
     use mallops_core::{CancelSource, DraftPayload, MemorySecretProvider, MemoryStore, RunId};
     use serde_json::json;
 
@@ -270,6 +231,74 @@ mod tests {
             .unwrap();
         let batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>().unwrap();
         assert_eq!(batches, vec![expected]);
+    }
+
+    #[tokio::test]
+    async fn ingest_parquet_normalizes_timestamps_to_ms_utc_and_schema_passes() {
+        use arrow_array::{
+            TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+            TimestampSecondArray,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("ts.parquet");
+        let batch = RecordBatch::try_from_iter([
+            // 2024-01-01T00:00:00.123456789Z and a pre-1970 value (-1.5 ms) truncated toward zero.
+            (
+                "ns",
+                Arc::new(TimestampNanosecondArray::from(vec![
+                    1_704_067_200_123_456_789,
+                    -1_500_000,
+                ])) as ArrayRef,
+            ),
+            (
+                "us",
+                Arc::new(TimestampMicrosecondArray::from(vec![
+                    1_704_067_200_123_456,
+                    -1_500,
+                ])) as _,
+            ),
+            (
+                "tz",
+                Arc::new(
+                    TimestampMillisecondArray::from(vec![1_704_067_200_123, -1])
+                        .with_timezone("+02:00"),
+                ) as _,
+            ),
+            (
+                "s",
+                Arc::new(TimestampSecondArray::from(vec![1_704_067_200, -1])) as _,
+            ),
+        ])
+        .unwrap();
+        write_sample_parquet(&src, &batch);
+
+        let workdir = dir.path().join("work");
+        std::fs::create_dir(&workdir).unwrap();
+        let schema: Vec<_> = ["ns", "us", "tz", "s"]
+            .iter()
+            .map(|n| json!({ "name": n, "type": "timestamp" }))
+            .collect();
+        let ctx = test_context(workdir.clone(), json!({ "path": src, "schema": schema }));
+        IngestParquet::new().run(&ctx, Inputs::new()).await.unwrap();
+
+        let reader =
+            ParquetRecordBatchReaderBuilder::try_new(File::open(workdir.join(DATA_FILE)).unwrap())
+                .unwrap()
+                .build()
+                .unwrap();
+        let out: Vec<RecordBatch> = reader.collect::<Result<_, _>>().unwrap();
+        let utc = DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()));
+        let col = |n: &str| {
+            let c = out[0].column_by_name(n).unwrap();
+            assert_eq!(c.data_type(), &utc);
+            c.as_primitive::<arrow_array::types::TimestampMillisecondType>()
+                .values()
+                .to_vec()
+        };
+        assert_eq!(col("ns"), vec![1_704_067_200_123, -1]);
+        assert_eq!(col("us"), vec![1_704_067_200_123, -1]);
+        assert_eq!(col("tz"), vec![1_704_067_200_123, -1]);
+        assert_eq!(col("s"), vec![1_704_067_200_000, -1000]);
     }
 
     #[tokio::test]

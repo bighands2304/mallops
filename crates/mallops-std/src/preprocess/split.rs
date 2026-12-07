@@ -6,10 +6,17 @@
 //! Keeping `test` first ensures the `test` partition is unchanged when `validation` is toggled
 //! with the same seed. Each partition is sorted by original row index so relative row order is
 //! preserved.
+//!
+//! With `by`, rows are instead ordered by that column (no shuffle): the oldest values form
+//! `train`, then `validation`, then `test`; rows tied on a boundary all go to the later partition.
 
 use std::ops::Range;
 
-use arrow_array::{RecordBatch, UInt64Array};
+use arrow_array::cast::AsArray;
+use arrow_array::types::Float64Type;
+use arrow_array::{Array, RecordBatch, UInt64Array};
+use arrow_ord::ord::make_comparator;
+use arrow_schema::{DataType, SortOptions};
 use arrow_select::take::take_record_batch;
 use mallops_core::Error;
 
@@ -92,13 +99,67 @@ fn take_rows(batch: &RecordBatch, indices: Vec<u64>) -> Result<RecordBatch, Erro
         .map_err(|e| Error::Runtime(format!("split: failed to slice rows: {e}")))
 }
 
+/// Row order plus the `(train, validation, test)` ranges into it.
+type Plan = (Vec<u64>, Range<usize>, Range<usize>, Range<usize>);
+
+/// Orders rows by `by` (stable) and moves each boundary back to the start of its run of equal
+/// values, so tied rows all go to the later partition.
+fn time_plan(
+    batch: &RecordBatch,
+    by: &str,
+    n: usize,
+    train_end: usize,
+    val_end: usize,
+) -> Result<Plan, Error> {
+    let col = batch
+        .column_by_name(by)
+        .ok_or_else(|| Error::Runtime(format!("split.by column `{by}` not found")))?;
+    if !matches!(
+        col.data_type(),
+        DataType::Int64 | DataType::Float64 | DataType::Date32 | DataType::Timestamp(_, _)
+    ) {
+        return Err(Error::Runtime(format!(
+            "split.by column `{by}` has type `{}`; expected int64, float64, date32 or timestamp",
+            col.data_type()
+        )));
+    }
+    if col.null_count() > 0 {
+        return Err(Error::Runtime(format!(
+            "split.by column `{by}` contains nulls"
+        )));
+    }
+    if col
+        .as_primitive_opt::<Float64Type>()
+        .is_some_and(|f| f.values().iter().any(|v| !v.is_finite()))
+    {
+        return Err(Error::Runtime(format!(
+            "split.by column `{by}` contains non-finite value"
+        )));
+    }
+    let cmp = make_comparator(col, col, SortOptions::default())
+        .map_err(|e| Error::Runtime(format!("split: cannot compare `{by}`: {e}")))?;
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| cmp(a, b));
+    let tied = |p: usize| p > 0 && p < n && cmp(order[p - 1], order[p]).is_eq();
+    let snap = |mut p: usize| {
+        while tied(p) {
+            p -= 1;
+        }
+        p
+    };
+    let (a, b) = (snap(train_end), snap(val_end));
+    let perm = order.into_iter().map(|i| i as u64).collect();
+    Ok((perm, 0..a, a..b, b..n))
+}
+
 /// Splits `batch` deterministically according to `step`.
 ///
 /// # Errors
 ///
 /// [`Error::Runtime`] if the dataset is empty or any requested partition (`train`, `test`, or
-/// configured `validation`) would have zero rows.
-pub(crate) fn split_batch(batch: &RecordBatch, step: SplitStep) -> Result<SplitBatches, Error> {
+/// configured `validation`) would have zero rows, or if `by` is missing, null-containing or of an
+/// unsupported type.
+pub(crate) fn split_batch(batch: &RecordBatch, step: &SplitStep) -> Result<SplitBatches, Error> {
     let n = batch.num_rows();
     if n == 0 {
         return Err(Error::Runtime(
@@ -120,12 +181,20 @@ pub(crate) fn split_batch(batch: &RecordBatch, step: SplitStep) -> Result<SplitB
 
     ensure_non_empty("train", n.saturating_sub(test_len + val_len))?;
 
-    let mut perm: Vec<u64> = (0..n as u64).collect();
-    let mut rng = SplitMix64::new(step.seed);
-    for i in (1..n).rev() {
-        let j = rng.gen_range(i + 1);
-        perm.swap(i, j);
-    }
+    let (perm, train_r, val_r, test_r) = match &step.by {
+        Some(by) => time_plan(batch, by, n, n - test_len - val_len, n - test_len)?,
+        None => {
+            // `seed` is guaranteed by `PreprocessConfig::check` when `by` is absent.
+            let mut rng = SplitMix64::new(step.seed.unwrap_or_default());
+            let mut perm: Vec<u64> = (0..n as u64).collect();
+            for i in (1..n).rev() {
+                let j = rng.gen_range(i + 1);
+                perm.swap(i, j);
+            }
+            let (t, v) = (test_len, test_len + val_len);
+            (perm, v..n, t..v, 0..t)
+        }
+    };
 
     let slice = |range: Range<usize>| -> Result<RecordBatch, Error> {
         let mut idx = perm[range].to_vec();
@@ -133,18 +202,20 @@ pub(crate) fn split_batch(batch: &RecordBatch, step: SplitStep) -> Result<SplitB
         take_rows(batch, idx)
     };
 
-    let test = slice(0..test_len)?;
-    let validation = step
-        .validation
-        .map(|_| slice(test_len..test_len + val_len))
-        .transpose()?;
-    let train = slice(test_len + val_len..n)?;
-
-    Ok(SplitBatches {
-        train,
-        validation,
-        test,
-    })
+    let batches = SplitBatches {
+        train: slice(train_r)?,
+        validation: step.validation.map(|_| slice(val_r)).transpose()?,
+        test: slice(test_r)?,
+    };
+    if step.by.is_some() {
+        batches.check_non_empty().map_err(|e| match e {
+            Error::Runtime(m) => Error::Runtime(format!(
+                "{m}: rows tied on `by` at a boundary all go to the later partition (ties)"
+            )),
+            e => e,
+        })?;
+    }
+    Ok(batches)
 }
 
 #[cfg(test)]
@@ -179,10 +250,11 @@ mod tests {
         // floor(15 * 0.2) = 3 test, floor(15 * 0.25) = 3 validation, 9 train.
         let s = split_batch(
             &b,
-            SplitStep {
+            &SplitStep {
                 test: 0.2,
                 validation: Some(0.25),
-                seed: 7,
+                seed: Some(7),
+                by: None,
             },
         )
         .unwrap();
@@ -206,15 +278,110 @@ mod tests {
         // Without validation, same seed produces the exact same test partition.
         let s2 = split_batch(
             &b,
-            SplitStep {
+            &SplitStep {
                 test: 0.2,
                 validation: None,
-                seed: 7,
+                seed: Some(7),
+                by: None,
             },
         )
         .unwrap();
         assert_eq!(ids(&s2.test), test);
         assert!(s2.validation.is_none());
         assert_eq!(s2.train.num_rows(), 12);
+    }
+
+    fn ts_batch(ts: Vec<Option<i64>>) -> RecordBatch {
+        let ids: Vec<i64> = (0..ts.len() as i64).collect();
+        RecordBatch::try_from_iter([
+            ("id", Arc::new(Int64Array::from(ids)) as ArrayRef),
+            (
+                "ts",
+                Arc::new(arrow_array::TimestampMillisecondArray::from(ts)) as ArrayRef,
+            ),
+        ])
+        .unwrap()
+    }
+
+    fn by_step(validation: Option<f64>) -> SplitStep {
+        SplitStep {
+            test: 0.2,
+            validation,
+            seed: None,
+            by: Some("ts".into()),
+        }
+    }
+
+    fn ts_of(rows: &[i64], ts: &[i64]) -> Vec<i64> {
+        rows.iter().map(|&i| ts[i as usize]).collect()
+    }
+
+    #[test]
+    fn preprocess_split_by_orders_partitions_and_sends_ties_to_later_one() {
+        // Shuffled input, ties on the boundaries; n = 10 -> floor: 2 test, 2 validation, 6 train.
+        let ts = vec![5, 1, 9, 3, 3, 7, 8, 2, 6, 8];
+        let b = ts_batch(ts.iter().map(|&t| Some(t)).collect());
+        let s = split_batch(&b, &by_step(Some(0.2))).unwrap();
+        let (train, val, test) = (
+            ts_of(&ids(&s.train), &ts),
+            ts_of(&ids(s.validation.as_ref().unwrap()), &ts),
+            ts_of(&ids(&s.test), &ts),
+        );
+        // Sorted: 1 2 3 3 5 6 7 8 8 9; the test boundary splits the 8s, so both go to test.
+        assert_eq!(test, vec![9, 8, 8]);
+        assert!(train.iter().max() < val.iter().min());
+        assert!(val.iter().max() < test.iter().min());
+        assert_eq!(train.len() + val.len() + test.len(), 10);
+        // Original row order is preserved inside each partition.
+        assert!(ids(&s.train).windows(2).all(|w| w[0] < w[1]));
+        assert!(ids(&s.test).windows(2).all(|w| w[0] < w[1]));
+    }
+
+    #[test]
+    fn preprocess_split_by_rejects_non_finite_float() {
+        let b = RecordBatch::try_from_iter([(
+            "ts",
+            Arc::new(arrow_array::Float64Array::from(vec![
+                1.0,
+                f64::NAN,
+                3.0,
+                4.0,
+                5.0,
+            ])) as ArrayRef,
+        )])
+        .unwrap();
+        let Err(Error::Runtime(m)) = split_batch(&b, &by_step(None)) else {
+            panic!("expected Runtime error");
+        };
+        assert!(m.contains("non-finite"), "{m}");
+    }
+
+    #[test]
+    fn preprocess_split_by_ties_emptying_a_partition_error() {
+        let b = ts_batch(vec![Some(1); 10]);
+        let Err(Error::Runtime(m)) = split_batch(&b, &by_step(None)) else {
+            panic!("expected Runtime error");
+        };
+        assert!(m.contains("ties"), "{m}");
+    }
+
+    #[test]
+    fn preprocess_split_by_rejects_null_and_string_columns() {
+        let mut ts: Vec<Option<i64>> = (0..10).map(Some).collect();
+        ts[3] = None;
+        let Err(Error::Runtime(m)) = split_batch(&ts_batch(ts), &by_step(None)) else {
+            panic!("expected Runtime error");
+        };
+        assert!(m.contains("nulls"), "{m}");
+
+        let b = RecordBatch::try_from_iter([(
+            "ts",
+            Arc::new(arrow_array::StringArray::from(vec!["a"; 10])) as ArrayRef,
+        )])
+        .unwrap();
+        let Err(Error::Runtime(m)) = split_batch(&b, &by_step(None)) else {
+            panic!("expected Runtime error");
+        };
+        assert!(m.contains("expected int64"), "{m}");
     }
 }

@@ -18,6 +18,7 @@ use arrow_schema::{Field, Schema};
 use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 
+use super::series::{DiffStep, LagStep, WindowStep};
 use super::steps::json_as_exact_i64;
 use crate::ingest::{Column, ColumnType, parse_rfc3339_ms};
 
@@ -27,8 +28,8 @@ pub const TRANSFORM_FILE: &str = "transform.json";
 /// Format version of [`TRANSFORM_FILE`].
 const VERSION: u32 = 1;
 
-/// A fitted preprocessing pipeline: replays `select`, `impute`, `scale` and `encode` in order
-/// (`filter` and `split` only shape the training data and are not replayed).
+/// A fitted preprocessing pipeline: replays `lag`, `window`, `diff`, `select`, `impute`, `scale`
+/// and `encode` in order (`filter` and `split` only shape the training data and are not replayed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FittedTransform {
@@ -61,6 +62,12 @@ pub(crate) enum FittedStep {
     OneHot {
         categories: BTreeMap<String, Vec<String>>,
     },
+    /// `<column>_lag<k>` columns (not fitted: replayed as configured).
+    Lag(LagStep),
+    /// `<column>_<agg><size>` rolling columns over past rows (not fitted).
+    Window(WindowStep),
+    /// `<column>_diff<p>[_o2]` columns over past rows (not fitted).
+    Diff(DiffStep),
 }
 
 /// Affine scaling parameters of one column.
@@ -415,6 +422,17 @@ mod tests {
             FittedTransform::from_dir(empty_dir.path()),
             Err(Error::Runtime(_))
         ));
+    }
+
+    #[test]
+    fn preprocess_series_transform_v01_file_still_loads() {
+        // A transform.json written by v0.1 (no series steps) loads unchanged.
+        let v01 = r#"{"v":1,"target":"churned","input":[{"name":"tenure","type":"int64"},{"name":"contract","type":"string"},{"name":"churned","type":"int64"}],"steps":[{"select":{"columns":["tenure","contract","churned"]}},{"impute":{"values":{"tenure":12}}},{"scale":{"params":{"tenure":{"offset":24.0,"scale":10.0}}}},{"ordinal":{"categories":{"contract":["month","year"]}}}]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(TRANSFORM_FILE), v01).unwrap();
+        let t = FittedTransform::from_dir(dir.path()).unwrap();
+        assert_eq!(t.steps.len(), 4);
+        assert_eq!(t.to_json().unwrap(), v01.as_bytes());
     }
 
     #[test]

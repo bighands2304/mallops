@@ -932,6 +932,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lag" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        lag
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        window
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#diff" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        diff
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#impute" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1454,6 +1487,39 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#lag" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        lag
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#window" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        window
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#diff" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        diff
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#impute" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1597,8 +1663,23 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC §3.3 Preprocessin
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">tenure_months</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_charges</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">0.2</span><span class="p p-Indicator">,</span><span class="nt"> seed</span><span class="p">:</span><span class="w"> </span><span class="nv">42</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
+<p>Next-day temperature per station from the last days (time-series steps, time-ordered split):</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/preprocess.tabular</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">validate.data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">temp</span>
+<span class="w">      </span><span class="nt">steps</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">lag</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> column</span><span class="p">:</span><span class="w"> </span><span class="nv">temp</span><span class="p p-Indicator">,</span><span class="nt"> lags</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">1</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">2</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">7</span><span class="p p-Indicator">],</span><span class="nt"> order_by</span><span class="p">:</span><span class="w"> </span><span class="nv">day</span><span class="p p-Indicator">,</span><span class="nt"> group_by</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">station</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">window</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> column</span><span class="p">:</span><span class="w"> </span><span class="nv">temp</span><span class="p p-Indicator">,</span><span class="nt"> size</span><span class="p">:</span><span class="w"> </span><span class="nv">7</span><span class="p p-Indicator">,</span><span class="nt"> aggs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">mean</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">std</span><span class="p p-Indicator">],</span><span class="nt"> order_by</span><span class="p">:</span><span class="w"> </span><span class="nv">day</span><span class="p p-Indicator">,</span><span class="nt"> group_by</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">station</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">diff</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> column</span><span class="p">:</span><span class="w"> </span><span class="nv">temp</span><span class="p p-Indicator">,</span><span class="nt"> periods</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">1</span><span class="p p-Indicator">],</span><span class="nt"> order_by</span><span class="p">:</span><span class="w"> </span><span class="nv">day</span><span class="p p-Indicator">,</span><span class="nt"> group_by</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">station</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">0.2</span><span class="p p-Indicator">,</span><span class="nt"> by</span><span class="p">:</span><span class="w"> </span><span class="nv">day</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">temp_lag1</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_lag2</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_lag7</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_mean7</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_std7</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_diff1</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">impute</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> strategy</span><span class="p">:</span><span class="w"> </span><span class="nv">mean</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
 <h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p><code>version: "0.1.0"</code>, <code>Stage::Preprocess</code>, block ID <code>std/preprocess.tabular</code>:</p>
+<p><code>version: "0.2.0"</code>, <code>Stage::Preprocess</code>, block ID <code>std/preprocess.tabular</code>:</p>
 <table>
 <thead>
 <tr>
@@ -1683,16 +1764,24 @@ before execution.</p>
 </table>
 <div class="admonition warning">
 <p class="admonition-title">No data leakage: stateful steps must come after <code>split</code></p>
-<p>Only stateless steps (<code>select</code>, <code>filter</code>) may appear before <code>split</code>. Stateful steps (<code>impute</code>,
-<code>scale</code>, <code>encode</code>) <strong>must</strong> appear after <code>split</code> — they are always fitted exclusively on the
-<code>train</code> partition and then applied to <code>train</code>, <code>test</code>, and (if configured) <code>validation</code>.
-Placing a stateful step before <code>split</code> fails validation with <code>Error::Config</code>.</p>
+<p>Only stateless steps (<code>select</code>, <code>filter</code>) and time-series steps (<code>lag</code>, <code>window</code>, <code>diff</code>) may
+appear before <code>split</code>. Stateful steps (<code>impute</code>, <code>scale</code>, <code>encode</code>) <strong>must</strong> appear after
+<code>split</code> — they are always fitted exclusively on the <code>train</code> partition and then applied to
+<code>train</code>, <code>test</code>, and (if configured) <code>validation</code>. Placing a stateful step before <code>split</code>
+fails validation with <code>Error::Config</code>.</p>
+</div>
+<div class="admonition warning">
+<p class="admonition-title">Time-series steps need a time-ordered split</p>
+<p><code>lag</code>, <code>window</code> and <code>diff</code> must appear <strong>before</strong> <code>split</code> (they read the whole history), and
+<code>split</code> must then use <code>by</code> (no shuffle): with a shuffled split a <code>train</code> row would carry a
+<code>test</code> target as a feature. Use the time column of the series (<code>order_by</code>) as <code>split.by</code>.
+Both rules fail validation with <code>Error::Config</code>.</p>
 </div>
 <h3 id="supported-column-types">Supported column types<a class="headerlink" href="#supported-column-types" title="Permanent link">&para;</a></h3>
-<p>Columns present immediately before <code>split</code> (after pre-split <code>select</code>/<code>filter</code>) and in the final
-output must use the Arrow type subset: <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>, <code>timestamp</code>
+<p>Columns present immediately before the first time-series step (or before <code>split</code> when there is
+none; after the pre-split <code>select</code>/<code>filter</code> before it) and in the final output must use the Arrow type subset: <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>, <code>timestamp</code>
 (<code>Timestamp(ms, "UTC")</code>). Any other column type fails with <code>Error::Runtime</code> (use a <code>select</code> step
-before <code>split</code> to exclude unsupported columns).</p>
+before the first time-series step or <code>split</code> to exclude unsupported columns).</p>
 <p><code>timestamp</code> columns pass through unchanged: the default column sets of <code>impute</code>, <code>scale</code> and
 <code>encode</code> skip them, and naming one explicitly in <code>columns:</code> fails with <code>Error::Runtime</code>.</p>
 <div class="admonition warning">
@@ -1794,17 +1883,174 @@ appear <strong>exactly once</strong> in <code>steps</code>. <code>split</code> i
 <tr>
 <td><code>seed</code></td>
 <td><code>u64</code></td>
-<td>required</td>
+<td>required without <code>by</code>, forbidden with <code>by</code></td>
 <td>PRNG seed for the Fisher-Yates shuffle.</td>
+</tr>
+<tr>
+<td><code>by</code></td>
+<td>column name</td>
+<td>none</td>
+<td>Time-ordered split without shuffle: oldest values of <code>by</code> go to <code>train</code>, then <code>validation</code>, then <code>test</code>.</td>
 </tr>
 </tbody>
 </table>
 <div class="admonition note">
 <p class="admonition-title">Deterministic split order</p>
-<p><code>split</code> uses an internal SplitMix64 PRNG and assigns <code>test</code> first, then <code>validation</code> (if set),
-then <code>train</code> (the remainder). Toggling <code>validation</code> with the same <code>seed</code> leaves the <code>test</code>
-partition unchanged. Each partition is sorted by original row index to preserve relative row
-order.</p>
+<p>Without <code>by</code>, <code>split</code> uses an internal SplitMix64 PRNG and assigns <code>test</code> first, then
+<code>validation</code> (if set), then <code>train</code> (the remainder). Toggling <code>validation</code> with the same <code>seed</code>
+leaves the <code>test</code> partition unchanged. Each partition is sorted by original row index to
+preserve relative row order.</p>
+</div>
+<div class="admonition note">
+<p class="admonition-title">Time-ordered split (<code>by</code>)</p>
+<p>Partition sizes use the same <code>floor</code> fractions. Rows tied on <code>by</code> at a boundary all go to the
+<strong>later</strong> partition, so every <code>train</code> value is strictly smaller than every <code>validation</code> value,
+and every <code>validation</code> value is strictly smaller than every <code>test</code> value. Row order inside each
+partition is the original one. <code>by</code> must be <code>int64</code>, <code>float64</code>, <code>date32</code> or <code>timestamp</code> and
+must not contain nulls or non-finite values. If ties leave a partition empty the block fails (the message mentions
+<code>ties</code>).</p>
+</div>
+<h3 id="lag"><code>lag</code><a class="headerlink" href="#lag" title="Permanent link">&para;</a></h3>
+<p>Adds the value of <code>column</code> <code>k</code> rows back in the same series, for each <code>k</code> in <code>lags</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>column</code></td>
+<td>column name</td>
+<td>required</td>
+<td>Source column, any supported type (the output keeps it). May be the <code>target</code>.</td>
+</tr>
+<tr>
+<td><code>lags</code></td>
+<td>non-empty list of unique integers <code>&gt;= 1</code></td>
+<td>required</td>
+<td>One output column <code>&lt;column&gt;_lag&lt;k&gt;</code> per value.</td>
+</tr>
+<tr>
+<td><code>order_by</code></td>
+<td>column name</td>
+<td>required</td>
+<td>Time order of the series (must differ from <code>column</code>).</td>
+</tr>
+<tr>
+<td><code>group_by</code></td>
+<td>non-empty list of unique column names</td>
+<td>none</td>
+<td>One series per distinct key (must not contain <code>column</code> or <code>order_by</code>).</td>
+</tr>
+</tbody>
+</table>
+<h3 id="window"><code>window</code><a class="headerlink" href="#window" title="Permanent link">&para;</a></h3>
+<p>Adds rolling aggregates of <code>column</code> over the <code>size</code> rows <strong>before</strong> the current one (<code>t-size</code>
+… <code>t-1</code>): the current row is never used, so a window on the target does not leak it.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>column</code></td>
+<td><code>int64</code> or <code>float64</code> column</td>
+<td>required</td>
+<td>Source column. May be the <code>target</code>.</td>
+</tr>
+<tr>
+<td><code>size</code></td>
+<td>integer <code>&gt;= 1</code> (<code>&gt;= 2</code> with <code>std</code>)</td>
+<td>required</td>
+<td>Number of past rows in the window.</td>
+</tr>
+<tr>
+<td><code>aggs</code></td>
+<td>non-empty list of unique <code>mean</code> | <code>min</code> | <code>max</code> | <code>sum</code> | <code>std</code></td>
+<td>required</td>
+<td>One <code>float64</code> output column <code>&lt;column&gt;_&lt;agg&gt;&lt;size&gt;</code> per aggregate. <code>std</code> is the <strong>sample</strong> standard deviation (<code>N - 1</code>), unlike <code>scale: standard</code>, which uses the population one (<code>N</code>).</td>
+</tr>
+<tr>
+<td><code>order_by</code>, <code>group_by</code></td>
+<td></td>
+<td></td>
+<td>As in <code>lag</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>The output is null while fewer than <code>size</code> past rows exist in the series, and when the window
+contains a null.</p>
+<h3 id="diff"><code>diff</code><a class="headerlink" href="#diff" title="Permanent link">&para;</a></h3>
+<p>Adds differences of <code>column</code> ending at the previous row (<code>t-1</code>), for each period <code>p</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>column</code></td>
+<td><code>int64</code> or <code>float64</code> column</td>
+<td>required</td>
+<td>Source column. May be the <code>target</code>.</td>
+</tr>
+<tr>
+<td><code>periods</code></td>
+<td>non-empty list of unique integers <code>&gt;= 1</code></td>
+<td>required</td>
+<td>One <code>float64</code> output column per value.</td>
+</tr>
+<tr>
+<td><code>order</code></td>
+<td><code>1</code> | <code>2</code></td>
+<td><code>1</code></td>
+<td><code>1</code>: <code>&lt;column&gt;_diff&lt;p&gt;</code> = <code>x[t-1] - x[t-1-p]</code> (rate). <code>2</code>: <code>&lt;column&gt;_diff&lt;p&gt;_o2</code> = <code>x[t-1] - 2·x[t-1-p] + x[t-1-2p]</code> (acceleration); only the requested order is emitted.</td>
+</tr>
+<tr>
+<td><code>order_by</code>, <code>group_by</code></td>
+<td></td>
+<td></td>
+<td>As in <code>lag</code>.</td>
+</tr>
+</tbody>
+</table>
+<p>The output is null without enough history or when a value involved is null.</p>
+<div class="admonition note">
+<p class="admonition-title">How the time-series steps work</p>
+<ul>
+<li>Rows are ordered by <code>(group_by, order_by)</code> for the computation only: the row order of the
+  batch never changes, results are written back at each row's position. Rows without enough
+  history in their series get null (drop or impute them in later steps).</li>
+<li>A null in <code>order_by</code> or <code>group_by</code>, two rows with the same <code>order_by</code> value in one series
+  (often a forgotten <code>group_by</code>), or an output name already in the schema fail with
+  <code>Error::Runtime</code>.</li>
+<li>The steps are not fitted: they are stored as configured in <code>transform.json</code> and replayed on
+  any batch. <code>order_by</code> and <code>group_by</code> stay among the features unless a <code>select</code> after <code>split</code>
+  drops them (a <code>timestamp</code> must be dropped before training).</li>
+<li>A <code>filter</code> before a time-series step is not replayed: in training the lags skip the filtered
+  rows, at inference they do not. Filter after the time-series steps when possible.</li>
+</ul>
+</div>
+<div class="admonition warning">
+<p class="admonition-title">Serving needs history rows</p>
+<p>At inference the steps need the past rows of each series, not one row: send the history rows
+(with the <code>target</code> set when a step reads it) followed by the rows to predict (<code>target: null</code>).
+A step whose source is the target fails with an explicit <code>Error::Runtime</code> when the target is
+missing from the input. Keeping that history inside <code>mallops serve</code> is tracked in
+<a href="https://github.com/bighands2304/mallops/issues/85">#85</a>.</p>
 </div>
 <h3 id="impute"><code>impute</code><a class="headerlink" href="#impute" title="Permanent link">&para;</a></h3>
 <p>Replaces null values with statistics or constants fitted on <code>train</code>. Must appear after <code>split</code>.</p>
@@ -1927,9 +2173,12 @@ appear after <code>split</code>.</p>
 <span class="p">}</span>
 </code></pre></div>
 <ul>
-<li><code>input</code> captures the schema immediately before <code>split</code> (after pre-split <code>select</code> and <code>filter</code>).</li>
-<li><code>steps</code> replays <code>select</code>, <code>impute</code>, <code>scale</code>, and <code>encode</code> (<code>ordinal</code> / <code>one_hot</code>) in order.
-  <code>filter</code> and <code>split</code> are never replayed.</li>
+<li><code>input</code> captures the schema immediately before the first time-series step, or before <code>split</code>
+  when there is none (after the pre-split <code>select</code> and <code>filter</code> before it), so it never contains
+  the generated <code>_lag</code> / <code>_&lt;agg&gt;</code> / <code>_diff</code> columns.</li>
+<li><code>steps</code> replays <code>lag</code>, <code>window</code>, <code>diff</code> (as configured), <code>select</code>, <code>impute</code>, <code>scale</code>, and
+  <code>encode</code> (<code>ordinal</code> / <code>one_hot</code>) in order. <code>filter</code> and <code>split</code> are never replayed. The new
+  steps are additive: the format stays <code>v: 1</code> and files written by <code>0.1.0</code> still load.</li>
 <li>Reloaded by <a href="../package/"><code>std/package</code></a>, <a href="../predict-batch/"><code>std/predict.batch</code></a>, and
   <a href="../serve/"><code>mallops serve</code></a>: at inference time, the <code>target</code> column is optional, extra input
   columns are ignored, and missing non-target columns or type mismatches fail with <code>Error::Runtime</code>.</li>
@@ -1937,8 +2186,8 @@ appear after <code>split</code>.</p>
 <h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
 <p><code>CachePolicy::Deterministic { extra_hash: None }</code>.</p>
 <ul>
-<li>Same input <code>data</code> artifact, config (including <code>split.seed</code>), node <code>seed:</code>, and block version
-  (<code>0.1.0</code>) hit the cache.</li>
+<li>Same input <code>data</code> artifact, config (including <code>split.seed</code> / <code>split.by</code>), node <code>seed:</code>, and block version
+  (<code>0.2.0</code>) hit the cache.</li>
 <li>Output Parquet files are uncompressed (<code>created_by: "mallops-std"</code>) and <code>transform.json</code> uses
   deterministic field and <code>BTreeMap</code> key ordering, so identical inputs always produce identical
   bytes.</li>
@@ -1957,11 +2206,15 @@ appear after <code>split</code>.</p>
 <td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
 </tr>
 <tr>
-<td>Missing or duplicate <code>split</code>, or <code>split.test</code>/<code>split.validation</code> outside <code>(0, 1)</code> or <code>test + validation &gt;= 1</code></td>
+<td>Missing or duplicate <code>split</code>, <code>split.seed</code> together with <code>split.by</code> or missing without it, or <code>split.test</code>/<code>split.validation</code> outside <code>(0, 1)</code> or <code>test + validation &gt;= 1</code></td>
 <td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
 </tr>
 <tr>
 <td>Stateful step (<code>impute</code>, <code>scale</code>, <code>encode</code>) placed before <code>split</code></td>
+<td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
+</tr>
+<tr>
+<td><code>lag</code>, <code>window</code> or <code>diff</code> after <code>split</code>, or with a <code>split</code> without <code>by</code>; empty, zero or duplicate <code>lags</code>/<code>periods</code>/<code>aggs</code>; <code>size</code> below 1 (2 with <code>std</code>); <code>order</code> not 1 or 2; empty <code>column</code>/<code>order_by</code>; <code>column</code> equal to <code>order_by</code> or <code>group_by</code> (empty, with duplicates, or containing either)</td>
 <td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
 </tr>
 <tr>
@@ -1978,6 +2231,10 @@ appear after <code>split</code>.</p>
 </tr>
 <tr>
 <td>Unsupported Arrow column type (outside <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>, <code>timestamp</code>)</td>
+<td><code>Error::Runtime</code></td>
+</tr>
+<tr>
+<td><code>split.by</code> column missing, containing nulls or of another type (e.g. string)</td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
@@ -1998,6 +2255,10 @@ appear after <code>split</code>.</p>
 </tr>
 <tr>
 <td>Generated <code>one_hot</code> column name (<code>&lt;col&gt;=&lt;category&gt;</code>) collides with an existing or generated column</td>
+<td><code>Error::Runtime</code></td>
+</tr>
+<tr>
+<td><code>lag</code>/<code>window</code>/<code>diff</code>: null in <code>order_by</code>/<code>group_by</code>, duplicate <code>order_by</code> in a series, output column already present, non-numeric or non-finite source for <code>window</code>/<code>diff</code>, or target source missing at inference</td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>

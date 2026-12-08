@@ -280,6 +280,7 @@ jobs:
           python-version: "3.13"
       - run: |
           pip install --no-deps --only-binary=:all: -r examples/churn/requirements.txt
+          pip install --no-deps --only-binary=:all: -r examples/onnx/requirements.txt
           pip check
       - run: cargo build --locked -p mallops-cli
       - name: churn (python)
@@ -303,6 +304,25 @@ jobs:
             -d '{"tenure_months":3,"monthly_charges":89.5,"support_calls":4,"contract":"month"}' \
             "http://$addr/predict" \
             | python3 -c 'import json,sys; r=json.load(sys.stdin); assert r["prediction"] in (0,1)'
+      - name: onnx (python)
+        working-directory: examples/onnx
+        run: |
+          set -euo pipefail
+          M="$GITHUB_WORKSPACE/target/debug/mallops"
+          env -i PATH=/nonexistent "$M" validate
+          "$M" run
+          "$M" run > run2.txt
+          grep -q '0 executed, 5 cached' run2.txt
+          "$M" serve --port 0 >serve.txt 2>/dev/null &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 60); do grep -q '^serving ' serve.txt && break; sleep 1; done
+          addr=$(sed -n 's|^serving .* on http://||p' serve.txt)
+          curl -fsS "http://$addr/health"
+          curl -fsS -H 'Content-Type: application/json' \
+            -d '{"sqft":1850.0,"bedrooms":3,"age_years":12,"neighborhood":"suburb"}' \
+            "http://$addr/predict" \
+            | python3 -c 'import json,math,sys; r=json.load(sys.stdin); assert isinstance(r["prediction"], (int, float)) and math.isfinite(r["prediction"])'
 
   # Single required status check for branch protection.
   ci-ok:

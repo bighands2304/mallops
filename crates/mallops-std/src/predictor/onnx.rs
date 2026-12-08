@@ -353,7 +353,17 @@ mod tests {
     /// Models checked against `expected.json`; add a name once its ops are supported.
     /// `rf_str` needs the local classifier of `ml.rs`: tract's fails on string labels
     /// ("String doesn't implement num_traits::Zero").
-    const ACTIVE: &[&str] = &["linear", "linear_f64", "rf_multi"];
+    const ACTIVE: &[&str] = &[
+        "linear",
+        "linear_f64",
+        "gbr",
+        "gbr_f64",
+        "gbc",
+        "rf_bin",
+        "rf_reg",
+        "rf_multi",
+        "rf_str",
+    ];
 
     fn names() -> Vec<&'static str> {
         vec!["temp", "pressure", "humidity", "wind"]

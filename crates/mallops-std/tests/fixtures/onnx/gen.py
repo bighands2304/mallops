@@ -25,29 +25,6 @@ SEED = 42
 FEATURES = ["temp", "pressure", "humidity", "wind"]
 OUT_DIR = Path(__file__).resolve().parent
 
-ELEM_TYPE_NAME = {
-    v: k.lower()
-    for k, v in onnx.TensorProto.DataType.items()
-}
-
-
-def tensor_info(value_info: onnx.ValueInfoProto) -> dict:
-    tt = value_info.type.tensor_type
-    shape: list[int | str | None] = []
-    if tt.HasField("shape"):
-        for dim in tt.shape.dim:
-            if dim.HasField("dim_value"):
-                shape.append(int(dim.dim_value))
-            elif dim.HasField("dim_param"):
-                shape.append(dim.dim_param)
-            else:
-                shape.append(None)
-    return {
-        "name": value_info.name,
-        "dtype": ELEM_TYPE_NAME.get(tt.elem_type, f"unknown({tt.elem_type})"),
-        "shape": shape,
-    }
-
 
 def save(filename: str, onnx_model: onnx.ModelProto) -> Path:
     onnx.checker.check_model(onnx_model)
@@ -80,18 +57,6 @@ def save_and_eval(filename: str, onnx_model: onnx.ModelProto, x_eval: np.ndarray
     graph = onnx_model.graph
     case = {
         "file": filename,
-        "size_bytes": path.stat().st_size,
-        "ir_version": int(onnx_model.ir_version),
-        "opsets": [
-            {"domain": op.domain or "ai.onnx", "version": int(op.version)}
-            for op in onnx_model.opset_import
-        ],
-        "operators": [
-            {"domain": n.domain or "ai.onnx", "op_type": n.op_type}
-            for n in graph.node
-        ],
-        "inputs": [tensor_info(v) for v in graph.input],
-        "outputs": [tensor_info(v) for v in graph.output],
         "rows": x_eval.tolist(),
         "outputs_ort": ort_outputs,
     }

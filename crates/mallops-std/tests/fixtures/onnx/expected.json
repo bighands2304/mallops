@@ -9,44 +9,6 @@
   "models": {
     "linear": {
       "file": "linear.onnx",
-      "size_bytes": 247,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 22
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "LinearRegressor"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "variable",
-          "dtype": "float",
-          "shape": [
-            null,
-            1
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -110,48 +72,6 @@
     },
     "linear_f64": {
       "file": "linear_f64.onnx",
-      "size_bytes": 357,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 13
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx",
-          "op_type": "MatMul"
-        },
-        {
-          "domain": "ai.onnx",
-          "op_type": "Add"
-        },
-        {
-          "domain": "ai.onnx",
-          "op_type": "Reshape"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "double",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "variable",
-          "dtype": "double",
-          "shape": [
-            null,
-            1
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694,
@@ -215,44 +135,6 @@
     },
     "gbr": {
       "file": "gbr.onnx",
-      "size_bytes": 1845,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 22
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleRegressor"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "variable",
-          "dtype": "float",
-          "shape": [
-            null,
-            1
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -316,48 +198,6 @@
     },
     "gbr_f64": {
       "file": "gbr_f64.onnx",
-      "size_bytes": 1898,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 9
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleRegressor"
-        },
-        {
-          "domain": "ai.onnx",
-          "op_type": "Cast"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "double",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "variable",
-          "dtype": "float",
-          "shape": [
-            null,
-            1
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694,
@@ -421,55 +261,6 @@
     },
     "gbc": {
       "file": "gbc.onnx",
-      "size_bytes": 1940,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 21
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleClassifier"
-        },
-        {
-          "domain": "ai.onnx",
-          "op_type": "Identity"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "int64",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            2
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -551,51 +342,6 @@
     },
     "rf_bin": {
       "file": "rf_bin.onnx",
-      "size_bytes": 1792,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 22
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleClassifier"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "int64",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            2
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -677,44 +423,6 @@
     },
     "rf_reg": {
       "file": "rf_reg.onnx",
-      "size_bytes": 2186,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 22
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleRegressor"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "variable",
-          "dtype": "float",
-          "shape": [
-            null,
-            1
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -778,51 +486,6 @@
     },
     "rf_multi": {
       "file": "rf_multi.onnx",
-      "size_bytes": 2481,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 22
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleClassifier"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "int64",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            3
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -911,51 +574,6 @@
     },
     "rf_str": {
       "file": "rf_str.onnx",
-      "size_bytes": 2490,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 22
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleClassifier"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "string",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            3
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -1044,44 +662,6 @@
     },
     "rf_avg": {
       "file": "rf_avg.onnx",
-      "size_bytes": 2220,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 22
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleRegressor"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "variable",
-          "dtype": "float",
-          "shape": [
-            null,
-            1
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -1145,51 +725,6 @@
     },
     "linear_cls": {
       "file": "linear_cls.onnx",
-      "size_bytes": 350,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 17
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "LinearClassifier"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "int64",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            3
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -1278,51 +813,6 @@
     },
     "bin_logistic_pos": {
       "file": "bin_logistic_pos.onnx",
-      "size_bytes": 591,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 17
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleClassifier"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "int64",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            2
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -1404,51 +894,6 @@
     },
     "bin_none_neg": {
       "file": "bin_none_neg.onnx",
-      "size_bytes": 583,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 17
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleClassifier"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "int64",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            2
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -1530,51 +975,6 @@
     },
     "bin_softmax": {
       "file": "bin_softmax.onnx",
-      "size_bytes": 562,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 17
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx.ml",
-          "op_type": "TreeEnsembleClassifier"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "int64",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            2
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -1656,43 +1056,6 @@
     },
     "shape_reg_sum": {
       "file": "shape_reg_sum.onnx",
-      "size_bytes": 144,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 17
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx",
-          "op_type": "ReduceSum"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "variable",
-          "dtype": "float",
-          "shape": [
-            null
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,
@@ -1744,55 +1107,6 @@
     },
     "shape_cls_ok": {
       "file": "shape_cls_ok.onnx",
-      "size_bytes": 199,
-      "ir_version": 10,
-      "opsets": [
-        {
-          "domain": "ai.onnx",
-          "version": 17
-        },
-        {
-          "domain": "ai.onnx.ml",
-          "version": 1
-        }
-      ],
-      "operators": [
-        {
-          "domain": "ai.onnx",
-          "op_type": "ArgMax"
-        },
-        {
-          "domain": "ai.onnx",
-          "op_type": "Sigmoid"
-        }
-      ],
-      "inputs": [
-        {
-          "name": "features",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
-      "outputs": [
-        {
-          "name": "label",
-          "dtype": "int64",
-          "shape": [
-            null
-          ]
-        },
-        {
-          "name": "probabilities",
-          "dtype": "float",
-          "shape": [
-            null,
-            4
-          ]
-        }
-      ],
       "rows": [
         [
           -0.2694000005722046,

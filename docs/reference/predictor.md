@@ -290,13 +290,8 @@ or native C++ runtimes.
 
 ### Model file selection
 
-During `load`, `OnnxPredictor` locates the ONNX file inside `payload_dir`:
-
-1. Uses `payload_dir/model.onnx` if it exists.
-2. If `model.onnx` is absent, searches `payload_dir` for regular files (subdirectories are ignored).
-   If there is **exactly one** regular file, it is selected.
-3. If `payload_dir` has 0 regular files or more than 1 regular file without `model.onnx`, loading
-   fails with `Error::Runtime`.
+Same rules as [`ExternalPythonPredictor`](#model-file-selection_1), with `model.onnx` as the
+preferred name.
 
 ### Load validation and graph requirements
 
@@ -316,13 +311,9 @@ During `load`, `OnnxPredictor` locates the ONNX file inside `payload_dir`:
 
 ### Input and output shapes
 
-- **Input:** `PredictInput::Json` containing a JSON object.
-  - Keys must match `io_schema.input` feature names **exactly** (missing or extra keys are
-    rejected).
-  - Each value must be a finite JSON number or a boolean (`true` maps to `1.0`, `false` maps to
-    `0.0`).
-  - Non-object JSON and `PredictInput::Bytes` are rejected with `Error::Runtime`.
-  - `predict_batch(vec![])` returns `Ok(vec![])` without invoking `tract`.
+- **Input:** a JSON object keyed by `io_schema.input` feature names, as for
+  [`SmartcorePredictor`](#input-and-output-shapes); `predict_batch(vec![])` returns `Ok(vec![])`
+  without invoking `tract`.
 - **Output shapes** (same JSON keys as `SmartcorePredictor`, compatible with
   [`std/evaluate.*`](evaluate.md)):
 

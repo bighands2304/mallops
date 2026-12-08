@@ -109,42 +109,8 @@ confined inside the workdir with no symlinks, `..`, leading `/`, or Windows rese
 
 To train in Python and serve in pure Rust with `OnnxPredictor` (no Python at serve time and no
 `--trust-unsafe-flavors`), export with `skl2onnx` using `FloatTensorType`, disable `zipmap` on
-classifiers, and emit `flavor: "onnx"` with `io_schema`:
-
-```python
-import json
-from pathlib import Path
-from skl2onnx import convert_sklearn
-from skl2onnx.common.data_types import FloatTensorType
-
-onnx_model = convert_sklearn(
-    model,
-    initial_types=[("features", FloatTensorType([None, len(feature_names)]))],
-    # Required for classifiers; omit for regressors.
-    options={id(model): {"zipmap": False}},
-)
-out_dir = Path("out")
-out_dir.mkdir(exist_ok=True)
-(out_dir / "model.onnx").write_bytes(onnx_model.SerializeToString())
-
-outputs = {
-    "protocol_version": 1,
-    "status": "produced",
-    "outputs": {
-        "model": {
-            "path": "out/model.onnx",
-            "kind": "model",
-            "format": "onnx",
-            "flavor": "onnx",
-            "io_schema": {
-                "input": io["features"],
-                "output": [io["target"]],
-            },
-        }
-    },
-}
-Path("outputs.json").write_text(json.dumps(outputs, indent=2), encoding="utf-8")
-```
+classifiers (`options={id(model): {"zipmap": False}}`), and emit `flavor: "onnx"` with `io_schema` in
+`outputs.json`.
 
 See the full runnable example in
 [`examples/onnx/train.py`](https://github.com/bighands2304/mallops/blob/dev/examples/onnx/train.py)

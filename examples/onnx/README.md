@@ -40,9 +40,7 @@ A second `mallops run` hits the cache for all 5 blocks (`0 executed, 5 cached`).
 
 ## Serve (pure Rust, no Python needed)
 
-Because `onnx` does not execute arbitrary code on load (`executes_code() == false`), `mallops serve`
-loads the package directly via `tract` without `--trust-unsafe-flavors` and without a Python
-environment:
+`onnx` needs no `--trust-unsafe-flavors` and no Python environment ([details](../../docs/reference/predictor.md#onnxpredictor)):
 
 ```bash
 mallops serve

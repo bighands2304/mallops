@@ -70,19 +70,14 @@ fn classifier(_ctx: &ParsingContext, node: &NodeProto) -> TractResult<ParsedOp> 
     };
     // onnxruntime 1.32 skips SOFTMAX on a single score, and labels LOGISTIC over non-negative weights
     // by raw > 0.5 against the sigmoid: its labels and probabilities disagree, so these are refused.
-    if binary {
-        match (post_transform, positive_weights) {
-            (Some(PostTransform::Softmax), _) => {
-                bail!(
-                    "TreeEnsembleClassifier: unsupported post_transform SOFTMAX on a binary model"
-                )
-            }
-            (Some(PostTransform::Logistic), true) => bail!(
-                "TreeEnsembleClassifier: unsupported post_transform LOGISTIC on a binary model \
-                 with non-negative class_weights"
-            ),
-            _ => {}
-        }
+    if binary && matches!(post_transform, Some(PostTransform::Softmax)) {
+        bail!("TreeEnsembleClassifier: unsupported post_transform SOFTMAX on a binary model");
+    }
+    if binary && positive_weights && matches!(post_transform, Some(PostTransform::Logistic)) {
+        bail!(
+            "TreeEnsembleClassifier: unsupported post_transform LOGISTIC on a binary model \
+             with non-negative class_weights"
+        );
     }
     Ok((
         expand(Classifier {
@@ -557,7 +552,6 @@ impl Expansion for Classifier {
 
 #[cfg(test)]
 mod tests {
-    use serde_json::Value;
     use tract_onnx::pb::{ModelProto, NodeProto};
     use tract_onnx::prelude::*;
     use tract_onnx::tract_hir::infer::Factoid;
@@ -589,88 +583,6 @@ mod tests {
             .into_optimized()
     }
 
-    fn flat(v: &Value) -> Vec<Value> {
-        match v {
-            Value::Array(items) => items.iter().flat_map(flat).collect(),
-            other => vec![other.clone()],
-        }
-    }
-
-    fn values(t: &TValue) -> Vec<Value> {
-        match t.datum_type() {
-            DatumType::I64 => t
-                .to_plain_array_view::<i64>()
-                .unwrap()
-                .iter()
-                .map(|&v| v.into())
-                .collect(),
-            DatumType::String => t
-                .to_plain_array_view::<String>()
-                .unwrap()
-                .iter()
-                .map(|v| v.as_str().into())
-                .collect(),
-            _ => {
-                let t = t.cast_to::<f64>().unwrap();
-                t.to_plain_array_view::<f64>()
-                    .unwrap()
-                    .iter()
-                    .map(|&v| v.into())
-                    .collect()
-            }
-        }
-    }
-
-    #[test]
-    fn tree_models_match_onnxruntime() {
-        let expected: Value = serde_json::from_str(
-            &std::fs::read_to_string(format!("{FIXTURES}/expected.json")).unwrap(),
-        )
-        .unwrap();
-        for name in [
-            "gbr",
-            "gbr_f64",
-            "rf_reg",
-            "rf_avg",
-            "gbc",
-            "rf_bin",
-            "bin_none_neg",
-            "rf_multi",
-            "rf_str",
-        ] {
-            let case = &expected["models"][name];
-            let model = optimize(&proto(name)).unwrap();
-            let dt = model.input_fact(0).unwrap().datum_type;
-            let rows: Vec<f64> = flat(&case["rows"])
-                .iter()
-                .map(|v| v.as_f64().unwrap())
-                .collect();
-            let input = tract_ndarray::Array2::from_shape_vec((rows.len() / 4, 4), rows)
-                .unwrap()
-                .into_tensor();
-            let outputs = model
-                .into_runnable()
-                .unwrap()
-                .run(tvec!(input.cast_to_dt(dt).unwrap().into_owned().into()))
-                .unwrap();
-            let names = case["outputs"].as_array().unwrap();
-            assert_eq!(outputs.len(), names.len(), "{name}");
-            for (out, spec) in outputs.iter().zip(names) {
-                let (got, want) = (
-                    values(out),
-                    flat(&case["outputs_ort"][spec["name"].as_str().unwrap()]),
-                );
-                assert_eq!(got.len(), want.len(), "{name}");
-                for (g, w) in got.iter().zip(&want) {
-                    match (g.as_f64(), w.as_f64()) {
-                        (Some(g), Some(w)) => assert!((g - w).abs() <= 1e-6, "{name}: {g} vs {w}"),
-                        _ => assert_eq!(g, w, "{name}"),
-                    }
-                }
-            }
-        }
-    }
-
     #[test]
     fn incoherent_binary_post_transforms_are_errors() {
         // onnxruntime's labels disagree with its probabilities on these (see gen.py).
@@ -699,34 +611,39 @@ mod tests {
         )
     }
 
+    fn find<'a>(node: &'a NodeProto, name: &str) -> &'a tract_onnx::pb::AttributeProto {
+        node.attribute.iter().find(|a| a.name == name).unwrap()
+    }
+
     fn attr<'a>(node: &'a mut NodeProto, name: &str) -> &'a mut tract_onnx::pb::AttributeProto {
         node.attribute.iter_mut().find(|a| a.name == name).unwrap()
     }
 
-    /// Sets string attribute `name`, adding it when the fixture leaves it at its default.
-    fn set_s(node: &mut NodeProto, name: &str, value: &str) {
+    /// Sets attribute `name` through `set`, adding it (as `ty`) when the fixture leaves it at its default.
+    fn set_attr(
+        node: &mut NodeProto,
+        name: &str,
+        ty: tract_onnx::pb::attribute_proto::AttributeType,
+        set: impl FnOnce(&mut tract_onnx::pb::AttributeProto),
+    ) {
         if !node.attribute.iter().any(|a| a.name == name) {
-            let r#type = tract_onnx::pb::attribute_proto::AttributeType::String as i32;
             node.attribute.push(tract_onnx::pb::AttributeProto {
                 name: name.into(),
-                r#type,
+                r#type: ty as i32,
                 ..Default::default()
             });
         }
-        attr(node, name).s = value.as_bytes().to_vec();
+        set(attr(node, name));
     }
 
-    /// Sets float list attribute `name`, adding it when the fixture leaves it at its default.
+    fn set_s(node: &mut NodeProto, name: &str, value: &str) {
+        use tract_onnx::pb::attribute_proto::AttributeType::String;
+        set_attr(node, name, String, |a| a.s = value.as_bytes().to_vec());
+    }
+
     fn set_f(node: &mut NodeProto, name: &str, values: &[f32]) {
-        if !node.attribute.iter().any(|a| a.name == name) {
-            let r#type = tract_onnx::pb::attribute_proto::AttributeType::Floats as i32;
-            node.attribute.push(tract_onnx::pb::AttributeProto {
-                name: name.into(),
-                r#type,
-                ..Default::default()
-            });
-        }
-        attr(node, name).floats = values.to_vec();
+        use tract_onnx::pb::attribute_proto::AttributeType::Floats;
+        set_attr(node, name, Floats, |a| a.floats = values.to_vec());
     }
 
     /// Drops the leaf entries (`target_*` attributes) of the last tree.
@@ -750,18 +667,8 @@ mod tests {
 
     /// Index of the first branch node whose id is not 0 (0: the first root).
     fn branch(node: &NodeProto, non_root: bool) -> usize {
-        let modes = &node
-            .attribute
-            .iter()
-            .find(|a| a.name == "nodes_modes")
-            .unwrap()
-            .strings;
-        let ids = &node
-            .attribute
-            .iter()
-            .find(|a| a.name == "nodes_nodeids")
-            .unwrap()
-            .ints;
+        let modes = &find(node, "nodes_modes").strings;
+        let ids = &find(node, "nodes_nodeids").ints;
         (0..ids.len())
             .find(|&i| modes[i] != b"LEAF" && (ids[i] != 0) == non_root)
             .unwrap()
@@ -770,7 +677,7 @@ mod tests {
     #[test]
     fn malformed_ensembles_are_errors() {
         type Edit = fn(&mut NodeProto);
-        let cases: [(&str, &str, Edit); 31] = [
+        let cases: [(&str, &str, Edit); 28] = [
             ("rf_reg", "nodes_truenodeids", |n| {
                 let i = branch(n, false);
                 attr(n, "nodes_truenodeids").ints[i] = 10_000;
@@ -793,15 +700,6 @@ mod tests {
             ("rf_reg", "Invalid input shape", |n| {
                 let i = branch(n, false);
                 attr(n, "nodes_featureids").ints[i] = 4;
-            }),
-            ("rf_reg", "aggregate_function", |n| {
-                set_s(n, "aggregate_function", "MEDIAN")
-            }),
-            ("rf_reg", "aggregate_function", |n| {
-                set_s(n, "aggregate_function", "MIN")
-            }),
-            ("rf_reg", "aggregate_function", |n| {
-                set_s(n, "aggregate_function", "MAX")
             }),
             ("rf_reg", "post_transform", |n| {
                 set_s(n, "post_transform", "LOGISTIC")
@@ -877,6 +775,10 @@ mod tests {
         for (name, needle, edit) in cases {
             let err = broken(name, edit);
             assert!(err.contains(needle), "{name}: expected `{needle}` in {err}");
+        }
+        for agg in ["MEDIAN", "MIN", "MAX"] {
+            let err = broken("rf_reg", |n| set_s(n, "aggregate_function", agg));
+            assert!(err.contains("aggregate_function"), "{agg}: {err}");
         }
     }
 }

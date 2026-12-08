@@ -80,7 +80,7 @@ jobs:
           cd dist
           LC_ALL=C sha256sum -- * | sort -k2 > ../SHA256SUMS
           mv ../SHA256SUMS ./SHA256SUMS
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" ./*
+          gh release upload --clobber "$TAG" -R "$GITHUB_REPOSITORY" ./*
           # Publish the draft only now that every asset is attached (immutable releases).
           latest=(); [[ "$TAG" == *-* ]] || latest=(--latest)
           gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false "${latest[@]}"

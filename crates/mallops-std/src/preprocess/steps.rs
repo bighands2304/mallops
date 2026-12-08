@@ -16,6 +16,7 @@ use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
 use arrow_select::filter::filter_record_batch;
 use mallops_core::Error;
 
+use super::calendar;
 use super::series;
 use super::transform::{Affine, FittedStep};
 use super::{
@@ -121,7 +122,7 @@ fn compare_column(
 /// # Errors
 ///
 /// [`Error::Runtime`] if a named column is missing or has an unsupported type;
-/// [`Error::Config`] for `filter`, `split`, `lag`, `window`, `diff` (not fitted steps).
+/// [`Error::Config`] for `filter`, `split`, `lag`, `window`, `diff`, `calendar` (not fitted steps).
 pub(crate) fn fit(step: &Step, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {
     match step {
         Step::Select(s) => fit_select(s, target, train),
@@ -130,10 +131,9 @@ pub(crate) fn fit(step: &Step, target: &str, train: &RecordBatch) -> Result<Fitt
         Step::Encode(s) => fit_encode(s, target, train),
         Step::Filter(_) => Err(Error::Config("`filter` is not a fitted step".into())),
         Step::Split(_) => Err(Error::Config("`split` is not a fitted step".into())),
-        Step::Lag(_) | Step::Window(_) | Step::Diff(_) => Err(Error::Config(format!(
-            "`{}` is not a fitted step",
-            step.name()
-        ))),
+        Step::Lag(_) | Step::Window(_) | Step::Diff(_) | Step::Calendar(_) => Err(Error::Config(
+            format!("`{}` is not a fitted step", step.name()),
+        )),
     }
 }
 
@@ -355,19 +355,24 @@ fn fit_scale(step: &ScaleStep, target: &str, train: &RecordBatch) -> Result<Fitt
     Ok(FittedStep::Scale { params })
 }
 
+fn to_utf8(name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
+    match array.data_type() {
+        DataType::Utf8 => Ok(Arc::clone(array)),
+        DataType::Int64 => cast(array.as_ref(), &DataType::Utf8)
+            .map_err(|e| Error::Runtime(format!("encode: column '{name}': {e}"))),
+        dt => Err(Error::Runtime(format!(
+            "encode: column '{name}' has unsupported type {dt:?}"
+        ))),
+    }
+}
+
 fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {
     let cols = resolve_columns("encode", step.columns.as_deref(), target, train, is_utf8)?;
     let mut categories = BTreeMap::new();
 
     for (name, idx) in cols {
-        let array = train.column(idx);
-        if array.data_type() != &DataType::Utf8 {
-            return Err(Error::Runtime(format!(
-                "encode: column '{name}' has unsupported type {:?}",
-                array.data_type()
-            )));
-        }
-        let seen: BTreeSet<String> = array
+        let scol = to_utf8(&name, train.column(idx))?;
+        let seen: BTreeSet<String> = scol
             .as_string::<i32>()
             .iter()
             .flatten()
@@ -471,6 +476,7 @@ impl FittedStep {
             Self::Lag(s) => series::apply_lag(s, target, batch),
             Self::Window(s) => series::apply_window(s, target, batch),
             Self::Diff(s) => series::apply_diff(s, target, batch),
+            Self::Calendar(s) => calendar::apply(s, batch),
         }
     }
 }
@@ -622,14 +628,9 @@ fn apply_ordinal(
         batch,
         |field, array, cats, fields, arrays| {
             let name = field.name();
-            if array.data_type() != &DataType::Utf8 {
-                return Err(Error::Runtime(format!(
-                    "encode: column '{name}' has unsupported type {:?}",
-                    array.data_type()
-                )));
-            }
+            let scol = to_utf8(name, array)?;
             let lookup = category_lookup(cats);
-            let out: Int64Array = array
+            let out: Int64Array = scol
                 .as_string::<i32>()
                 .iter()
                 .map(|opt| {
@@ -664,15 +665,10 @@ fn apply_one_hot(
         batch,
         |field, array, cats, fields, arrays| {
             let name = field.name();
-            if array.data_type() != &DataType::Utf8 {
-                return Err(Error::Runtime(format!(
-                    "encode: column '{name}' has unsupported type {:?}",
-                    array.data_type()
-                )));
-            }
+            let scol = to_utf8(name, array)?;
             let lookup = category_lookup(cats);
             let mut buffers = vec![vec![0.0_f64; n_rows]; cats.len()];
-            for (row, opt) in array.as_string::<i32>().iter().enumerate() {
+            for (row, opt) in scol.as_string::<i32>().iter().enumerate() {
                 if let Some(val) = opt
                     && let Some(&cat_idx) = lookup.get(val)
                 {
@@ -1510,9 +1506,13 @@ mod tests {
         assert!(matches!(err, Error::Runtime(_)));
         assert!(err.to_string().contains("a=b=c"), "{err}");
 
-        // Encode errors on non-string, missing, or target column.
+        // Encode errors on unsupported type (float64), missing, or target column.
+        let with_float = batch(&[
+            ("score", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+            ("y", Arc::new(StringArray::from(vec!["yes", "no"]))),
+        ]);
         for (cols, needle) in [
-            (vec!["id".into()], "id"),
+            (vec!["score".into()], "score"),
             (vec!["missing".into()], "missing"),
             (vec!["y".into()], "y"),
         ] {
@@ -1522,12 +1522,123 @@ mod tests {
                     columns: Some(cols),
                 }),
                 "y",
-                &train,
+                &with_float,
             )
             .unwrap_err();
             assert!(matches!(err, Error::Runtime(_)));
             assert!(err.to_string().contains(needle), "{err}");
         }
+    }
+
+    #[test]
+    fn preprocess_steps_encode_explicit_int64_one_hot_and_ordinal() {
+        let train = batch(&[
+            (
+                "ts_weekday",
+                Arc::new(Int64Array::from(vec![
+                    Some(0),
+                    Some(2),
+                    Some(6),
+                    None,
+                    Some(2),
+                ])),
+            ),
+            (
+                "cat",
+                Arc::new(StringArray::from(vec![
+                    Some("a"),
+                    Some("b"),
+                    Some("a"),
+                    Some("b"),
+                    Some("a"),
+                ])),
+            ),
+            ("y", Arc::new(Int64Array::from(vec![0, 1, 0, 1, 0]))),
+        ]);
+        let test = batch(&[
+            (
+                "ts_weekday",
+                Arc::new(Int64Array::from(vec![Some(6), Some(3), None, Some(0)])),
+            ),
+            (
+                "cat",
+                Arc::new(StringArray::from(vec![
+                    Some("b"),
+                    Some("a"),
+                    Some("c"),
+                    Some("a"),
+                ])),
+            ),
+        ]);
+
+        // Default columns still encodes strings only (int64 untouched).
+        let default_oh = fit(
+            &Step::Encode(EncodeStep {
+                method: EncodeMethod::OneHot,
+                columns: None,
+            }),
+            "y",
+            &train,
+        )
+        .unwrap();
+        let out_default = default_oh.apply(&test).unwrap();
+        assert_eq!(
+            col_names(&out_default),
+            vec!["ts_weekday", "cat=a", "cat=b"]
+        );
+
+        // Explicit columns accepts int64 (e.g. ts_weekday) and casts to Utf8 categories.
+        let explicit_oh = fit(
+            &Step::Encode(EncodeStep {
+                method: EncodeMethod::OneHot,
+                columns: Some(vec!["ts_weekday".into()]),
+            }),
+            "y",
+            &train,
+        )
+        .unwrap();
+        assert_eq!(
+            explicit_oh,
+            FittedStep::OneHot {
+                categories: BTreeMap::from([(
+                    "ts_weekday".into(),
+                    vec!["0".into(), "2".into(), "6".into()],
+                )]),
+            }
+        );
+        let out_oh = explicit_oh.apply(&test).unwrap();
+        assert_eq!(
+            col_names(&out_oh),
+            vec!["ts_weekday=0", "ts_weekday=2", "ts_weekday=6", "cat"]
+        );
+        assert_eq!(
+            f64_col(&out_oh, "ts_weekday=0"),
+            vec![Some(0.0), Some(0.0), Some(0.0), Some(1.0)]
+        );
+        assert_eq!(
+            f64_col(&out_oh, "ts_weekday=2"),
+            vec![Some(0.0), Some(0.0), Some(0.0), Some(0.0)]
+        );
+        assert_eq!(
+            f64_col(&out_oh, "ts_weekday=6"),
+            vec![Some(1.0), Some(0.0), Some(0.0), Some(0.0)]
+        );
+
+        // Ordinal on explicit int64: unseen (3) and null -> -1.
+        let explicit_ord = fit(
+            &Step::Encode(EncodeStep {
+                method: EncodeMethod::Ordinal,
+                columns: Some(vec!["ts_weekday".into()]),
+            }),
+            "y",
+            &train,
+        )
+        .unwrap();
+        let out_ord = explicit_ord.apply(&test).unwrap();
+        assert_eq!(
+            i64_col(&out_ord, "ts_weekday"),
+            vec![Some(2), Some(-1), Some(-1), Some(0)]
+        );
     }
 
     #[test]

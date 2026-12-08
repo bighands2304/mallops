@@ -786,36 +786,19 @@ mod tests {
         assert!(!wd.path().join(DATA).exists());
     }
 
-    /// Real preprocess -> train -> package -> predict.batch equals the offline
-    /// transform + predictor on the same raw rows.
+    /// `data -> prep(steps) -> train -> package -> predict.batch(keep)` on `raw`.
     #[cfg(all(
         feature = "train-smartcore",
         feature = "predict-smartcore",
         feature = "preprocess-tabular"
     ))]
-    #[tokio::test]
-    async fn predict_batch_matches_predictor() {
+    async fn e2e(
+        raw: &RecordBatch,
+        steps: Value,
+        keep: Value,
+    ) -> (Arc<MemoryStore>, RunSummary, Arc<PredictorRegistry>) {
         use crate::preprocess::PreprocessTabular;
         use crate::train::smartcore::TrainSmartcore;
-
-        let n = 60usize;
-        let a: Vec<f64> = (0..n).map(|i| i as f64).collect();
-        let b: Vec<f64> = (0..n).map(|i| ((i * 7) % 11) as f64).collect();
-        let cat: Vec<&str> = (0..n).map(|i| ["u", "v", "w"][i % 3]).collect();
-        let y: Vec<i64> = (0..n)
-            .map(|i| i64::from(a[i] * 0.3 + b[i] > 14.0))
-            .collect();
-        let raw = RecordBatch::try_from_iter([
-            (
-                "id",
-                Arc::new(Int64Array::from((0..n as i64).collect::<Vec<_>>())) as ArrayRef,
-            ),
-            ("a", Arc::new(Float64Array::from(a)) as _),
-            ("b", Arc::new(Float64Array::from(b)) as _),
-            ("cat", Arc::new(StringArray::from(cat)) as _),
-            ("y", Arc::new(Int64Array::from(y)) as _),
-        ])
-        .unwrap();
 
         let mut predictors = PredictorRegistry::new();
         crate::predictor::register_std_predictors(&mut predictors).unwrap();
@@ -837,12 +820,7 @@ mod tests {
         pb.block("data", "t/data".parse().unwrap());
         pb.block("prep", "std/preprocess.tabular".parse().unwrap())
             .input("data", "data.out")
-            .with(json!({ "target": "y", "steps": [
-                { "select": { "columns": ["a", "b", "cat", "y"] } },
-                { "split": { "test": 0.2, "seed": 3 } },
-                { "scale": { "method": "standard" } },
-                { "encode": { "method": "one_hot", "columns": ["cat"] } },
-            ] }));
+            .with(json!({ "target": "y", "steps": steps }));
         pb.block("train", "std/train.smartcore".parse().unwrap())
             .input("train", "prep.train")
             .with(json!({ "algorithm": "logistic_regression" }));
@@ -852,7 +830,7 @@ mod tests {
         pb.block("predict", "std/predict.batch".parse().unwrap())
             .input("package", "pkg.package")
             .input("data", "data.out")
-            .with(json!({ "keep_columns": ["id", "y"] }));
+            .with(json!({ "keep_columns": keep }));
         let p = pb.build(&reg).unwrap();
         let store = Arc::new(MemoryStore::new());
         let rt = Runtime::new(RuntimeConfig::new(
@@ -860,11 +838,24 @@ mod tests {
         ));
         let s = rt.run(&p).await.unwrap();
         assert!(s.is_success(), "{s:#?}");
-        assert_eq!(s.nodes["predict"].status, Status::Succeeded);
-        let out = read_output(&store, &s).await;
-        assert_eq!(names(&out), ["id", "y", "prediction", "probability"]);
+        (store, s, predictors)
+    }
 
-        // offline: Package::load + transform + predictor on the same raw rows
+    /// Loads the package, applies the offline transform `apply` and the predictor to `n` rows,
+    /// and asserts the `predict` node output equals it. Returns the output batch.
+    #[cfg(all(
+        feature = "train-smartcore",
+        feature = "predict-smartcore",
+        feature = "preprocess-tabular"
+    ))]
+    async fn assert_offline_matches(
+        store: &Arc<MemoryStore>,
+        s: &RunSummary,
+        predictors: &PredictorRegistry,
+        n: usize,
+        apply: impl FnOnce(&FittedTransform) -> RecordBatch,
+    ) -> RecordBatch {
+        let out = read_output(store, s).await;
         let dir = tempfile::tempdir().unwrap();
         let pkg_id = s.nodes["pkg"].outputs["package"];
         let pkg = Package::load(store.as_ref(), &pkg_id, &dir.path().join("pkg"))
@@ -872,7 +863,7 @@ mod tests {
             .unwrap();
         let (_, tdir) = pkg.transform().unwrap();
         let t = FittedTransform::from_dir(&tdir).unwrap();
-        let tb = t.apply_batch(&raw).unwrap();
+        let tb = apply(&t);
         let model = pkg.model().manifest().clone();
         let r = rows(&tb, &feature_names(&model, &tb, t.target()).unwrap()).unwrap();
         let loaded = predictors
@@ -898,9 +889,126 @@ mod tests {
         let got_p = out.column_by_name("probability").unwrap();
         let got_p = got_p.as_any().downcast_ref::<Float64Array>().unwrap();
         assert_eq!(got_p.values().to_vec(), want.proba.unwrap());
+        out
+    }
+
+    /// Real preprocess -> train -> package -> predict.batch equals the offline
+    /// transform + predictor on the same raw rows.
+    #[cfg(all(
+        feature = "train-smartcore",
+        feature = "predict-smartcore",
+        feature = "preprocess-tabular"
+    ))]
+    #[tokio::test]
+    async fn predict_batch_matches_predictor() {
+        let n = 60usize;
+        let a: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let b: Vec<f64> = (0..n).map(|i| ((i * 7) % 11) as f64).collect();
+        let cat: Vec<&str> = (0..n).map(|i| ["u", "v", "w"][i % 3]).collect();
+        let y: Vec<i64> = (0..n)
+            .map(|i| i64::from(a[i] * 0.3 + b[i] > 14.0))
+            .collect();
+        let raw = RecordBatch::try_from_iter([
+            (
+                "id",
+                Arc::new(Int64Array::from((0..n as i64).collect::<Vec<_>>())) as ArrayRef,
+            ),
+            ("a", Arc::new(Float64Array::from(a)) as _),
+            ("b", Arc::new(Float64Array::from(b)) as _),
+            ("cat", Arc::new(StringArray::from(cat)) as _),
+            ("y", Arc::new(Int64Array::from(y)) as _),
+        ])
+        .unwrap();
+
+        let (store, s, predictors) = e2e(
+            &raw,
+            json!([
+                { "select": { "columns": ["a", "b", "cat", "y"] } },
+                { "split": { "test": 0.2, "seed": 3 } },
+                { "scale": { "method": "standard" } },
+                { "encode": { "method": "one_hot", "columns": ["cat"] } },
+            ]),
+            json!(["id", "y"]),
+        )
+        .await;
+        assert_eq!(s.nodes["predict"].status, Status::Succeeded);
+        // offline: Package::load + transform + predictor on the same raw rows
+        let out =
+            assert_offline_matches(&store, &s, &predictors, n, |t| t.apply_batch(&raw).unwrap())
+                .await;
+        assert_eq!(names(&out), ["id", "y", "prediction", "probability"]);
         // kept columns come from the original input
         let id = out.column_by_name("id").unwrap();
         let id = id.as_any().downcast_ref::<Int64Array>().unwrap();
         assert_eq!(id.values().to_vec(), (0..n as i64).collect::<Vec<_>>());
+    }
+
+    /// Calendar before split + scale + one_hot on `[cat, ts_weekday]`: served JSON path
+    /// (`apply_json` + predictor) matches `std/predict.batch` row by row.
+    #[cfg(all(
+        feature = "train-smartcore",
+        feature = "predict-smartcore",
+        feature = "preprocess-tabular"
+    ))]
+    #[tokio::test]
+    async fn predict_batch_calendar_matches_apply_json_served_path() {
+        use arrow_array::TimestampMillisecondArray;
+
+        use crate::ingest::parse_rfc3339_ms;
+
+        let n = 60usize;
+        let a: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let ts_strings: Vec<String> = (0..n)
+            .map(|i| {
+                let day = 1 + (i / 24);
+                let hour = i % 24;
+                format!("2024-01-{day:02}T{hour:02}:00:00Z")
+            })
+            .collect();
+        let ts_ms: Vec<i64> = ts_strings
+            .iter()
+            .map(|s| parse_rfc3339_ms(s).unwrap())
+            .collect();
+        let cat: Vec<&str> = (0..n).map(|i| ["u", "v", "w"][i % 3]).collect();
+        let y: Vec<i64> = (0..n)
+            .map(|i| i64::from(a[i] * 0.2 + (i % 24) as f64 > 15.0))
+            .collect();
+        let raw = RecordBatch::try_from_iter([
+            (
+                "id",
+                Arc::new(Int64Array::from((0..n as i64).collect::<Vec<_>>())) as ArrayRef,
+            ),
+            ("a", Arc::new(Float64Array::from(a.clone())) as _),
+            (
+                "ts",
+                Arc::new(TimestampMillisecondArray::from(ts_ms).with_timezone("UTC")) as _,
+            ),
+            ("cat", Arc::new(StringArray::from(cat.clone())) as _),
+            ("y", Arc::new(Int64Array::from(y)) as _),
+        ])
+        .unwrap();
+
+        let (store, s, predictors) = e2e(
+            &raw,
+            json!([
+                { "select": { "columns": ["a", "ts", "cat", "y"] } },
+                { "calendar": { "column": "ts", "parts": ["hour", "weekday"], "cyclic": true, "drop_source": true } },
+                { "split": { "test": 0.2, "seed": 3 } },
+                { "scale": { "method": "standard", "columns": ["a"] } },
+                { "encode": { "method": "one_hot", "columns": ["cat", "ts_weekday"] } },
+            ]),
+            json!(["id"]),
+        )
+        .await;
+        // Served path: JSON rows with RFC 3339 strings -> apply_json -> predictor.
+        let json_rows = Value::Array(
+            (0..n)
+                .map(|i| json!({ "a": a[i], "ts": ts_strings[i], "cat": cat[i] }))
+                .collect(),
+        );
+        assert_offline_matches(&store, &s, &predictors, n, |t| {
+            t.apply_json(&json_rows).unwrap()
+        })
+        .await;
     }
 }

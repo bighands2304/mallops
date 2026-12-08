@@ -1222,4 +1222,40 @@ mod tests {
         // the linear model follows the series: a sanity bound, not the criterion
         assert!((got[0] - f(60)).abs() < 1.0, "{got:?}");
     }
+
+    #[tokio::test]
+    async fn predict_forecast_with_calendar_on_order_by() {
+        use crate::ingest::parse_rfc3339_ms;
+
+        // Hourly history ending at 2024-01-01T22:00:00Z (8 points: 15:00..=22:00).
+        let start = parse_rfc3339_ms("2024-01-01T15:00:00Z").unwrap();
+        let ms: Vec<i64> = (0..8).map(|i| start + i * 3_600_000).collect();
+        let history = RecordBatch::try_from_iter([
+            (
+                "t",
+                Arc::new(TimestampMillisecondArray::from(ms).with_timezone("UTC")) as ArrayRef,
+            ),
+            (
+                "y",
+                Arc::new(Float64Array::from(
+                    (0..8).map(|i| i as f64).collect::<Vec<_>>(),
+                )) as _,
+            ),
+        ])
+        .unwrap();
+        let prep = json!({ "target": "y", "steps": [
+            { "lag": { "column": "y", "lags": [1], "order_by": "t" } },
+            { "calendar": { "column": "t", "parts": ["hour"] } },
+            { "split": { "test": 0.25, "by": "t" } },
+            { "select": { "columns": ["y_lag1", "t_hour", "y"] } },
+        ] });
+        let (s, calls) = run_mock(history, prep, json!({ "horizon": 3, "step_size": "1h" })).await;
+        assert!(s.is_success(), "{s:#?}");
+        let calls = calls.lock().unwrap().clone();
+        let hours: Vec<i64> = calls
+            .iter()
+            .map(|step| step[0]["t_hour"].as_i64().unwrap())
+            .collect();
+        assert_eq!(hours, [23, 0, 1]);
+    }
 }

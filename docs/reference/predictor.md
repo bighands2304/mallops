@@ -430,7 +430,7 @@ The host maps this to `Error::Runtime("worker error: ValueError: missing feature
 | Linear model specifying classes or threshold | `Error::Runtime` | `"<alg> model must not specify \`<field>\`"` |
 | Input missing expected features or extra keys | `Error::Runtime` | `"missing feature \`<name>\`"` / `"unexpected feature \`<name>\`"` |
 | Input feature value is not finite number or bool | `Error::Runtime` | `"feature \`<name>\` must be a finite number or boolean"` |
-| Non-JSON input passed to smartcore/external | `Error::Runtime` | `"smartcore predictor expects a JSON object of feature values"` (non-object JSON) / `"smartcore predictor expects JSON input"` (bytes) / `"sklearn-pickle takes JSON input, got bytes"` |
+| Non-JSON input passed to smartcore/external | `Error::Runtime` | `"predictor expects a JSON object of feature values"` (non-object JSON) / `"predictor expects JSON input"` (bytes) / `"sklearn-pickle takes JSON input, got bytes"` |
 | Ambiguous payload directory in external predictor | `Error::Runtime` | `"<dir>: expected model.pkl or exactly one file, found <N> files"` |
 | Worker handshake timed out | `Error::Runtime` | `"worker handshake timed out after <duration>"` |
 | Request timed out | `Error::Runtime` | `"timed out after <duration>"` (worker killed, restarts on next request) |

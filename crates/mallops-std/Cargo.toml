@@ -32,6 +32,8 @@ predict-forecast = ["predict-batch", "preprocess-tabular"]
 validate = ["_ingest", "_read_parquet", "dep:arrow-select"]
 predict-smartcore = ["predictor", "dep:smartcore"]
 predict-external = ["predictor", "tokio/process", "tokio/io-util", "tokio/time"]
+# Pure-Rust ONNX predictor (tract), flavor `onnx`; plus local tree-ensemble ops (`predictor/onnx/ml.rs`).
+predict-onnx = ["predictor", "dep:tract-onnx", "dep:tract-onnx-opl"]
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
 serve-http = ["package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
 # Reading Parquet back into memory (preprocess, train, evaluate, validate, predict-batch); not a public feature.
@@ -60,6 +62,10 @@ jiff = { version = "1.1", default-features = false, features = ["std"], optional
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "lz4", "flate2-zlib-rs", "zstd"], optional = true }
 # Native classic ML for std/train.smartcore and the smartcore predictor (pure Rust, no BLAS).
 # `serde` persists the non-linear models (ADR-0010); `std_rand` stays off: an unset seed is 0.
+# ONNX inference for the `onnx` flavor (pure Rust). `transformers` is off; `tract-onnx-opl` is already a dependency
+# of tract-onnx, named directly for the tree-ensemble types it does not re-export (#78).
+tract-onnx = { version = "0.23", default-features = false, optional = true }
+tract-onnx-opl = { version = "0.23", optional = true }
 smartcore = { version = "0.7", default-features = false, features = ["std", "serde"], optional = true }
 
 # Process-group kill for external (safe `killpg`; `unsafe_code` is forbidden).

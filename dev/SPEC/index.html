@@ -797,6 +797,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/join/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/join
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/train-smartcore/" class="md-nav__link">
         
   
@@ -1649,6 +1677,11 @@
 <li><code>with:</code> config (<code>deny_unknown_fields</code>, <code>${secret:</code> rejected): optional <code>schema</code> (list of <code>{ name, type }</code> in <code>bool | int64 | float64 | string | date32 | timestamp</code>), <code>allow_extra_columns</code> (default <code>true</code>), optional <code>min_rows</code>, optional per-column <code>checks</code> (<code>max_null_fraction</code>, <code>min</code>, <code>max</code>, <code>allowed</code>, <code>unique</code>; <code>min</code>/<code>max</code> take numbers for numeric columns or RFC 3339 strings for <code>timestamp</code> columns), and <code>on_fail: fail | skip</code> (default <code>fail</code>, unlike FR-EVL-2's <code>skip</code>). Incoherent configs (<code>min &gt; max</code>, mixed numeric/timestamp <code>min</code>/<code>max</code>, <code>max_null_fraction</code> outside <code>[0, 1]</code>, non-finite numeric or unparseable timestamp bounds, a column without an active check, empty or non-<code>string</code>/<code>int64</code>/<code>bool</code> <code>allowed</code>, <code>allow_extra_columns: false</code> without <code>schema</code>) fail with <code>Error::Config</code>.</li>
 <li>Evaluation &amp; report: all checks are evaluated and every data problem (missing column, wrong type, <code>min</code>/<code>max</code> on non-numeric or non-timestamp column, <code>allowed</code> on <code>float64</code>) is recorded as a failed check rather than a runtime error. Nulls count only toward <code>max_null_fraction</code> (<code>0</code> rows ⇒ null fraction <code>0</code>; all-null columns pass <code>min</code>/<code>max</code>); <code>NaN</code> always fails <code>min</code>/<code>max</code>; <code>allowed</code> applies only to <code>string</code>/<code>int64</code>/<code>bool</code>; <code>unique</code> applies to <code>string</code>/<code>int64</code>/<code>float64</code>/<code>bool</code>/<code>date32</code>/<code>timestamp</code>. <code>report.json</code> is <code>{"v":1,"passed":…,"checks":[{"check", "column"?, "passed", "observed", "expected"}]}</code> in fixed deterministic order (<code>schema</code>, <code>min_rows</code>, columns alphabetically), serializing <code>NaN</code>/<code>±inf</code> as strings <code>"NaN"</code>/<code>"inf"</code>/<code>"-inf"</code>, <code>timestamp</code> extrema and <code>unique</code> examples as RFC 3339 UTC strings, and reporting <code>allowed</code>/<code>unique</code> violations as count + up to 5 sorted distinct examples (<code>unique</code> count = occurrences beyond the first). The <code>report</code> manifest carries <code>metadata.passed</code>.</li>
 <li>Gate &amp; caching: <code>CachePolicy::Deterministic { extra_hash: None }</code>. On failure, <code>on_fail: fail</code> returns <code>Error::Validation</code> with one item per failed check, per offending column for <code>schema</code>, never carrying data values (report paths <code>schema.&lt;col&gt;</code>, <code>min_rows</code>, <code>checks.&lt;col&gt;.&lt;check&gt;</code>, not YAML paths); <code>on_fail: skip</code> returns <code>BlockOutcome::Skipped</code> (reason <code>validation failed: &lt;paths&gt;</code>; downstream nodes with required inputs are skipped, <code>report</code> reaches only optional inputs, <code>mallops run</code> leaves <code>runs/latest.json</code> unchanged and exits <code>0</code>). Statistical drift detection is deferred to v0.3 (<code>FR-MON-3</code>), and streaming/out-of-core validation to v0.2 (<code>NFR-8</code>).</li>
+<li>FR-PRE-5: <strong>dataset join</strong>: combine two tabular datasets on key columns, so multi-source pipelines (readings + weather per site and timestamp + device metadata per device id) need no <code>std/external</code> script — in v0.2, <code>mallops-std</code> provides <code>std/join</code> (feature <code>join</code>, not in <code>default</code>, no new dependency, enabled in <code>mallops-cli</code>; <code>Stage::Preprocess</code>, version <code>0.1.0</code>; see <a href="../reference/join/"><code>std/join</code></a>):</li>
+<li>Ports: required inputs <code>left</code> and <code>right</code> (<code>kind: dataset</code>, <code>format: parquet</code>); output <code>data</code> (<code>kind: dataset</code>, <code>format: parquet</code>).</li>
+<li><code>with:</code> config (<code>deny_unknown_fields</code>, <code>${secret:</code> rejected): required non-empty <code>on</code> (column names present in both inputs, or <code>{ left, right }</code> pairs, mixable; duplicates rejected), <code>how: inner | left</code> (default <code>inner</code>), <code>suffix</code> for non-key <code>right</code> columns clashing with <code>left</code> (default <code>_right</code>; <code>null</code>/<code>""</code> means none and a clash is then <code>Error::Config</code>), optional <code>validate: one_to_one | many_to_one</code>. A malformed or missing <code>on</code> and unknown keys fail with <code>Error::Config</code> in <code>mallops validate</code>.</li>
+<li>Semantics: in-memory hash join; key types <code>int64</code>, <code>string</code>, <code>bool</code>, <code>date32</code>, <code>timestamp</code>, equal on both sides (a missing key column, differing or unsupported types such as <code>float64</code> fail with <code>Error::Runtime</code> naming the column); null keys never match (SQL semantics); output columns are all <code>left</code> columns then the non-key <code>right</code> columns (nullable), row order is <code>left</code> order then <code>right</code> order for many-to-many matches. <code>validate: many_to_one</code> fails with <code>Error::Runtime</code> on a duplicate <code>right</code> key (catching silent row explosion), <code>one_to_one</code> also on a duplicate <code>left</code> key.</li>
+<li>Caching: <code>CachePolicy::Deterministic { extra_hash: None }</code>, stable output <code>ArtifactId</code>. Out of scope: <code>right</code>/<code>outer</code> and as-of joins, out-of-core joins (<code>NFR-8</code>). Example: <code>examples/join/</code>.</li>
 </ul>
 <h3 id="34-training">3.4 Training<a class="headerlink" href="#34-training" title="Permanent link">&para;</a></h3>
 <ul>

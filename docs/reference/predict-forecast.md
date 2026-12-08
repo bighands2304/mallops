@@ -105,15 +105,17 @@ Validation rules (`validate_config`):
     every time-series step must read `column == target`. Any mismatch fails with `Error::Runtime`.
   - **No exogenous regressors:** every column in the transform's `input` schema must be `target`,
     `order_by`, or one of `group_by`. Extra input columns whose future values are unknown fail with
-    `Error::Runtime` naming those columns and suggesting a `select: [target, order_by, group_by…]`
+    `Error::Runtime` naming those columns and suggesting a `select: { columns: [target, order_by, group_by…] }`
     step before the first time-series step.
+  - **Reserved names:** `order_by` and `group_by` columns cannot be named `step` or `prediction`
+    (output columns); the block fails with `Error::Runtime` asking to rename them.
   - **Target type:** `target` must be `float64` (regression only). An `int64` target fails with
     `Error::Runtime` instructing to cast the target to `float64` at ingest.
   - **`order_by` type and `step_size`:** `order_by` must be `int64` (paired with an integer
     `step_size`), `date32` (paired with `"<n>d"`), or `timestamp` (`Timestamp(Millisecond, UTC)`,
-    paired with `"<n>{s,min,h,d}"`). Other `order_by` types or mismatched `step_size` kinds fail
-    with `Error::Runtime`. Advancing `order_by` uses checked arithmetic (`checked_add`), failing
-    with `Error::Runtime` on overflow.
+    paired with `"<n>{s,min,h,d}"`). Other `order_by` types, mismatched `step_size` kinds, or a
+    `step_size` that overflows a timestamp fail with `Error::Config`. Advancing `order_by` at each
+    step uses checked arithmetic (`checked_add`), failing with `Error::Runtime` on overflow.
 - **History requirements and continuity:**
   - `history` is fetched into `history/` inside `ctx.workdir()` and loaded into memory via the
     shared Parquet reader.
@@ -214,7 +216,9 @@ Output manifest fields:
 | Time-series steps with differing `order_by`/`group_by` keys, or a time-series step whose `column != target` | `Error::Runtime` |
 | Exogenous input columns in `transform.input` (outside `target`, `order_by`, `group_by`) | `Error::Runtime` (names the columns and suggests `select` before the first time-series step) |
 | Target column is `int64` (instead of `float64`) or non-numeric | `Error::Runtime` (for `int64`, instructs to cast the target to `float64` at ingest) |
-| Unsupported `order_by` Arrow type (not `int64`, `date32`, or `timestamp`), `step_size` incompatible with `order_by` type, or `order_by + step_size` overflow | `Error::Runtime` |
+| Unsupported `order_by` Arrow type (not `int64`, `date32`, or `timestamp`), `step_size` incompatible with `order_by` type, or `step_size` overflowing a timestamp | `Error::Config` |
+| `order_by + step_size` overflow while forecasting | `Error::Runtime` |
+| `order_by` or `group_by` column named `step` or `prediction` (reserved output columns) | `Error::Runtime` |
 | History has fewer than `required_rows` rows for a series | `Error::Runtime` (names the group, required rows, and present rows) |
 | Gap in `order_by` within the last `required_rows` rows of a series (step `!= step_size`), duplicate `order_by`, null in `order_by`/`group_by`, or null `target` in `history` | `Error::Runtime` |
 | Unreadable Parquet file, empty `history`, missing feature column, or unsupported Arrow feature column type | `Error::Runtime` |

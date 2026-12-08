@@ -221,7 +221,7 @@ impl FittedTransform {
         })
     }
 
-    fn project_input(&self, batch: &RecordBatch) -> Result<RecordBatch, Error> {
+    pub(crate) fn project_input(&self, batch: &RecordBatch) -> Result<RecordBatch, Error> {
         let schema = batch.schema();
         let mut fields = Vec::with_capacity(self.input.len());
         let mut arrays = Vec::with_capacity(self.input.len());

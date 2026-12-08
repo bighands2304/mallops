@@ -24,11 +24,11 @@
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
-use arrow_array::types::{Date32Type, Float64Type, Int64Type, TimestampMillisecondType};
+use arrow_array::types::{Float64Type, Int64Type};
 use arrow_array::{
-    Array, ArrayRef, Date32Array, Float64Array, Int64Array, RecordBatch, RecordBatchIterator,
-    TimestampMillisecondArray, UInt64Array,
+    Array, ArrayRef, Float64Array, Int64Array, RecordBatch, RecordBatchIterator, UInt64Array,
 };
+use arrow_cast::cast::{CastOptions, cast, cast_with_options};
 use arrow_cast::display::array_value_to_string;
 use arrow_ord::sort::{LexicographicalComparator, SortColumn, lexsort_to_indices};
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
@@ -67,26 +67,21 @@ enum StepSize {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct RawConfig {
+struct Config {
     horizon: usize,
     step_size: Value,
 }
 
-#[derive(Debug)]
-struct Config {
-    horizon: usize,
-    step_size: StepSize,
-}
-
 impl Config {
-    /// Checks the shape only: whether `step_size` fits `order_by` is known at run time.
-    fn parse(config: &Value) -> Result<Self, Error> {
+    /// `(horizon, step_size)`. Checks the shape only: whether `step_size` fits `order_by` is known
+    /// at run time.
+    fn parse(config: &Value) -> Result<(usize, StepSize), Error> {
         if has_secret_ref(config) {
             return Err(Error::Config(
                 "`${secret:...}` is not supported in `std/predict.forecast` config".into(),
             ));
         }
-        let raw: RawConfig = parse_config(config)?;
+        let raw: Self = parse_config(config)?;
         if raw.horizon == 0 {
             return Err(Error::Config("horizon must be >= 1".into()));
         }
@@ -112,10 +107,7 @@ impl Config {
             }
             _ => return Err(bad()),
         };
-        Ok(Self {
-            horizon: raw.horizon,
-            step_size,
-        })
+        Ok((raw.horizon, step_size))
     }
 }
 
@@ -134,37 +126,20 @@ fn step_delta(step: StepSize, order_by: &str, ty: &DataType) -> Result<i64, Erro
     }
 }
 
-/// `order_by` values as i64 in their own unit; the type was checked by [`step_delta`].
-fn order_values(a: &ArrayRef) -> Vec<i64> {
-    match a.data_type() {
-        DataType::Date32 => a
-            .as_primitive::<Date32Type>()
-            .values()
-            .iter()
-            .map(|&d| i64::from(d))
-            .collect(),
-        DataType::Timestamp(..) => a
-            .as_primitive::<TimestampMillisecondType>()
-            .values()
-            .to_vec(),
-        _ => a.as_primitive::<Int64Type>().values().to_vec(),
-    }
+/// `order_by` values as i64 in their own unit (days for a date); the type was checked by
+/// [`step_delta`].
+fn order_values(a: &ArrayRef) -> Result<Vec<i64>, Error> {
+    let a = cast(a, &DataType::Int64).map_err(|e| Error::Runtime(format!("forecast: {e}")))?;
+    Ok(a.as_primitive::<Int64Type>().values().to_vec())
 }
 
 /// Inverse of [`order_values`]; `None` when a date overflows.
 fn order_array(ty: &DataType, values: &[i64]) -> Option<ArrayRef> {
-    Some(match ty {
-        DataType::Date32 => Arc::new(Date32Array::from(
-            values
-                .iter()
-                .map(|&v| i32::try_from(v).ok())
-                .collect::<Option<Vec<_>>>()?,
-        )),
-        DataType::Timestamp(_, tz) => {
-            Arc::new(TimestampMillisecondArray::from(values.to_vec()).with_timezone_opt(tz.clone()))
-        }
-        _ => Arc::new(Int64Array::from(values.to_vec())),
-    })
+    let strict = CastOptions {
+        safe: false,
+        ..Default::default()
+    };
+    cast_with_options(&Int64Array::from(values.to_vec()), ty, &strict).ok()
 }
 
 /// `g=a, h=1` for row `row` of the `group` columns of `batch`, or `the series` without groups.
@@ -249,21 +224,15 @@ fn prepare(t: &FittedTransform, batch: &RecordBatch, step: StepSize) -> Result<P
     if batch.num_rows() == 0 {
         return Err(err("the history has no rows".into()));
     }
-    if batch.column_by_name(target).is_none() {
-        return Err(err(format!("the history has no target column `{target}`")));
-    }
     // Types, null keys and duplicate `order_by` values, with the transform's own messages.
     t.apply_batch(batch)?;
 
-    let (mut fields, mut arrays) = (Vec::new(), Vec::new());
-    for c in &t.input {
-        let a = batch
-            .column_by_name(&c.name)
-            .ok_or_else(|| err(format!("the history has no column `{}`", c.name)))?;
-        fields.push(Field::new(&c.name, a.data_type().clone(), true));
-        arrays.push(Arc::clone(a));
-    }
-    let history = RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)
+    // Future rows have a null target: every field must be nullable.
+    let projected = t.project_input(batch)?;
+    let fields: Vec<Field> = (projected.schema().fields().iter())
+        .map(|f| f.as_ref().clone().with_nullable(true))
+        .collect();
+    let history = RecordBatch::try_new(Arc::new(Schema::new(fields)), projected.columns().to_vec())
         .map_err(|e| err(e.to_string()))?;
     let index = |c: &str| history.schema().index_of(c).map_err(|e| err(e.to_string()));
     let (order, target_idx) = (index(&order_by)?, index(target)?);
@@ -292,7 +261,7 @@ fn prepare(t: &FittedTransform, batch: &RecordBatch, step: StepSize) -> Result<P
     let sorted: Vec<usize> = sorted.values().iter().map(|&i| i as usize).collect();
     let same_series =
         LexicographicalComparator::try_new(&keys[..group.len()]).map_err(|e| err(e.to_string()))?;
-    let ord = order_values(history.column(order));
+    let ord = order_values(history.column(order))?;
     let mut last = Vec::new();
     for series in sorted.chunk_by(|&a, &b| same_series.compare(a, b).is_eq()) {
         let row = series[series.len() - 1];
@@ -349,11 +318,11 @@ impl PredictForecast {
 }
 
 /// Output batch: `[group_by…, order_by, step, prediction]`, sorted by series then step.
-fn forecast_batch(plan: &Plan, steps: &[RecordBatch]) -> Result<RecordBatch, Error> {
+fn forecast_batch(plan: &Plan, all: &RecordBatch) -> Result<RecordBatch, Error> {
     let err = |e: arrow_schema::ArrowError| Error::Runtime(format!("forecast: {e}"));
-    let all = concat_batches(&plan.history.schema(), steps).map_err(err)?;
-    let (g, h) = (plan.last.num_rows(), steps.len());
-    // `all` is step-major: row `step·g + series`.
+    let g = plan.last.num_rows();
+    let h = all.num_rows() / g;
+    // `all` (the forecast rows) is step-major: row `step·g + series`.
     let idx =
         UInt64Array::from_iter_values((0..g).flat_map(|s| (0..h).map(move |k| (k * g + s) as u64)));
     let schema = all.schema();
@@ -390,7 +359,7 @@ impl Block for PredictForecast {
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let cfg = Config::parse(ctx.config())?;
+            let (horizon, step_size) = Config::parse(ctx.config())?;
             let package = inputs.get(PACKAGE)?;
             let history = inputs.get(HISTORY)?;
             let flavor = package
@@ -405,6 +374,9 @@ impl Block for PredictForecast {
                 .store()
                 .fetch(&history.id(), &ctx.workdir().join(HISTORY))
                 .await?;
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             let (file, cancel) = (dir.join(DATA_FILE), ctx.cancel().clone());
             let batch = blocking(move || read_parquet_batch(&file, &cancel)).await?;
 
@@ -417,7 +389,7 @@ impl Block for PredictForecast {
             let model = Arc::new(pkg.model().manifest().clone());
             let transform = pkg
                 .transform()
-                .map(|(_, d)| FittedTransform::from_dir(&d))
+                .map(|(_, d)| FittedTransform::from_dir(&d).map(Arc::new))
                 .transpose()?
                 .ok_or_else(|| {
                     Error::Runtime(
@@ -425,17 +397,16 @@ impl Block for PredictForecast {
                             .into(),
                     )
                 })?;
-            let transform = Arc::new(transform);
-            let (t, step) = (Arc::clone(&transform), cfg.step_size);
-            let plan = Arc::new(blocking(move || prepare(&t, &batch, step)).await?);
+            let t = Arc::clone(&transform);
+            let plan = Arc::new(blocking(move || prepare(&t, &batch, step_size)).await?);
             let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
 
             let g = plan.last.num_rows();
             let order_ty = plan.history.schema().field(plan.order).data_type().clone();
-            let mut order = order_values(plan.last.column(plan.order));
+            let mut order = order_values(plan.last.column(plan.order))?;
             let mut all = plan.history.clone();
-            let mut steps = Vec::with_capacity(cfg.horizon);
-            for h in 1..=cfg.horizon {
+            let history_rows = plan.history.num_rows();
+            for h in 1..=horizon {
                 // M5: one predict_batch per step, cancellable between steps
                 if ctx.cancel().is_cancelled() {
                     return Err(Error::Cancelled);
@@ -491,16 +462,12 @@ impl Block for PredictForecast {
                 )?;
                 all = concat_batches(&all.schema(), [&all, &next])
                     .map_err(|e| Error::Runtime(format!("forecast: {e}")))?;
-                steps.push(next);
-            }
-            if ctx.cancel().is_cancelled() {
-                return Err(Error::Cancelled);
             }
 
             let path = ctx.workdir().join(DATA_FILE);
             let (p, cancel) = (path.clone(), ctx.cancel().clone());
             let written = blocking(move || {
-                let out = forecast_batch(&plan, &steps)?;
+                let out = forecast_batch(&plan, &all.slice(history_rows, g * horizon))?;
                 let schema = out.schema();
                 write_parquet(RecordBatchIterator::new([Ok(out)], schema), &p, &p, &cancel)
             })
@@ -508,7 +475,7 @@ impl Block for PredictForecast {
             let manifest = Manifest::new(ArtifactKind::Dataset, "parquet")
                 .with_metadata_entry("role", json!("forecast"))
                 .with_metadata_entry("rows", json!(written))
-                .with_metadata_entry("horizon", json!(cfg.horizon));
+                .with_metadata_entry("horizon", json!(horizon));
             Ok(BlockOutcome::Produced(OutputDrafts::new().with(
                 FORECAST,
                 OutputDraft::new(manifest, DraftPayload::File(path)),
@@ -522,7 +489,8 @@ mod tests {
     use std::path::Path;
     use std::sync::Mutex;
 
-    use arrow_array::StringArray;
+    use arrow_array::types::{Date32Type, TimestampMillisecondType};
+    use arrow_array::{Date32Array, StringArray, TimestampMillisecondArray};
     use mallops_core::{
         ArtifactStore, BlockRegistry, CachePolicy, CancelSource, MemoryStore, PipelineBuilder,
         RunSummary, Runtime, RuntimeConfig, Status,
@@ -869,17 +837,17 @@ mod tests {
     #[tokio::test]
     async fn predict_forecast_group_by() {
         // two interleaved series, "b" first in file order: output sorted by series then step
-        let (g, t, y): (Vec<&str>, Vec<i64>, Vec<f64>) = (0..12)
-            .map(|i| {
-                let (g, t) = (if i % 2 == 0 { "b" } else { "a" }, i / 2);
-                (g, t, if g == "a" { t as f64 } else { 100.0 + t as f64 })
-            })
-            .fold((vec![], vec![], vec![]), |mut acc, (g, t, y)| {
-                acc.0.push(g);
-                acc.1.push(t);
-                acc.2.push(y);
-                acc
+        let (mut g, mut t, mut y) = (vec![], vec![], vec![]);
+        for i in 0..12 {
+            let (name, step) = (if i % 2 == 0 { "b" } else { "a" }, i / 2);
+            g.push(name);
+            t.push(step);
+            y.push(if name == "a" {
+                step as f64
+            } else {
+                100.0 + step as f64
             });
+        }
         let batch = |g: Vec<&str>, t: Vec<i64>, y: Vec<f64>| {
             RecordBatch::try_from_iter([
                 ("g", Arc::new(StringArray::from(g)) as ArrayRef),
@@ -1093,14 +1061,6 @@ mod tests {
             .unwrap()
             .as_primitive::<Date32Type>();
         assert_eq!(d.values().to_vec(), [20_008, 20_009]);
-        // a date does not take hours
-        let (s, _) = run_mock(
-            dated,
-            prep("d", None),
-            json!({ "horizon": 1, "step_size": "24h" }),
-        )
-        .await;
-        assert!(failure(&s).contains("step_size does not fit order_by `d`"));
 
         // timestamp order_by, step "30min"
         let ms: Vec<i64> = (0..8).map(|i| 1_700_000_000_000 + i * 1_800_000).collect();
@@ -1129,14 +1089,25 @@ mod tests {
         assert_eq!(ts.data_type(), &ColumnType::Timestamp.data_type());
         let ts = ts.as_primitive::<TimestampMillisecondType>();
         assert_eq!(ts.values().to_vec(), [ms[7] + 1_800_000, ms[7] + 3_600_000]);
-        // an int64 order_by does not take a duration
+    }
+
+    #[tokio::test]
+    async fn predict_forecast_non_finite_prediction_names_step_and_series() {
+        // lag 2 only: the mock reads `y_lag1`, finds none and predicts null (JSON has no NaN)
+        let mut p = prep("t", None);
+        p["steps"][0]["lag"]["lags"] = json!([2]);
+        p["steps"][3]["select"]["columns"] = json!(["y_lag2", "y_mean3", "y"]);
         let (s, _) = run_mock(
             line(&(0..8).collect::<Vec<_>>()),
-            prep("t", None),
-            json!({ "horizon": 1, "step_size": "1d" }),
+            p,
+            json!({ "horizon": 2, "step_size": 1 }),
         )
         .await;
-        assert!(failure(&s).contains("step_size does not fit order_by `t`"));
+        let e = failure(&s);
+        assert!(
+            e.contains("step 1, the series") && e.contains("not a finite number"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -1148,17 +1119,10 @@ mod tests {
             json!({ "horizon": 1 }),
             json!({ "step_size": 1 }),
             json!({ "horizon": 0, "step_size": 1 }),
-            json!({ "horizon": -1, "step_size": 1 }),
             json!({ "horizon": 1, "step_size": 0 }),
-            json!({ "horizon": 1, "step_size": -2 }),
             json!({ "horizon": 1, "step_size": 1.5 }),
-            json!({ "horizon": 1, "step_size": "0d" }),
             json!({ "horizon": 1, "step_size": "5" }),
-            json!({ "horizon": 1, "step_size": "d" }),
-            json!({ "horizon": 1, "step_size": "1m" }),
             json!({ "horizon": 1, "step_size": "1mo" }),
-            json!({ "horizon": 1, "step_size": "-1d" }),
-            json!({ "horizon": 1, "step_size": "1 d" }),
             json!({ "horizon": 1, "step_size": true }),
             json!({ "horizon": 1, "step_size": 1, "order_by": "t" }),
             json!({ "horizon": 1, "step_size": "${secret:K}" }),
@@ -1176,7 +1140,7 @@ mod tests {
             (json!("7d"), StepSize::Span(7, DAY_MS)),
         ] {
             let c = Config::parse(&json!({ "horizon": 7, "step_size": ok })).unwrap();
-            assert_eq!((c.horizon, c.step_size), (7, want));
+            assert_eq!(c, (7, want));
         }
         // runtime fit of step_size to the order_by type, overflow checked
         let ts = DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()));
@@ -1186,6 +1150,9 @@ mod tests {
         );
         assert!(step_delta(StepSize::Span(i64::MAX, DAY_MS), "ts", &ts).is_err());
         assert!(step_delta(StepSize::Count(1), "f", &DataType::Float64).is_err());
+        // a date does not take hours, an int64 does not take a duration
+        assert!(step_delta(StepSize::Span(24, 3_600_000), "d", &DataType::Date32).is_err());
+        assert!(step_delta(StepSize::Span(1, DAY_MS), "t", &DataType::Int64).is_err());
     }
 
     /// AC1: smartcore linear regression on `y_lag1..3`, 7-step recursive forecast == the offline

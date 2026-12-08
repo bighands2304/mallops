@@ -82,5 +82,5 @@ jobs:
           mv ../SHA256SUMS ./SHA256SUMS
           gh release upload --clobber "$TAG" -R "$GITHUB_REPOSITORY" ./*
           # Publish the draft only now that every asset is attached (immutable releases).
-          latest=(); [[ "$TAG" == *-* ]] || latest=(--latest)
-          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false "${latest[@]}"
+          # GitHub marks a newly published non-prerelease as latest.
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false

@@ -46,7 +46,6 @@ jobs:
           TAG: ${{ steps.v.outputs.tag }}
           NOTES_FILE: ${{ steps.notes.outputs.changelog }}
         run: |
-          # Draft releases have no git tag: create it first; build-binaries publishes the draft.
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$(git rev-parse HEAD)"
           gh release create "$TAG" --verify-tag --draft \
             --title "$TAG" --notes-file "$NOTES_FILE"

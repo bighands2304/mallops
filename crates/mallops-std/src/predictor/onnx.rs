@@ -176,7 +176,9 @@ impl Loaded {
         }
         let dts: Vec<_> = facts.iter().map(|f| f.datum_type).collect();
         let is_float = |d: &DatumType| matches!(d, DatumType::F32 | DatumType::F64);
-        let is_label = |d: &DatumType| matches!(d, DatumType::I64 | DatumType::String);
+        // skl2onnx's `Cast(label -> int64)` (f64 exports) is typed `TDim` by tract.
+        let is_label =
+            |d: &DatumType| matches!(d, DatumType::I64 | DatumType::TDim | DatumType::String);
         let mut outputs = match dts.as_slice() {
             [d] if is_float(d) => Outputs::Regression,
             [a, b] if (is_label(a) && is_float(b)) || (is_float(a) && is_label(b)) => {
@@ -319,10 +321,13 @@ fn labels(t: &TValue) -> Result<Vec<Value>, Error> {
                 .collect(),
         )
     } else {
-        Ok(tract("reading the labels", t.to_plain_array_view::<i64>())?
-            .iter()
-            .map(|&l| Value::from(l))
-            .collect())
+        let ints = tract("reading the labels", t.cast_to::<i64>())?;
+        Ok(
+            tract("reading the labels", ints.to_plain_array_view::<i64>())?
+                .iter()
+                .map(|&l| Value::from(l))
+                .collect(),
+        )
     }
 }
 
@@ -362,6 +367,7 @@ mod tests {
         "gbr_f64",
         "gbc",
         "rf_bin",
+        "rf_bin_f64",
         "bin_none_neg",
         "rf_reg",
         "rf_avg",
@@ -480,6 +486,32 @@ mod tests {
                 check_row(name, b, m, i);
                 // A single predict agrees too (not bit for bit: a batched matmul sums differently).
                 check_row(name, &loaded.predict(input).await.unwrap(), m, i);
+            }
+        }
+    }
+
+    /// Tree models exported with f32 inputs: tract follows sklearn itself, not just onnxruntime.
+    #[tokio::test]
+    async fn onnx_predictor_tree_models_match_sklearn() {
+        let exp = expected();
+        let rows: Vec<_> = exp["rows_sk"].as_array().unwrap().iter().map(row).collect();
+        for name in ["gbr", "rf_reg", "rf_bin", "gbc"] {
+            let want = exp["models"][name]["sklearn"].as_array().unwrap();
+            let dir = fixture(name);
+            let loaded = OnnxPredictor::new()
+                .load(&model_art(), dir.path())
+                .await
+                .unwrap();
+            let got = loaded.predict_batch(rows.clone()).await.unwrap();
+            assert_eq!(got.len(), want.len());
+            for (i, (g, w)) in got.iter().zip(want).enumerate() {
+                let g = &out_obj(g)["prediction"];
+                if g.is_f64() {
+                    let (g, w) = (g.as_f64().unwrap(), w.as_f64().unwrap());
+                    assert!((g - w).abs() < 1e-5, "{name} row {i}: {g} vs {w}");
+                } else {
+                    assert_eq!(g, w, "{name} row {i} label");
+                }
             }
         }
     }

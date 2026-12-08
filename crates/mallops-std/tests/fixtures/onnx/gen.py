@@ -12,7 +12,7 @@ import onnxruntime as ort
 from onnx import TensorProto as T
 from onnx import helper as h
 from skl2onnx import convert_sklearn
-from skl2onnx.common.data_types import DoubleTensorType, FloatTensorType
+from skl2onnx.common.data_types import DoubleTensorType, FloatTensorType, Int64TensorType
 from sklearn.ensemble import (
     GradientBoostingClassifier,
     GradientBoostingRegressor,
@@ -308,6 +308,17 @@ def main() -> None:
         "rf_bin": export_and_eval(
             "rf_bin.onnx", rf_bin, f32_type, x_eval_f32, options={id(rf_bin): no_zipmap}
         ),
+        "rf_bin_f64": export_and_eval(
+            "rf_bin_f64.onnx",
+            rf_bin,
+            f64_type,
+            x_eval_f64,
+            options={id(rf_bin): no_zipmap},
+            final_types=[
+                ("label", Int64TensorType([None])),
+                ("probabilities", FloatTensorType([None, 2])),
+            ],
+        ),
         "rf_reg": export_and_eval("rf_reg.onnx", rf_reg, f32_type, x_eval_f32),
         "rf_multi": export_and_eval(
             "rf_multi.onnx", rf_multi, f32_type, x_eval_f32, options={id(rf_multi): no_zipmap}
@@ -316,6 +327,10 @@ def main() -> None:
             "rf_str.onnx", rf_str, f32_type, x_eval_f32, options={id(rf_str): no_zipmap}
         ),
     }
+    # sklearn's own predictions on continuous (unrounded) rows: tract must follow them.
+    rows_sk = np.random.default_rng(SEED + 1).normal(scale=1.5, size=(500, len(FEATURES)))
+    for name, m in {"gbr": gbr, "rf_reg": rf_reg, "rf_bin": rf_bin, "gbc": gbc}.items():
+        models[name]["sklearn"] = m.predict(rows_sk).tolist()
     # Hand-built models (onnx.helper), outputs still from onnxruntime.
     rf_reg_onnx = onnx.load(OUT_DIR / "rf_reg.onnx")
     hand = {
@@ -341,6 +356,7 @@ def main() -> None:
     expected = {
         "seed": SEED,
         "features": FEATURES,
+        "rows_sk": rows_sk.tolist(),
         "models": models,
     }
     (OUT_DIR / "expected.json").write_text(

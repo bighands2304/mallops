@@ -15,7 +15,7 @@
   <a href="https://github.com/bighands2304/mallops/actions/workflows/ci.yml"><img src="https://github.com/bighands2304/mallops/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
   <a href="https://crates.io/crates/mallops-core"><img src="https://img.shields.io/crates/v/mallops-core.svg" alt="crates.io"></a>
-  <img src="https://img.shields.io/badge/MSRV-1.88-blue.svg" alt="MSRV 1.88">
+  <img src="https://img.shields.io/badge/MSRV-1.91-blue.svg" alt="MSRV 1.91">
   <img src="https://img.shields.io/badge/status-early%20design-orange" alt="Status">
 </p>
 
@@ -77,7 +77,7 @@ flowchart LR
 
 📖 **[bighands2304.github.io/mallops](https://bighands2304.github.io/mallops/)** — full documentation site.
 
-- [Installation](docs/guides/installation.md) (MSRV: Rust 1.88)
+- [Installation](docs/guides/installation.md) (MSRV: Rust 1.91)
 - [Getting started](docs/guides/getting-started.md)
 - [Technical specification](docs/SPEC.md)
 - [Architecture](docs/ARCHITECTURE.md)

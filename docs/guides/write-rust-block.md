@@ -8,7 +8,7 @@ and compose with standard blocks in library mode via `PipelineBuilder` and `Runt
 
 ## Dependencies
 
-Requires Rust 1.88+ (edition 2024). `PipelineBuilder` and `Runtime` work with
+Requires Rust 1.91+ (edition 2024). `PipelineBuilder` and `Runtime` work with
 `default-features = false` on `mallops-core` (no YAML parser needed):
 
 ```toml

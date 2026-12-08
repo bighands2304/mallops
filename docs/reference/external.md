@@ -25,7 +25,8 @@ blocks:
       params: { window: 7 }
 ```
 
-Training example (emitting a `model` artifact with a `flavor`):
+Training example (emitting a `model` artifact with a `flavor` — e.g. `onnx` for pure-Rust
+in-process serving without `--trust-unsafe-flavors`, or `sklearn-pickle` for a Python worker):
 
 ```yaml
 blocks:
@@ -36,14 +37,15 @@ blocks:
       command: ["python", "./train.py"]
       inputs: { train: features }
       outputs: { model: model }
-      flavor: sklearn-pickle
+      flavor: onnx            # or sklearn-pickle
       params: { n_estimators: 200 }
       secrets: [MLFLOW_TOKEN]
       timeout_secs: 3600
 ```
 
-A runnable trainer is `examples/churn/train.py` (scikit-learn, wired as the `model` node of
-`examples/churn/mallops.yaml` and run in CI by the `examples-python` job).
+Runnable trainers are `examples/onnx/train.py` (scikit-learn + `skl2onnx`, `flavor: onnx`, wired in
+`examples/onnx/mallops.yaml`) and `examples/churn/train.py` (scikit-learn, `flavor: sklearn-pickle`,
+wired in `examples/churn/mallops.yaml`), both run in CI by the `examples-python` job.
 
 ## Configuration (`with:`)
 
@@ -189,16 +191,22 @@ here.**
   "status": "produced",
   "outputs": {
     "model": {
-      "path": "out/model.pkl",
+      "path": "out/model.onnx",
       "kind": "model",
-      "format": "pickle",
-      "flavor": "sklearn-pickle",
-      "io_schema": null,
+      "format": "onnx",
+      "flavor": "onnx",
+      "io_schema": {
+        "input": [{ "name": "sqft", "type": "float64" }],
+        "output": [{ "name": "price", "type": "float64" }]
+      },
       "metadata": { "n_estimators": 200 }
     }
   }
 }
 ```
+
+For `sklearn-pickle`, the output entry uses `"path": "out/model.pkl"`, `"format": "pickle"`, and
+`"flavor": "sklearn-pickle"` (with `"io_schema"` optional or forwarded from the features manifest).
 
 `status` is `"produced"` or `"skipped"`; a skip may carry `"skip_reason": "…"` and no outputs.
 Per output: `path` and `kind` and `format` are required; `flavor`, `io_schema` and `metadata` are

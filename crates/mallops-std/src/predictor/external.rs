@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error};
+use mallops_core::{Artifact, BoxFuture, Error};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use super::{LoadedPredictor, PredictInput, Predictor};
+use super::{LoadedPredictor, PredictInput, Predictor, expect_model, feature_names, model_file};
 
 /// The reference worker, run with `python3 -c`.
 const WORKER: &str = include_str!("worker.py");
@@ -93,26 +93,11 @@ impl Predictor for ExternalPythonPredictor {
     ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
         Box::pin(async move {
             let manifest = artifact.manifest();
-            if manifest.kind != ArtifactKind::Model {
-                return Err(Error::Config(format!(
-                    "expected a model artifact, got `{}`",
-                    manifest.kind
-                )));
-            }
-            if !manifest
-                .flavor
-                .as_deref()
-                .is_some_and(|f| self.flavors().contains(&f))
-            {
-                return Err(Error::Config(format!(
-                    "unsupported flavor {:?}",
-                    manifest.flavor
-                )));
-            }
+            expect_model(manifest, self.flavors())?;
             // No `canonicalize`: its `\\?\` prefix on Windows confuses Python.
             let dir = std::path::absolute(payload_dir)
                 .map_err(|e| Error::Runtime(format!("{}: {e}", payload_dir.display())))?;
-            let model = model_file(&dir)?;
+            let model = model_file(&dir, "model.pkl")?;
             let features = feature_names(manifest.io_schema.as_ref())?;
             let spec = WorkerSpec {
                 argv: self.command.clone(),
@@ -128,43 +113,6 @@ impl Predictor for ExternalPythonPredictor {
             }) as Box<dyn LoadedPredictor>)
         })
     }
-}
-
-/// `payload_dir/model.pkl` if it exists, else the only regular file in `payload_dir`.
-fn model_file(dir: &Path) -> Result<PathBuf, Error> {
-    let pkl = dir.join("model.pkl");
-    if pkl.is_file() {
-        return Ok(pkl);
-    }
-    let io = |e: std::io::Error| Error::Runtime(format!("{}: {e}", dir.display()));
-    let files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(io)?
-        .filter_map(|e| e.ok().map(|e| e.path()).filter(|p| p.is_file()))
-        .collect();
-    <[PathBuf; 1]>::try_from(files)
-        .map(|[f]| f)
-        .map_err(|files| {
-            Error::Runtime(format!(
-                "{}: expected model.pkl or exactly one file, found {} files",
-                dir.display(),
-                files.len()
-            ))
-        })
-}
-
-/// Names in `io_schema.input` (`[{"name", "type"}, …]`); empty without one.
-fn feature_names(io_schema: Option<&Value>) -> Result<Vec<String>, Error> {
-    let Some(input) = io_schema.and_then(|s| s.get("input")) else {
-        return Ok(Vec::new());
-    };
-    let bad = || Error::Runtime("io_schema.input must be a list of {\"name\", \"type\"}".into());
-    input
-        .as_array()
-        .ok_or_else(bad)?
-        .iter()
-        .map(|f| f.get("name").and_then(Value::as_str).map(str::to_owned))
-        .collect::<Option<_>>()
-        .ok_or_else(bad)
 }
 
 /// The worker's whole environment: `PATH` (+ `SYSTEMROOT` on Windows) from `lookup`,
@@ -428,17 +376,17 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         // Empty: nothing to load.
-        assert!(matches!(model_file(d), Err(Error::Runtime(_))));
+        assert!(matches!(model_file(d, "model.pkl"), Err(Error::Runtime(_))));
         std::fs::create_dir(d.join("sub")).unwrap(); // directories never count
         std::fs::write(d.join("m.joblib"), "x").unwrap();
-        assert_eq!(model_file(d).unwrap(), d.join("m.joblib"));
+        assert_eq!(model_file(d, "model.pkl").unwrap(), d.join("m.joblib"));
         std::fs::write(d.join("other"), "x").unwrap();
-        let Err(Error::Runtime(m)) = model_file(d) else {
+        let Err(Error::Runtime(m)) = model_file(d, "model.pkl") else {
             panic!("two files must be ambiguous")
         };
         assert!(m.contains("found 2 files"), "{m}");
         std::fs::write(d.join("model.pkl"), "x").unwrap();
-        assert_eq!(model_file(d).unwrap(), d.join("model.pkl"));
+        assert_eq!(model_file(d, "model.pkl").unwrap(), d.join("model.pkl"));
     }
 
     #[test]

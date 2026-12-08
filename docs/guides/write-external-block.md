@@ -105,6 +105,18 @@ confined inside the workdir with no symlinks, `..`, leading `/`, or Windows rese
 [`outputs.json` in the `std/external` reference](../reference/external.md#outputsjson) and
 [ADR-0007 D3](../adr/0007-core-contracts-revision.md#d3-immutable-artifactstore-validated-artifactidrelpath-and-auxiliary-metadata-api).
 
+### Exporting ONNX from Python (`skl2onnx`)
+
+To train in Python and serve in pure Rust with `OnnxPredictor` (no Python at serve time and no
+`--trust-unsafe-flavors`), export with `skl2onnx` using `FloatTensorType` (tree models then match scikit-learn; with
+`DoubleTensorType` onnxruntime can differ near split thresholds), disable `zipmap` on classifiers
+(`options={id(model): {"zipmap": False}}`), and emit `flavor: "onnx"` with `io_schema` in
+`outputs.json`.
+
+See the full runnable example in
+[`examples/onnx/train.py`](https://github.com/bighands2304/mallops/blob/dev/examples/onnx/train.py)
+and the [`OnnxPredictor` reference](../reference/predictor.md#onnxpredictor).
+
 ## 4. Pass environment variables and secrets
 
 mallops **clears the inherited host environment** before spawning the child. By default, the child

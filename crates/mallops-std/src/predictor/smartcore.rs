@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use ::smartcore::error::Failed;
 use ::smartcore::linalg::basic::matrix::DenseMatrix;
-use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error};
+use mallops_core::{Artifact, BoxFuture, Error};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value, json};
@@ -44,7 +44,9 @@ use crate::smartcore_model::{
     MulticlassLogisticPayload, NativeModel, Task, native::Matrix,
 };
 
-use super::{LoadedPredictor, PredictInput, Predictor};
+use super::{
+    LoadedPredictor, PredictInput, Predictor, class_key, expect_model, feature_row, number,
+};
 
 mod cluster;
 mod neighbors;
@@ -91,24 +93,12 @@ impl Predictor for SmartcorePredictor {
     ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
         Box::pin(async move {
             let manifest = artifact.manifest();
-            if manifest.kind != ArtifactKind::Model {
-                return Err(Error::Config(format!(
-                    "expected a model artifact, got `{}`",
-                    manifest.kind
-                )));
-            }
+            expect_model(manifest, self.flavors())?;
+            let flavor = manifest.flavor.as_deref().unwrap_or_default();
             if manifest.format != "json" {
                 return Err(Error::Config(format!(
                     "expected model format `json`, got `{}`",
                     manifest.format
-                )));
-            }
-            let flavor = manifest.flavor.as_deref().ok_or_else(|| {
-                Error::Config("model artifact manifest is missing `flavor`".into())
-            })?;
-            if !self.flavors().contains(&flavor) {
-                return Err(Error::Config(format!(
-                    "unsupported smartcore flavor `{flavor}`"
                 )));
             }
 
@@ -189,49 +179,6 @@ pub(super) fn class_values(classes: ModelClasses) -> Vec<Value> {
         ModelClasses::Bool(v) => v.into_iter().map(Value::from).collect(),
         ModelClasses::String(v) => v.into_iter().map(Value::from).collect(),
     }
-}
-
-/// Reads one prediction input as a feature row in `features` order: a JSON object with exactly
-/// those keys, each a finite number or a boolean (`true` = `1.0`); anything else is an
-/// [`Error::Runtime`].
-pub(super) fn feature_row(features: &[String], input: PredictInput) -> Result<Vec<f64>, Error> {
-    let map = match input {
-        PredictInput::Json(Value::Object(map)) => map,
-        PredictInput::Json(_) => {
-            return Err(Error::Runtime(
-                "smartcore predictor expects a JSON object of feature values".into(),
-            ));
-        }
-        _ => {
-            return Err(Error::Runtime(
-                "smartcore predictor expects JSON input".into(),
-            ));
-        }
-    };
-    let row = features
-        .iter()
-        .map(|name| {
-            let raw = map
-                .get(name)
-                .ok_or_else(|| Error::Runtime(format!("missing feature `{name}`")))?;
-            raw.as_f64()
-                .or_else(|| raw.as_bool().map(f64::from))
-                .filter(|v| v.is_finite())
-                .ok_or_else(|| {
-                    bad(format!(
-                        "feature `{name}` must be a finite number or boolean"
-                    ))
-                })
-        })
-        .collect::<Result<Vec<f64>, Error>>()?;
-    if map.len() != features.len() {
-        let extra = map
-            .keys()
-            .find(|k| !features.iter().any(|f| f == *k))
-            .map_or("<unknown>", String::as_str);
-        return Err(Error::Runtime(format!("unexpected feature `{extra}`")));
-    }
-    Ok(row)
 }
 
 fn check_features(features: &[String]) -> Result<(), Error> {
@@ -365,19 +312,6 @@ struct LoadedNative {
     features: Vec<String>,
     outputs: Outputs,
     model: Arc<dyn NativePredict>,
-}
-
-/// The `probabilities` key of a class: its string form.
-fn class_key(class: &Value) -> String {
-    class
-        .as_str()
-        .map_or_else(|| class.to_string(), str::to_owned)
-}
-
-fn number(v: f64) -> Result<Value, Error> {
-    Number::from_f64(v)
-        .map(Value::Number)
-        .ok_or_else(|| bad("prediction produced a non-finite value"))
 }
 
 impl LoadedNative {
@@ -738,7 +672,7 @@ impl LoadedPredictor for LoadedSmartcore {
 
 #[cfg(test)]
 mod tests {
-    use mallops_core::{ArtifactId, Manifest};
+    use mallops_core::{ArtifactId, ArtifactKind, Manifest};
 
     use crate::smartcore_model::FLAVOR_KMEANS;
 

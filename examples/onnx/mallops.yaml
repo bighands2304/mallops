@@ -1,0 +1,41 @@
+version: 1
+name: housing-onnx
+store: { path: .mallops }
+blocks:
+  raw:
+    use: std/ingest.csv
+    with:
+      path: data/houses.csv
+      schema:
+        - { name: sqft, type: float64 }
+        - { name: bedrooms, type: int64 }
+        - { name: age_years, type: int64 }
+        - { name: neighborhood, type: string }
+        - { name: price_k, type: float64 }
+  features:
+    use: std/preprocess.tabular
+    in: { data: raw.dataset }
+    with:
+      target: price_k
+      steps:
+        - split: { test: 0.25, seed: 42 }
+        - scale: { method: standard }
+        - encode: { method: one_hot }
+  model:
+    use: std/external
+    in: { train: features.train }
+    with:
+      command: ["python3", "./train.py"]
+      inputs: { train: features }
+      outputs: { model: model }
+      flavor: onnx
+      watch_files: [train.py]
+  eval:
+    use: std/evaluate.regression
+    in: { model: model.model, test: features.test }
+    with:
+      gate: { metric: r2, min: 0.75 }
+  package:
+    use: std/package
+    in: { model: model.model, preprocess: features.transform, metrics: eval.metrics }
+serve: { package: package.package }

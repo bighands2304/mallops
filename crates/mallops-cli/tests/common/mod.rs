@@ -100,3 +100,46 @@ pub fn stderr(out: &Output) -> String {
 pub fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).expect("json file must exist")).unwrap()
 }
+
+/// Starts `mallops serve --port 0` in `cwd` and returns the child with the served package id and
+/// `host:port`, read from its `serving <id> on http://<addr>` line.
+#[cfg(unix)]
+#[allow(dead_code)] // used by serve.rs
+pub fn spawn_serve(cwd: &Path) -> (std::process::Child, String, String) {
+    use std::io::{BufRead as _, BufReader};
+    use std::process::Stdio;
+
+    let mut child = Command::new(BIN)
+        .current_dir(cwd)
+        .args(["serve", "--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let (id, addr) = line
+        .trim()
+        .strip_prefix("serving ")
+        .and_then(|r| r.split_once(" on http://"))
+        .unwrap_or_else(|| panic!("stdout: {line:?}"));
+    let (id, addr) = (id.to_owned(), addr.to_owned());
+    (child, id, addr)
+}
+
+/// Sends a raw HTTP request to `addr` and returns the whole response.
+#[cfg(unix)]
+#[allow(dead_code)] // used by serve.rs
+pub fn http(addr: &str, req: &str) -> String {
+    use std::io::{Read as _, Write as _};
+    use std::time::Duration;
+
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(req.as_bytes()).unwrap();
+    let mut res = String::new();
+    s.read_to_string(&mut res).unwrap();
+    res
+}

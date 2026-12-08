@@ -82,6 +82,7 @@ nav:
           - std/evaluate: reference/evaluate.md
           - std/package: reference/package.md
           - std/predict.batch: reference/predict-batch.md
+          - std/predict.forecast: reference/predict-forecast.md
       - Contracts:
           - Predictor contract: reference/predictor.md
   - Security: security.md

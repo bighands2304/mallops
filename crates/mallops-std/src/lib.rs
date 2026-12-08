@@ -23,6 +23,8 @@ mod metrics;
 mod package;
 #[cfg(feature = "predict-batch")]
 mod predict_batch;
+#[cfg(feature = "predict-forecast")]
+mod predict_forecast;
 #[cfg(feature = "predictor")]
 pub mod predictor;
 #[cfg(feature = "preprocess-tabular")]
@@ -106,6 +108,10 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
     registry.register(Arc::new(predict_batch::PredictBatch::new(Arc::clone(
         &predictors,
     ))))?;
+    #[cfg(feature = "predict-forecast")]
+    registry.register(Arc::new(predict_forecast::PredictForecast::new(
+        Arc::clone(&predictors),
+    )))?;
     #[cfg(feature = "package")]
     registry.register(Arc::new(package::PackageBlock::new()))?;
     #[cfg(feature = "validate")]
@@ -139,6 +145,7 @@ mod tests {
         let package: BlockRef = "std/package".parse().unwrap();
         let validate: BlockRef = "std/validate.tabular".parse().unwrap();
         let predict_batch: BlockRef = "std/predict.batch".parse().unwrap();
+        let predict_forecast: BlockRef = "std/predict.forecast".parse().unwrap();
 
         assert_eq!(registry.contains(&csv), cfg!(feature = "ingest-csv"));
         assert_eq!(
@@ -162,6 +169,10 @@ mod tests {
         assert_eq!(
             registry.contains(&predict_batch),
             cfg!(feature = "predict-batch")
+        );
+        assert_eq!(
+            registry.contains(&predict_forecast),
+            cfg!(feature = "predict-forecast")
         );
     }
 

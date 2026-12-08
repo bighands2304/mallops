@@ -97,7 +97,7 @@ impl PredictBatch {
 
 /// JSON rows for the predictor: through the transform when there is one, else the raw columns
 /// (minus the model's recorded `target`, which is not a feature).
-fn feature_rows(
+pub(crate) fn feature_rows(
     batch: &RecordBatch,
     model: &Manifest,
     #[cfg(feature = "preprocess-tabular")] transform: Option<&FittedTransform>,

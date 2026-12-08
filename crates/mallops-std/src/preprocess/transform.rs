@@ -172,7 +172,56 @@ impl FittedTransform {
         self.apply_steps(&batch)
     }
 
-    fn project_input(&self, batch: &RecordBatch) -> Result<RecordBatch, Error> {
+    /// Series keys and minimal history of a forecastable transform: `(order_by, group_by,
+    /// required_rows)`, where `required_rows` is the most past rows per series any `lag`, `window`
+    /// or `diff` step reads (lag `max(lags)`, window `size`, diff `order·max(periods)+1`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if there is no series step, the series steps disagree on `order_by` /
+    /// `group_by`, or one reads a column other than the target.
+    #[cfg(feature = "predict-forecast")]
+    pub(crate) fn series_plan(&self) -> Result<(String, Vec<String>, usize), Error> {
+        let mut plan: Option<(String, Vec<String>, usize)> = None;
+        for step in &self.steps {
+            let (column, order_by, group_by, need) = match step {
+                FittedStep::Lag(s) => {
+                    let k = s.lags.iter().copied().max().unwrap_or(0);
+                    (&s.column, &s.order_by, &s.group_by, k)
+                }
+                FittedStep::Window(s) => (&s.column, &s.order_by, &s.group_by, s.size),
+                FittedStep::Diff(s) => (&s.column, &s.order_by, &s.group_by, {
+                    let p = s.periods.iter().copied().max().unwrap_or(0);
+                    usize::from(s.order).saturating_mul(p).saturating_add(1)
+                }),
+                _ => continue,
+            };
+            if *column != self.target {
+                return Err(Error::Runtime(format!(
+                    "forecast: series step on `{column}`: every lag/window/diff step must read the target `{}`",
+                    self.target
+                )));
+            }
+            let group_by = group_by.clone().unwrap_or_default();
+            match &mut plan {
+                None => plan = Some((order_by.clone(), group_by, need)),
+                Some((o, g, n)) if o == order_by && *g == group_by => *n = (*n).max(need),
+                Some(_) => {
+                    return Err(Error::Runtime(
+                        "forecast: every lag/window/diff step must use the same order_by and group_by"
+                            .into(),
+                    ));
+                }
+            }
+        }
+        plan.ok_or_else(|| {
+            Error::Runtime(
+                "predict.forecast needs a package trained with lag/window/diff steps".into(),
+            )
+        })
+    }
+
+    pub(crate) fn project_input(&self, batch: &RecordBatch) -> Result<RecordBatch, Error> {
         let schema = batch.schema();
         let mut fields = Vec::with_capacity(self.input.len());
         let mut arrays = Vec::with_capacity(self.input.len());
@@ -666,5 +715,67 @@ mod tests {
             msg.contains("age") && msg.contains("Int64") && msg.contains("Utf8"),
             "{msg}"
         );
+    }
+
+    #[cfg(feature = "predict-forecast")]
+    #[test]
+    fn series_plan_keys_and_required_rows() {
+        use super::super::series::WindowAgg;
+
+        let lag = |column: &str, lags: Vec<usize>, g: Option<Vec<String>>| {
+            FittedStep::Lag(LagStep {
+                column: column.into(),
+                lags,
+                order_by: "t".into(),
+                group_by: g,
+            })
+        };
+        let window = FittedStep::Window(WindowStep {
+            column: "y".into(),
+            size: 4,
+            aggs: vec![WindowAgg::Mean],
+            order_by: "t".into(),
+            group_by: None,
+        });
+        let diff = |order| {
+            FittedStep::Diff(DiffStep {
+                column: "y".into(),
+                periods: vec![1, 3],
+                order,
+                order_by: "t".into(),
+                group_by: None,
+            })
+        };
+        let plan =
+            |steps: Vec<FittedStep>| FittedTransform::new("y".into(), vec![], steps).series_plan();
+        let select = FittedStep::Select {
+            columns: vec!["y_lag1".into()],
+        };
+
+        // lag max(lags), window size, diff order·max(periods)+1; non-series steps ignored
+        assert_eq!(
+            plan(vec![lag("y", vec![2, 5], None)]).unwrap(),
+            ("t".into(), vec![], 5)
+        );
+        assert_eq!(
+            plan(vec![lag("y", vec![1], None), window.clone()])
+                .unwrap()
+                .2,
+            4
+        );
+        assert_eq!(plan(vec![diff(1), select.clone()]).unwrap().2, 4);
+        assert_eq!(plan(vec![lag("y", vec![1], None), diff(2)]).unwrap().2, 7);
+        let g = Some(vec!["g".to_string()]);
+        assert_eq!(plan(vec![lag("y", vec![1], g.clone())]).unwrap().1, ["g"]);
+
+        for (steps, want) in [
+            (vec![select], "lag/window/diff"),
+            (vec![], "lag/window/diff"),
+            (vec![lag("x", vec![1], None)], "`x`"),
+            (vec![lag("y", vec![1], g), window], "same order_by"),
+        ] {
+            let err = plan(steps).unwrap_err();
+            assert!(err.to_string().contains(want), "{err}");
+        }
     }
 }

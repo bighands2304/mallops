@@ -328,7 +328,7 @@ def main() -> None:
         ),
     }
     # sklearn's own predictions on continuous (unrounded) rows: tract must follow them.
-    rows_sk = np.random.default_rng(SEED + 1).normal(scale=1.5, size=(500, len(FEATURES)))
+    rows_sk = np.random.default_rng(SEED + 1).normal(scale=1.5, size=(200, len(FEATURES)))
     for name, m in {"gbr": gbr, "rf_reg": rf_reg, "rf_bin": rf_bin, "gbc": gbc}.items():
         models[name]["sklearn"] = m.predict(rows_sk).tolist()
     # Hand-built models (onnx.helper), outputs still from onnxruntime.

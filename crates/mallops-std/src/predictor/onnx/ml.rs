@@ -22,9 +22,7 @@ use tract_onnx::tract_hir::internal::*;
 use tract_onnx::tract_hir::ops::array::{Slice, TypedConcat};
 use tract_onnx_opl::ml::DirectLookup;
 use tract_onnx_opl::ml::tree::{Aggregate, Cmp, TreeEnsemble, TreeEnsembleData};
-use tract_onnx_opl::ml::tree_ensemble_classifier::{
-    TreeEnsembleClassifier as EvalTrees, parse_aggregate,
-};
+use tract_onnx_opl::ml::tree_ensemble_classifier::TreeEnsembleClassifier as EvalTrees;
 
 type ParsedOp = (Box<dyn InferenceOp>, Vec<String>);
 
@@ -70,6 +68,22 @@ fn classifier(_ctx: &ParsingContext, node: &NodeProto) -> TractResult<ParsedOp> 
         "LOGISTIC" => Some(PostTransform::Logistic),
         other => bail!("TreeEnsembleClassifier: unsupported post_transform {other}"),
     };
+    // onnxruntime 1.32 skips SOFTMAX on a single score, and labels LOGISTIC over non-negative weights
+    // by raw > 0.5 against the sigmoid: its labels and probabilities disagree, so these are refused.
+    if binary {
+        match (post_transform, positive_weights) {
+            (Some(PostTransform::Softmax), _) => {
+                bail!(
+                    "TreeEnsembleClassifier: unsupported post_transform SOFTMAX on a binary model"
+                )
+            }
+            (Some(PostTransform::Logistic), true) => bail!(
+                "TreeEnsembleClassifier: unsupported post_transform LOGISTIC on a binary model \
+                 with non-negative class_weights"
+            ),
+            _ => {}
+        }
+    }
     Ok((
         expand(Classifier {
             ensemble,
@@ -84,7 +98,7 @@ fn classifier(_ctx: &ParsingContext, node: &NodeProto) -> TractResult<ParsedOp> 
 }
 
 fn regressor(_ctx: &ParsingContext, node: &NodeProto) -> TractResult<ParsedOp> {
-    let n_targets: usize = node.get_attr("n_targets")?;
+    let n_targets: i64 = node.get_attr("n_targets")?;
     node.expect_attr(
         "n_targets",
         n_targets == 1,
@@ -98,17 +112,21 @@ fn regressor(_ctx: &ParsingContext, node: &NodeProto) -> TractResult<ParsedOp> {
         post_transform == "NONE",
         "NONE on a regressor",
     )?;
-    // ONNX names it `aggregate_function` (tract 0.23 reads `aggregate`).
-    let aggregate = parse_aggregate(node.get_attr_opt("aggregate_function")?.unwrap_or("SUM"))?;
-    let ensemble = parse_ensemble(node, "target", n_targets, aggregate)?;
+    // ONNX names it `aggregate_function` (tract 0.23 reads `aggregate`). tract-opl 0.23 starts MIN
+    // and MAX from 0.0 instead of the first score, so only SUM and AVERAGE are taken.
+    let aggregate = match node
+        .get_attr_opt::<&str>("aggregate_function")?
+        .unwrap_or("SUM")
+    {
+        "SUM" => Aggregate::Sum,
+        "AVERAGE" => Aggregate::Avg,
+        other => bail!("TreeEnsembleRegressor: unsupported aggregate_function {other}"),
+    };
+    let ensemble = parse_ensemble(node, "target", 1, aggregate)?;
     let base = node.get_attr_opt_vec::<f32>("base_values")?;
     if let Some(base) = &base {
         finite(node, "base_values", base)?;
-        node.expect_attr(
-            "base_values",
-            base.len() == n_targets,
-            "one value per target",
-        )?;
+        node.expect_attr("base_values", base.len() == 1, "one value per target")?;
     }
     Ok((
         expand(Regressor {
@@ -123,12 +141,13 @@ fn parse_class_labels(node: &NodeProto) -> TractResult<Arc<Tensor>> {
     let ints = node.get_attr_opt_slice::<i64>("classlabels_int64s")?;
     let strs = node.get_attr_opt_tvec::<&str>("classlabels_strings")?;
     match (ints, strs) {
-        (Some(ints), None) => Ok(rctensor1(ints)),
-        (None, Some(strs)) => Ok(rctensor1(
+        (Some(ints), None) if !ints.is_empty() => Ok(rctensor1(ints)),
+        (None, Some(strs)) if !strs.is_empty() => Ok(rctensor1(
             &strs.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
         )),
         _ => bail!(
-            "TreeEnsembleClassifier: exactly one of classlabels_int64s, classlabels_strings is needed"
+            "TreeEnsembleClassifier: exactly one non-empty classlabels_int64s or classlabels_strings \
+             is needed"
         ),
     }
 }
@@ -147,11 +166,11 @@ fn parse_ensemble(
 ) -> TractResult<TreeEnsemble> {
     let n_nodes = node.get_attr_slice::<i64>("nodes_featureids")?.len();
     node.expect_attr("nodes_featureids", n_nodes != 0, "at least one node")?;
-    let node_ids = vec_attr::<usize>(node, "nodes_nodeids", n_nodes)?;
-    let tree_ids = vec_attr::<usize>(node, "nodes_treeids", n_nodes)?;
-    let feature_ids = vec_attr::<usize>(node, "nodes_featureids", n_nodes)?;
-    let true_ids = vec_attr::<usize>(node, "nodes_truenodeids", n_nodes)?;
-    let false_ids = vec_attr::<usize>(node, "nodes_falsenodeids", n_nodes)?;
+    let node_ids = ids(node, "nodes_nodeids", n_nodes)?;
+    let tree_ids = ids(node, "nodes_treeids", n_nodes)?;
+    let feature_ids = ids(node, "nodes_featureids", n_nodes)?;
+    let true_ids = ids(node, "nodes_truenodeids", n_nodes)?;
+    let false_ids = ids(node, "nodes_falsenodeids", n_nodes)?;
     let values = vec_attr::<f32>(node, "nodes_values", n_nodes)?;
     let nan_is_true = match node.get_attr_opt_vec::<bool>("nodes_missing_value_tracks_true")? {
         Some(v) => {
@@ -172,9 +191,9 @@ fn parse_ensemble(
     let attr = |name: &str| format!("{leaf}_{name}");
     let n_leaves = node.get_attr_slice::<i64>(&attr("ids"))?.len();
     node.expect_attr(&attr("ids"), n_leaves != 0, "at least one leaf")?;
-    let leaf_node_ids = vec_attr::<usize>(node, &attr("nodeids"), n_leaves)?;
-    let leaf_tree_ids = vec_attr::<usize>(node, &attr("treeids"), n_leaves)?;
-    let leaf_out_ids = vec_attr::<usize>(node, &attr("ids"), n_leaves)?;
+    let leaf_node_ids = ids(node, &attr("nodeids"), n_leaves)?;
+    let leaf_tree_ids = ids(node, &attr("treeids"), n_leaves)?;
+    let leaf_out_ids = ids(node, &attr("ids"), n_leaves)?;
     let leaf_weights = vec_attr::<f32>(node, &attr("weights"), n_leaves)?;
     finite(node, &attr("weights"), &leaf_weights)?;
     node.expect_attr(
@@ -242,8 +261,8 @@ fn parse_ensemble(
             max_feature = max_feature.max(feature_ids[n]);
             [
                 u32::try_from(feature_ids[n])?,
-                root + u32::try_from(true_ids[n])?,
-                root + u32::try_from(false_ids[n])?,
+                child_row(root, true_ids[n])?,
+                child_row(root, false_ids[n])?,
                 values[n].to_bits(),
                 (0x0100 * u32::from(nan_is_true[n])) | mode as u32,
             ]
@@ -300,6 +319,21 @@ fn vec_attr<'a, T: AttrTVecType<'a>>(
         format!("length {n}, got {}", v.len())
     })?;
     Ok(v)
+}
+
+/// Reads ids as `i64` (tract's `usize` reader truncates on 32-bit targets), refusing negatives.
+fn ids(node: &NodeProto, attr: &str, n: usize) -> TractResult<Vec<usize>> {
+    vec_attr::<i64>(node, attr, n)?
+        .into_iter()
+        .map(|i| {
+            usize::try_from(i).map_err(|_| format_err!("{attr}: negative or too large id {i}"))
+        })
+        .collect()
+}
+
+fn child_row(root: u32, child: usize) -> TractResult<u32> {
+    root.checked_add(u32::try_from(child)?)
+        .ok_or_else(|| format_err!("tree ensemble: too many nodes"))
 }
 
 fn finite(node: &NodeProto, attr: &str, v: &[f32]) -> TractResult<()> {
@@ -364,6 +398,7 @@ impl Expansion for Regressor {
     ) -> InferenceResult {
         check_input_arity(inputs, 1)?;
         check_output_arity(outputs, 1)?;
+        s.equals(&inputs[0].rank, 2)?;
         s.equals(&outputs[0].datum_type, DatumType::F32)?;
         s.equals(&outputs[0].rank, 2)?;
         s.equals(&outputs[0].shape[0], &inputs[0].shape[0])?;
@@ -397,7 +432,7 @@ struct Classifier {
     post_transform: Option<PostTransform>,
     /// One score per row (the positive class), see [`classifier`].
     binary: bool,
-    /// All leaf weights are `>= 0`: a binary score is a probability, not a log-odds.
+    /// All leaf weights are `>= 0`: with `NONE`, a binary score is a probability, not a margin.
     positive_weights: bool,
 }
 
@@ -459,6 +494,7 @@ impl Expansion for Classifier {
     ) -> InferenceResult {
         check_input_arity(inputs, 1)?;
         check_output_arity(outputs, 2)?;
+        s.equals(&inputs[0].rank, 2)?;
         s.equals(&outputs[0].datum_type, self.class_labels.datum_type())?;
         s.equals(&outputs[1].datum_type, DatumType::F32)?;
         s.equals(&outputs[0].rank, 1)?;
@@ -482,8 +518,9 @@ impl Expansion for Classifier {
             let winners = model.wire_node(format!("{prefix}.argmax"), argmax, &[probs])?[0];
             return Ok(tvec!(self.labels(prefix, model, winners)?, probs));
         }
-        // Binary, as onnxruntime: label 1 iff the raw score (before post_transform) is > 0.5 when it
-        // is a probability (all weights >= 0, e.g. random forest), > 0 when it is a log-odds (e.g. GBC).
+        // Binary, as onnxruntime: label 1 iff the raw score is > 0.5 when it is a probability (NONE,
+        // all weights >= 0, e.g. random forest), > 0 when it is a log-odds (LOGISTIC, e.g. GBC) or a
+        // margin (NONE with negative weights). The negative class gets 1 - p, or -raw for a margin.
         let raw = model.wire_node(format!("{prefix}.raw"), Slice::new(1, 0, 1), &[scores])?[0];
         let threshold = if self.positive_weights { 0.5f32 } else { 0.0 };
         let threshold =
@@ -495,12 +532,20 @@ impl Expansion for Classifier {
         )?[0];
         let labels = self.labels(prefix, model, winners)?;
         let p = self.post_transform(prefix, model, raw)?;
-        let one = model.add_const(format!("{prefix}.one"), rctensor2(&[[1f32]]))?;
-        let q = model.wire_node(
-            format!("{prefix}.complement"),
-            tract_onnx::tract_core::ops::math::sub(),
-            &[one, p],
-        )?[0];
+        let q = if self.post_transform.is_none() && !self.positive_weights {
+            model.wire_node(
+                format!("{prefix}.negated"),
+                tract_onnx::tract_core::ops::math::neg(),
+                &[p],
+            )?[0]
+        } else {
+            let one = model.add_const(format!("{prefix}.one"), rctensor2(&[[1f32]]))?;
+            model.wire_node(
+                format!("{prefix}.complement"),
+                tract_onnx::tract_core::ops::math::sub(),
+                &[one, p],
+            )?[0]
+        };
         let probs = model.wire_node(
             format!("{prefix}.probabilities"),
             TypedConcat::new(1),
@@ -583,7 +628,15 @@ mod tests {
         )
         .unwrap();
         for name in [
-            "gbr", "gbr_f64", "rf_reg", "gbc", "rf_bin", "rf_multi", "rf_str",
+            "gbr",
+            "gbr_f64",
+            "rf_reg",
+            "rf_avg",
+            "gbc",
+            "rf_bin",
+            "bin_none_neg",
+            "rf_multi",
+            "rf_str",
         ] {
             let case = &expected["models"][name];
             let model = optimize(&proto(name)).unwrap();
@@ -615,6 +668,15 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn incoherent_binary_post_transforms_are_errors() {
+        // onnxruntime's labels disagree with its probabilities on these (see gen.py).
+        for (name, needle) in [("bin_softmax", "SOFTMAX"), ("bin_logistic_pos", "LOGISTIC")] {
+            let err = format!("{:?}", optimize(&proto(name)).expect_err(name));
+            assert!(err.contains(needle), "{name}: {err}");
         }
     }
 
@@ -654,6 +716,38 @@ mod tests {
         attr(node, name).s = value.as_bytes().to_vec();
     }
 
+    /// Sets float list attribute `name`, adding it when the fixture leaves it at its default.
+    fn set_f(node: &mut NodeProto, name: &str, values: &[f32]) {
+        if !node.attribute.iter().any(|a| a.name == name) {
+            let r#type = tract_onnx::pb::attribute_proto::AttributeType::Floats as i32;
+            node.attribute.push(tract_onnx::pb::AttributeProto {
+                name: name.into(),
+                r#type,
+                ..Default::default()
+            });
+        }
+        attr(node, name).floats = values.to_vec();
+    }
+
+    /// Drops the leaf entries (`target_*` attributes) of the last tree.
+    fn drop_last_tree_leaves(n: &mut NodeProto) {
+        let trees = attr(n, "target_treeids").ints.clone();
+        let last = *trees.iter().max().unwrap();
+        let keep: Vec<bool> = trees.iter().map(|&t| t != last).collect();
+        for a in n
+            .attribute
+            .iter_mut()
+            .filter(|a| a.name.starts_with("target_"))
+        {
+            let mut k = keep.iter();
+            if a.floats.is_empty() {
+                a.ints.retain(|_| *k.next().unwrap());
+            } else {
+                a.floats.retain(|_| *k.next().unwrap());
+            }
+        }
+    }
+
     /// Index of the first branch node whose id is not 0 (0: the first root).
     fn branch(node: &NodeProto, non_root: bool) -> usize {
         let modes = &node
@@ -676,7 +770,7 @@ mod tests {
     #[test]
     fn malformed_ensembles_are_errors() {
         type Edit = fn(&mut NodeProto);
-        let cases: [(&str, &str, Edit); 10] = [
+        let cases: [(&str, &str, Edit); 31] = [
             ("rf_reg", "nodes_truenodeids", |n| {
                 let i = branch(n, false);
                 attr(n, "nodes_truenodeids").ints[i] = 10_000;
@@ -700,8 +794,14 @@ mod tests {
                 let i = branch(n, false);
                 attr(n, "nodes_featureids").ints[i] = 4;
             }),
-            ("rf_reg", "Invalid aggregate function", |n| {
+            ("rf_reg", "aggregate_function", |n| {
                 set_s(n, "aggregate_function", "MEDIAN")
+            }),
+            ("rf_reg", "aggregate_function", |n| {
+                set_s(n, "aggregate_function", "MIN")
+            }),
+            ("rf_reg", "aggregate_function", |n| {
+                set_s(n, "aggregate_function", "MAX")
             }),
             ("rf_reg", "post_transform", |n| {
                 set_s(n, "post_transform", "LOGISTIC")
@@ -711,6 +811,67 @@ mod tests {
             }),
             ("gbc", "class_weights", |n| {
                 attr(n, "class_weights").floats[0] = f32::INFINITY
+            }),
+            // Class labels: missing, both kinds, empty.
+            ("rf_multi", "classlabels", |n| {
+                n.attribute.retain(|a| a.name != "classlabels_int64s")
+            }),
+            ("rf_multi", "classlabels", |n| {
+                n.attribute.push(tract_onnx::pb::AttributeProto {
+                    name: "classlabels_strings".into(),
+                    r#type: tract_onnx::pb::attribute_proto::AttributeType::Strings as i32,
+                    strings: vec![b"a".to_vec(), b"b".to_vec(), b"c".to_vec()],
+                    ..Default::default()
+                });
+            }),
+            ("rf_multi", "classlabels", |n| {
+                attr(n, "classlabels_int64s").ints.clear()
+            }),
+            ("rf_str", "classlabels", |n| {
+                attr(n, "classlabels_strings").strings.clear()
+            }),
+            // Classifier base_values and post_transform.
+            ("gbc", "base_values", |n| {
+                attr(n, "base_values").floats[0] = f32::NAN
+            }),
+            ("gbc", "base_values", |n| set_f(n, "base_values", &[0.0; 3])),
+            ("rf_multi", "post_transform", |n| {
+                set_s(n, "post_transform", "PROBIT")
+            }),
+            // Regressor n_targets and base_values.
+            ("rf_reg", "n_targets", |n| attr(n, "n_targets").i = 2),
+            ("rf_reg", "base_values", |n| {
+                set_f(n, "base_values", &[f32::NAN])
+            }),
+            ("rf_reg", "base_values", |n| {
+                set_f(n, "base_values", &[0.0, 0.0])
+            }),
+            // Structure.
+            ("rf_reg", "at least one node", |n| {
+                attr(n, "nodes_featureids").ints.clear()
+            }),
+            ("rf_reg", "length", |n| {
+                attr(n, "nodes_values").floats.pop();
+            }),
+            ("rf_reg", "one per node", |n| {
+                attr(n, "nodes_missing_value_tracks_true").ints.pop();
+            }),
+            ("rf_reg", "at least one leaf", |n| {
+                attr(n, "target_ids").ints.clear()
+            }),
+            ("rf_reg", "nodes_treeids", |n| {
+                attr(n, "nodes_treeids").ints[0] = 1
+            }),
+            ("rf_reg", "target_treeids", |n| {
+                attr(n, "target_treeids").ints[0] = 1
+            }),
+            ("rf_reg", "same trees", drop_last_tree_leaves),
+            ("rf_reg", "negative or too large id", |n| {
+                let i = branch(n, false);
+                attr(n, "nodes_featureids").ints[i] = -1;
+            }),
+            ("rf_reg", "every entry on a LEAF", |n| {
+                attr(n, "target_nodeids").ints[0] = 0 // the root, a branch
             }),
         ];
         for (name, needle, edit) in cases {

@@ -18,7 +18,7 @@ use serde::Deserialize;
 
 use super::normalize::Normalize;
 use super::{
-    Column, ColumnType, DATA_FILE, blocking, dataset_outcome, dataset_port, parse_config,
+    Column, ColumnType, DATA_FILE, OUTPUT, blocking, dataset_outcome, dataset_port, parse_config,
     source_policy, write_parquet,
 };
 
@@ -278,7 +278,7 @@ impl Block for IngestCsv {
             let out = ctx.workdir().join(DATA_FILE);
             let cancel = ctx.cancel().clone();
             blocking(move || read_and_write_csv(&cfg, &out, &cancel)).await?;
-            Ok(dataset_outcome(ctx.workdir().join(DATA_FILE)))
+            Ok(dataset_outcome(ctx.workdir().join(DATA_FILE), OUTPUT))
         })
     }
 }

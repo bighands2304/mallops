@@ -182,10 +182,8 @@ fn serve_onnx_without_trust_flag() {
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         ));
-        assert!(
-            res.starts_with("HTTP/1.1 200"),
-            "POST /predict is not 200: {res}"
-        );
+        // The response is not echoed into the panic message (it is network input).
+        assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
         let json: serde_json::Value =
             serde_json::from_str(res.split_once("\r\n\r\n").unwrap().1).unwrap();
         let got = json["prediction"].as_f64().unwrap();

@@ -81,9 +81,7 @@ fn serve_errors_without_run_or_with_memory_store() {
 #[cfg(unix)]
 #[test]
 fn serve_e2e_health_sighup_sigterm() {
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-    use std::net::TcpStream;
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     use std::time::Duration;
 
     let wd = WorkDir::new();
@@ -92,13 +90,7 @@ fn serve_e2e_health_sighup_sigterm() {
     let run = run_cli(wd.path(), &["run"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let mut child = Command::new(common::BIN)
-        .current_dir(wd.path())
-        .args(["serve", "--port", "0"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let (mut child, id, addr) = common::spawn_serve(wd.path());
     let pid = child.id().to_string();
     let kill = |sig: &str| {
         assert!(
@@ -109,32 +101,20 @@ fn serve_e2e_health_sighup_sigterm() {
                 .success()
         );
     };
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let rest = line
-        .trim()
-        .strip_prefix("serving ")
-        .unwrap_or_else(|| panic!("stdout: {line:?}"));
-    let (id, addr) = rest.split_once(" on http://").unwrap();
     // Only now: the handler is installed (it precedes the load), so the signal cannot be lost.
     kill("-HUP");
 
     let health = || {
-        let mut s = TcpStream::connect(addr).unwrap();
-        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-        s.write_all(b"GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n")
-            .unwrap();
-        let mut body = String::new();
-        s.read_to_string(&mut body).unwrap();
-        body
+        common::http(
+            &addr,
+            "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
     };
     let body = health();
     // The response is not echoed into the panic message (it is network input).
     assert!(body.starts_with("HTTP/1.1 200"), "GET /health is not 200");
     assert!(
-        body.contains(id),
+        body.contains(&id),
         "GET /health does not report the served package id"
     );
 
@@ -156,10 +136,7 @@ fn serve_e2e_health_sighup_sigterm() {
 #[cfg(unix)]
 #[test]
 fn serve_onnx_without_trust_flag() {
-    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
-    use std::net::TcpStream;
-    use std::process::{Command, Stdio};
-    use std::time::Duration;
+    use std::process::Command;
 
     const MODEL: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -184,33 +161,9 @@ fn serve_onnx_without_trust_flag() {
     let run = run_cli(wd.path(), &["run"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let mut child = Command::new(common::BIN)
-        .current_dir(wd.path())
-        .args(["serve", "--port", "0"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
+    let (mut child, _, addr) = common::spawn_serve(wd.path());
     let result = std::panic::catch_unwind(|| {
-        let addr = line
-            .trim()
-            .strip_prefix("serving ")
-            .and_then(|r| r.split_once(" on http://"))
-            .unwrap_or_else(|| panic!("stdout: {line:?}"))
-            .1
-            .to_owned();
-        let http = |req: String| {
-            let mut s = TcpStream::connect(&addr).unwrap();
-            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-            s.write_all(req.as_bytes()).unwrap();
-            let mut res = String::new();
-            s.read_to_string(&mut res).unwrap();
-            res
-        };
+        let http = |req: String| common::http(&addr, &req);
         let health = http("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into());
         assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
 

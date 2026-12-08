@@ -121,7 +121,7 @@ fn class_keys(proto: &tract_onnx::pb::ModelProto) -> Option<Vec<String>> {
         .iter()
         .flat_map(|n| &n.attribute)
         .find_map(|a| match a.name.as_str() {
-            "classlabels_int64s" if !a.ints.is_empty() => {
+            "classlabels_int64s" | "classlabels_ints" if !a.ints.is_empty() => {
                 Some(a.ints.iter().map(|&i| class_key(&Value::from(i))).collect())
             }
             "classlabels_strings" if !a.strings.is_empty() => Some(
@@ -143,6 +143,16 @@ impl Loaded {
             onnx.proto_model_for_read(&mut std::io::Cursor::new(bytes)),
         )?;
         let keys = class_keys(&proto);
+        // tract has no ZipMap: refuse it here, before tract fails with a less helpful error.
+        if proto
+            .graph
+            .as_ref()
+            .is_some_and(|g| g.node.iter().any(|n| n.op_type == "ZipMap"))
+        {
+            return Err(rt(format!(
+                "ZipMap outputs are not supported; {ZIPMAP_HINT}"
+            )));
+        }
         let model = tract("loading the model", onnx.model_for_proto_model(&proto))?;
         if model.inputs.len() != 1 {
             return Err(rt(format!(
@@ -173,18 +183,20 @@ impl Loaded {
             )));
         }
         let n = model.symbols.sym("N");
+        let batch = TDim::from(n);
         let input = InferenceFact::dt_shape(
             dtype_of(dtype),
-            tvec!(TDim::from(n), TDim::from(features.len() as i64)),
+            tvec!(batch.clone(), TDim::from(features.len() as i64)),
         );
         let typed = tract(
             "analysing the model",
             model.with_input_fact(0, input).and_then(|m| m.into_typed()),
         )?;
-        let mut dts = Vec::new();
+        let mut facts = Vec::new();
         for &o in &typed.outputs {
-            dts.push(tract("reading the outputs", typed.outlet_fact(o))?.datum_type);
+            facts.push(tract("reading the outputs", typed.outlet_fact(o))?.clone());
         }
+        let dts: Vec<_> = facts.iter().map(|f| f.datum_type).collect();
         let is_float = |d: &DatumType| matches!(d, DatumType::F32 | DatumType::F64);
         let is_label = |d: &DatumType| matches!(d, DatumType::I64 | DatumType::String);
         let outputs = match dts.as_slice() {
@@ -204,6 +216,21 @@ impl Loaded {
                 )));
             }
         };
+        let row_dims = |i: usize| per_row(&facts[i], &batch);
+        let shapes_ok = match &outputs {
+            Outputs::Regression => matches!(row_dims(0).as_deref(), Some([] | [1])),
+            Outputs::Classification { label, proba, .. } => {
+                row_dims(*label).as_deref() == Some(&[])
+                    && matches!(row_dims(*proba).as_deref(), Some(&[c]) if c >= 2)
+            }
+        };
+        if !shapes_ok {
+            let shapes: Vec<_> = facts.iter().map(|f| format!("{:?}", f.shape)).collect();
+            return Err(rt(format!(
+                "unsupported output shapes {shapes:?}: expected [N] or [N, 1] for a regressor, \
+                 a label [N] plus probabilities [N, C] with C >= 2 for a classifier"
+            )));
+        }
         let plan = tract(
             "optimizing the model",
             typed.into_optimized().and_then(|m| m.into_runnable()),
@@ -242,10 +269,11 @@ impl Loaded {
             }
             Outputs::Classification { label, proba, keys } => {
                 let probs = floats(&out[*proba])?;
-                if n == 0 || probs.len() % n != 0 {
-                    return Err(rt("the model returned unexpected probabilities"));
-                }
-                let c = probs.len() / n;
+                let c = probs
+                    .len()
+                    .checked_div(n)
+                    .filter(|&c| c > 0 && c * n == probs.len())
+                    .ok_or_else(|| rt("the model returned unexpected probabilities"))?;
                 let labels = labels(&out[*label])?;
                 if labels.len() != n {
                     return Err(rt("the model returned an unexpected number of labels"));
@@ -285,6 +313,17 @@ impl Loaded {
             .collect::<Result<Vec<_>, _>>()?;
         guarded(|| self.run(rows))
     }
+}
+
+/// The dims after the batch one, if the first is `batch` and the others are concrete.
+fn per_row(fact: &TypedFact, batch: &TDim) -> Option<Vec<usize>> {
+    let (first, rest) = fact.shape.split_first()?;
+    if first != batch {
+        return None;
+    }
+    rest.iter()
+        .map(|d| d.to_i64().ok()?.try_into().ok())
+        .collect()
 }
 
 const fn dtype_of(d: Dtype) -> DatumType {
@@ -350,19 +389,23 @@ mod tests {
     use crate::predictor::conformance;
 
     const DIR: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/onnx");
-    /// Models checked against `expected.json`; add a name once its ops are supported.
-    /// `rf_str` needs the local classifier of `ml.rs`: tract's fails on string labels
-    /// ("String doesn't implement num_traits::Zero").
+    /// Models checked against `expected.json` (`bin_logistic_pos` and `bin_softmax` are refused:
+    /// see `ml.rs`).
     const ACTIVE: &[&str] = &[
         "linear",
         "linear_f64",
+        "linear_cls",
         "gbr",
         "gbr_f64",
         "gbc",
         "rf_bin",
+        "bin_none_neg",
         "rf_reg",
+        "rf_avg",
         "rf_multi",
         "rf_str",
+        "shape_reg_sum",
+        "shape_cls_ok",
     ];
 
     fn names() -> Vec<&'static str> {
@@ -423,11 +466,13 @@ mod tests {
         assert!((a - b).abs() < 1e-6, "{a} vs {b}");
     }
 
-    /// Checks one prediction against the onnxruntime outputs of row `i`.
-    fn check_row(model: &str, got: &PredictInput, ort: &Value, i: usize) {
-        let got = out_obj(got);
+    /// Checks one prediction against the onnxruntime outputs of row `i` of `case`.
+    fn check_row(model: &str, got: &PredictInput, case: &Value, i: usize) {
+        let (got, ort) = (out_obj(got), &case["outputs_ort"]);
         if let Some(v) = ort.get("variable") {
-            close(&got["prediction"], v[i][0].as_f64().unwrap());
+            // [N] or [N, 1]
+            let want = v[i].as_f64().or_else(|| v[i][0].as_f64()).unwrap();
+            close(&got["prediction"], want);
             return;
         }
         assert_eq!(got["prediction"], ort["label"][i], "{model} row {i} label");
@@ -442,11 +487,15 @@ mod tests {
         } else {
             let by_class = got["probabilities"].as_object().unwrap();
             assert_eq!(by_class.len(), probs.len());
-            for (v, p) in by_class.values().zip(&probs) {
-                close(v, *p);
+            // onnxruntime's columns follow the graph's class labels (0..C without labels).
+            let keys: Vec<String> = match case.get("classes") {
+                Some(c) => c.as_array().unwrap().iter().map(class_key).collect(),
+                None => (0..probs.len()).map(|c| c.to_string()).collect(),
+            };
+            for (k, p) in keys.iter().zip(&probs) {
+                close(&by_class[k], *p);
             }
-            let keys: Vec<&String> = by_class.keys().collect();
-            assert!(keys.iter().any(|k| **k == class_key(&got["prediction"])));
+            assert!(by_class.contains_key(&class_key(&got["prediction"])));
         }
     }
 
@@ -456,7 +505,6 @@ mod tests {
         for name in ACTIVE {
             let m = &exp["models"][name];
             let rows = m["rows"].as_array().unwrap();
-            let ort = &m["outputs_ort"];
             let dir = fixture(name);
             let loaded = OnnxPredictor::new()
                 .load(&model_art(), dir.path())
@@ -466,9 +514,9 @@ mod tests {
             let batch = loaded.predict_batch(inputs.clone()).await.unwrap();
             assert_eq!(batch.len(), rows.len());
             for (i, (input, b)) in inputs.into_iter().zip(&batch).enumerate() {
-                check_row(name, b, ort, i);
-                // A single predict agrees with the batch.
-                assert_eq!(&loaded.predict(input).await.unwrap(), b, "{name} row {i}");
+                check_row(name, b, m, i);
+                // A single predict agrees too (not bit for bit: a batched matmul sums differently).
+                check_row(name, &loaded.predict(input).await.unwrap(), m, i);
             }
         }
     }
@@ -517,6 +565,68 @@ mod tests {
             let e = load_err(&model_art(), dir.path()).await;
             assert!(matches!(e, Error::Runtime(_)), "{e:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn onnx_predictor_unsupported_output_shapes_are_load_errors() {
+        for name in [
+            "shape_reg_wide",
+            "shape_reg_rank3",
+            "shape_reg_rows",
+            "shape_reg_scalar",
+            "shape_cls_label2d",
+            "shape_cls_c1",
+            "shape_cls_c0",
+            "shape_cls_rank3",
+            "shape_cls_sym",
+        ] {
+            let e = load_err(&model_art(), fixture(name).path()).await;
+            assert!(
+                matches!(&e, Error::Runtime(m) if m.contains("output shapes")),
+                "{name}: {e:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn onnx_predictor_zipmap_load_error_has_hint() {
+        let e = load_err(&model_art(), fixture("zipmap").path()).await;
+        assert!(
+            matches!(&e, Error::Runtime(m) if m.contains(ZIPMAP_HINT)),
+            "{e:?}"
+        );
+    }
+
+    #[test]
+    fn onnx_predictor_run_rejects_empty_probabilities() {
+        // `build` refuses [N, 0]; `run` must not divide by it either (`chunks(0)` panics).
+        let model = tract_onnx::onnx()
+            .model_for_path(format!("{DIR}/shape_cls_c0.onnx"))
+            .unwrap();
+        let n = model.symbols.sym("N");
+        let input = InferenceFact::dt_shape(DatumType::F32, tvec!(TDim::from(n), 4.into()));
+        let plan = model
+            .with_input_fact(0, input)
+            .unwrap()
+            .into_optimized()
+            .unwrap()
+            .into_runnable()
+            .unwrap();
+        let loaded = Loaded {
+            plan,
+            dtype: Dtype::F32,
+            features: names().into_iter().map(String::from).collect(),
+            outputs: Outputs::Classification {
+                label: 0,
+                proba: 1,
+                keys: Vec::new(),
+            },
+        };
+        let r = loaded.run(vec![vec![0.0; 4]]);
+        assert!(
+            matches!(&r, Err(Error::Runtime(m)) if m.contains("probabilities")),
+            "{r:?}"
+        );
     }
 
     #[tokio::test]

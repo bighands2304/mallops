@@ -12,7 +12,7 @@ pub mod smartcore;
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error, Manifest};
+use mallops_core::{Artifact, BoxFuture, Error};
 
 #[cfg(feature = "predict-external")]
 pub use external::ExternalPythonPredictor;
@@ -212,8 +212,11 @@ pub(crate) fn class_key(class: &serde_json::Value) -> String {
     feature = "predict-onnx"
 ))]
 /// Errors unless `manifest` describes a model whose flavor is one of `flavors`.
-pub(crate) fn expect_model(manifest: &Manifest, flavors: &[&str]) -> Result<(), Error> {
-    if manifest.kind != ArtifactKind::Model {
+pub(crate) fn expect_model(
+    manifest: &mallops_core::Manifest,
+    flavors: &[&str],
+) -> Result<(), Error> {
+    if manifest.kind != mallops_core::ArtifactKind::Model {
         return Err(Error::Config(format!(
             "expected a model artifact, got `{}`",
             manifest.kind

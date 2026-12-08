@@ -241,8 +241,10 @@ std/evaluate.regression      0.1.0    evaluate    model:model,test:features     
 std/external                 0.1.0    custom      -                                                   -
 std/ingest.csv               0.2.0    ingest      -                                                   dataset:dataset
 std/ingest.parquet           0.2.0    ingest      -                                                   dataset:dataset
+std/join                     0.1.0    preprocess  left:dataset,right:dataset                          data:dataset
 std/package                  0.1.0    package     model:model,preprocess?:transform,metrics?:metrics  package:package
 std/predict.batch            0.1.0    deploy      package:package,data:dataset                        predictions:dataset
+std/predict.forecast         0.1.0    deploy      package:package,history:dataset                     forecast:dataset
 std/preprocess.tabular       0.2.0    preprocess  data:dataset                                        train:features,test:features,transform:transform
 std/train.smartcore          0.2.0    train       train:features                                      model:model
 std/validate.tabular         0.1.0    preprocess  data:dataset                                        data:dataset,report:metrics

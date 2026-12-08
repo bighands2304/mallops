@@ -78,7 +78,8 @@ Validation rules (`validate_config`):
   - `one_to_one`: additionally fails on duplicate keys in `left`.
   - Rows with null keys are ignored by the check (they never match).
 - **Empty result:** zero output rows is not an error; the Parquet file keeps the schema.
-- **Cancellation:** checked while probing (every 64Ki `left` rows).
+- **Cancellation:** checked between fetches, every 64Ki rows while building and probing, and per batch on read/write.
+- **Metadata:** the output manifest carries no metadata from the inputs.
 
 ## Cache
 
@@ -93,7 +94,7 @@ block version hit the cache; changing join semantics requires bumping `BlockSpec
 | Output column name clash with no `suffix` (or still colliding after it) | `Error::Config` (at run time) |
 | Key column missing, key types differing between sides, unsupported key type | `Error::Runtime` (names side and column) |
 | `validate` violated (duplicate key) | `Error::Runtime` (column and value) |
-| Output row count above `u32::MAX` | `Error::Runtime` |
+| `left` or `right` with more than `u32::MAX` rows | `Error::Runtime` |
 | Unreadable input Parquet, cancellation | `Error::Runtime`, `Error::Cancelled` |
 
 ## Known limitations

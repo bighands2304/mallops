@@ -150,3 +150,98 @@ fn serve_e2e_health_sighup_sigterm() {
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
 }
+
+/// A `std/external` step (plain `sh`) publishes the `linear.onnx` fixture as an `onnx` model;
+/// serving it needs no `--trust-unsafe-flavors` since ONNX executes no code.
+#[cfg(unix)]
+#[test]
+fn serve_onnx_without_trust_flag() {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::net::TcpStream;
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    const MODEL: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../mallops-std/tests/fixtures/onnx/linear.onnx"
+    );
+    const EXPECTED: &str = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../mallops-std/tests/fixtures/onnx/expected.json"
+    );
+    let outputs = r#"{"protocol_version":1,"status":"produced","outputs":{"model":{"path":"out/model.onnx","kind":"model","format":"onnx","flavor":"onnx","io_schema":{"input":[{"name":"temp","type":"float"},{"name":"pressure","type":"float"},{"name":"humidity","type":"float"},{"name":"wind","type":"float"}]}}}}"#;
+    let script =
+        format!("mkdir out && cp \"$1\" out/model.onnx && printf '%s' '{outputs}' > outputs.json");
+    let command = serde_json::json!(["sh", "-c", script, "sh", MODEL]);
+    let yaml = format!(
+        "version: 1\nname: serve-onnx\nblocks:\n  model:\n    use: std/external\n    with:\n      \
+         command: {command}\n      inputs: {{}}\n      outputs: {{ model: model }}\n  \
+         package:\n    use: std/package\n    in: {{ model: model.model }}\n\
+         serve: {{ package: package.package, port: 0 }}\n"
+    );
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &yaml);
+    let run = run_cli(wd.path(), &["run"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+
+    let mut child = Command::new(common::BIN)
+        .current_dir(wd.path())
+        .args(["serve", "--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let addr = line
+            .trim()
+            .strip_prefix("serving ")
+            .and_then(|r| r.split_once(" on http://"))
+            .unwrap_or_else(|| panic!("stdout: {line:?}"))
+            .1
+            .to_owned();
+        let http = |req: String| {
+            let mut s = TcpStream::connect(&addr).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            s.write_all(req.as_bytes()).unwrap();
+            let mut res = String::new();
+            s.read_to_string(&mut res).unwrap();
+            res
+        };
+        let health = http("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into());
+        assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
+
+        let exp: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(EXPECTED).unwrap()).unwrap();
+        let lin = &exp["models"]["linear"];
+        let body: serde_json::Map<String, serde_json::Value> =
+            ["temp", "pressure", "humidity", "wind"]
+                .iter()
+                .zip(lin["rows"][0].as_array().unwrap())
+                .map(|(n, v)| ((*n).to_owned(), v.clone()))
+                .collect();
+        let body = serde_json::Value::Object(body).to_string();
+        let res = http(format!(
+            "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ));
+        assert!(
+            res.starts_with("HTTP/1.1 200"),
+            "POST /predict is not 200: {res}"
+        );
+        let json: serde_json::Value =
+            serde_json::from_str(res.split_once("\r\n\r\n").unwrap().1).unwrap();
+        let got = json["prediction"].as_f64().unwrap();
+        let want = lin["outputs_ort"]["variable"][0][0].as_f64().unwrap();
+        assert!((got - want).abs() < 1e-6, "{got} vs {want}");
+    });
+    let _ = Command::new("kill").arg(child.id().to_string()).status();
+    let _ = child.wait();
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}

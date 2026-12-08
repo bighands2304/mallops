@@ -1529,14 +1529,14 @@ cargo<span class="w"> </span>clippy<span class="w"> </span>--workspace<span clas
 cargo<span class="w"> </span><span class="nb">test</span><span class="w"> </span>--workspace<span class="w"> </span>--all-features
 <span class="nv">RUSTDOCFLAGS</span><span class="o">=</span><span class="s2">"-D warnings"</span><span class="w"> </span>cargo<span class="w"> </span>doc<span class="w"> </span>--workspace<span class="w"> </span>--no-deps
 cargo<span class="w"> </span>deny<span class="w"> </span>check<span class="w"> </span>--all-features
-cargo<span class="w"> </span>+1.88<span class="w"> </span>check<span class="w"> </span>--workspace<span class="w"> </span>--locked<span class="w">   </span><span class="c1"># MSRV 1.88</span>
+cargo<span class="w"> </span>+1.91<span class="w"> </span>check<span class="w"> </span>--workspace<span class="w"> </span>--locked<span class="w">   </span><span class="c1"># MSRV 1.91</span>
 </code></pre></div>
 <p>CI also runs, and <code>ci-ok</code> requires:</p>
 <ul>
 <li><strong>Coverage:</strong> <code>cargo llvm-cov --workspace --all-features --fail-under-lines 85</code> (install with <code>cargo install cargo-llvm-cov</code>).</li>
 <li><strong>SAST:</strong> CodeQL (<code>security-and-quality</code>) on Rust and on the workflows; any error or warning fails the PR. Alerts are in the Security tab.</li>
 <li><strong>SCA:</strong> <code>cargo deny check --all-features</code> on the whole dependency tree (advisories, licenses, sources), plus GitHub dependency review on the dependencies a PR adds or updates.</li>
-<li><strong>MSRV:</strong> <code>cargo +1.88 check --workspace --locked</code> against Rust 1.88 (<code>rust-version</code> in <code>Cargo.toml</code>).</li>
+<li><strong>MSRV:</strong> <code>cargo +1.91 check --workspace --locked</code> against Rust 1.91 (<code>rust-version</code> in <code>Cargo.toml</code>).</li>
 <li><strong>Workflow security:</strong> <a href="https://docs.zizmor.sh">zizmor</a> on <code>.github/</code> (<code>uvx zizmor .</code>; config in <code>.github/zizmor.yml</code>).</li>
 </ul>
 <h2 id="documentation">Documentation<a class="headerlink" href="#documentation" title="Permanent link">&para;</a></h2>

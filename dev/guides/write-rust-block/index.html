@@ -1432,7 +1432,7 @@ run in-process on <code>tokio</code> without serialization overhead. They stay f
 <code>BlockRegistry</code> (<a href="../../adr/0007-core-contracts-revision/#d8-explicit-blockregistry-in-v01-no-inventory">ADR-0007 D8</a>),
 and compose with standard blocks in library mode via <code>PipelineBuilder</code> and <code>Runtime</code>.</p>
 <h2 id="dependencies">Dependencies<a class="headerlink" href="#dependencies" title="Permanent link">&para;</a></h2>
-<p>Requires Rust 1.88+ (edition 2024). <code>PipelineBuilder</code> and <code>Runtime</code> work with
+<p>Requires Rust 1.91+ (edition 2024). <code>PipelineBuilder</code> and <code>Runtime</code> work with
 <code>default-features = false</code> on <code>mallops-core</code> (no YAML parser needed):</p>
 <div class="highlight"><pre><span></span><code><span class="k">[dependencies]</span>
 <span class="n">mallops-core</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">version</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"0.1"</span><span class="p">,</span><span class="w"> </span><span class="n">default-features</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>

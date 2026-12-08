@@ -1450,7 +1450,7 @@ install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</s
 <li><strong>Windows (PowerShell):</strong> download <code>mallops-&lt;tag&gt;-x86_64-pc-windows-msvc.zip</code> and <code>SHA256SUMS</code>, verify with <code>(Get-FileHash $Archive -Algorithm SHA256).Hash.ToLower()</code> against the matching line in <code>SHA256SUMS</code>, unpack with <code>Expand-Archive</code>, and add the extracted directory to <code>PATH</code>.</li>
 </ul>
 <h2 id="install-with-cargo">Install with Cargo<a class="headerlink" href="#install-with-cargo" title="Permanent link">&para;</a></h2>
-<p>The CLI crate <code>mallops-cli</code> installs the <code>mallops</code> binary. <strong>Requirements:</strong> Rust <strong>1.88</strong> or later (MSRV <code>1.88</code>, Rust 2024 edition) via <a href="https://rustup.rs">rustup</a>.</p>
+<p>The CLI crate <code>mallops-cli</code> installs the <code>mallops</code> binary. <strong>Requirements:</strong> Rust <strong>1.91</strong> or later (MSRV <code>1.91</code>, Rust 2024 edition) via <a href="https://rustup.rs">rustup</a>.</p>
 <div class="highlight"><pre><span></span><code><span class="c1"># From crates.io (starting with v0.1.0)</span>
 cargo<span class="w"> </span>install<span class="w"> </span>mallops-cli<span class="w"> </span>--locked
 

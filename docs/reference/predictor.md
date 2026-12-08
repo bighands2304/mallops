@@ -328,12 +328,13 @@ During `load`, `OnnxPredictor` locates the ONNX file inside `payload_dir`:
 
 | Model type | ONNX graph outputs | Output JSON | Notes |
 |---|---|---|---|
-| Regression | 1 numeric tensor `[N]` or `[N, 1]` | `{"prediction": <f64>}` | Non-finite predictions (`NaN`, `±inf`) fail with `Error::Runtime`. |
+| Regression | 1 float tensor `[N]` or `[N, 1]` | `{"prediction": <f64>}` | Non-finite predictions (`NaN`, `±inf`) fail with `Error::Runtime`. |
 | Binary classification | 2 tensors: labels `[N]` (`int64` or `string`) and probabilities `[N, 2]` (float) | `{"prediction": <label>, "probability": <f64>}` | `probability` is `p[1]` (class index 1). `prediction` preserves label type (number for `int64`, string for `string`). |
 | Multiclass classification | 2 tensors: labels `[N]` (`int64` or `string`) and probabilities `[N, C]` (`C > 2`, float) | `{"prediction": <label>, "probabilities": {<class_str>: <f64>, ...}}` | `probabilities` is an object keyed by the string form of each class label, matching `SmartcorePredictor`. |
 
-Any other output layout (such as `ZipMap` sequence-of-maps outputs or more than 2 outputs) fails at
-`load` with `Error::Runtime` and suggests exporting with `zipmap=False`.
+`N` is the batch dimension and `C` must be a fixed number `>= 2`. Any other output layout (other
+ranks or shapes, `ZipMap` sequence-of-maps outputs, more than 2 outputs) fails at `load` with
+`Error::Runtime`; a graph with a `ZipMap` node gets the hint to export with `zipmap=False`.
 
 ### Supported operators
 
@@ -353,6 +354,13 @@ Any other output layout (such as `ZipMap` sequence-of-maps outputs or more than 
 - **Tree ensembles with `f64` inputs:** `tract-onnx-opl` stores tree split thresholds in `f32`, so
   `f64` inputs to tree ensembles are compared in `f32`. Exporting tree models with `FloatTensorType`
   (`f32`) is recommended to avoid silent precision differences.
+- **Tree ensemble attributes:** `TreeEnsembleRegressor` takes `aggregate_function` `SUM` or
+  `AVERAGE` only (`MIN`/`MAX` are rejected) and `post_transform` `NONE`. A binary
+  `TreeEnsembleClassifier` (one score per row, as `skl2onnx` writes it) matches onnxruntime for
+  `NONE` (random forests; with negative leaf weights the score is a margin and `probability` is the
+  raw score, as onnxruntime) and `LOGISTIC` with negative leaf weights (gradient boosting). `SOFTMAX`,
+  and `LOGISTIC` with only non-negative leaf weights, are rejected at `load`: onnxruntime's labels
+  disagree with its own probabilities there.
 - **Security (`tract` is not a sandbox):** `onnx` does not execute arbitrary code on load
   (`executes_code() == false`, so `mallops serve` allows it without `--trust-unsafe-flavors`), **but
   `tract` is not a security sandbox**. Before building tree operators, `OnnxPredictor` validates

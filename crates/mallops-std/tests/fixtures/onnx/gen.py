@@ -11,7 +11,12 @@ import onnx
 import onnxruntime as ort
 from skl2onnx import convert_sklearn
 from skl2onnx.common.data_types import DoubleTensorType, FloatTensorType
-from sklearn.ensemble import GradientBoostingClassifier, GradientBoostingRegressor
+from sklearn.ensemble import (
+    GradientBoostingClassifier,
+    GradientBoostingRegressor,
+    RandomForestClassifier,
+    RandomForestRegressor,
+)
 from sklearn.linear_model import LinearRegression
 
 SEED = 42
@@ -124,9 +129,19 @@ def main() -> None:
         random_state=SEED,
     ).fit(x_train, y_cls)
 
+    # Three-class target (int and string labels) by tertiles of the regression target.
+    y_multi = np.digitize(y_reg, np.quantile(y_reg, [1 / 3, 2 / 3])).astype(np.int64)
+    y_str = np.array(["low", "mid", "high"])[y_multi]
+    forest = {"n_estimators": 3, "max_depth": 3, "random_state": SEED}
+    rf_bin = RandomForestClassifier(**forest).fit(x_train, y_cls)
+    rf_reg = RandomForestRegressor(**forest).fit(x_train, y_reg)
+    rf_multi = RandomForestClassifier(**forest).fit(x_train, y_multi)
+    rf_str = RandomForestClassifier(**forest).fit(x_train, y_str)
+
     f32_type = FloatTensorType([None, len(FEATURES)])
     f64_type = DoubleTensorType([None, len(FEATURES)])
-    gbc_opts = {id(gbc): {"zipmap": False}}
+    no_zipmap = {"zipmap": False}
+    gbc_opts = {id(gbc): no_zipmap}
 
     models = {
         "linear": export_and_eval("linear.onnx", linear, f32_type, x_eval_f32),
@@ -140,6 +155,16 @@ def main() -> None:
             final_types=[("variable", FloatTensorType([None, 1]))],
         ),
         "gbc": export_and_eval("gbc.onnx", gbc, f32_type, x_eval_f32, options=gbc_opts),
+        "rf_bin": export_and_eval(
+            "rf_bin.onnx", rf_bin, f32_type, x_eval_f32, options={id(rf_bin): no_zipmap}
+        ),
+        "rf_reg": export_and_eval("rf_reg.onnx", rf_reg, f32_type, x_eval_f32),
+        "rf_multi": export_and_eval(
+            "rf_multi.onnx", rf_multi, f32_type, x_eval_f32, options={id(rf_multi): no_zipmap}
+        ),
+        "rf_str": export_and_eval(
+            "rf_str.onnx", rf_str, f32_type, x_eval_f32, options={id(rf_str): no_zipmap}
+        ),
     }
 
     expected = {

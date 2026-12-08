@@ -18,6 +18,7 @@ All predictor components in `mallops-std` are opt-in (not in `default`):
 |---|---|---|
 | `predictor` | `mallops-core`, `serde`, `serde_json`, `tokio` | Base types (`PredictInput`, `Predictor`, `LoadedPredictor`), `PredictorRegistry`, `register_std_predictors`, and the conformance suite `conformance::check`. |
 | `predict-smartcore` | `predictor`, `smartcore` `0.7` (`std`, `serde`) | `SmartcorePredictor` for all 13 `smartcore-*` flavors (canonical linear/logistic and native `smartcore` serde wrapper; see [ADR-0010](../adr/0010-smartcore-model-format.md)). |
+| `predict-onnx` | `predictor`, `tract-onnx` `0.23` (`default-features = false`), `tract-onnx-opl` `0.23` | `OnnxPredictor` for the `onnx` flavor. Evaluates ONNX models in-process in pure Rust via `tract`. |
 | `predict-external` | `predictor`, `tokio/process`, `tokio/io-util`, `tokio/time` | `ExternalPythonPredictor` for `sklearn-pickle`. Evaluates models via an external Python worker subprocess communicating over NDJSON v1. |
 
 ## Core types and traits
@@ -156,6 +157,7 @@ pub fn register_std_predictors(registry: &mut PredictorRegistry) -> Result<(), E
 Registers all standard predictors enabled by active Cargo feature flags:
 
 - `SmartcorePredictor` when `predict-smartcore` is enabled (all 13 `smartcore-*` flavors).
+- `OnnxPredictor` when `predict-onnx` is enabled (`onnx`).
 - `ExternalPythonPredictor` when `predict-external` is enabled (`sklearn-pickle`).
 
 Fails with `Error::Validation` if a standard flavor is already present in `registry`.
@@ -273,6 +275,91 @@ before accepting a model:
 | `smartcore-random-forest-classifier`, `smartcore-gaussian-nb`, `smartcore-bernoulli-nb` | `{"prediction": <class>}` | `smartcore` 0.7 does not expose `predict_proba` for these classifiers; only `prediction` is emitted. |
 | `smartcore-linear`, `smartcore-decision-tree-regressor`, `smartcore-random-forest-regressor`, `smartcore-extra-trees-regressor`, `smartcore-xgboost-regressor`, `smartcore-knn-regressor` | `{"prediction": <f64>}` | Finite numeric prediction. |
 | `smartcore-kmeans` | `{"prediction": <i64>}` | Non-negative integer cluster id (`0..k`). |
+
+---
+
+## `OnnxPredictor`
+
+Feature: `predict-onnx`. Serves `onnx` model artifacts in-process in pure Rust via `tract`
+(`tract-onnx` `0.23` with `default-features = false` and `tract-onnx-opl` `0.23`), without Python
+or native C++ runtimes.
+
+- **Flavors:** `onnx`
+- **`executes_code()`:** `false` (data-only graph evaluation, never executes embedded code; served
+  by default without `--trust-unsafe-flavors`)
+
+### Model file selection
+
+During `load`, `OnnxPredictor` locates the ONNX file inside `payload_dir`:
+
+1. Uses `payload_dir/model.onnx` if it exists.
+2. If `model.onnx` is absent, searches `payload_dir` for regular files (subdirectories are ignored).
+   If there is **exactly one** regular file, it is selected.
+3. If `payload_dir` has 0 regular files or more than 1 regular file without `model.onnx`, loading
+   fails with `Error::Runtime`.
+
+### Load validation and graph requirements
+
+1. **Manifest:** `kind` must be `ArtifactKind::Model` and `flavor` must be `"onnx"` (`Error::Config`
+   otherwise).
+2. **Feature schema (`io_schema.input`):** required and non-empty list of `{ "name", "type" }`
+   entries specifying the input feature names in column order (`Error::Runtime` if absent or empty).
+3. **Single 2-D tensor input:** the ONNX graph must declare **exactly one** input tensor of shape
+   `[N, F]` with element type `f32` or `f64`, where `F` equals `io_schema.input.len()`. Any other
+   input count, rank, element type, or feature-count mismatch fails with `Error::Runtime`. The
+   leading batch dimension is replaced with a symbolic dimension `N` so one optimized runnable plan
+   serves both `predict` and `predict_batch`.
+4. **Structural validation and panic isolation:** every `ai.onnx.ml` tree ensemble is structurally
+   validated before constructing the `tract` operator (see [Limitations and security](#limitations-and-security)).
+   Both model loading/optimization and inference run inside `std::panic::catch_unwind`, mapping any
+   panic from `tract` to `Error::Runtime`.
+
+### Input and output shapes
+
+- **Input:** `PredictInput::Json` containing a JSON object.
+  - Keys must match `io_schema.input` feature names **exactly** (missing or extra keys are
+    rejected).
+  - Each value must be a finite JSON number or a boolean (`true` maps to `1.0`, `false` maps to
+    `0.0`).
+  - Non-object JSON and `PredictInput::Bytes` are rejected with `Error::Runtime`.
+  - `predict_batch(vec![])` returns `Ok(vec![])` without invoking `tract`.
+- **Output shapes** (same JSON keys as `SmartcorePredictor`, compatible with
+  [`std/evaluate.*`](evaluate.md)):
+
+| Model type | ONNX graph outputs | Output JSON | Notes |
+|---|---|---|---|
+| Regression | 1 numeric tensor `[N]` or `[N, 1]` | `{"prediction": <f64>}` | Non-finite predictions (`NaN`, `±inf`) fail with `Error::Runtime`. |
+| Binary classification | 2 tensors: labels `[N]` (`int64` or `string`) and probabilities `[N, 2]` (float) | `{"prediction": <label>, "probability": <f64>}` | `probability` is `p[1]` (class index 1). `prediction` preserves label type (number for `int64`, string for `string`). |
+| Multiclass classification | 2 tensors: labels `[N]` (`int64` or `string`) and probabilities `[N, C]` (`C > 2`, float) | `{"prediction": <label>, "probabilities": {<class_str>: <f64>, ...}}` | `probabilities` is an object keyed by the string form of each class label, matching `SmartcorePredictor`. |
+
+Any other output layout (such as `ZipMap` sequence-of-maps outputs or more than 2 outputs) fails at
+`load` with `Error::Runtime` and suggests exporting with `zipmap=False`.
+
+### Supported operators
+
+- **Standard ONNX (`ai.onnx`):** all operators supported by `tract-onnx` `0.23`.
+- **Traditional ML (`ai.onnx.ml`):** `LinearRegressor`, `LinearClassifier`,
+  `TreeEnsembleRegressor`, `TreeEnsembleClassifier`, `Normalizer`, and `CategoryMapper`.
+
+### Limitations and security
+
+- **`zipmap=False` is mandatory for classifiers:** `skl2onnx` appends a `ZipMap` operator by default
+  for scikit-learn classifiers, producing a sequence of maps instead of a float tensor. Export with
+  `options={"zipmap": False}` (or `{id(model): {"zipmap": False}}`) so probabilities are emitted as
+  a 2-D float tensor `[N, C]`.
+- **Multiple named tensor inputs are not supported:** `OnnxPredictor` requires a single 2-D `[N, F]`
+  feature tensor (the layout produced by `skl2onnx`). Multi-input ONNX graphs are deferred beyond
+  v0.2.
+- **Tree ensembles with `f64` inputs:** `tract-onnx-opl` stores tree split thresholds in `f32`, so
+  `f64` inputs to tree ensembles are compared in `f32`. Exporting tree models with `FloatTensorType`
+  (`f32`) is recommended to avoid silent precision differences.
+- **Security (`tract` is not a sandbox):** `onnx` does not execute arbitrary code on load
+  (`executes_code() == false`, so `mallops serve` allows it without `--trust-unsafe-flavors`), **but
+  `tract` is not a security sandbox**. Before building tree operators, `OnnxPredictor` validates
+  every ensemble (dense node IDs `0..k` per tree, strictly increasing acyclic child indices,
+  in-bounds `feature_id < F` and class/target indices, `n_targets == 1`, finite weights, thresholds,
+  and base values, `BRANCH_GTE` rejected), and wraps both loading and inference in `catch_unwind`.
+  Even with these safeguards, treat untrusted `.onnx` artifacts with caution.
 
 ---
 
@@ -430,8 +517,11 @@ The host maps this to `Error::Runtime("worker error: ValueError: missing feature
 | Linear model specifying classes or threshold | `Error::Runtime` | `"<alg> model must not specify \`<field>\`"` |
 | Input missing expected features or extra keys | `Error::Runtime` | `"missing feature \`<name>\`"` / `"unexpected feature \`<name>\`"` |
 | Input feature value is not finite number or bool | `Error::Runtime` | `"feature \`<name>\` must be a finite number or boolean"` |
-| Non-JSON input passed to smartcore/external | `Error::Runtime` | `"predictor expects a JSON object of feature values"` (non-object JSON) / `"predictor expects JSON input"` (bytes) / `"sklearn-pickle takes JSON input, got bytes"` |
-| Ambiguous payload directory in external predictor | `Error::Runtime` | `"<dir>: expected model.pkl or exactly one file, found <N> files"` |
+| Non-JSON input passed to smartcore/onnx/external | `Error::Runtime` | `"predictor expects a JSON object of feature values"` (non-object JSON) / `"predictor expects JSON input"` (bytes) / `"sklearn-pickle takes JSON input, got bytes"` |
+| Missing or empty `io_schema.input` (`OnnxPredictor`) | `Error::Runtime` | descriptive message requiring non-empty `io_schema.input` feature names |
+| Ambiguous payload directory in onnx/external predictor | `Error::Runtime` | `"<dir>: expected model.onnx or exactly one file, found <N> files"` / `"<dir>: expected model.pkl or exactly one file, found <N> files"` |
+| Invalid ONNX graph input/output (input count != 1, non-2-D shape, unsupported dtype, feature count mismatch, `ZipMap` / unsupported outputs) | `Error::Runtime` | descriptive message (suggests `zipmap=False` for sequence/map classifier outputs) |
+| Corrupt `.onnx` payload, invalid tree ensemble, or `tract` panic | `Error::Runtime` | descriptive message naming the parse, validation, or runtime failure (never panics) |
 | Worker handshake timed out | `Error::Runtime` | `"worker handshake timed out after <duration>"` |
 | Request timed out | `Error::Runtime` | `"timed out after <duration>"` (worker killed, restarts on next request) |
 | Worker crashed or closed pipes | `Error::Runtime` | `"worker exited unexpectedly; stderr: <tail>"` |

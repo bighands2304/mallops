@@ -138,10 +138,11 @@ before execution.
 
 ### Supported column types
 
-Columns present immediately before the first time-series step (or before `split` when there is
-none; after the pre-split `select`/`filter` before it) and in the final output must use the Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`
-(`Timestamp(ms, "UTC")`). Any other column type fails with `Error::Runtime` (use a `select` step
-before the first time-series step or `split` to exclude unsupported columns).
+Columns present immediately before the first time-series or `calendar` step (or before `split` when
+there is none; after the pre-split `select`/`filter` before it) and in the final output must use the
+Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp` (`Timestamp(ms, "UTC")`).
+Any other column type fails with `Error::Runtime` (use a `select` step before the first time-series
+or `calendar` step, or `split`, to exclude unsupported columns).
 
 `timestamp` columns pass through unchanged: the default column sets of `impute`, `scale` and
 `encode` skip them, and naming one explicitly in `columns:` fails with `Error::Runtime`. `calendar`
@@ -337,13 +338,13 @@ Applies affine scaling `x' = (x - offset) / scale` fitted on `train`. Must appea
 
 ### `encode`
 
-Encodes `string` columns (or, when listed explicitly in `columns`, `int64` columns) using categories discovered on `train` (sorted lexicographically). Must
-appear after `split`.
+Encodes `string` columns (or, when listed explicitly in `columns`, `int64` columns) using
+categories discovered on `train` (sorted lexicographically). Must appear after `split`.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
 | `method` | `ordinal` \| `one_hot` | required | `ordinal`: replaces `<col>` with non-nullable `int64` category indices (`0..k-1`); unseen values and nulls map to `-1`. `one_hot`: replaces `<col>` with one non-nullable `float64` column `<col>=<category>` per category (`1.0` / `0.0`); unseen values and nulls produce all `0.0`. |
-| `columns` | list of strings | all non-target `string` columns | Columns to encode. An explicit `int64` column (e.g. `<col>_weekday` from `calendar`) is cast to its decimal string first, so its categories are `"0"`, `"1"`, …; the default set never includes `int64` columns. |
+| `columns` | list of strings | all non-target `string` columns | Columns to encode. An explicit `int64` column (e.g. `<col>_weekday` from `calendar`) is cast to its decimal string first, so its categories are `"0"`, `"1"`, …, sorted as strings (`"0"`, `"1"`, `"10"`, `"2"`, …): use `one_hot` for hours and days. The default set never includes `int64` columns. |
 
 - Under `one_hot`, if a generated `<col>=<category>` column name collides with an existing column or
   another generated column, execution fails with `Error::Runtime`.
@@ -371,8 +372,8 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 }
 ```
 
-- `input` captures the schema immediately before the first time-series or `calendar` step, or before
-  `split` when there is none (after the pre-split `select` and `filter` before it), so it never
+- `input` captures the schema immediately before the first time-series step or the first `calendar`
+  step before `split`, or before `split` when there is none (after the pre-split `select` and `filter` before it), so it never
   contains the generated `_lag` / `_<agg>` / `_diff` / `_<part>` columns but does contain the raw
   timestamp read by `calendar`.
 - `steps` replays `lag`, `window`, `diff`, `calendar` (as configured), `select`, `impute`, `scale`, and
@@ -410,7 +411,7 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 | Incompatible column type or value in `filter`, `impute`, `scale`, or `encode` | `Error::Runtime` |
 | All-null column in `impute` (`mean`/`median`) or `scale`; non-finite numeric values (`NaN`, `±inf`) or `f64` range overflow | `Error::Runtime` |
 | Generated `one_hot` column name (`<col>=<category>`) collides with an existing or generated column | `Error::Runtime` |
-| `calendar` with empty or duplicate `parts`, empty `column`, or `column` equal to the `target` (`calendar.parts must not be empty`, `calendar.parts contains duplicate value <p>`, `calendar.column must not be the target`) | `Error::Config` (caught by `mallops validate`) |
-| `calendar`: `hour` on a `date32` column (`calendar: hour needs a timestamp column, '<c>' is date`), a source of another type (`calendar: column '<c>' has unsupported type <T>`), or a generated column already present (`calendar: output column '<c>' already exists`) | `Error::Runtime` |
+| `calendar` with empty or duplicate `parts`, empty `column`, or `column` equal to the `target` (`calendar.column must not be empty`, `calendar.parts must not be empty`, `calendar.parts contains duplicate value <p>`, `calendar.column must not be the target`) | `Error::Config` (caught by `mallops validate`) |
+| `calendar`: a missing `column` (`calendar: missing column '<c>'`), `hour` on a `date32` column (`calendar: hour needs a timestamp column, '<c>' is date`), a source of another type (`calendar: column '<c>' has unsupported type <T>`), or a generated column already present (`calendar: output column '<c>' already exists`) | `Error::Runtime` |
 | `lag`/`window`/`diff`: null in `order_by`/`group_by`, duplicate `order_by` in a series, output column already present, non-numeric or non-finite source for `window`/`diff`, or target source missing at inference | `Error::Runtime` |
 | Cancellation via `ctx.cancel()` | `Error::Cancelled` |

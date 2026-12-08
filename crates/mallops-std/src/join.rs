@@ -4,7 +4,6 @@
 //! semantics) and are ignored by `validate`. Output row order is deterministic (`left` order, then
 //! `right` order for many-to-many matches), so the output `ArtifactId` is stable and cacheable.
 
-use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
@@ -15,19 +14,20 @@ use arrow_array::{Array, ArrayRef, RecordBatch, RecordBatchIterator, UInt32Array
 use arrow_schema::{DataType, Field, Schema, TimeUnit};
 use arrow_select::take::take;
 use mallops_core::{
-    ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CancelToken, Context, DraftPayload,
-    Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage,
+    ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CancelToken, Context, Error, Inputs,
+    Port, Stage,
 };
 use serde::Deserialize;
 use serde_json::Value;
 
 use crate::has_secret_ref;
-use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch, write_parquet};
+use crate::ingest::{
+    DATA_FILE, blocking, dataset_outcome, parse_config, read_parquet_batch, write_parquet,
+};
 
 const LEFT: &str = "left";
 const RIGHT: &str = "right";
 const DATA: &str = "data";
-const DEFAULT_SUFFIX: &str = "_right";
 /// Check cancellation every 64Ki rows in the build/probe loops.
 const CANCEL_MASK: usize = 0xFFFF;
 
@@ -46,7 +46,7 @@ enum Validate {
     ManyToOne,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Pair {
     left: String,
@@ -60,14 +60,8 @@ enum OnKey {
     Pair(Pair),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct KeyPair {
-    left: String,
-    right: String,
-}
-
 fn default_suffix() -> Option<String> {
-    Some(DEFAULT_SUFFIX.to_owned())
+    Some("_right".to_owned())
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,7 +78,7 @@ struct RawConfig {
 /// Validated `with:` configuration for `std/join`.
 #[derive(Debug, Clone)]
 struct Config {
-    on: Vec<KeyPair>,
+    on: Vec<Pair>,
     how: How,
     suffix: Option<String>,
     validate: Option<Validate>,
@@ -111,11 +105,11 @@ impl Config {
                 ))
             })?;
             let pair = match parsed {
-                OnKey::Name(name) => KeyPair {
+                OnKey::Name(name) => Pair {
                     left: name.clone(),
                     right: name,
                 },
-                OnKey::Pair(Pair { left, right }) => KeyPair { left, right },
+                OnKey::Pair(Pair { left, right }) => Pair { left, right },
             };
             if pair.left.is_empty() || pair.right.is_empty() {
                 return Err(Error::Config(format!(
@@ -173,7 +167,7 @@ fn is_supported_key_type(dt: &DataType) -> bool {
 
 /// Extracts the key tuple for `row`; returns `None` if any key column is null at `row`.
 fn extract_key(cols: &[&ArrayRef], row: usize) -> Option<Vec<Key>> {
-    let mut key = Vec::with_capacity(cols.len());
+    let mut key = Vec::new();
     for col in cols {
         if col.is_null(row) {
             return None;
@@ -186,7 +180,10 @@ fn extract_key(cols: &[&ArrayRef], row: usize) -> Option<Vec<Key>> {
             DataType::Timestamp(TimeUnit::Millisecond, Some(tz)) if &**tz == "UTC" => {
                 Key::I64(col.as_primitive::<TimestampMillisecondType>().value(row))
             }
-            _ => return None,
+            _ => {
+                debug_assert!(false, "key type checked by is_supported_key_type");
+                return None;
+            }
         };
         key.push(value);
     }
@@ -212,8 +209,8 @@ fn join_batches(
     let left_schema = left.schema();
     let right_schema = right.schema();
 
-    let mut left_key_indices = Vec::with_capacity(cfg.on.len());
-    let mut right_key_indices = Vec::with_capacity(cfg.on.len());
+    let mut left_key_indices = Vec::new();
+    let mut right_key_indices = Vec::new();
     for kp in &cfg.on {
         let l_idx = left_schema
             .index_of(&kp.left)
@@ -241,24 +238,15 @@ fn join_batches(
 
     // Build output schema: all left columns, then non-key right columns (nullable).
     let right_key_set: HashSet<usize> = right_key_indices.iter().copied().collect();
-    let mut left_names = HashSet::with_capacity(left_schema.fields().len());
-    let mut out_names =
-        HashSet::with_capacity(left_schema.fields().len() + right_schema.fields().len());
-    let mut out_fields: Vec<Arc<Field>> =
-        Vec::with_capacity(left_schema.fields().len() + right_schema.fields().len());
+    let left_names: HashSet<String> = left_schema
+        .fields()
+        .iter()
+        .map(|f| f.name().clone())
+        .collect();
+    let mut out_names = left_names.clone();
+    let mut out_fields: Vec<Arc<Field>> = left_schema.fields().iter().cloned().collect();
 
-    for field in left_schema.fields() {
-        left_names.insert(field.name().clone());
-        if !out_names.insert(field.name().clone()) {
-            return Err(Error::Config(format!(
-                "duplicate column name `{}` in `left`",
-                field.name()
-            )));
-        }
-        out_fields.push(Arc::clone(field));
-    }
-
-    let mut right_keep_indices = Vec::with_capacity(right_schema.fields().len());
+    let mut right_keep_indices = Vec::new();
     for (idx, field) in right_schema.fields().iter().enumerate() {
         if right_key_set.contains(&idx) {
             continue;
@@ -305,20 +293,13 @@ fn join_batches(
         let Some(key) = extract_key(&right_key_cols, r) else {
             continue;
         };
-        match map.entry(key) {
-            Entry::Occupied(mut e) => {
-                if cfg.validate.is_some() {
-                    return Err(Error::Runtime(format!(
-                        "duplicate key in `right` on {}",
-                        format_key(&right_key_names, e.key())
-                    )));
-                }
-                e.get_mut().push(r_idx);
-            }
-            Entry::Vacant(e) => {
-                e.insert(vec![r_idx]);
-            }
+        if cfg.validate.is_some() && map.contains_key(&key) {
+            return Err(Error::Runtime(format!(
+                "duplicate key in `right` on {}",
+                format_key(&right_key_names, &key)
+            )));
         }
+        map.entry(key).or_default().push(r_idx);
     }
 
     // Probe phase: preserve left row order, then right row order for matches.
@@ -356,24 +337,20 @@ fn join_batches(
         }
     }
 
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-
     // Materialize output columns via arrow_select::take.
     let left_idx_arr = UInt32Array::from(left_indices);
     let right_idx_arr = UInt32Array::from(right_indices);
-    let mut out_cols = Vec::with_capacity(out_fields.len());
-    for col in left.columns() {
-        let taken = take(col.as_ref(), &left_idx_arr, None)
-            .map_err(|e| Error::Runtime(format!("join take failed: {e}")))?;
-        out_cols.push(taken);
-    }
-    for idx in right_keep_indices {
-        let taken = take(right.column(idx).as_ref(), &right_idx_arr, None)
-            .map_err(|e| Error::Runtime(format!("join take failed: {e}")))?;
-        out_cols.push(taken);
-    }
+    let take_err = |e| Error::Runtime(format!("join take failed: {e}"));
+    let out_cols = left
+        .columns()
+        .iter()
+        .map(|c| take(c.as_ref(), &left_idx_arr, None).map_err(take_err))
+        .chain(
+            right_keep_indices
+                .iter()
+                .map(|&i| take(right.column(i).as_ref(), &right_idx_arr, None).map_err(take_err)),
+        )
+        .collect::<Result<Vec<_>, _>>()?;
 
     RecordBatch::try_new(Arc::new(Schema::new(out_fields)), out_cols)
         .map_err(|e| Error::Runtime(format!("failed to build joined batch: {e}")))
@@ -424,9 +401,6 @@ impl Block for Join {
                 .store()
                 .fetch(&left_in.id(), &ctx.workdir().join(LEFT))
                 .await?;
-            if ctx.cancel().is_cancelled() {
-                return Err(Error::Cancelled);
-            }
             let right_dir = ctx
                 .store()
                 .fetch(&right_in.id(), &ctx.workdir().join(RIGHT))
@@ -456,13 +430,7 @@ impl Block for Join {
             })
             .await?;
 
-            let draft = OutputDraft::new(
-                Manifest::new(ArtifactKind::Dataset, "parquet"),
-                DraftPayload::File(out_path),
-            );
-            Ok(BlockOutcome::Produced(
-                OutputDrafts::new().with(DATA, draft),
-            ))
+            Ok(dataset_outcome(out_path, DATA))
         })
     }
 }
@@ -478,8 +446,8 @@ mod tests {
         TimestampMillisecondArray,
     };
     use mallops_core::{
-        ArtifactStore, BlockRegistry, CancelSource, MemoryStore, PipelineBuilder, RunSummary,
-        Runtime, RuntimeConfig, Status,
+        ArtifactStore, BlockRegistry, CancelSource, DraftPayload, Manifest, MemoryStore,
+        OutputDraft, OutputDrafts, PipelineBuilder, RunSummary, Runtime, RuntimeConfig, Status,
     };
     use serde_json::json;
 

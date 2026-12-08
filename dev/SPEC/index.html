@@ -930,6 +930,34 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/predict-forecast/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/predict.forecast
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1665,6 +1693,7 @@
 <li>FR-SRV-4: MQTT transport (<code>serve.transport: mqtt</code>): read requests from a topic, predict, publish to a response topic; at-least-once, acknowledged after the prediction is published — v0.3 (<a href="../adr/0009-mqtt-blocks-and-serve-transport/">ADR-0009</a>).</li>
 <li>FR-SRV-3: <strong>backend-agnostic</strong>: the server dispatches to a <code>Predictor</code> chosen by the package flavor (smartcore, external Python process in v0.1; ort, tract, candle, burn, llama.cpp…) via <code>PredictorRegistry::get</code>. In v0.1 the minimal <code>Predictor</code> contract lives in <code>mallops-std</code> (shared by <code>evaluate</code>, <code>predict.batch</code>, and <code>serve</code>) and is promoted to <code>mallops-core</code> before 1.0 (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>). See the <a href="../reference/predictor/">Predictor contract reference</a>.</li>
 <li>FR-SRV-5: <strong>batch inference</strong> inside the DAG: apply a <code>package</code> (fitted transform + <code>Predictor</code>) to a raw Parquet <code>dataset</code> and emit the predictions as a Parquet <code>dataset</code> artifact (<code>metadata.role: "predictions"</code>) — v0.1 (<code>std/predict.batch</code>, <code>Stage::Deploy</code>, feature <code>predict-batch</code>, not in <code>default</code>, enabled in <code>mallops-cli</code>; see <a href="../reference/predict-batch/"><code>std/predict.batch</code></a>).</li>
+<li>FR-SRV-6: <strong>batch multi-step forecasting</strong> inside the DAG: apply a <code>package</code> trained with time-series preprocessing steps (<code>lag</code>, <code>window</code>, <code>diff</code>) to a Parquet <code>history</code> <code>dataset</code> and emit a recursive <code>horizon</code>-step forecast as a Parquet <code>dataset</code> artifact (<code>metadata.role: "forecast"</code>, <code>metadata.rows</code>, <code>metadata.horizon</code>) — v0.2 (<code>std/predict.forecast</code>, <code>Stage::Deploy</code>, feature <code>predict-forecast = ["predict-batch", "preprocess-tabular"]</code>, not in <code>default</code>, enabled in <code>mallops-cli</code>; see <a href="../reference/predict-forecast/"><code>std/predict.forecast</code></a>). Online <code>/forecast</code> in <code>mallops serve</code> is out of scope for v0.2.</li>
 </ul>
 <h3 id="311-monitoring-and-logging">3.11 Monitoring and logging<a class="headerlink" href="#311-monitoring-and-logging" title="Permanent link">&para;</a></h3>
 <ul>
@@ -1819,7 +1848,7 @@
 - Store and lineage backend mapping in the v0.1 CLI (<code>check_backends</code>, enforced by <code>validate</code>, <code>run</code>, and <code>store verify</code>):
   - <code>store.kind</code> accepts <code>local</code> (<code>LocalStore</code> at <code>&lt;yaml-dir&gt;/&lt;store.path&gt;</code>, where <code>&lt;yaml-dir&gt;</code> is the parent directory of the <code>mallops.yaml</code> path, defaulting to <code>.</code> when empty) and <code>memory</code> (<code>MemoryStore</code>). Any other <code>store.kind</code> fails with an error.
   - <code>lineage: off</code> disables lineage (<code>RuntimeConfig::lineage = vec![]</code>); otherwise every configured sink must have <code>sink: json</code> (<code>JsonSink</code> on the configured store). Any other sink name fails with an error.
-- Built-in blocks in <code>mallops-cli</code>: <code>core/noop</code> (version <code>1.0.0</code>, <code>Stage::Custom</code>, optional input <code>in: blob</code>, output <code>out: blob</code> with <code>format: noop</code> and empty payload; test affordances <code>fail: "&lt;message&gt;"</code> and <code>skip: "&lt;reason&gt;"</code> in <code>with:</code>) plus all feature-enabled standard blocks registered via <code>mallops_std::register_std(&amp;mut registry)</code> (in v0.1 so far: <code>std/evaluate.classification</code>, <code>std/evaluate.clustering</code>, <code>std/evaluate.regression</code>, <code>std/external</code>, <code>std/ingest.csv</code>, <code>std/ingest.parquet</code>, <code>std/package</code>, <code>std/predict.batch</code>, <code>std/preprocess.tabular</code>, <code>std/train.smartcore</code>, <code>std/validate.tabular</code>).
+- Built-in blocks in <code>mallops-cli</code>: <code>core/noop</code> (version <code>1.0.0</code>, <code>Stage::Custom</code>, optional input <code>in: blob</code>, output <code>out: blob</code> with <code>format: noop</code> and empty payload; test affordances <code>fail: "&lt;message&gt;"</code> and <code>skip: "&lt;reason&gt;"</code> in <code>with:</code>) plus all feature-enabled standard blocks registered via <code>mallops_std::register_std(&amp;mut registry)</code> (so far: <code>std/evaluate.classification</code>, <code>std/evaluate.clustering</code>, <code>std/evaluate.regression</code>, <code>std/external</code>, <code>std/ingest.csv</code>, <code>std/ingest.parquet</code>, <code>std/package</code>, <code>std/predict.batch</code>, <code>std/predict.forecast</code>, <code>std/preprocess.tabular</code>, <code>std/train.smartcore</code>, <code>std/validate.tabular</code>).
 - Latest run pointer (<code>runs/latest.json</code>): after <code>mallops run</code>, if and only if every node is <code>Succeeded</code>, the CLI writes <code>runs/latest.json</code> via <code>ArtifactStore::put_meta</code> (<code>meta/runs/latest.json</code> on <code>LocalStore</code>) as <code>{"v":1,"pipeline":"&lt;name&gt;","run":"&lt;run-id&gt;","outputs":{"&lt;node&gt;":{"&lt;port&gt;":"&lt;artifact-id&gt;"}}}</code> (deterministic key order via <code>BTreeMap</code>), so <code>mallops serve</code> can resolve <code>serve.package</code> without an explicit id. If any node is <code>Skipped</code> (with no failed/cancelled nodes), <code>mallops run</code> leaves any previous <code>runs/latest.json</code> unchanged, prints <code>latest.json not updated: &lt;S&gt; skipped</code>, and exits <code>0</code>. A failed run leaves any previous <code>runs/latest.json</code> unchanged and exits <code>1</code> (<code>error: run failed</code>).
 - A JSON Schema for <code>mallops.yaml</code> can be generated via the optional <code>schema</code> feature (<code>schemars</code>) for editor completion.</p>
 <h3 id="51-cli-mallops">5.1 CLI (<code>mallops</code>)<a class="headerlink" href="#51-cli-mallops" title="Permanent link">&para;</a></h3>
@@ -1896,7 +1925,7 @@
 <tr>
 <td><code>dataset</code></td>
 <td><code>parquet</code>, <code>arrow-ipc</code>, <code>csv</code>, <code>json</code>, <code>images</code>, <code>tfrecord</code>, any</td>
-<td>Arrow/Parquet is the interchange default for std blocks only (<a href="../adr/0002-arrow-default-interchange/">ADR-0002</a>): <code>std/ingest.*</code> emit <code>format: parquet</code> with a single uncompressed <code>payload/data.parquet</code> file (<code>created_by: "mallops-std"</code>, deterministic per <code>mallops-std</code> version, source schema metadata stripped); <code>std/predict.batch</code> also emits <code>format: parquet</code> (<code>payload/data.parquet</code>) with <code>metadata.role: "predictions"</code>, <code>metadata.rows</code>, and columns <code>[keep…, prediction, probability?]</code> (<a href="../reference/predict-batch/"><code>std/predict.batch</code></a>)</td>
+<td>Arrow/Parquet is the interchange default for std blocks only (<a href="../adr/0002-arrow-default-interchange/">ADR-0002</a>): <code>std/ingest.*</code> emit <code>format: parquet</code> with a single uncompressed <code>payload/data.parquet</code> file (<code>created_by: "mallops-std"</code>, deterministic per <code>mallops-std</code> version, source schema metadata stripped); <code>std/predict.batch</code> emits <code>format: parquet</code> (<code>payload/data.parquet</code>) with <code>metadata.role: "predictions"</code>, <code>metadata.rows</code>, and columns <code>[keep…, prediction, probability?]</code> (<a href="../reference/predict-batch/"><code>std/predict.batch</code></a>); <code>std/predict.forecast</code> emits <code>format: parquet</code> (<code>payload/data.parquet</code>) with <code>metadata.role: "forecast"</code>, <code>metadata.rows</code>, <code>metadata.horizon</code>, and columns <code>[group_by…, order_by, step, prediction]</code> (<a href="../reference/predict-forecast/"><code>std/predict.forecast</code></a>)</td>
 </tr>
 <tr>
 <td><code>features</code></td>
@@ -1930,7 +1959,7 @@
 </tr>
 </tbody>
 </table>
-<p><strong>Predictions convention (<code>std/predict.*</code>):</strong> every <code>std/predict.*</code> block emits <code>kind: dataset</code> (<code>format: parquet</code>) with <code>metadata.role: "predictions"</code>. There is no separate <code>predictions</code> <code>ArtifactKind</code>; consumers that require predictions verify <code>metadata.role</code> at runtime (failing with <code>Error::Config</code> otherwise). A dedicated <code>ArtifactKind</code> will be evaluated via an ADR when needed (for example, drift monitoring in v0.3).</p>
+<p><strong>Predictions convention (<code>std/predict.*</code>):</strong> every <code>std/predict.*</code> block emits <code>kind: dataset</code> (<code>format: parquet</code>) with <code>metadata.role</code> (<code>"predictions"</code> for <code>std/predict.batch</code>, <code>"forecast"</code> for <code>std/predict.forecast</code>). There is no separate <code>predictions</code> <code>ArtifactKind</code>; consumers that require predictions or forecasts verify <code>metadata.role</code> at runtime (failing with <code>Error::Config</code> otherwise). A dedicated <code>ArtifactKind</code> will be evaluated via an ADR when needed (for example, drift monitoring in v0.3).</p>
 <p><strong>Model flavor code-execution safety:</strong></p>
 <table>
 <thead>

@@ -1279,6 +1279,78 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#onnxpredictor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OnnxPredictor
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="OnnxPredictor">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#model-file-selection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Model file selection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#load-validation-and-graph-requirements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Load validation and graph requirements
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#input-and-output-shapes_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Input and output shapes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#supported-operators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operators
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limitations-and-security" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limitations and security
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#externalpythonpredictor" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1302,7 +1374,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#model-file-selection" class="md-nav__link">
+  <a href="#model-file-selection_1" class="md-nav__link">
     <span class="md-ellipsis">
       
         Model file selection
@@ -1715,6 +1787,78 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#onnxpredictor" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OnnxPredictor
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="OnnxPredictor">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#model-file-selection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Model file selection
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#load-validation-and-graph-requirements" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Load validation and graph requirements
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#input-and-output-shapes_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Input and output shapes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#supported-operators" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Supported operators
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limitations-and-security" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limitations and security
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#externalpythonpredictor" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1738,7 +1882,7 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#model-file-selection" class="md-nav__link">
+  <a href="#model-file-selection_1" class="md-nav__link">
     <span class="md-ellipsis">
       
         Model file selection
@@ -1913,6 +2057,11 @@ promotion to <code>mallops-core</code> ahead of 1.0.</p>
 <td><code>SmartcorePredictor</code> for all 13 <code>smartcore-*</code> flavors (canonical linear/logistic and native <code>smartcore</code> serde wrapper; see <a href="../../adr/0010-smartcore-model-format/">ADR-0010</a>).</td>
 </tr>
 <tr>
+<td><code>predict-onnx</code></td>
+<td><code>predictor</code>, <code>tract-onnx</code> <code>0.23</code> (<code>default-features = false</code>), <code>tract-onnx-opl</code> <code>0.23</code></td>
+<td><code>OnnxPredictor</code> for the <code>onnx</code> flavor. Evaluates ONNX models in-process in pure Rust via <code>tract</code>.</td>
+</tr>
+<tr>
 <td><code>predict-external</code></td>
 <td><code>predictor</code>, <code>tokio/process</code>, <code>tokio/io-util</code>, <code>tokio/time</code></td>
 <td><code>ExternalPythonPredictor</code> for <code>sklearn-pickle</code>. Evaluates models via an external Python worker subprocess communicating over NDJSON v1.</td>
@@ -2032,6 +2181,7 @@ promotion to <code>mallops-core</code> ahead of 1.0.</p>
 <p>Registers all standard predictors enabled by active Cargo feature flags:</p>
 <ul>
 <li><code>SmartcorePredictor</code> when <code>predict-smartcore</code> is enabled (all 13 <code>smartcore-*</code> flavors).</li>
+<li><code>OnnxPredictor</code> when <code>predict-onnx</code> is enabled (<code>onnx</code>).</li>
 <li><code>ExternalPythonPredictor</code> when <code>predict-external</code> is enabled (<code>sklearn-pickle</code>).</li>
 </ul>
 <p>Fails with <code>Error::Validation</code> if a standard flavor is already present in <code>registry</code>.</p>
@@ -2179,6 +2329,114 @@ before accepting a model:</p>
 </tbody>
 </table>
 <hr />
+<h2 id="onnxpredictor"><code>OnnxPredictor</code><a class="headerlink" href="#onnxpredictor" title="Permanent link">&para;</a></h2>
+<p>Feature: <code>predict-onnx</code>. Serves <code>onnx</code> model artifacts in-process in pure Rust via <code>tract</code>
+(<code>tract-onnx</code> <code>0.23</code> with <code>default-features = false</code> and <code>tract-onnx-opl</code> <code>0.23</code>), without Python
+or native C++ runtimes.</p>
+<ul>
+<li><strong>Flavors:</strong> <code>onnx</code></li>
+<li><strong><code>executes_code()</code>:</strong> <code>false</code> (data-only graph evaluation, never executes embedded code; served
+  by default without <code>--trust-unsafe-flavors</code>)</li>
+</ul>
+<h3 id="model-file-selection">Model file selection<a class="headerlink" href="#model-file-selection" title="Permanent link">&para;</a></h3>
+<p>Same rules as <a href="#model-file-selection_1"><code>ExternalPythonPredictor</code></a>, with <code>model.onnx</code> as the
+preferred name.</p>
+<h3 id="load-validation-and-graph-requirements">Load validation and graph requirements<a class="headerlink" href="#load-validation-and-graph-requirements" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong>Manifest:</strong> <code>kind</code> must be <code>ArtifactKind::Model</code> and <code>flavor</code> must be <code>"onnx"</code> (<code>Error::Config</code>
+   otherwise).</li>
+<li><strong>Feature schema (<code>io_schema.input</code>):</strong> required and non-empty list of <code>{ "name", "type" }</code>
+   entries specifying the input feature names in column order (<code>Error::Runtime</code> if absent or empty).</li>
+<li><strong>Single 2-D tensor input:</strong> the ONNX graph must declare <strong>exactly one</strong> input tensor of shape
+   <code>[N, F]</code> with element type <code>f32</code> or <code>f64</code>, where <code>F</code> equals <code>io_schema.input.len()</code>. Any other
+   input count, rank, element type, or feature-count mismatch fails with <code>Error::Runtime</code>. The
+   leading batch dimension is replaced with a symbolic dimension <code>N</code> so one optimized runnable plan
+   serves both <code>predict</code> and <code>predict_batch</code>.</li>
+<li><strong>Structural validation and panic isolation:</strong> every <code>ai.onnx.ml</code> tree ensemble is structurally
+   validated before constructing the <code>tract</code> operator (see <a href="#limitations-and-security">Limitations and security</a>).
+   Both model loading/optimization and inference run inside <code>std::panic::catch_unwind</code>, mapping any
+   panic from <code>tract</code> to <code>Error::Runtime</code>.</li>
+</ol>
+<h3 id="input-and-output-shapes_1">Input and output shapes<a class="headerlink" href="#input-and-output-shapes_1" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Input:</strong> a JSON object keyed by <code>io_schema.input</code> feature names, as for
+  <a href="#input-and-output-shapes"><code>SmartcorePredictor</code></a>; <code>predict_batch(vec![])</code> returns <code>Ok(vec![])</code>
+  without invoking <code>tract</code>.</li>
+<li><strong>Output shapes</strong> (same JSON keys as <code>SmartcorePredictor</code>, compatible with
+  <a href="../evaluate/"><code>std/evaluate.*</code></a>):</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Model type</th>
+<th>ONNX graph outputs</th>
+<th>Output JSON</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Regression</td>
+<td>1 float tensor <code>[N]</code> or <code>[N, 1]</code></td>
+<td><code>{"prediction": &lt;f64&gt;}</code></td>
+<td>Non-finite predictions (<code>NaN</code>, <code>±inf</code>) fail with <code>Error::Runtime</code>.</td>
+</tr>
+<tr>
+<td>Binary classification</td>
+<td>2 tensors: labels <code>[N]</code> (<code>int64</code> or <code>string</code>) and probabilities <code>[N, 2]</code> (float)</td>
+<td><code>{"prediction": &lt;label&gt;, "probability": &lt;f64&gt;}</code></td>
+<td><code>probability</code> is <code>p[1]</code> (class index 1). <code>prediction</code> preserves label type (number for <code>int64</code>, string for <code>string</code>).</td>
+</tr>
+<tr>
+<td>Multiclass classification</td>
+<td>2 tensors: labels <code>[N]</code> (<code>int64</code> or <code>string</code>) and probabilities <code>[N, C]</code> (<code>C &gt; 2</code>, float)</td>
+<td><code>{"prediction": &lt;label&gt;, "probabilities": {&lt;class_str&gt;: &lt;f64&gt;, ...}}</code></td>
+<td><code>probabilities</code> is an object keyed by the string form of each class label, matching <code>SmartcorePredictor</code>.</td>
+</tr>
+</tbody>
+</table>
+<p><code>N</code> is the batch dimension and <code>C</code> must be a fixed number <code>&gt;= 2</code>. Any other output layout (other
+ranks or shapes, <code>ZipMap</code> sequence-of-maps outputs, more than 2 outputs) fails at <code>load</code> with
+<code>Error::Runtime</code>; a graph with a <code>ZipMap</code> node gets the hint to export with <code>zipmap=False</code>.</p>
+<h3 id="supported-operators">Supported operators<a class="headerlink" href="#supported-operators" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Standard ONNX (<code>ai.onnx</code>):</strong> all operators supported by <code>tract-onnx</code> <code>0.23</code>.</li>
+<li><strong>Traditional ML (<code>ai.onnx.ml</code>):</strong> <code>LinearRegressor</code>, <code>LinearClassifier</code>,
+  <code>TreeEnsembleRegressor</code>, <code>TreeEnsembleClassifier</code>, <code>Normalizer</code>, and <code>CategoryMapper</code>.</li>
+</ul>
+<h3 id="limitations-and-security">Limitations and security<a class="headerlink" href="#limitations-and-security" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong><code>zipmap=False</code> is mandatory for classifiers:</strong> <code>skl2onnx</code> appends a <code>ZipMap</code> operator by default
+  for scikit-learn classifiers, producing a sequence of maps instead of a float tensor. Export with
+  <code>options={"zipmap": False}</code> (or <code>{id(model): {"zipmap": False}}</code>) so probabilities are emitted as
+  a 2-D float tensor <code>[N, C]</code>.</li>
+<li><strong>Multiple named tensor inputs are not supported:</strong> <code>OnnxPredictor</code> requires a single 2-D <code>[N, F]</code>
+  feature tensor (the layout produced by <code>skl2onnx</code>). Multi-input ONNX graphs are deferred beyond
+  v0.2.</li>
+<li><strong>Tree ensembles and float precision:</strong> scikit-learn trains and predicts trees on <code>f32</code> inputs, and
+  ONNX tree thresholds are <code>f32</code>. Exported with <code>FloatTensorType</code>, scikit-learn, onnxruntime and
+  <code>OnnxPredictor</code> give the same predictions (regressors within <code>1e-5</code>). Exported with
+  <code>DoubleTensorType</code>, <code>OnnxPredictor</code> casts inputs to <code>f32</code> and so still follows scikit-learn, but
+  onnxruntime compares the <code>f64</code> value with the <code>f32</code> threshold and can take another branch near a
+  threshold. Export tree models with <code>FloatTensorType</code>; rounding the data does not help. Random
+  forest classifiers can also return a different label than scikit-learn on an exact tie
+  (<code>p ≈ 0.5</code>), because the votes are summed in <code>f32</code> instead of <code>f64</code>.</li>
+<li><strong>Tree ensemble attributes:</strong> <code>TreeEnsembleRegressor</code> takes <code>aggregate_function</code> <code>SUM</code> or
+  <code>AVERAGE</code> only (<code>MIN</code>/<code>MAX</code> are rejected) and <code>post_transform</code> <code>NONE</code>. A binary
+  <code>TreeEnsembleClassifier</code> (one score per row, as <code>skl2onnx</code> writes it) matches onnxruntime for
+  <code>NONE</code> (random forests; with negative leaf weights the score is a margin and <code>probability</code> is the
+  raw score, as onnxruntime) and <code>LOGISTIC</code> with negative leaf weights (gradient boosting). <code>SOFTMAX</code>,
+  and <code>LOGISTIC</code> with only non-negative leaf weights, are rejected at <code>load</code>: onnxruntime's labels
+  disagree with its own probabilities there.</li>
+<li><strong>Security (<code>tract</code> is not a sandbox):</strong> <code>onnx</code> does not execute arbitrary code on load
+  (<code>executes_code() == false</code>, so <code>mallops serve</code> allows it without <code>--trust-unsafe-flavors</code>), <strong>but
+  <code>tract</code> is not a security sandbox</strong>. Before building tree operators, <code>OnnxPredictor</code> validates
+  every ensemble (dense node IDs <code>0..k</code> per tree, strictly increasing acyclic child indices,
+  in-bounds <code>feature_id &lt; F</code> and class/target indices, <code>n_targets == 1</code>, finite weights, thresholds,
+  and base values, <code>BRANCH_GTE</code> rejected), and wraps both loading and inference in <code>catch_unwind</code>.
+  Even with these safeguards, treat untrusted <code>.onnx</code> artifacts with caution.</li>
+</ul>
+<hr />
 <h2 id="externalpythonpredictor"><code>ExternalPythonPredictor</code><a class="headerlink" href="#externalpythonpredictor" title="Permanent link">&para;</a></h2>
 <p>Feature: <code>predict-external</code>. Serves models through an external Python worker process speaking NDJSON
 protocol v1 over stdin/stdout.</p>
@@ -2195,7 +2453,7 @@ protocol v1 over stdin/stdout.</p>
 <li><strong><code>with_command(Vec&lt;String&gt;)</code>:</strong> overrides worker command arguments (executed directly, never through a shell).</li>
 <li><strong><code>with_timeout(Duration)</code>:</strong> sets per-request and handshake timeout (default: 30 seconds).</li>
 </ul>
-<h3 id="model-file-selection">Model file selection<a class="headerlink" href="#model-file-selection" title="Permanent link">&para;</a></h3>
+<h3 id="model-file-selection_1">Model file selection<a class="headerlink" href="#model-file-selection_1" title="Permanent link">&para;</a></h3>
 <p>During <code>load</code>, <code>ExternalPythonPredictor</code> locates the model file inside <code>payload_dir</code>:</p>
 <ol>
 <li>Uses <code>payload_dir/model.pkl</code> if it exists.</li>
@@ -2401,14 +2659,29 @@ protocol v1 over stdin/stdout.</p>
 <td><code>"feature \</code><name>` must be a finite number or boolean"`</td>
 </tr>
 <tr>
-<td>Non-JSON input passed to smartcore/external</td>
+<td>Non-JSON input passed to smartcore/onnx/external</td>
 <td><code>Error::Runtime</code></td>
-<td><code>"smartcore predictor expects a JSON object of feature values"</code> (non-object JSON) / <code>"smartcore predictor expects JSON input"</code> (bytes) / <code>"sklearn-pickle takes JSON input, got bytes"</code></td>
+<td><code>"predictor expects a JSON object of feature values"</code> (non-object JSON) / <code>"predictor expects JSON input"</code> (bytes) / <code>"sklearn-pickle takes JSON input, got bytes"</code></td>
 </tr>
 <tr>
-<td>Ambiguous payload directory in external predictor</td>
+<td>Missing or empty <code>io_schema.input</code> (<code>OnnxPredictor</code>)</td>
 <td><code>Error::Runtime</code></td>
-<td><code>"&lt;dir&gt;: expected model.pkl or exactly one file, found &lt;N&gt; files"</code></td>
+<td>descriptive message requiring non-empty <code>io_schema.input</code> feature names</td>
+</tr>
+<tr>
+<td>Ambiguous payload directory in onnx/external predictor</td>
+<td><code>Error::Runtime</code></td>
+<td><code>"&lt;dir&gt;: expected model.onnx or exactly one file, found &lt;N&gt; files"</code> / <code>"&lt;dir&gt;: expected model.pkl or exactly one file, found &lt;N&gt; files"</code></td>
+</tr>
+<tr>
+<td>Invalid ONNX graph input/output (input count != 1, non-2-D shape, unsupported dtype, feature count mismatch, <code>ZipMap</code> / unsupported outputs)</td>
+<td><code>Error::Runtime</code></td>
+<td>descriptive message (suggests <code>zipmap=False</code> for sequence/map classifier outputs)</td>
+</tr>
+<tr>
+<td>Corrupt <code>.onnx</code> payload, invalid tree ensemble, or <code>tract</code> panic</td>
+<td><code>Error::Runtime</code></td>
+<td>descriptive message naming the parse, validation, or runtime failure (never panics)</td>
 </tr>
 <tr>
 <td>Worker handshake timed out</td>

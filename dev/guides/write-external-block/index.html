@@ -571,6 +571,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="3. Write outputs.json and follow RelPath rules">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#exporting-onnx-from-python-skl2onnx" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exporting ONNX from Python (skl2onnx)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1376,6 +1393,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="3. Write outputs.json and follow RelPath rules">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#exporting-onnx-from-python-skl2onnx" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Exporting ONNX from Python (skl2onnx)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1538,6 +1572,15 @@ first so future contract revisions fail cleanly:</p>
 confined inside the workdir with no symlinks, <code>..</code>, leading <code>/</code>, or Windows reserved names — see
 <a href="../../reference/external/#outputsjson"><code>outputs.json</code> in the <code>std/external</code> reference</a> and
 <a href="../../adr/0007-core-contracts-revision/#d3-immutable-artifactstore-validated-artifactidrelpath-and-auxiliary-metadata-api">ADR-0007 D3</a>.</p>
+<h3 id="exporting-onnx-from-python-skl2onnx">Exporting ONNX from Python (<code>skl2onnx</code>)<a class="headerlink" href="#exporting-onnx-from-python-skl2onnx" title="Permanent link">&para;</a></h3>
+<p>To train in Python and serve in pure Rust with <code>OnnxPredictor</code> (no Python at serve time and no
+<code>--trust-unsafe-flavors</code>), export with <code>skl2onnx</code> using <code>FloatTensorType</code> (tree models then match scikit-learn; with
+<code>DoubleTensorType</code> onnxruntime can differ near split thresholds), disable <code>zipmap</code> on classifiers
+(<code>options={id(model): {"zipmap": False}}</code>), and emit <code>flavor: "onnx"</code> with <code>io_schema</code> in
+<code>outputs.json</code>.</p>
+<p>See the full runnable example in
+<a href="https://github.com/bighands2304/mallops/blob/dev/examples/onnx/train.py"><code>examples/onnx/train.py</code></a>
+and the <a href="../../reference/predictor/#onnxpredictor"><code>OnnxPredictor</code> reference</a>.</p>
 <h2 id="4-pass-environment-variables-and-secrets">4. Pass environment variables and secrets<a class="headerlink" href="#4-pass-environment-variables-and-secrets" title="Permanent link">&para;</a></h2>
 <p>mallops <strong>clears the inherited host environment</strong> before spawning the child. By default, the child
 only sees <code>PATH</code> (<code>SYSTEMROOT</code> on Windows) and <code>MALLOPS_PIPELINE_DIR</code>. Pass additional variables and

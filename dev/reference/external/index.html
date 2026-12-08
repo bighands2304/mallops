@@ -1614,7 +1614,8 @@ bindings are needed. See <a href="../../SPEC/#33-preprocessing-data-features">SP
 <span class="w">      </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> features</span><span class="p">:</span><span class="w"> </span><span class="nv">features</span><span class="p p-Indicator">,</span><span class="nt"> metrics</span><span class="p">:</span><span class="w"> </span><span class="nv">metrics</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">      </span><span class="nt">params</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> window</span><span class="p">:</span><span class="w"> </span><span class="nv">7</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
-<p>Training example (emitting a <code>model</code> artifact with a <code>flavor</code>):</p>
+<p>Training example (emitting a <code>model</code> artifact with a <code>flavor</code> — e.g. <code>onnx</code> for pure-Rust
+in-process serving without <code>--trust-unsafe-flavors</code>, or <code>sklearn-pickle</code> for a Python worker):</p>
 <div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/external</span>
@@ -1623,13 +1624,14 @@ bindings are needed. See <a href="../../SPEC/#33-preprocessing-data-features">SP
 <span class="w">      </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"python"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"./train.py"</span><span class="p p-Indicator">]</span>
 <span class="w">      </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">      </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">      </span><span class="nt">flavor</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sklearn-pickle</span>
+<span class="w">      </span><span class="nt">flavor</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">onnx</span><span class="w">            </span><span class="c1"># or sklearn-pickle</span>
 <span class="w">      </span><span class="nt">params</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> n_estimators</span><span class="p">:</span><span class="w"> </span><span class="nv">200</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">      </span><span class="nt">secrets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">MLFLOW_TOKEN</span><span class="p p-Indicator">]</span>
 <span class="w">      </span><span class="nt">timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3600</span>
 </code></pre></div>
-<p>A runnable trainer is <code>examples/churn/train.py</code> (scikit-learn, wired as the <code>model</code> node of
-<code>examples/churn/mallops.yaml</code> and run in CI by the <code>examples-python</code> job).</p>
+<p>Runnable trainers are <code>examples/onnx/train.py</code> (scikit-learn + <code>skl2onnx</code>, <code>flavor: onnx</code>, wired in
+<code>examples/onnx/mallops.yaml</code>) and <code>examples/churn/train.py</code> (scikit-learn, <code>flavor: sklearn-pickle</code>,
+wired in <code>examples/churn/mallops.yaml</code>), both run in CI by the <code>examples-python</code> job.</p>
 <h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
 <p>Unknown fields are rejected.</p>
 <table>
@@ -1811,16 +1813,21 @@ here.</strong></p>
 <span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"produced"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"outputs"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"out/model.pkl"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"out/model.onnx"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"pickle"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sklearn-pickle"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"io_schema"</span><span class="p">:</span><span class="w"> </span><span class="kc">null</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"onnx"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"onnx"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"io_schema"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sqft"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float64"</span><span class="w"> </span><span class="p">}],</span>
+<span class="w">        </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"price"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float64"</span><span class="w"> </span><span class="p">}]</span>
+<span class="w">      </span><span class="p">},</span>
 <span class="w">      </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"n_estimators"</span><span class="p">:</span><span class="w"> </span><span class="mi">200</span><span class="w"> </span><span class="p">}</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
+<p>For <code>sklearn-pickle</code>, the output entry uses <code>"path": "out/model.pkl"</code>, <code>"format": "pickle"</code>, and
+<code>"flavor": "sklearn-pickle"</code> (with <code>"io_schema"</code> optional or forwarded from the features manifest).</p>
 <p><code>status</code> is <code>"produced"</code> or <code>"skipped"</code>; a skip may carry <code>"skip_reason": "…"</code> and no outputs.
 Per output: <code>path</code> and <code>kind</code> and <code>format</code> are required; <code>flavor</code>, <code>io_schema</code> and <code>metadata</code> are
 optional. An explicit <code>flavor</code> is accepted on any port; when absent, outputs of kind <code>model</code> get the

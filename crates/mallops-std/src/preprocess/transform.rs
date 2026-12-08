@@ -18,6 +18,7 @@ use arrow_schema::{Field, Schema};
 use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 
+use super::calendar::CalendarStep;
 use super::series::{DiffStep, LagStep, WindowStep};
 use super::steps::json_as_exact_i64;
 use crate::ingest::{Column, ColumnType, parse_rfc3339_ms};
@@ -28,8 +29,9 @@ pub const TRANSFORM_FILE: &str = "transform.json";
 /// Format version of [`TRANSFORM_FILE`].
 const VERSION: u32 = 1;
 
-/// A fitted preprocessing pipeline: replays `lag`, `window`, `diff`, `select`, `impute`, `scale`
-/// and `encode` in order (`filter` and `split` only shape the training data and are not replayed).
+/// A fitted preprocessing pipeline: replays `lag`, `window`, `diff`, `calendar`, `select`,
+/// `impute`, `scale` and `encode` in order (`filter` and `split` only shape the training data and
+/// are not replayed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FittedTransform {
@@ -68,6 +70,8 @@ pub(crate) enum FittedStep {
     Window(WindowStep),
     /// `<column>_diff<p>[_o2]` columns over past rows (not fitted).
     Diff(DiffStep),
+    /// `<column>_<part>` (and optional `_sin`/`_cos`) calendar columns (not fitted).
+    Calendar(CalendarStep),
 }
 
 /// Affine scaling parameters of one column.
@@ -777,5 +781,69 @@ mod tests {
             let err = plan(steps).unwrap_err();
             assert!(err.to_string().contains(want), "{err}");
         }
+    }
+
+    #[test]
+    fn preprocess_calendar_transform_roundtrip_and_apply_json() {
+        use super::super::calendar::CalendarPart;
+
+        let t = FittedTransform::new(
+            "y".into(),
+            vec![
+                Column {
+                    name: "ts".into(),
+                    ty: ColumnType::Timestamp,
+                },
+                Column {
+                    name: "y".into(),
+                    ty: ColumnType::Int64,
+                },
+            ],
+            vec![FittedStep::Calendar(CalendarStep {
+                column: "ts".into(),
+                parts: vec![CalendarPart::Hour, CalendarPart::Weekday],
+                cyclic: true,
+                drop_source: true,
+            })],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = t.to_json().unwrap();
+        std::fs::write(dir.path().join(TRANSFORM_FILE), &bytes).unwrap();
+        let loaded = FittedTransform::from_dir(dir.path()).unwrap();
+        assert_eq!(loaded, t);
+        assert_eq!(loaded.to_json().unwrap(), bytes);
+
+        let out = loaded
+            .apply_json(&json!([
+                { "ts": "2024-01-07T23:00:00Z" },
+                { "ts": "2024-01-08T00:00:00Z" },
+                { "ts": null }
+            ]))
+            .unwrap();
+        assert_eq!(
+            col_names(&out),
+            vec![
+                "ts_hour",
+                "ts_hour_sin",
+                "ts_hour_cos",
+                "ts_weekday",
+                "ts_weekday_sin",
+                "ts_weekday_cos"
+            ]
+        );
+        let hours: Vec<Option<i64>> = out
+            .column_by_name("ts_hour")
+            .unwrap()
+            .as_primitive::<Int64Type>()
+            .iter()
+            .collect();
+        let weekdays: Vec<Option<i64>> = out
+            .column_by_name("ts_weekday")
+            .unwrap()
+            .as_primitive::<Int64Type>()
+            .iter()
+            .collect();
+        assert_eq!(hours, vec![Some(23), Some(0), None]);
+        assert_eq!(weekdays, vec![Some(6), Some(0), None]);
     }
 }

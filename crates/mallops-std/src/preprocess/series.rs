@@ -292,7 +292,7 @@ fn float_values(name: &str, column: &str, array: &ArrayRef) -> Result<Vec<Option
 }
 
 /// Appends `columns` to `batch`, rejecting names already in its schema.
-fn append(
+pub(super) fn append(
     name: &str,
     batch: &RecordBatch,
     columns: Vec<(String, ArrayRef)>,

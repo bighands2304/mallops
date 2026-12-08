@@ -2,10 +2,11 @@
 //! fitted, serializable `transform` artifact (FR-PRE-1, FR-PRE-3).
 //!
 //! Steps run in declared order. `split` appears exactly once; only stateless steps (`select`,
-//! `filter`) and time-series steps (`lag`, `window`, `diff`, which need a time-ordered `split.by`)
-//! may precede it, so stateful steps (`impute`, `scale`, `encode`) are always fitted on the
-//! training partition only (no leakage) and applied to every partition.
+//! `filter`, `calendar`) and time-series steps (`lag`, `window`, `diff`, which need a time-ordered
+//! `split.by`) may precede it, so stateful steps (`impute`, `scale`, `encode`) are always fitted
+//! on the training partition only (no leakage) and applied to every partition.
 
+mod calendar;
 mod series;
 mod split;
 pub(crate) mod steps;
@@ -26,6 +27,7 @@ use serde_json::json;
 use crate::ingest::{
     Column, ColumnType, DATA_FILE, blocking, parse_config, read_parquet_batch, write_parquet,
 };
+use calendar::CalendarStep;
 use series::{DiffStep, LagStep, WindowStep};
 use transform::{FittedStep, FittedTransform, TRANSFORM_FILE};
 
@@ -72,6 +74,8 @@ pub(crate) enum Step {
     Window(WindowStep),
     /// Differences over past rows per series (before `split` only).
     Diff(DiffStep),
+    /// UTC calendar components from a timestamp or date column (before or after `split`).
+    Calendar(CalendarStep),
 }
 
 impl Step {
@@ -86,6 +90,7 @@ impl Step {
             Self::Lag(_) => "lag",
             Self::Window(_) => "window",
             Self::Diff(_) => "diff",
+            Self::Calendar(_) => "calendar",
         }
     }
 
@@ -93,12 +98,13 @@ impl Step {
         matches!(self, Self::Impute(_) | Self::Scale(_) | Self::Encode(_))
     }
 
-    /// The replayed form of a time-series step (`None` for every other step).
-    fn series(&self) -> Option<FittedStep> {
+    /// The replayed form of a non-fitted step that creates columns (`None` for every other step).
+    fn replayed(&self) -> Option<FittedStep> {
         match self {
             Self::Lag(s) => Some(FittedStep::Lag(s.clone())),
             Self::Window(s) => Some(FittedStep::Window(s.clone())),
             Self::Diff(s) => Some(FittedStep::Diff(s.clone())),
+            Self::Calendar(s) => Some(FittedStep::Calendar(s.clone())),
             _ => None,
         }
     }
@@ -261,7 +267,9 @@ impl PreprocessConfig {
                         );
                     }
                 }
-                s if s.series().is_some() && split_at.is_some() => {
+                s if matches!(s, Step::Lag(_) | Step::Window(_) | Step::Diff(_))
+                    && split_at.is_some() =>
+                {
                     return err(
                         i,
                         format!(
@@ -327,13 +335,19 @@ impl PreprocessConfig {
                 Step::Lag(s) => s.check().map_err(|m| step_err(i, m))?,
                 Step::Window(s) => s.check().map_err(|m| step_err(i, m))?,
                 Step::Diff(s) => s.check().map_err(|m| step_err(i, m))?,
+                Step::Calendar(s) => s.check(&self.target).map_err(|m| step_err(i, m))?,
                 _ => {}
             }
         }
         let Some(split) = self.split() else {
             return Err(Error::Config("steps: a `split` step is required".into()));
         };
-        if split.by.is_none() && self.steps.iter().any(|s| s.series().is_some()) {
+        if split.by.is_none()
+            && self
+                .steps
+                .iter()
+                .any(|s| matches!(s, Step::Lag(_) | Step::Window(_) | Step::Diff(_)))
+        {
             return Err(Error::Config(
                 "steps: `lag`, `window` and `diff` need a time-ordered `split.by` (a shuffled split leaks test targets into train features)".into(),
             ));
@@ -440,14 +454,14 @@ fn execute_blocking(
     let (before_split, after_split) = (&cfg.steps[..split_pos], &cfg.steps[split_pos + 1..]);
 
     let mut fitted_steps = Vec::new();
-    // Replay starts at the first series step: its outputs are not in the raw inference input.
+    // Replay starts at the first replayed step: its outputs are not in the raw inference input.
     let mut transform_input = None;
 
     for step in before_split {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
-        if let Some(fitted) = step.series() {
+        if let Some(fitted) = step.replayed() {
             if transform_input.is_none() {
                 transform_input = Some(columns_from_schema(batch.schema().as_ref(), &cfg.target)?);
             }
@@ -488,6 +502,11 @@ fn execute_blocking(
             }
             Step::Select(_) | Step::Impute(_) | Step::Scale(_) | Step::Encode(_) => {
                 let fitted = steps::fit(step, &cfg.target, &splits.train)?;
+                splits.map(|b| fitted.apply(b))?;
+                fitted_steps.push(fitted);
+            }
+            Step::Calendar(s) => {
+                let fitted = FittedStep::Calendar(s.clone());
                 splits.map(|b| fitted.apply(b))?;
                 fitted_steps.push(fitted);
             }
@@ -1785,5 +1804,99 @@ mod tests {
         assert_eq!(cols, vec!["num", "cat=a", "cat=b", "y"]);
         assert_eq!(train.column(0).null_count(), 0);
         assert_eq!(test.column(0).null_count(), 0);
+    }
+
+    #[test]
+    fn preprocess_calendar_config_validation_and_split_placement() {
+        let split = json!({ "split": { "test": 0.2, "seed": 1 } });
+        let cal = json!({ "calendar": { "column": "ts", "parts": ["hour", "weekday"] } });
+        // Allowed both before and after split without `split.by`.
+        assert!(cfg(json!([cal, split])).is_ok());
+        assert!(cfg(json!([split, cal])).is_ok());
+
+        for (step, needle) in [
+            (
+                json!({ "calendar": { "column": "ts", "parts": [] } }),
+                "calendar.parts must not be empty",
+            ),
+            (
+                json!({ "calendar": { "column": "ts", "parts": ["hour", "hour"] } }),
+                "calendar.parts contains duplicate value hour",
+            ),
+            (
+                json!({ "calendar": { "column": "y", "parts": ["hour"] } }),
+                "calendar.column must not be the target",
+            ),
+            (
+                json!({ "calendar": { "column": "", "parts": ["hour"] } }),
+                "calendar.column must not be empty",
+            ),
+        ] {
+            let msg = config_err(json!([step, split]));
+            assert!(msg.contains(needle), "{msg}");
+        }
+    }
+
+    #[tokio::test]
+    async fn preprocess_calendar_before_and_after_split() {
+        let store = Arc::new(MemoryStore::new());
+        let ts: Vec<i64> = (0..10).map(|i| 1_704_067_200_000 + i * 3_600_000).collect();
+        let batch = RecordBatch::try_from_iter([
+            (
+                "ts",
+                Arc::new(TimestampMillisecondArray::from(ts).with_timezone("UTC")) as ArrayRef,
+            ),
+            ("y", Arc::new(Int64Array::from(vec![0; 10])) as _),
+        ])
+        .unwrap();
+        let inputs = store_dataset(&store, &batch).await;
+
+        // Before split with drop_source: transform input still expects raw `ts`.
+        let before_cfg = json!({
+            "target": "y",
+            "steps": [
+                { "calendar": { "column": "ts", "parts": ["hour", "weekday"], "drop_source": true } },
+                { "split": { "test": 0.2, "seed": 5 } }
+            ]
+        });
+        let (_w1, drafts1) = run_block(&store, &inputs, before_cfg).await;
+        let transform1 = drafts1.get(TRANSFORM).unwrap();
+        assert_eq!(
+            transform1.manifest.io_schema.as_ref().unwrap()["input"],
+            json!([
+                { "name": "ts", "type": "timestamp" },
+                { "name": "y", "type": "int64" }
+            ])
+        );
+        let DraftPayload::File(train_file) = &drafts1.get(TRAIN).unwrap().payload else {
+            panic!("expected file");
+        };
+        let train_batch = read_parquet_batch(train_file, &CancelSource::new().token()).unwrap();
+        let cols: Vec<String> = train_batch
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .collect();
+        assert_eq!(cols, ["y", "ts_hour", "ts_weekday"]);
+
+        // After split: also applied to every partition and replayed in transform.
+        let after_cfg = json!({
+            "target": "y",
+            "steps": [
+                { "split": { "test": 0.2, "seed": 5 } },
+                { "calendar": { "column": "ts", "parts": ["hour"], "drop_source": true } }
+            ]
+        });
+        let (_w2, drafts2) = run_block(&store, &inputs, after_cfg).await;
+        let DraftPayload::File(t2_path) = &drafts2.get(TRANSFORM).unwrap().payload else {
+            panic!("expected file");
+        };
+        let loaded = FittedTransform::from_dir(t2_path.parent().unwrap()).unwrap();
+        let out = loaded
+            .apply_json(&json!([{ "ts": "2024-01-01T07:00:00Z" }]))
+            .unwrap();
+        assert_eq!(out.schema().fields().len(), 1);
+        assert_eq!(out.schema().field(0).name(), "ts_hour");
     }
 }

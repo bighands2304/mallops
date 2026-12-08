@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use super::normalize::{Normalize, normalize_schema};
 use super::{
-    Column, DATA_FILE, blocking, dataset_outcome, dataset_port, parse_config, source_policy,
-    write_parquet,
+    Column, DATA_FILE, OUTPUT, blocking, dataset_outcome, dataset_port, parse_config,
+    source_policy, write_parquet,
 };
 
 #[derive(Debug, Deserialize)]
@@ -101,7 +101,7 @@ impl Block for IngestParquet {
                 Ok(())
             })
             .await?;
-            Ok(dataset_outcome(ctx.workdir().join(DATA_FILE)))
+            Ok(dataset_outcome(ctx.workdir().join(DATA_FILE), OUTPUT))
         })
     }
 }

@@ -8,12 +8,14 @@ mod evaluate;
 #[cfg(feature = "external")]
 mod external;
 #[cfg(feature = "_ingest")]
-// Without an ingest block only the shared Arrow/Parquet helpers are used (by preprocess / train.smartcore / evaluate / validate / predict.batch).
+// Without an ingest block only the shared Arrow/Parquet helpers are used (by preprocess / join / train.smartcore / evaluate / validate / predict.batch).
 #[cfg_attr(
     not(any(feature = "ingest-csv", feature = "ingest-parquet")),
     allow(dead_code)
 )]
 mod ingest;
+#[cfg(feature = "join")]
+mod join;
 #[cfg(any(feature = "evaluate", feature = "train-smartcore"))]
 // Without `evaluate` (only `train.smartcore`'s `with.search`), clustering metrics and the JSON
 // label helpers are unused.
@@ -58,7 +60,8 @@ use mallops_core::{BlockRegistry, Error};
     feature = "train-smartcore",
     feature = "evaluate",
     feature = "predict-batch",
-    feature = "validate"
+    feature = "validate",
+    feature = "join"
 ))]
 pub(crate) fn has_secret_ref(value: &impl serde::Serialize) -> bool {
     serde_json::to_string(value).is_ok_and(|json| json.contains("${secret:"))
@@ -80,6 +83,8 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
     registry.register(Arc::new(ingest::parquet::IngestParquet::new()))?;
     #[cfg(feature = "preprocess-tabular")]
     registry.register(Arc::new(preprocess::PreprocessTabular::new()))?;
+    #[cfg(feature = "join")]
+    registry.register(Arc::new(join::Join::new()))?;
     #[cfg(feature = "external")]
     registry.register(Arc::new(external::External::new()))?;
     #[cfg(feature = "train-smartcore")]
@@ -137,6 +142,7 @@ mod tests {
         let csv: BlockRef = "std/ingest.csv".parse().unwrap();
         let parquet: BlockRef = "std/ingest.parquet".parse().unwrap();
         let preprocess: BlockRef = "std/preprocess.tabular".parse().unwrap();
+        let join: BlockRef = "std/join".parse().unwrap();
         let external: BlockRef = "std/external".parse().unwrap();
         let train_smartcore: BlockRef = "std/train.smartcore".parse().unwrap();
         let eval_cls: BlockRef = "std/evaluate.classification".parse().unwrap();
@@ -156,6 +162,7 @@ mod tests {
             registry.contains(&preprocess),
             cfg!(feature = "preprocess-tabular")
         );
+        assert_eq!(registry.contains(&join), cfg!(feature = "join"));
         assert_eq!(registry.contains(&external), cfg!(feature = "external"));
         assert_eq!(
             registry.contains(&train_smartcore),
@@ -190,7 +197,8 @@ mod tests {
             feature = "evaluate",
             feature = "package",
             feature = "predict-batch",
-            feature = "validate"
+            feature = "validate",
+            feature = "join"
         )) {
             assert!(matches!(second, Err(Error::Validation(_))), "{second:?}");
         } else {

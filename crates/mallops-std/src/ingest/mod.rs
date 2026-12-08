@@ -201,13 +201,13 @@ pub(crate) fn dataset_port() -> Port {
     Port::new(OUTPUT, ArtifactKind::Dataset).with_format("parquet")
 }
 
-/// `Produced` outcome with the Parquet file at `file` as the `dataset` output.
-pub(crate) fn dataset_outcome(file: PathBuf) -> BlockOutcome {
+/// `Produced` outcome with the Parquet file at `file` as the dataset output on `port`.
+pub(crate) fn dataset_outcome(file: PathBuf, port: &str) -> BlockOutcome {
     let draft = OutputDraft::new(
         Manifest::new(ArtifactKind::Dataset, "parquet"),
         DraftPayload::File(file),
     );
-    BlockOutcome::Produced(OutputDrafts::new().with(OUTPUT, draft))
+    BlockOutcome::Produced(OutputDrafts::new().with(port, draft))
 }
 
 /// Parses a block `with:` config into `T` (serde), mapping errors to [`Error::Config`].
@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn ingest_dataset_outcome_has_dataset_kind_and_parquet_format() {
         let p = PathBuf::from("/tmp/data.parquet");
-        let BlockOutcome::Produced(drafts) = dataset_outcome(p.clone()) else {
+        let BlockOutcome::Produced(drafts) = dataset_outcome(p.clone(), OUTPUT) else {
             panic!("expected Produced");
         };
         let draft = drafts.get(OUTPUT).expect("dataset draft");

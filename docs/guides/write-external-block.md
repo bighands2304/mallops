@@ -108,8 +108,9 @@ confined inside the workdir with no symlinks, `..`, leading `/`, or Windows rese
 ### Exporting ONNX from Python (`skl2onnx`)
 
 To train in Python and serve in pure Rust with `OnnxPredictor` (no Python at serve time and no
-`--trust-unsafe-flavors`), export with `skl2onnx` using `FloatTensorType`, disable `zipmap` on
-classifiers (`options={id(model): {"zipmap": False}}`), and emit `flavor: "onnx"` with `io_schema` in
+`--trust-unsafe-flavors`), export with `skl2onnx` using `FloatTensorType` (tree models then match scikit-learn; with
+`DoubleTensorType` onnxruntime can differ near split thresholds), disable `zipmap` on classifiers
+(`options={id(model): {"zipmap": False}}`), and emit `flavor: "onnx"` with `io_schema` in
 `outputs.json`.
 
 See the full runnable example in

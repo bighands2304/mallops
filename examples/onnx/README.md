@@ -15,6 +15,9 @@ packaged model in pure Rust using `OnnxPredictor` (`tract`) — **no Python at s
 | `eval` | `std/evaluate.regression` | Evaluates the ONNX model in-process via `tract` on `features.test` and enforces an `r2 >= 0.75` gate. |
 | `package` | `std/package` | Bundles `model.onnx`, the fitted preprocessing transform, and metrics into a deployable package. |
 
+Tree models are exported with `FloatTensorType`: predictions then match scikit-learn (see the
+[reference](../../docs/reference/predictor.md#onnxpredictor)).
+
 `serve:` sits at the top level outside `blocks:` and points at `package.package`.
 
 ## Run

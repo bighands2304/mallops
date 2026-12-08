@@ -342,9 +342,14 @@ ranks or shapes, `ZipMap` sequence-of-maps outputs, more than 2 outputs) fails a
 - **Multiple named tensor inputs are not supported:** `OnnxPredictor` requires a single 2-D `[N, F]`
   feature tensor (the layout produced by `skl2onnx`). Multi-input ONNX graphs are deferred beyond
   v0.2.
-- **Tree ensembles with `f64` inputs:** `tract-onnx-opl` stores tree split thresholds in `f32`, so
-  `f64` inputs to tree ensembles are compared in `f32`. Exporting tree models with `FloatTensorType`
-  (`f32`) is recommended to avoid silent precision differences.
+- **Tree ensembles and float precision:** scikit-learn trains and predicts trees on `f32` inputs, and
+  ONNX tree thresholds are `f32`. Exported with `FloatTensorType`, scikit-learn, onnxruntime and
+  `OnnxPredictor` give the same predictions (regressors within `1e-5`). Exported with
+  `DoubleTensorType`, `OnnxPredictor` casts inputs to `f32` and so still follows scikit-learn, but
+  onnxruntime compares the `f64` value with the `f32` threshold and can take another branch near a
+  threshold. Export tree models with `FloatTensorType`; rounding the data does not help. Random
+  forest classifiers can also return a different label than scikit-learn on an exact tie
+  (`p ≈ 0.5`), because the votes are summed in `f32` instead of `f64`.
 - **Tree ensemble attributes:** `TreeEnsembleRegressor` takes `aggregate_function` `SUM` or
   `AVERAGE` only (`MIN`/`MAX` are rejected) and `post_transform` `NONE`. A binary
   `TreeEnsembleClassifier` (one score per row, as `skl2onnx` writes it) matches onnxruntime for

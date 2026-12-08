@@ -6,15 +6,15 @@ mod ml;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 
-use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error};
-use serde_json::{Map, Value};
+use mallops_core::{Artifact, BoxFuture, Error};
+use serde_json::{Map, Value, json};
 use tract_onnx::prelude::*;
 use tract_onnx::tract_core::plan::SimplePlan;
 use tract_onnx::tract_hir::infer::Factoid;
 
 use super::{
-    LoadedPredictor, PredictInput, Predictor, class_key, feature_names, feature_row, model_file,
-    number,
+    LoadedPredictor, PredictInput, Predictor, class_key, expect_model, feature_names, feature_row,
+    model_file, number,
 };
 
 type Plan = std::sync::Arc<SimplePlan<TypedFact, Box<dyn TypedOp>>>;
@@ -62,22 +62,7 @@ impl Predictor for OnnxPredictor {
     ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
         Box::pin(async move {
             let manifest = artifact.manifest();
-            if manifest.kind != ArtifactKind::Model {
-                return Err(Error::Config(format!(
-                    "expected a model artifact, got `{}`",
-                    manifest.kind
-                )));
-            }
-            if !manifest
-                .flavor
-                .as_deref()
-                .is_some_and(|f| self.flavors().contains(&f))
-            {
-                return Err(Error::Config(format!(
-                    "unsupported flavor {:?}",
-                    manifest.flavor
-                )));
-            }
+            expect_model(manifest, self.flavors())?;
             let path = model_file(payload_dir, "model.onnx")?;
             let features = feature_names(manifest.io_schema.as_ref())?;
             if features.is_empty() {
@@ -88,12 +73,6 @@ impl Predictor for OnnxPredictor {
             Ok(Box::new(guarded(|| Loaded::build(&bytes, features))?) as Box<dyn LoadedPredictor>)
         })
     }
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Dtype {
-    F32,
-    F64,
 }
 
 enum Outputs {
@@ -109,7 +88,7 @@ enum Outputs {
 
 struct Loaded {
     plan: Plan,
-    dtype: Dtype,
+    dtype: DatumType,
     features: Vec<String>,
     outputs: Outputs,
 }
@@ -162,8 +141,7 @@ impl Loaded {
         }
         let fact = tract("reading the input", model.input_fact(0))?;
         let dtype = match fact.datum_type.concretize() {
-            Some(DatumType::F32) => Dtype::F32,
-            Some(DatumType::F64) => Dtype::F64,
+            Some(dt @ (DatumType::F32 | DatumType::F64)) => dt,
             other => {
                 return Err(rt(format!(
                     "unsupported input type {other:?}; use f32 or f64"
@@ -185,7 +163,7 @@ impl Loaded {
         let n = model.symbols.sym("N");
         let batch = TDim::from(n);
         let input = InferenceFact::dt_shape(
-            dtype_of(dtype),
+            dtype,
             tvec!(batch.clone(), TDim::from(features.len() as i64)),
         );
         let typed = tract(
@@ -199,7 +177,7 @@ impl Loaded {
         let dts: Vec<_> = facts.iter().map(|f| f.datum_type).collect();
         let is_float = |d: &DatumType| matches!(d, DatumType::F32 | DatumType::F64);
         let is_label = |d: &DatumType| matches!(d, DatumType::I64 | DatumType::String);
-        let outputs = match dts.as_slice() {
+        let mut outputs = match dts.as_slice() {
             [d] if is_float(d) => Outputs::Regression,
             [a, b] if (is_label(a) && is_float(b)) || (is_float(a) && is_label(b)) => {
                 let (label, proba) = if is_label(a) { (0, 1) } else { (1, 0) };
@@ -217,11 +195,20 @@ impl Loaded {
             }
         };
         let row_dims = |i: usize| per_row(&facts[i], &batch);
-        let shapes_ok = match &outputs {
+        let shapes_ok = match &mut outputs {
             Outputs::Regression => matches!(row_dims(0).as_deref(), Some([] | [1])),
-            Outputs::Classification { label, proba, .. } => {
-                row_dims(*label).as_deref() == Some(&[])
-                    && matches!(row_dims(*proba).as_deref(), Some(&[c]) if c >= 2)
+            Outputs::Classification { label, proba, keys } => {
+                let c = row_dims(*proba)
+                    .and_then(|d| <[usize; 1]>::try_from(d).ok())
+                    .map(|[c]| c)
+                    .filter(|&c| c >= 2);
+                // `keys` always has one entry per probability column from here on.
+                if let Some(c) = c
+                    && keys.len() != c
+                {
+                    *keys = (0..c).map(|i| i.to_string()).collect();
+                }
+                row_dims(*label).as_deref() == Some(&[]) && c.is_some()
             }
         };
         if !shapes_ok {
@@ -249,11 +236,10 @@ impl Loaded {
         let flat = rows.into_iter().flatten();
         let input = tract(
             "building the input",
-            match self.dtype {
-                Dtype::F32 => {
-                    Tensor::from_shape(&[n, f], &flat.map(|v| v as f32).collect::<Vec<_>>())
-                }
-                Dtype::F64 => Tensor::from_shape(&[n, f], &flat.collect::<Vec<_>>()),
+            if self.dtype == DatumType::F32 {
+                Tensor::from_shape(&[n, f], &flat.map(|v| v as f32).collect::<Vec<_>>())
+            } else {
+                Tensor::from_shape(&[n, f], &flat.collect::<Vec<_>>())
             },
         )?;
         let out = tract("running the model", self.plan.run(tvec!(input.into())))?;
@@ -264,25 +250,16 @@ impl Loaded {
                     return Err(rt("the model returned an unexpected number of predictions"));
                 }
                 v.into_iter()
-                    .map(|p| object([("prediction", number(p)?)]))
+                    .map(|p| Ok(PredictInput::Json(json!({ "prediction": number(p)? }))))
                     .collect()
             }
             Outputs::Classification { label, proba, keys } => {
                 let probs = floats(&out[*proba])?;
-                let c = probs
-                    .len()
-                    .checked_div(n)
-                    .filter(|&c| c > 0 && c * n == probs.len())
-                    .ok_or_else(|| rt("the model returned unexpected probabilities"))?;
+                let c = keys.len();
                 let labels = labels(&out[*label])?;
-                if labels.len() != n {
-                    return Err(rt("the model returned an unexpected number of labels"));
+                if labels.len() != n || probs.len() != n * c {
+                    return Err(rt("the model returned an unexpected number of predictions"));
                 }
-                let keys: Vec<String> = if keys.len() == c {
-                    keys.clone()
-                } else {
-                    (0..c).map(|i| i.to_string()).collect()
-                };
                 let mut res = Vec::with_capacity(n);
                 for (label, p) in labels.into_iter().zip(probs.chunks(c)) {
                     let mut obj = Map::new();
@@ -326,25 +303,11 @@ fn per_row(fact: &TypedFact, batch: &TDim) -> Option<Vec<usize>> {
         .collect()
 }
 
-const fn dtype_of(d: Dtype) -> DatumType {
-    match d {
-        Dtype::F32 => DatumType::F32,
-        Dtype::F64 => DatumType::F64,
-    }
-}
-
-fn object<const N: usize>(items: [(&str, Value); N]) -> Result<PredictInput, Error> {
-    Ok(PredictInput::Json(Value::Object(
-        items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect(),
-    )))
-}
-
 fn floats(t: &TValue) -> Result<Vec<f64>, Error> {
-    let t = tract("reading an output", t.cast_to::<f64>())?;
-    Ok(tract("reading an output", t.to_plain_array_view::<f64>())?
-        .iter()
-        .copied()
-        .collect())
+    let read = t
+        .cast_to::<f64>()
+        .and_then(|t| Ok(t.try_as_plain_ram()?.as_slice::<f64>()?.to_vec()));
+    tract("reading an output", read)
 }
 
 fn labels(t: &TValue) -> Result<Vec<Value>, Error> {
@@ -382,7 +345,7 @@ impl LoadedPredictor for Loaded {
 
 #[cfg(test)]
 mod tests {
-    use mallops_core::{ArtifactId, Manifest};
+    use mallops_core::{ArtifactId, ArtifactKind, Manifest};
     use serde_json::json;
 
     use super::*;
@@ -594,38 +557,6 @@ mod tests {
         assert!(
             matches!(&e, Error::Runtime(m) if m.contains(ZIPMAP_HINT)),
             "{e:?}"
-        );
-    }
-
-    #[test]
-    fn onnx_predictor_run_rejects_empty_probabilities() {
-        // `build` refuses [N, 0]; `run` must not divide by it either (`chunks(0)` panics).
-        let model = tract_onnx::onnx()
-            .model_for_path(format!("{DIR}/shape_cls_c0.onnx"))
-            .unwrap();
-        let n = model.symbols.sym("N");
-        let input = InferenceFact::dt_shape(DatumType::F32, tvec!(TDim::from(n), 4.into()));
-        let plan = model
-            .with_input_fact(0, input)
-            .unwrap()
-            .into_optimized()
-            .unwrap()
-            .into_runnable()
-            .unwrap();
-        let loaded = Loaded {
-            plan,
-            dtype: Dtype::F32,
-            features: names().into_iter().map(String::from).collect(),
-            outputs: Outputs::Classification {
-                label: 0,
-                proba: 1,
-                keys: Vec::new(),
-            },
-        };
-        let r = loaded.run(vec![vec![0.0; 4]]);
-        assert!(
-            matches!(&r, Err(Error::Runtime(m)) if m.contains("probabilities")),
-            "{r:?}"
         );
     }
 

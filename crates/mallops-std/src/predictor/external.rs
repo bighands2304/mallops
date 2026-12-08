@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error};
+use mallops_core::{Artifact, BoxFuture, Error};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use super::{LoadedPredictor, PredictInput, Predictor, feature_names, model_file};
+use super::{LoadedPredictor, PredictInput, Predictor, expect_model, feature_names, model_file};
 
 /// The reference worker, run with `python3 -c`.
 const WORKER: &str = include_str!("worker.py");
@@ -93,22 +93,7 @@ impl Predictor for ExternalPythonPredictor {
     ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
         Box::pin(async move {
             let manifest = artifact.manifest();
-            if manifest.kind != ArtifactKind::Model {
-                return Err(Error::Config(format!(
-                    "expected a model artifact, got `{}`",
-                    manifest.kind
-                )));
-            }
-            if !manifest
-                .flavor
-                .as_deref()
-                .is_some_and(|f| self.flavors().contains(&f))
-            {
-                return Err(Error::Config(format!(
-                    "unsupported flavor {:?}",
-                    manifest.flavor
-                )));
-            }
+            expect_model(manifest, self.flavors())?;
             // No `canonicalize`: its `\\?\` prefix on Windows confuses Python.
             let dir = std::path::absolute(payload_dir)
                 .map_err(|e| Error::Runtime(format!("{}: {e}", payload_dir.display())))?;

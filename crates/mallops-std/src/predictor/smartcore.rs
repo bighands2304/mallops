@@ -33,7 +33,7 @@ use std::sync::Arc;
 
 use ::smartcore::error::Failed;
 use ::smartcore::linalg::basic::matrix::DenseMatrix;
-use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error};
+use mallops_core::{Artifact, BoxFuture, Error};
 use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value, json};
@@ -44,7 +44,9 @@ use crate::smartcore_model::{
     MulticlassLogisticPayload, NativeModel, Task, native::Matrix,
 };
 
-use super::{LoadedPredictor, PredictInput, Predictor, class_key, feature_row, number};
+use super::{
+    LoadedPredictor, PredictInput, Predictor, class_key, expect_model, feature_row, number,
+};
 
 mod cluster;
 mod neighbors;
@@ -91,24 +93,12 @@ impl Predictor for SmartcorePredictor {
     ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
         Box::pin(async move {
             let manifest = artifact.manifest();
-            if manifest.kind != ArtifactKind::Model {
-                return Err(Error::Config(format!(
-                    "expected a model artifact, got `{}`",
-                    manifest.kind
-                )));
-            }
+            expect_model(manifest, self.flavors())?;
+            let flavor = manifest.flavor.as_deref().unwrap_or_default();
             if manifest.format != "json" {
                 return Err(Error::Config(format!(
                     "expected model format `json`, got `{}`",
                     manifest.format
-                )));
-            }
-            let flavor = manifest.flavor.as_deref().ok_or_else(|| {
-                Error::Config("model artifact manifest is missing `flavor`".into())
-            })?;
-            if !self.flavors().contains(&flavor) {
-                return Err(Error::Config(format!(
-                    "unsupported smartcore flavor `{flavor}`"
                 )));
             }
 
@@ -682,7 +672,7 @@ impl LoadedPredictor for LoadedSmartcore {
 
 #[cfg(test)]
 mod tests {
-    use mallops_core::{ArtifactId, Manifest};
+    use mallops_core::{ArtifactId, ArtifactKind, Manifest};
 
     use crate::smartcore_model::FLAVOR_KMEANS;
 

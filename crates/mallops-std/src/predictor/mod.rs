@@ -12,7 +12,7 @@ pub mod smartcore;
 
 use std::{collections::HashMap, path::Path, sync::Arc};
 
-use mallops_core::{Artifact, BoxFuture, Error};
+use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error, Manifest};
 
 #[cfg(feature = "predict-external")]
 pub use external::ExternalPythonPredictor;
@@ -204,6 +204,32 @@ pub(crate) fn class_key(class: &serde_json::Value) -> String {
     class
         .as_str()
         .map_or_else(|| class.to_string(), str::to_owned)
+}
+
+#[cfg(any(
+    feature = "predict-external",
+    feature = "predict-smartcore",
+    feature = "predict-onnx"
+))]
+/// Errors unless `manifest` describes a model whose flavor is one of `flavors`.
+pub(crate) fn expect_model(manifest: &Manifest, flavors: &[&str]) -> Result<(), Error> {
+    if manifest.kind != ArtifactKind::Model {
+        return Err(Error::Config(format!(
+            "expected a model artifact, got `{}`",
+            manifest.kind
+        )));
+    }
+    if !manifest
+        .flavor
+        .as_deref()
+        .is_some_and(|f| flavors.contains(&f))
+    {
+        return Err(Error::Config(format!(
+            "unsupported flavor {:?}",
+            manifest.flavor
+        )));
+    }
+    Ok(())
 }
 
 /// `v` as a JSON number; non-finite values are an [`Error::Runtime`].

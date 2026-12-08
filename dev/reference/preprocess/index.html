@@ -965,6 +965,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#calendar" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        calendar
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#impute" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1548,6 +1559,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#calendar" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        calendar
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#impute" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1706,6 +1728,21 @@ See <a href="../../SPEC/#33-preprocessing-data-features">SPEC §3.3 Preprocessin
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">temp_lag1</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_lag2</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_lag7</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_mean7</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_std7</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">temp_diff1</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">impute</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> strategy</span><span class="p">:</span><span class="w"> </span><span class="nv">mean</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
+<p>Calendar features of a timestamp (cyclic hour and weekday, one-hot weekday) for a series, with the raw
+timestamp dropped:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/preprocess.tabular</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">validate.data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">load</span>
+<span class="w">      </span><span class="nt">steps</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">lag</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> column</span><span class="p">:</span><span class="w"> </span><span class="nv">load</span><span class="p p-Indicator">,</span><span class="nt"> lags</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">1</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">24</span><span class="p p-Indicator">],</span><span class="nt"> order_by</span><span class="p">:</span><span class="w"> </span><span class="nv">ts</span><span class="p p-Indicator">,</span><span class="nt"> group_by</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">site</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">0.2</span><span class="p p-Indicator">,</span><span class="nt"> by</span><span class="p">:</span><span class="w"> </span><span class="nv">ts</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">calendar</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> column</span><span class="p">:</span><span class="w"> </span><span class="nv">ts</span><span class="p p-Indicator">,</span><span class="nt"> parts</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">hour</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">weekday</span><span class="p p-Indicator">],</span><span class="nt"> cyclic</span><span class="p">:</span><span class="w"> </span><span class="nv">true</span><span class="p p-Indicator">,</span><span class="nt"> drop_source</span><span class="p">:</span><span class="w"> </span><span class="nv">true</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">load_lag1</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">load_lag24</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">ts_hour_sin</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">ts_hour_cos</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">ts_weekday</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">encode</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> method</span><span class="p">:</span><span class="w"> </span><span class="nv">one_hot</span><span class="p p-Indicator">,</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">ts_weekday</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
 <h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
 <p><code>version: "0.2.0"</code>, <code>Stage::Preprocess</code>, block ID <code>std/preprocess.tabular</code>:</p>
 <table>
@@ -1792,8 +1829,8 @@ before execution.</p>
 </table>
 <div class="admonition warning">
 <p class="admonition-title">No data leakage: stateful steps must come after <code>split</code></p>
-<p>Only stateless steps (<code>select</code>, <code>filter</code>) and time-series steps (<code>lag</code>, <code>window</code>, <code>diff</code>) may
-appear before <code>split</code>. Stateful steps (<code>impute</code>, <code>scale</code>, <code>encode</code>) <strong>must</strong> appear after
+<p>Only stateless steps (<code>select</code>, <code>filter</code>, <code>calendar</code>) and time-series steps (<code>lag</code>, <code>window</code>,
+<code>diff</code>) may appear before <code>split</code>. Stateful steps (<code>impute</code>, <code>scale</code>, <code>encode</code>) <strong>must</strong> appear after
 <code>split</code> — they are always fitted exclusively on the <code>train</code> partition and then applied to
 <code>train</code>, <code>test</code>, and (if configured) <code>validation</code>. Placing a stateful step before <code>split</code>
 fails validation with <code>Error::Config</code>.</p>
@@ -1805,17 +1842,27 @@ fails validation with <code>Error::Config</code>.</p>
 <code>test</code> target as a feature. Use the time column of the series (<code>order_by</code>) as <code>split.by</code>.
 Both rules fail validation with <code>Error::Config</code>.</p>
 </div>
+<div class="admonition note">
+<p class="admonition-title"><code>calendar</code> may go before or after <code>split</code></p>
+<p><code>calendar</code> is row-independent and not fitted, so it has no leakage risk: it is allowed before
+<strong>or</strong> after <code>split</code>, and it does <strong>not</strong> require <code>split.by</code>. Placed after <code>split</code> it is applied
+to every partition. Placed before, the raw timestamp is still among the features: drop it with
+<code>drop_source</code> or a later <code>select</code> (see <a href="#calendar"><code>calendar</code></a>).</p>
+</div>
 <h3 id="supported-column-types">Supported column types<a class="headerlink" href="#supported-column-types" title="Permanent link">&para;</a></h3>
-<p>Columns present immediately before the first time-series step (or before <code>split</code> when there is
-none; after the pre-split <code>select</code>/<code>filter</code> before it) and in the final output must use the Arrow type subset: <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>, <code>timestamp</code>
-(<code>Timestamp(ms, "UTC")</code>). Any other column type fails with <code>Error::Runtime</code> (use a <code>select</code> step
-before the first time-series step or <code>split</code> to exclude unsupported columns).</p>
+<p>Columns present immediately before the first time-series or <code>calendar</code> step (or before <code>split</code> when
+there is none; after the pre-split <code>select</code>/<code>filter</code> before it) and in the final output must use the
+Arrow type subset: <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>, <code>timestamp</code> (<code>Timestamp(ms, "UTC")</code>).
+Any other column type fails with <code>Error::Runtime</code> (use a <code>select</code> step before the first time-series
+or <code>calendar</code> step, or <code>split</code>, to exclude unsupported columns).</p>
 <p><code>timestamp</code> columns pass through unchanged: the default column sets of <code>impute</code>, <code>scale</code> and
-<code>encode</code> skip them, and naming one explicitly in <code>columns:</code> fails with <code>Error::Runtime</code>.</p>
+<code>encode</code> skip them, and naming one explicitly in <code>columns:</code> fails with <code>Error::Runtime</code>. <code>calendar</code>
+reads them and <code>date32</code> columns and turns them into numeric features.</p>
 <div class="admonition warning">
 <p class="admonition-title">Timestamp columns do not reach training</p>
 <p><code>train.smartcore</code>, <code>evaluate</code>, <code>predict-batch</code> and <code>serve</code> reject <code>timestamp</code> columns with an
-explicit error. Drop them with a <code>select</code> step before training (they can still be used by an
+explicit error: a raw timestamp is not a feature. Derive features with <code>calendar</code> and drop the
+timestamp with <code>drop_source</code> or a <code>select</code> step before training (it can still be used by an
 earlier <code>filter</code>).</p>
 </div>
 <h2 id="steps">Steps<a class="headerlink" href="#steps" title="Permanent link">&para;</a></h2>
@@ -2080,6 +2127,104 @@ A step whose source is the target fails with an explicit <code>Error::Runtime</c
 missing from the input. Keeping that history inside <code>mallops serve</code> is tracked in
 <a href="https://github.com/bighands2304/mallops/issues/85">#85</a>.</p>
 </div>
+<h3 id="calendar"><code>calendar</code><a class="headerlink" href="#calendar" title="Permanent link">&para;</a></h3>
+<p>Derives calendar features from a <code>timestamp</code> or <code>date32</code> column. Not fitted: each row is computed on
+its own, in <strong>UTC</strong> (no time zones, no holidays).</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>column</code></td>
+<td><code>timestamp</code> or <code>date32</code> column</td>
+<td>required</td>
+<td>Source column (not the <code>target</code>).</td>
+</tr>
+<tr>
+<td><code>parts</code></td>
+<td>non-empty list of unique <code>hour</code> | <code>weekday</code> | <code>day</code> | <code>month</code> | <code>day_of_year</code></td>
+<td>required</td>
+<td>One <code>int64</code> output column <code>&lt;column&gt;_&lt;part&gt;</code> per part, appended at the end in <code>parts</code> order.</td>
+</tr>
+<tr>
+<td><code>cyclic</code></td>
+<td><code>bool</code></td>
+<td><code>false</code></td>
+<td>Also emits two <code>float64</code> columns per part, <code>&lt;column&gt;_&lt;part&gt;_sin</code> and <code>&lt;column&gt;_&lt;part&gt;_cos</code>.</td>
+</tr>
+<tr>
+<td><code>drop_source</code></td>
+<td><code>bool</code></td>
+<td><code>false</code></td>
+<td>Removes <code>column</code> after deriving it, <strong>for all following steps</strong> (later steps that name it fail at runtime).</td>
+</tr>
+</tbody>
+</table>
+<p>Parts and ranges:</p>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Range</th>
+<th>Cyclic base</th>
+<th>Cyclic period</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>hour</code></td>
+<td>0–23 (<code>date32</code>: not allowed)</td>
+<td>0</td>
+<td>24</td>
+</tr>
+<tr>
+<td><code>weekday</code></td>
+<td>0–6, <strong>Monday = 0</strong> … Sunday = 6</td>
+<td>0</td>
+<td>7</td>
+</tr>
+<tr>
+<td><code>day</code></td>
+<td>1–31</td>
+<td>1</td>
+<td>days in that month (28–31)</td>
+</tr>
+<tr>
+<td><code>month</code></td>
+<td>1–12</td>
+<td>1</td>
+<td>12</td>
+</tr>
+<tr>
+<td><code>day_of_year</code></td>
+<td>1–366</td>
+<td>1</td>
+<td>days in that year (365 or 366)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Cyclic encoding: with value <code>v</code>, <code>base</code> and <code>period</code> from the table, <code>&lt;column&gt;_&lt;part&gt;_sin</code> =
+  <code>sin(2π·(v - base) / period)</code> and <code>&lt;column&gt;_&lt;part&gt;_cos</code> = <code>cos(2π·(v - base) / period)</code>. Hour 23
+  and hour 0 end up close together (hour 0 is <code>sin = 0</code>, <code>cos = 1</code>), which the plain integer does
+  not offer to distance-based models.</li>
+<li>A null in <code>column</code> gives null in every generated column.</li>
+<li>A generated name already present in the schema fails with <code>Error::Runtime</code> (no silent overwrite).</li>
+<li>A raw timestamp is not a feature (training rejects it): with <code>calendar</code> before <code>split</code>, use
+  <code>drop_source: true</code> or a <code>select</code> after <code>split</code>. With series steps and <code>split.by &lt;timestamp&gt;</code>,
+  put <code>calendar</code> after <code>split</code>, or use <code>select</code> to drop the timestamp.</li>
+<li>The generated columns are ordinary <code>int64</code> / <code>float64</code> columns: later <code>scale</code> steps and <code>encode</code>
+  with explicit <code>columns</code> can target them (e.g. one-hot of <code>&lt;column&gt;_weekday</code>).</li>
+<li>In <code>std/predict.forecast</code> a <code>calendar</code> on the series' <code>order_by</code> works unchanged: the future rows
+  carry the <code>order_by</code> value and the replay derives the features. A <code>calendar</code> on any other
+  timestamp is an exogenous input, which <code>predict.forecast</code> rejects.</li>
+</ul>
 <h3 id="impute"><code>impute</code><a class="headerlink" href="#impute" title="Permanent link">&para;</a></h3>
 <p>Replaces null values with statistics or constants fitted on <code>train</code>. Must appear after <code>split</code>.</p>
 <table>
@@ -2151,8 +2296,8 @@ missing from the input. Keeping that history inside <code>mallops serve</code> i
   <code>Error::Runtime</code>.</li>
 </ul>
 <h3 id="encode"><code>encode</code><a class="headerlink" href="#encode" title="Permanent link">&para;</a></h3>
-<p>Encodes <code>string</code> columns using categories discovered on <code>train</code> (sorted lexicographically). Must
-appear after <code>split</code>.</p>
+<p>Encodes <code>string</code> columns (or, when listed explicitly in <code>columns</code>, <code>int64</code> columns) using
+categories discovered on <code>train</code> (sorted lexicographically). Must appear after <code>split</code>.</p>
 <table>
 <thead>
 <tr>
@@ -2173,7 +2318,7 @@ appear after <code>split</code>.</p>
 <td><code>columns</code></td>
 <td>list of strings</td>
 <td>all non-target <code>string</code> columns</td>
-<td>Columns to encode.</td>
+<td>Columns to encode. An explicit <code>int64</code> column (e.g. <code>&lt;col&gt;_weekday</code> from <code>calendar</code>) is cast to its decimal string first, so its categories are <code>"0"</code>, <code>"1"</code>, …, sorted as strings (<code>"0"</code>, <code>"1"</code>, <code>"10"</code>, <code>"2"</code>, …): use <code>one_hot</code> for hours and days. The default set never includes <code>int64</code> columns.</td>
 </tr>
 </tbody>
 </table>
@@ -2201,10 +2346,11 @@ appear after <code>split</code>.</p>
 <span class="p">}</span>
 </code></pre></div>
 <ul>
-<li><code>input</code> captures the schema immediately before the first time-series step, or before <code>split</code>
-  when there is none (after the pre-split <code>select</code> and <code>filter</code> before it), so it never contains
-  the generated <code>_lag</code> / <code>_&lt;agg&gt;</code> / <code>_diff</code> columns.</li>
-<li><code>steps</code> replays <code>lag</code>, <code>window</code>, <code>diff</code> (as configured), <code>select</code>, <code>impute</code>, <code>scale</code>, and
+<li><code>input</code> captures the schema immediately before the first time-series step or the first <code>calendar</code>
+  step before <code>split</code>, or before <code>split</code> when there is none (after the pre-split <code>select</code> and <code>filter</code> before it), so it never
+  contains the generated <code>_lag</code> / <code>_&lt;agg&gt;</code> / <code>_diff</code> / <code>_&lt;part&gt;</code> columns but does contain the raw
+  timestamp read by <code>calendar</code>.</li>
+<li><code>steps</code> replays <code>lag</code>, <code>window</code>, <code>diff</code>, <code>calendar</code> (as configured), <code>select</code>, <code>impute</code>, <code>scale</code>, and
   <code>encode</code> (<code>ordinal</code> / <code>one_hot</code>) in order. <code>filter</code> and <code>split</code> are never replayed. The new
   steps are additive: the format stays <code>v: 1</code> and files written by <code>0.1.0</code> still load.</li>
 <li>Reloaded by <a href="../package/"><code>std/package</code></a>, <a href="../predict-batch/"><code>std/predict.batch</code></a>, and
@@ -2283,6 +2429,14 @@ appear after <code>split</code>.</p>
 </tr>
 <tr>
 <td>Generated <code>one_hot</code> column name (<code>&lt;col&gt;=&lt;category&gt;</code>) collides with an existing or generated column</td>
+<td><code>Error::Runtime</code></td>
+</tr>
+<tr>
+<td><code>calendar</code> with empty or duplicate <code>parts</code>, empty <code>column</code>, or <code>column</code> equal to the <code>target</code> (<code>calendar.column must not be empty</code>, <code>calendar.parts must not be empty</code>, <code>calendar.parts contains duplicate value &lt;p&gt;</code>, <code>calendar.column must not be the target</code>)</td>
+<td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
+</tr>
+<tr>
+<td><code>calendar</code>: a missing <code>column</code> (<code>calendar: missing column '&lt;c&gt;'</code>), <code>hour</code> on a <code>date32</code> column (<code>calendar: hour needs a timestamp column, '&lt;c&gt;' is date</code>), a source of another type (<code>calendar: column '&lt;c&gt;' has unsupported type &lt;T&gt;</code>), or a generated column already present (<code>calendar: output column '&lt;c&gt;' already exists</code>)</td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>

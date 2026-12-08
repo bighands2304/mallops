@@ -41,7 +41,7 @@ install -m 0755 "mallops-${TAG}-${TARGET}/mallops" "${HOME}/.local/bin/mallops"
 
 ## Install with Cargo
 
-The CLI crate `mallops-cli` installs the `mallops` binary. **Requirements:** Rust **1.88** or later (MSRV `1.88`, Rust 2024 edition) via [rustup](https://rustup.rs).
+The CLI crate `mallops-cli` installs the `mallops` binary. **Requirements:** Rust **1.91** or later (MSRV `1.91`, Rust 2024 edition) via [rustup](https://rustup.rs).
 
 ```bash
 # From crates.io (starting with v0.1.0)

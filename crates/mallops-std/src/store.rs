@@ -10,7 +10,7 @@ use std::io::Cursor;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
-use mallops_core::store::payload;
+use mallops_core::store::payload::{self, PayloadEntry};
 use mallops_core::{
     Artifact, ArtifactId, ArtifactStore, BoxFuture, Error, Manifest, PayloadFile, PayloadSource,
     RelPath, StoreError,
@@ -70,24 +70,36 @@ impl ObjectArtifactStore {
     /// # Errors
     ///
     /// [`Error::Config`] for a URL with user info (`s3://key:secret@…`), a query or fragment, an
-    /// unsupported scheme or a backend that cannot be built. Messages never echo the URL.
+    /// empty (except `memory://`) bucket/container name or one with characters other than
+    /// letters, digits, `.`, `-`, `_`, an invalid prefix, an unsupported scheme or a backend that
+    /// cannot be built. Messages never echo any part of the URL (it may hold a credential pasted
+    /// by mistake).
     pub fn from_url(url: &str) -> Result<Self, Error> {
+        let err = |msg: &str| Error::Config(format!("invalid store URL: {msg}"));
+        // Before any split: a secret key may itself contain `/`.
+        if url.contains('@') {
+            return Err(err(
+                "it must not contain credentials (user or password): they come from the \
+                 environment / provider chain",
+            ));
+        }
+        if url.contains(['?', '#']) {
+            return Err(err("it must not have a query or fragment"));
+        }
         let (scheme, rest) = url
             .split_once("://")
-            .ok_or_else(|| Error::Config("store URL needs a scheme (e.g. `s3://`)".to_owned()))?;
-        let (authority, path) = rest.split_once('/').unwrap_or((rest, ""));
-        if authority.contains('@') {
-            return Err(Error::Config(
-                "store URL must not contain credentials (user or password): they come from the \
-                 environment / provider chain"
-                    .to_owned(),
+            .ok_or_else(|| err("it needs a scheme (e.g. `s3://`)"))?;
+        let (bucket, path) = rest.split_once('/').unwrap_or((rest, ""));
+        let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        if (bucket.is_empty() && scheme != "memory") || !bucket.chars().all(valid) {
+            return Err(err(
+                "the bucket/container name must be non-empty and contain only letters, digits, \
+                 `.`, `-` and `_`",
             ));
         }
-        if rest.contains(['?', '#']) {
-            return Err(Error::Config(
-                "store URL must not have a query or fragment".to_owned(),
-            ));
-        }
+        // object_store errors (`Path::parse`, builders) echo their input: never forwarded.
+        let prefix = Path::parse(path)
+            .map_err(|_| err("the prefix has empty, `.` or `..` segments or invalid characters"))?;
         let store: Arc<dyn ObjectStore> = match scheme {
             "memory" => Arc::new(InMemory::new()),
             #[cfg(feature = "store-s3")]
@@ -95,9 +107,9 @@ impl ObjectArtifactStore {
                 install_tls();
                 Arc::new(
                     object_store::aws::AmazonS3Builder::from_env()
-                        .with_url(url)
+                        .with_bucket_name(bucket)
                         .build()
-                        .map_err(config)?,
+                        .map_err(|_| cloud_config())?,
                 )
             }
             #[cfg(feature = "store-gcs")]
@@ -105,9 +117,9 @@ impl ObjectArtifactStore {
                 install_tls();
                 Arc::new(
                     object_store::gcp::GoogleCloudStorageBuilder::from_env()
-                        .with_url(url)
+                        .with_bucket_name(bucket)
                         .build()
-                        .map_err(config)?,
+                        .map_err(|_| cloud_config())?,
                 )
             }
             #[cfg(feature = "store-azure")]
@@ -115,18 +127,19 @@ impl ObjectArtifactStore {
                 install_tls();
                 Arc::new(
                     object_store::azure::MicrosoftAzureBuilder::from_env()
-                        .with_url(url)
+                        .with_container_name(bucket)
                         .build()
-                        .map_err(config)?,
+                        .map_err(|_| cloud_config())?,
                 )
             }
-            other => {
-                return Err(Error::Config(format!(
-                    "unsupported store URL scheme `{other}`: use memory://, or s3:// gs:// az:// with the store-s3 / store-gcs / store-azure feature"
-                )));
+            _ => {
+                return Err(err(
+                    "unsupported scheme: use memory://, or s3:// gs:// az:// with the store-s3 / \
+                     store-gcs / store-azure feature",
+                ));
             }
         };
-        Self::new(store, path)
+        Ok(Self { store, prefix })
     }
 
     fn key(&self, rest: &str) -> Result<Path, Error> {
@@ -192,8 +205,19 @@ impl ObjectArtifactStore {
             .read(&self.manifest_key(id)?)
             .await?
             .ok_or(StoreError::NotFound(*id))?;
-        serde_json::from_slice(&bytes)
-            .map_err(|e| corrupted(id, format!("malformed manifest.json: {e}")))
+        let manifest: Manifest = serde_json::from_slice(&bytes)
+            .map_err(|e| corrupted(id, format!("malformed manifest.json: {e}")))?;
+        if manifest.schema_version != Manifest::SCHEMA_VERSION {
+            return Err(corrupted(
+                id,
+                format!(
+                    "unsupported manifest schema_version {}, expected {}",
+                    manifest.schema_version,
+                    Manifest::SCHEMA_VERSION
+                ),
+            ));
+        }
+        Ok(manifest)
     }
 
     /// The stored payload files of `id` as `(relative path, object key)`.
@@ -227,8 +251,12 @@ fn install_tls() {
 }
 
 #[cfg(feature = "_store-cloud")]
-fn config(e: object_store::Error) -> Error {
-    Error::Config(format!("cannot open object store: {e}"))
+fn cloud_config() -> Error {
+    Error::Config(
+        "cannot open object store: check the backend's credential, region and account variables \
+         in the environment"
+            .to_owned(),
+    )
 }
 
 fn backend(e: object_store::Error) -> Error {
@@ -265,11 +293,15 @@ impl ArtifactStore for ObjectArtifactStore {
         payload: PayloadSource<'a>,
     ) -> BoxFuture<'a, Result<ArtifactId, Error>> {
         Box::pin(async move {
+            payload::check_schema(&manifest)?;
             let entries = payload::collect_async(payload).await?;
-            // Pass 1: hash, one file in memory at a time.
+            // Pass 1: hash, one file in memory at a time (in-memory slices are not copied).
             let mut files = Vec::with_capacity(entries.len());
             for (rel, entry) in &entries {
-                files.push(PayloadFile::from_bytes(rel.clone(), &entry.read().await?));
+                files.push(match entry {
+                    PayloadEntry::Bytes(bytes) => PayloadFile::from_bytes(rel.clone(), bytes),
+                    file => PayloadFile::from_bytes(rel.clone(), &file.read().await?),
+                });
             }
             let id = ArtifactId::compute(&manifest, &files)?;
             let manifest_key = self.manifest_key(&id)?;
@@ -475,23 +507,243 @@ mod tests {
     }
 
     #[test]
-    fn url_with_credentials_or_query_is_rejected() {
-        for url in [
-            "s3://AKIDEXAMPLE:topsecret@bucket/prefix",
-            "s3://AKIDEXAMPLE@bucket",
-            "memory://user:topsecret@x/",
-            "az://container/prefix?sig=topsecret",
+    fn bad_url_is_rejected_without_echo() {
+        // (URL, fragments that must not appear in the error)
+        for (url, secrets) in [
+            (
+                // An AWS secret key commonly contains `/`.
+                "s3://AKIAEXAMPLE:wJal/K7MD/bPx@bucket/p",
+                &["AKIAEXAMPLE", "wJal", "K7MD", "bPx"][..],
+            ),
+            ("s3://AKIAEXAMPLE@bucket", &["AKIAEXAMPLE"]),
+            ("s3://mybkt:hunter2/p", &["mybkt", "hunter2"]),
+            ("memory://usr9:hunter2@x/", &["usr9", "hunter2"]),
+            (
+                "az://container/prefix?sig=hunter2",
+                &["container", "hunter2"],
+            ),
+            ("s3+hunter2://bkt/p", &["hunter2", "bkt"]),
+            ("hunter2", &["hunter2"]),
+            ("memory://bkt/a/../hunter2", &["bkt", "hunter2"]),
+            ("memory://bkt/a//hunter2", &["bkt", "hunter2"]),
         ] {
             let err = ObjectArtifactStore::from_url(url).unwrap_err();
             assert!(matches!(err, Error::Config(_)), "{url}: {err:?}");
-            let msg = err.to_string();
-            assert!(!msg.contains("topsecret") && !msg.contains("AKID"), "{msg}");
+            let msg = format!("{err} {err:?}");
+            assert_eq!(
+                msg.contains("credentials"),
+                url.contains('@'),
+                "{url}: {msg}"
+            );
+            for secret in secrets {
+                assert!(!msg.contains(secret), "{url}: {msg}");
+            }
+        }
+    }
+
+    async fn etag(store: &InMemory, key: &str) -> u64 {
+        let tag = store.head(&Path::from(key)).await.unwrap().e_tag.unwrap();
+        tag.trim_matches('"').parse().unwrap()
+    }
+
+    #[tokio::test]
+    async fn manifest_is_written_last_and_existing_artifact_is_not_reuploaded() {
+        // `InMemory` numbers its puts: the e-tag of an object is the order it was written in.
+        let inner = Arc::new(InMemory::new());
+        let store = ObjectArtifactStore::new(Arc::clone(&inner) as _, "p").unwrap();
+        let put = || {
+            store.put(
+                Manifest::new(ArtifactKind::Blob, "bin"),
+                PayloadSource::Files(
+                    [("a.bin", &b"aaa"[..]), ("sub/b.bin", b"bbb")]
+                        .into_iter()
+                        .map(|(p, b)| (RelPath::parse(p).unwrap(), b))
+                        .collect(),
+                ),
+            )
+        };
+        let id = put().await.unwrap();
+        let manifest = etag(&inner, &format!("p/artifacts/{id}/manifest.json")).await;
+        for rel in ["a.bin", "sub/b.bin"] {
+            let file = etag(&inner, &format!("p/artifacts/{id}/payload/{rel}")).await;
+            assert!(file < manifest, "{rel} written after the manifest");
+        }
+
+        assert_eq!(put().await.unwrap(), id);
+        inner
+            .put(&Path::from("probe"), b"x".to_vec().into())
+            .await
+            .unwrap();
+        assert_eq!(
+            etag(&inner, "probe").await,
+            manifest + 1,
+            "the second put of an existing artifact uploaded again"
+        );
+    }
+
+    /// A put that fails after uploading part of the payload leaves no artifact behind; also
+    /// covers a file changed between the hashing pass and the upload pass.
+    #[cfg(feature = "_store-cloud")] // `ThrottledStore` needs object_store's `tokio` feature
+    #[tokio::test]
+    async fn interrupted_put_leaves_no_artifact() {
+        use object_store::throttle::{ThrottleConfig, ThrottledStore};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir(&src).unwrap();
+        std::fs::write(src.join("a.bin"), b"aaa").unwrap();
+        std::fs::write(src.join("b.bin"), b"bbb").unwrap();
+        let manifest = Manifest::new(ArtifactKind::Blob, "bin");
+        let id = ArtifactId::compute(
+            &manifest,
+            &[
+                PayloadFile::from_bytes(RelPath::parse("a.bin").unwrap(), b"aaa"),
+                PayloadFile::from_bytes(RelPath::parse("b.bin").unwrap(), b"bbb"),
+            ],
+        )
+        .unwrap();
+
+        let inner = Arc::new(InMemory::new());
+        // The only backend call between the passes is the manifest `head`: slowing it opens a
+        // window to change `b.bin` after it was hashed and before it is uploaded.
+        // ponytail: timing-based (pass 1 on two 3-byte files must end within 500 ms, the head
+        // waits 3 s); a recording `ObjectStore` wrapper would need the `futures` crate.
+        let throttled = ThrottledStore::new(
+            Arc::clone(&inner),
+            ThrottleConfig {
+                wait_get_per_call: std::time::Duration::from_secs(3),
+                ..ThrottleConfig::default()
+            },
+        );
+        let store = ObjectArtifactStore::new(Arc::new(throttled), "p").unwrap();
+        let put = store.put(manifest, PayloadSource::Dir(&src));
+        let change = tokio::task::spawn_blocking({
+            let b = src.join("b.bin");
+            move || {
+                std::thread::sleep(std::time::Duration::from_millis(500));
+                std::fs::write(b, b"BBB").unwrap();
+            }
+        });
+        let (got, changed) = tokio::join!(put, change);
+        changed.unwrap();
+        let err = got.unwrap_err();
+        assert!(err.to_string().contains("changed during put"), "{err:?}");
+
+        // `a.bin` was uploaded, the manifest (the commit) was not.
+        inner
+            .head(&Path::from(format!("p/artifacts/{id}/payload/a.bin")))
+            .await
+            .unwrap();
+        let store = ObjectArtifactStore::new(inner, "p").unwrap();
+        assert!(!store.exists(&id).await.unwrap());
+        assert!(store.get(&id).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
+    async fn get_rejects_unsupported_schema_version() {
+        let inner = Arc::new(InMemory::new());
+        let store = ObjectArtifactStore::new(Arc::clone(&inner) as _, "").unwrap();
+        let id = store
+            .put(
+                Manifest::new(ArtifactKind::Blob, "bin"),
+                PayloadSource::Bytes(b"x"),
+            )
+            .await
+            .unwrap();
+        let key = Path::from(format!("artifacts/{id}/manifest.json"));
+        let raw = inner.get(&key).await.unwrap().bytes().await.unwrap();
+        let mut json: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+        json["schema_version"] = 999.into();
+        inner
+            .put(&key, json.to_string().into_bytes().into())
+            .await
+            .unwrap();
+        let err = store.get(&id).await.unwrap_err();
+        assert!(
+            matches!(err, Error::Store(StoreError::Corrupted { .. })),
+            "{err:?}"
+        );
+    }
+
+    /// AC #4 of #108: a secret used by a block reaches no stored object (cache entries and
+    /// `runs/<id>/lineage.json` under `meta/` included), as `lineage_leak.rs` checks for `LocalStore`.
+    #[tokio::test]
+    async fn secret_absent_from_every_object_after_a_run() {
+        use mallops_core::{
+            Block, BlockOutcome, BlockRegistry, BlockSpec, Context, Digest, DraftPayload, Inputs,
+            JsonSink, MemorySecretProvider, OutputDraft, OutputDrafts, PipelineBuilder, Port,
+            Runtime, RuntimeConfig, Stage,
+        };
+
+        const SECRET: &str = "s3cr3t-T0KEN-4f9a1c";
+
+        struct Auth(BlockSpec);
+        impl Block for Auth {
+            fn spec(&self) -> &BlockSpec {
+                &self.0
+            }
+            fn run<'a>(
+                &'a self,
+                ctx: &'a Context,
+                _: Inputs,
+            ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+                Box::pin(async move {
+                    let token = ctx.secret("TOKEN")?;
+                    assert_eq!(token.expose(), SECRET);
+                    let proof = Digest::hash(token.expose().as_bytes());
+                    let draft = OutputDraft::new(
+                        Manifest::new(ArtifactKind::Blob, "text"),
+                        DraftPayload::Bytes(format!("authorized {proof}").into_bytes()),
+                    );
+                    Ok(BlockOutcome::Produced(
+                        OutputDrafts::new().with("out", draft),
+                    ))
+                })
+            }
+        }
+
+        let mut reg = BlockRegistry::new();
+        let spec = BlockSpec::new("t/auth", "1", Stage::Custom)
+            .with_output(Port::new("out", ArtifactKind::Blob));
+        reg.register(Arc::new(Auth(spec))).unwrap();
+        let mut builder = PipelineBuilder::new("anti-leak");
+        builder
+            .block("auth", "t/auth".parse().unwrap())
+            .with(serde_json::json!({ "token": "${secret:TOKEN}" }));
+        let pipeline = builder.build(&reg).unwrap();
+
+        let inner = Arc::new(InMemory::new());
+        let store: Arc<dyn ArtifactStore> =
+            Arc::new(ObjectArtifactStore::new(Arc::clone(&inner) as _, "p").unwrap());
+        let work = tempfile::tempdir().unwrap();
+        let mut cfg = RuntimeConfig::new(Arc::clone(&store));
+        cfg.lineage = vec![Arc::new(JsonSink::new(Arc::clone(&store)))];
+        cfg.secret_provider =
+            Arc::new(MemorySecretProvider::default().with_secret("TOKEN", SECRET));
+        cfg.workdir_root = work.path().to_path_buf();
+        let summary = Runtime::new(cfg).run(&pipeline).await.unwrap();
+        assert!(summary.is_success(), "{:?}", summary.nodes);
+
+        let all = ObjectArtifactStore::new(Arc::clone(&inner) as _, "").unwrap();
+        let keys = all.list(&Path::from("p")).await.unwrap();
+        let lineage = format!("p/meta/runs/{}/lineage.json", summary.run_id);
+        assert!(keys.iter().any(|k| k.as_ref() == lineage), "{keys:?}");
+        assert!(
+            keys.iter().any(|k| k.as_ref().starts_with("p/meta/cache/")),
+            "{keys:?}"
+        );
+        for key in &keys {
+            let bytes = inner.get(key).await.unwrap().bytes().await.unwrap();
+            assert!(
+                !bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()),
+                "secret in {key}"
+            );
         }
     }
 
     #[test]
     fn unsupported_scheme_is_rejected() {
-        for url in ["ftp://host/x", "no-scheme", "file:///tmp/x"] {
+        for url in ["ftp://host/x", "no-scheme", "file:///tmp/x", "s3://"] {
             let err = ObjectArtifactStore::from_url(url).unwrap_err();
             assert!(matches!(err, Error::Config(_)), "{url}: {err:?}");
         }

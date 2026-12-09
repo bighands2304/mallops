@@ -1,8 +1,9 @@
 //! Shared payload collection, validation and materialization for [`ArtifactStore`](super::ArtifactStore)
 //! implementations.
 //!
-//! Backends outside this crate use [`collect_async`], [`PayloadEntry::read`] and [`materialize`];
-//! in-crate callers in async contexts invoke `collect` inside `tokio::task::spawn_blocking`.
+//! Backends outside this crate use [`check_schema`], [`collect_async`], [`PayloadEntry::read`] and
+//! [`materialize`]; in-crate callers in async contexts invoke `collect` inside
+//! `tokio::task::spawn_blocking`.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -122,8 +123,12 @@ impl PayloadEntry<'_> {
     }
 }
 
-/// Rejects a manifest whose `schema_version` is not supported (shared by every store's `put`).
-pub(crate) fn check_schema(manifest: &Manifest) -> Result<(), Error> {
+/// Rejects a manifest whose `schema_version` is not supported; every store's `put` calls it first.
+///
+/// # Errors
+///
+/// [`Error::UnsupportedSchemaVersion`] unless `schema_version` is [`Manifest::SCHEMA_VERSION`].
+pub fn check_schema(manifest: &Manifest) -> Result<(), Error> {
     if manifest.schema_version != Manifest::SCHEMA_VERSION {
         return Err(Error::UnsupportedSchemaVersion {
             found: manifest.schema_version,

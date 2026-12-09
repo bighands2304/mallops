@@ -115,6 +115,53 @@ async fn fetch_is_an_isolated_copy<S: ArtifactStore>(store: &S) {
     assert_eq!(std::fs::read(dest2.join("sub/dir/b.bin")).unwrap(), b"bbb");
 }
 
+async fn file_and_dir_sources_round_trip<S: ArtifactStore>(store: &S) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("model.bin"), b"model bytes").unwrap();
+    std::fs::write(src.join("sub/b.txt"), b"nested").unwrap();
+
+    // `File` is stored under its file name; equal to the same bytes given in memory.
+    let id = store
+        .put(manifest(), PayloadSource::File(&src.join("model.bin")))
+        .await
+        .unwrap();
+    let same = store
+        .put(manifest(), files(&[("model.bin", b"model bytes")]))
+        .await
+        .unwrap();
+    assert_eq!(id, same);
+    store.verify(&id).await.unwrap();
+    let out = tmp.path().join("out-file");
+    store.fetch(&id, &out).await.unwrap();
+    assert_eq!(
+        std::fs::read(out.join("model.bin")).unwrap(),
+        b"model bytes"
+    );
+
+    let id = store
+        .put(manifest(), PayloadSource::Dir(&src))
+        .await
+        .unwrap();
+    let same = store
+        .put(
+            manifest(),
+            files(&[("model.bin", b"model bytes"), ("sub/b.txt", b"nested")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(id, same);
+    store.verify(&id).await.unwrap();
+    let out = tmp.path().join("out-dir");
+    store.fetch(&id, &out).await.unwrap();
+    assert_eq!(
+        std::fs::read(out.join("model.bin")).unwrap(),
+        b"model bytes"
+    );
+    assert_eq!(std::fs::read(out.join("sub/b.txt")).unwrap(), b"nested");
+}
+
 async fn fetch_rejects_non_empty_or_symlinked_dest<S: ArtifactStore>(store: &S) {
     let id = store
         .put(
@@ -380,6 +427,8 @@ where
     unknown_id_is_none(&store).await;
     let (store, _guard) = make();
     fetch_is_an_isolated_copy(&store).await;
+    let (store, _guard) = make();
+    file_and_dir_sources_round_trip(&store).await;
     let (store, _guard) = make();
     fetch_rejects_non_empty_or_symlinked_dest(&store).await;
     let (store, _guard) = make();

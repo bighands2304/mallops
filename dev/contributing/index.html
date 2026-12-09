@@ -1539,6 +1539,7 @@ cargo<span class="w"> </span>+1.91<span class="w"> </span>check<span class="w"> 
 <li><strong>MSRV:</strong> <code>cargo +1.91 check --workspace --locked</code> against Rust 1.91 (<code>rust-version</code> in <code>Cargo.toml</code>).</li>
 <li><strong>Workflow security:</strong> <a href="https://docs.zizmor.sh">zizmor</a> on <code>.github/</code> (<code>uvx zizmor .</code>; config in <code>.github/zizmor.yml</code>).</li>
 </ul>
+<p>The required checks of the <code>dev</code> and <code>main</code> rulesets are <code>ci-ok</code> and the three <code>test</code> legs (<code>test (ubuntu-latest)</code>, <code>test (macos-latest)</code>, <code>test (windows-latest)</code>). GitHub reports the matrix as one aggregate result, and a leg cancelled by the runner does not fail <code>ci-ok</code>: if a leg is cancelled, re-run it (Re-run failed jobs) before merging.</p>
 <h2 id="documentation">Documentation<a class="headerlink" href="#documentation" title="Permanent link">&para;</a></h2>
 <p>The site is built with <a href="https://squidfunk.github.io/mkdocs-material/">MkDocs Material</a> from <code>docs/</code> and published on GitHub Pages, versioned with <a href="https://github.com/jimporter/mike">mike</a>: <code>/dev/</code> follows the <code>dev</code> branch, <code>/X.Y/</code> is published at each release, <code>/latest/</code> points to the newest stable one.</p>
 <div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </span>docs/requirements.txt

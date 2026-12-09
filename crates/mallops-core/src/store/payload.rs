@@ -1,24 +1,30 @@
-//! Shared synchronous payload collection and validation for [`ArtifactStore`](super::ArtifactStore)
+//! Shared payload collection, validation and materialization for [`ArtifactStore`](super::ArtifactStore)
 //! implementations.
 //!
-//! Callers in async contexts should invoke [`collect`] inside `tokio::task::spawn_blocking`.
+//! Backends outside this crate use [`collect_async`], [`PayloadEntry::read`] and [`materialize`];
+//! in-crate callers in async contexts invoke `collect` inside `tokio::task::spawn_blocking`.
 
 use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
 use crate::{Error, Manifest, PayloadSource, RelPath, StoreError};
 
 /// A single validated payload entry ready for ingestion into a store.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum PayloadEntry<'a> {
+#[non_exhaustive]
+pub enum PayloadEntry<'a> {
     /// A regular file on the local filesystem (verified non-symlink at collection time).
+    #[non_exhaustive]
     File {
+        /// Path of the file as collected.
         path: PathBuf,
+        /// Device id observed at collection time, re-checked when the file is opened.
         #[cfg(unix)]
         dev: u64,
+        /// Inode observed at collection time, re-checked when the file is opened.
         #[cfg(unix)]
         ino: u64,
     },
@@ -92,6 +98,28 @@ impl PayloadEntry<'_> {
 
         Ok(file)
     }
+
+    /// Reads the whole entry into memory; a file is re-verified (same regular file seen by
+    /// [`collect_async`]) and read on a blocking thread.
+    ///
+    /// # Errors
+    ///
+    /// [`StoreError::InvalidPayload`] if the file changed since collection, [`StoreError::Io`]
+    /// on read failures.
+    pub async fn read(&self) -> Result<Vec<u8>, Error> {
+        let mut file = match self {
+            Self::Bytes(bytes) => return Ok(bytes.to_vec()),
+            // ponytail: open + fstat run inline (cheap); only the read goes to a blocking thread.
+            Self::File { .. } => self.open_verified()?,
+        };
+        tokio::task::spawn_blocking(move || {
+            let mut buf = Vec::new();
+            file.read_to_end(&mut buf).map(|_| buf)
+        })
+        .await
+        .map_err(|e| StoreError::Backend(e.to_string()))?
+        .map_err(|e| StoreError::Io(e).into())
+    }
 }
 
 /// Rejects a manifest whose `schema_version` is not supported (shared by every store's `put`).
@@ -161,7 +189,15 @@ pub(crate) fn walk_files(root: &Path, ignore_not_found: bool) -> io::Result<Vec<
 ///
 /// This protects against content planted in `dest` *before* the call, not against a concurrent
 /// writer in `dest`. On error `dest` may be left partially populated: retry with a new directory.
-pub(crate) fn materialize<R, I>(dest: &Path, entries: I) -> Result<(), Error>
+///
+/// Blocking: call it from `tokio::task::spawn_blocking` in async code.
+///
+/// # Errors
+///
+/// [`StoreError::InvalidPayload`] if `dest` is a symlink, not a directory or not empty;
+/// [`StoreError::Io`] on filesystem failures (including an already-existing entry); any error
+/// yielded by `entries`.
+pub fn materialize<R, I>(dest: &Path, entries: I) -> Result<(), Error>
 where
     R: io::Read,
     I: IntoIterator<Item = Result<(RelPath, R), Error>>,
@@ -297,6 +333,36 @@ pub(crate) fn collect<'a>(
 
     check_path_collisions(&entries)?;
     Ok(entries)
+}
+
+/// Validates `payload` with the rules of [`ArtifactStore::put`](super::ArtifactStore::put) and
+/// returns its entries keyed by [`RelPath`], walking [`PayloadSource::File`] /
+/// [`PayloadSource::Dir`] on a blocking thread.
+///
+/// # Errors
+///
+/// [`StoreError::InvalidPayload`] for symlinks and special files, [`Error::InvalidPath`] for
+/// invalid names and case-folding / file-vs-directory collisions.
+pub async fn collect_async<'a>(
+    payload: PayloadSource<'a>,
+) -> Result<BTreeMap<RelPath, PayloadEntry<'a>>, Error> {
+    let (path, is_dir) = match payload {
+        PayloadSource::File(path) => (path.to_path_buf(), false),
+        PayloadSource::Dir(path) => (path.to_path_buf(), true),
+        other => return collect(other),
+    };
+    tokio::task::spawn_blocking(move || {
+        let mut entries = BTreeMap::new();
+        if is_dir {
+            collect_dir(&path, &mut entries)?;
+        } else {
+            collect_single_file(&path, &mut entries)?;
+        }
+        check_path_collisions(&entries)?;
+        Ok(entries)
+    })
+    .await
+    .map_err(|e| StoreError::Backend(e.to_string()))?
 }
 
 fn regular_file(path: &Path) -> Result<fs::Metadata, Error> {

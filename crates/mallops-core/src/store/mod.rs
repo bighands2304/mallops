@@ -3,7 +3,7 @@
 //! See `docs/ARCHITECTURE.md` §6.1 and `docs/adr/0007-core-contracts-revision.md` (D3).
 
 mod local;
-pub(crate) mod payload;
+pub mod payload;
 
 pub use local::LocalStore;
 
@@ -14,8 +14,7 @@ use std::pin::Pin;
 
 use thiserror::Error;
 
-#[cfg(test)]
-mod conformance;
+pub mod conformance;
 mod memory;
 
 pub use memory::MemoryStore;

@@ -234,5 +234,8 @@ mod tests {
         );
     }
 
-    super::super::conformance::conformance_tests!(|| (MemoryStore::new(), ()));
+    #[tokio::test]
+    async fn conformance() {
+        crate::store::conformance::check_store(|| (MemoryStore::new(), ())).await;
+    }
 }

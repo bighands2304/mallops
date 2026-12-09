@@ -21,13 +21,18 @@ const LATEST_DOC_VERSION: u32 = 1;
 enum StoreKind {
     Local,
     Memory,
+    /// Remote object store addressed by a URL in `store.path` (`s3://`, `gs://`, `az://`).
+    Object,
 }
 
 fn parse_store_kind(kind: &str) -> anyhow::Result<StoreKind> {
     match kind {
         "local" => Ok(StoreKind::Local),
         "memory" => Ok(StoreKind::Memory),
-        other => anyhow::bail!("unsupported store kind `{other}` (supported: `local`, `memory`)"),
+        "object" => Ok(StoreKind::Object),
+        other => anyhow::bail!(
+            "unsupported store kind `{other}` (supported: `local`, `memory`, `object`)"
+        ),
     }
 }
 
@@ -71,7 +76,21 @@ pub(crate) fn open_store(
     match parse_store_kind(&cfg.store.kind)? {
         StoreKind::Local => Ok(Arc::new(LocalStore::new(base.join(&cfg.store.path))?)),
         StoreKind::Memory => Ok(Arc::new(MemoryStore::new())),
+        StoreKind::Object => open_object_store(&cfg.store.path),
     }
+}
+
+/// `from_url` rejects credentials in the URL and never echoes it in its errors.
+#[cfg(feature = "store-remote")]
+fn open_object_store(url: &str) -> anyhow::Result<Arc<dyn ArtifactStore>> {
+    Ok(Arc::new(mallops_std::store::ObjectArtifactStore::from_url(
+        url,
+    )?))
+}
+
+#[cfg(not(feature = "store-remote"))]
+fn open_object_store(_url: &str) -> anyhow::Result<Arc<dyn ArtifactStore>> {
+    anyhow::bail!("store kind `object` needs a `mallops` built with the `store-remote` feature")
 }
 
 /// Like [`open_store`], but a local store must already exist (it is never created).
@@ -299,5 +318,49 @@ mod tests {
         );
         let err = check_backends(&bad_sink).unwrap_err().to_string();
         assert!(err.contains("openlineage"), "{err}");
+    }
+
+    #[test]
+    fn run_object_store_kind_opens_memory_url_and_rejects_credentials() {
+        let ok = parse_cfg(
+            "version: 1\nname: p\nstore: { kind: object, path: \"memory://\" }\nblocks: {}\n",
+        );
+        assert!(check_backends(&ok).is_ok());
+        #[cfg(feature = "store-remote")]
+        {
+            assert!(open_store(Path::new("."), &ok).is_ok());
+            let secret = "s3://AKIDEXAMPLE:topsecret@bucket/p";
+            let bad = parse_cfg(&format!(
+                "version: 1\nname: p\nstore: {{ kind: object, path: \"{secret}\" }}\nblocks: {{}}\n"
+            ));
+            let err = open_store(Path::new("."), &bad).err().unwrap().to_string();
+            assert!(err.contains("credentials"), "{err}");
+            assert!(
+                !err.contains("topsecret") && !err.contains("AKIDEXAMPLE"),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(feature = "store-remote")]
+    #[test]
+    fn run_object_store_rerun_is_full_cache_hit() {
+        let yaml = "version: 1\nname: p\nblocks:\n  z:\n    use: core/noop\n  a:\n    use: core/noop\n    in:\n      in: z.out\n";
+        let cfg = PipelineConfig::from_yaml_str(yaml, "t.yaml", &|_| None).unwrap();
+        let pipeline = cfg.validate(&crate::registry().unwrap()).unwrap();
+        let store: Arc<dyn ArtifactStore> = Arc::new(
+            mallops_std::store::ObjectArtifactStore::from_url("memory://bucket/pfx").unwrap(),
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let go = || {
+            let mut c = RuntimeConfig::new(Arc::clone(&store));
+            c.lineage = build_lineage(pipeline.config(), &store).unwrap();
+            rt.block_on(Runtime::new(c).run(&pipeline)).unwrap()
+        };
+        let first = go();
+        assert!(first.is_success() && first.nodes.values().all(|n| !n.cached));
+        let second = go();
+        assert!(second.is_success());
+        assert!(second.nodes.values().all(|n| n.cached), "{second:?}");
     }
 }

@@ -76,6 +76,21 @@ fn serve_errors_without_run_or_with_memory_store() {
         "{}",
         stderr(&out)
     );
+
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &PIPELINE.replace(
+            "blocks:",
+            "store: { kind: object, path: \"memory://\" }\nblocks:",
+        ),
+    );
+    let out = run_cli(wd.path(), &["serve"]);
+    assert!(
+        stderr(&out).contains("error: serve needs a persistent store"),
+        "{}",
+        stderr(&out)
+    );
 }
 
 #[cfg(unix)]

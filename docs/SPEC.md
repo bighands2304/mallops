@@ -65,7 +65,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 
 **b) Artifact store** — the internal mechanism through which blocks hand artifacts to each other. Not a block: it sits on every edge of the DAG.
 - FR-STO-2: the core defines the immutable `ArtifactStore` contract (plus an auxiliary metadata API for cache entries, run lineage records, and future registry entries) and ships two minimal implementations: `local` (filesystem, default) and `memory` (ephemeral, for tests and throwaway runs) — v0.1 ([ADR-0007](adr/0007-core-contracts-revision.md)).
-- FR-STO-3: remote backends (S3, GCS, Azure, …) are optional (`mallops-std` features or plugins) — v0.2.
+- FR-STO-3: remote backends (S3, GCS, Azure, …) are optional (`mallops-std` features or plugins) — v0.2. `ObjectArtifactStore` in `mallops-std` (features `store-s3`, `store-gcs`, `store-azure`; `mallops-cli` feature `store-remote`, on by default) implements it on `object_store`: `store: { kind: object, path: "s3://bucket/prefix" }` (also `gs://`, `az://`). Credentials come only from the environment / provider chain; URLs with user info are rejected. See [Artifact stores](reference/store.md).
 - FR-STO-4: content addressing (canonical BLAKE3 over manifest and payload, excluding run provenance) — identical content is stored once; enables caching and resume.
 - FR-STO-5: garbage collection of artifacts unreachable from retained runs — v0.2.
 

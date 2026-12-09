@@ -1,0 +1,61 @@
+---
+since: 0.2.0
+---
+
+# Artifact stores
+
+The `store:` section of [`mallops.yaml`](../guides/pipeline-yaml.md) picks where artifacts, the cache index,
+lineage and `runs/latest.json` live ([SPEC FR-STO-3](../SPEC.md), [ARCHITECTURE §6.1](../ARCHITECTURE.md#61-artifact-store)).
+
+| `kind` | `path` | Notes |
+| --- | --- | --- |
+| `local` (default) | directory, relative to `mallops.yaml` (default `.mallops`) | Persistent; read-only payloads. |
+| `memory` | ignored | Ephemeral: gone when the process exits. `mallops serve` refuses it. |
+| `object` <!-- md:since 0.2.0 --> | URL | Remote store on S3, GCS or Azure. |
+
+```yaml
+store:
+  kind: object
+  path: "s3://my-bucket/mallops/churn"   # also gs://bucket/prefix, az://container/prefix
+```
+
+## URLs
+
+`s3://bucket/prefix`, `gs://bucket/prefix` and `az://container/prefix`; `memory://` gives an in-process
+store for tests (not persistent, so `mallops serve` rejects it). `file://` is not supported: use `kind: local`.
+`path` supports `${env:NAME}` interpolation.
+
+A URL with user info (`s3://key:secret@bucket`), a query or a fragment is rejected, and the error never echoes the URL.
+
+## Features
+
+In `mallops-std`, `ObjectArtifactStore` lives in `mallops_std::store`, one Cargo feature per backend:
+`store-s3`, `store-gcs`, `store-azure`. In `mallops-cli`, the `store-remote` feature enables all three and is on
+by default, so release binaries include them. Without it, `kind: object` fails with a clear error.
+HTTPS uses rustls with the `ring` provider (no OpenSSL, no aws-lc).
+
+## Credentials
+
+Credentials never go in `mallops.yaml`, cache keys or lineage. They come only from the environment and the
+provider chain of the [`object_store`](https://docs.rs/object_store) crate: the standard `AWS_*`
+(`AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION`, `AWS_ENDPOINT`, …), `GOOGLE_*`
+(`GOOGLE_SERVICE_ACCOUNT`, …) and `AZURE_STORAGE_*` variables, plus instance or workload identity where the
+backend supports it.
+
+## Behavior
+
+- **Same layout as `local`** under the prefix: `artifacts/<hash>/payload/…`, `artifacts/<hash>/manifest.json`
+  and `meta/…` (cache, `runs/<id>/lineage.json`, `runs/latest.json`).
+- **Immutable.** `put` is idempotent on an existing id. Payload files are uploaded first and the manifest last:
+  the manifest is the commit, so an interrupted upload is never visible as an artifact.
+- **Verified.** `fetch` and `mallops store verify` download the payload and recompute the artifact digest; a
+  tampered or truncated object is reported as corrupted. `fetch` always writes a local copy.
+- A run and its re-run on the same store are a full cache hit.
+
+## Limits
+
+- One payload file is held in memory at a time, and uploads are single requests (no multipart): a file must fit
+  in memory and in the backend's single-PUT limit (5 GiB on S3).
+- `put_meta` is not atomic against concurrent writers of the same key (the prefix rule of `object_store`
+  applies); run one pipeline per store prefix at a time.
+- No garbage collection of old artifacts yet.

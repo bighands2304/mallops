@@ -12,3 +12,10 @@
     })();
   </script>
 {% endblock %}
+
+{% block outdated %}
+  You're viewing documentation for an unreleased or older version.
+  <a href="{{ '../' ~ base_url }}">
+    <strong>Go to the latest release.</strong>
+  </a>
+{% endblock %}

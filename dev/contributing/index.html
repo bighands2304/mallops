@@ -1558,7 +1558,7 @@ mkdocs<span class="w"> </span>build<span class="w"> </span>--strict<span class="
 </ol>
 <p>Published releases are immutable (assets cannot be added, replaced or deleted). If a release run fails, use <strong>Re-run failed jobs</strong>:
 <em>Re-run all jobs</em> would stop on the existing tag (tags <code>v*</code> cannot be deleted) or, for a beta, cut the next beta number.</p>
-<p>Required secrets: <code>RELEASE_TOKEN</code> (repository secret, fine-grained PAT or GitHub App token with contents + pull-requests write, so bot-created branches/PRs trigger CI) and <code>CARGO_REGISTRY_TOKEN</code> (in the <code>release</code> environment, for crates.io).</p>
+<p>Required secret: <code>RELEASE_TOKEN</code> (repository secret, fine-grained PAT or GitHub App token with contents + pull-requests write, so bot-created branches/PRs trigger CI); crates.io publishing uses Trusted Publishing (OIDC) from the <code>publish</code> job in the <code>release</code> environment, so no crates.io token is needed.</p>
 <h2 id="architecture-changes">Architecture changes<a class="headerlink" href="#architecture-changes" title="Permanent link">&para;</a></h2>
 <p>Significant design changes need an ADR in <a href="https://bighands2304.github.io/mallops/latest/adr/">docs/adr/</a> submitted with or before the implementation.</p>
 <h2 id="license">License<a class="headerlink" href="#license" title="Permanent link">&para;</a></h2>

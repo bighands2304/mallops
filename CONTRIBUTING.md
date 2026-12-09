@@ -83,6 +83,8 @@ CI also runs, and `ci-ok` requires:
 - **MSRV:** `cargo +1.91 check --workspace --locked` against Rust 1.91 (`rust-version` in `Cargo.toml`).
 - **Workflow security:** [zizmor](https://docs.zizmor.sh) on `.github/` (`uvx zizmor .`; config in `.github/zizmor.yml`).
 
+The required checks of the `dev` and `main` rulesets are `ci-ok` and the three `test` legs (`test (ubuntu-latest)`, `test (macos-latest)`, `test (windows-latest)`). GitHub reports the matrix as one aggregate result, and a leg cancelled by the runner does not fail `ci-ok`: if a leg is cancelled, re-run it (Re-run failed jobs) before merging.
+
 ## Documentation
 
 The site is built with [MkDocs Material](https://squidfunk.github.io/mkdocs-material/) from `docs/` and published on GitHub Pages, versioned with [mike](https://github.com/jimporter/mike): `/dev/` follows the `dev` branch, `/X.Y/` is published at each release, `/latest/` points to the newest stable one.

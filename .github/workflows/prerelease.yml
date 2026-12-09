@@ -42,3 +42,11 @@ jobs:
     uses: ./.github/workflows/build-binaries.yml
     with:
       tag: ${{ needs.tag.outputs.tag }}
+
+  docs:
+    needs: [tag, binaries]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/docs.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}

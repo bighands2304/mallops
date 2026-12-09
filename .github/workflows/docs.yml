@@ -1,7 +1,9 @@
 name: Docs
 
 # PRs: strict build (broken links fail).  Push on dev: deploy /dev/.
-# Releases: called by release.yml to deploy /X.Y/ and move the `latest` alias.
+# Releases: called by release.yml to deploy /X.Y/ and move the `latest` alias
+# (and drop /beta/). Betas: called by prerelease.yml with a tag containing '-'
+# (vX.Y.Z-beta.N) to deploy /beta/ only, leaving `latest` and the default alone.
 on:
   pull_request:
     paths: ["docs/**", "overrides/**", "mkdocs.yml", "CONTRIBUTING.md"]
@@ -12,7 +14,7 @@ on:
   workflow_call:
     inputs:
       tag:
-        description: Release tag (vX.Y.Z)
+        description: Release tag (vX.Y.Z, or vX.Y.Z-beta.N for a pre-release)
         required: true
         type: string
 
@@ -70,10 +72,15 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git fetch origin gh-pages --depth=1 || true
-          if [ -n "$TAG" ]; then
+          if [[ "$TAG" == *-* ]]; then
+            # Pre-release: only /beta/, never `latest` nor the site default.
+            mike deploy --push --title "${TAG#v}" beta
+          elif [ -n "$TAG" ]; then
             minor=$(echo "${TAG#v}" | cut -d. -f1,2)
             mike deploy --push --update-aliases "$minor" latest
             mike set-default --push latest
+            # The stable release supersedes the betas.
+            if mike list beta >/dev/null 2>&1; then mike delete --push beta; fi
           else
             mike deploy --push dev
             # Until the first release, the site root points to dev.

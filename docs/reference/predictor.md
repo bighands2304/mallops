@@ -280,6 +280,8 @@ before accepting a model:
 
 ## `OnnxPredictor`
 
+<!-- md:since 0.2.0 -->
+
 Feature: `predict-onnx`. Serves `onnx` model artifacts in-process in pure Rust via `tract`
 (`tract-onnx` `0.23` with `default-features = false` and `tract-onnx-opl` `0.23`), without Python
 or native C++ runtimes.

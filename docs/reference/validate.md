@@ -77,6 +77,10 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 | `allowed` | list of JSON scalars | Set of permitted non-null values. Supported only on `string`, `int64`, and `bool` columns. |
 | `unique` | `bool` | When `true`, all non-null values in the column must be distinct (supported on `string`, `int64`, `float64`, `bool`, `date32`, `timestamp`; `-0.0` equals `0.0` and all `NaN` are one value). `unique: false` is not an active check. |
 
+`timestamp` columns (`min`/`max` as RFC 3339 strings, `unique`) are supported:
+
+<!-- md:since 0.2.0 -->
+
 Validation rules (`validate_config`):
 
 - Unknown fields anywhere in `with:` are rejected (`deny_unknown_fields`).

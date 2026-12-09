@@ -103,6 +103,8 @@ catches configuration errors before execution.
   An unparsable value fails with an error naming the column, the (1-based, header excluded) row and
   the value. Empty cells stay `null`.
 
+  <!-- md:since 0.2.0 -->
+
   ```yaml
   with:
     path: data/meter.csv
@@ -131,6 +133,8 @@ catches configuration errors before execution.
 - **Timestamps:** every `Timestamp` column, whatever its unit (s/ms/µs/ns) or time zone (or none,
   read as UTC), is written as `Timestamp(Millisecond, UTC)`. Sub-millisecond precision is truncated
   toward zero (so `-1.5 ms` becomes `-1 ms`).
+
+  <!-- md:since 0.2.0 -->
 - **Schema check:** when `schema` is set, the source Parquet schema is checked before any batches
   are read, after timestamp normalization (a `Timestamp(ns)` file matches `type: timestamp`).
 

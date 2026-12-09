@@ -1,3 +1,7 @@
+---
+since: 0.2.0
+---
+
 # `std/predict.forecast`
 
 Batch multi-step forecasting block inside the DAG. Takes a self-contained

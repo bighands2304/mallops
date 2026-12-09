@@ -203,6 +203,8 @@ appear **exactly once** in `steps`. `split` is **not** recorded in `transform.js
     leaves the `test` partition unchanged. Each partition is sorted by original row index to
     preserve relative row order.
 
+<!-- md:since 0.2.0 -->
+
 !!! note "Time-ordered split (`by`)"
     Partition sizes use the same `floor` fractions. Rows tied on `by` at a boundary all go to the
     **later** partition, so every `train` value is strictly smaller than every `validation` value,
@@ -212,6 +214,8 @@ appear **exactly once** in `steps`. `split` is **not** recorded in `transform.js
     `ties`).
 
 ### `lag`
+
+<!-- md:since 0.2.0 -->
 
 Adds the value of `column` `k` rows back in the same series, for each `k` in `lags`.
 
@@ -223,6 +227,8 @@ Adds the value of `column` `k` rows back in the same series, for each `k` in `la
 | `group_by` | non-empty list of unique column names | none | One series per distinct key (must not contain `column` or `order_by`). |
 
 ### `window`
+
+<!-- md:since 0.2.0 -->
 
 Adds rolling aggregates of `column` over the `size` rows **before** the current one (`t-size`
 … `t-1`): the current row is never used, so a window on the target does not leak it.
@@ -238,6 +244,8 @@ The output is null while fewer than `size` past rows exist in the series, and wh
 contains a null.
 
 ### `diff`
+
+<!-- md:since 0.2.0 -->
 
 Adds differences of `column` ending at the previous row (`t-1`), for each period `p`.
 
@@ -271,6 +279,8 @@ The output is null without enough history or when a value involved is null.
     [#85](https://github.com/bighands2304/mallops/issues/85).
 
 ### `calendar`
+
+<!-- md:since 0.2.0 -->
 
 Derives calendar features from a `timestamp` or `date32` column. Not fitted: each row is computed on
 its own, in **UTC** (no time zones, no holidays).

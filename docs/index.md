@@ -7,6 +7,9 @@
 
 **Modular MLOps in Rust — from data ingestion to edge devices, one block at a time.**
 
+!!! tip "Why \"mallops\"?"
+    MLOps + marshmallow 🍡. Every block is a marshmallow; thread them one after another on a skewer and you have a pipeline.
+
 !!! warning "Early stage"
     mallops is in the design phase. The specification and architecture are open for feedback.
 

@@ -31,6 +31,8 @@
 - **Edge-ready** — local serving, distributed monitoring and federated learning on devices (planned v0.4).
 - **Reproducible** — content-addressed artifacts, lineage for every run, cached re-runs.
 
+> The name is MLOps + marshmallow 🍡: each block is a marshmallow, and a pipeline is the skewer you thread them on.
+
 ## A pipeline at a glance
 
 ```yaml

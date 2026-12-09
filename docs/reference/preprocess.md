@@ -96,7 +96,7 @@ blocks:
 
 ## Ports
 
-`version: "0.2.0"`, `Stage::Preprocess`, block ID `std/preprocess.tabular`:
+`version: "0.2.0"` <!-- md:changed 0.2.0 --> (was `0.1.0`: the version is part of the cache key, so v0.1 cache entries are recomputed once), `Stage::Preprocess`, block ID `std/preprocess.tabular`:
 
 | Direction | Port | Kind | Format | Condition | Notes |
 |---|---|---|---|---|---|

@@ -57,3 +57,7 @@ div.mermaid:focus-visible {
   color: var(--md-primary-bg-color);
   background: var(--md-primary-fg-color);
 }
+.md-since--changed {
+  color: var(--md-default-bg-color);
+  background: var(--md-default-fg-color--light);
+}

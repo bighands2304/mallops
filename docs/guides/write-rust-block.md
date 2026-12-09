@@ -10,7 +10,7 @@ Think of it as making your own marshmallow 🍡: once it fits the `Block` contra
 
 ## Dependencies
 
-Requires Rust 1.91+ (edition 2024). `PipelineBuilder` and `Runtime` work with
+Requires Rust 1.91+ (edition 2024) <!-- md:changed 0.2.0 -->. `PipelineBuilder` and `Runtime` work with
 `default-features = false` on `mallops-core` (no YAML parser needed):
 
 ```toml

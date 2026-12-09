@@ -56,7 +56,7 @@ blocks:
 
 ## Ports
 
-Both blocks have `version: "0.2.0"`, `Stage::Ingest`, no input ports, and one output port:
+Both blocks have `version: "0.2.0"` <!-- md:changed 0.2.0 --> (was `0.1.0`: the version is part of the cache key, so v0.1 cache entries are recomputed once), `Stage::Ingest`, no input ports, and one output port:
 
 | Block ID | Direction | Port | Kind | Format | Notes |
 |---|---|---|---|---|---|

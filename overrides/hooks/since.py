@@ -1,9 +1,10 @@
-"""MkDocs hook: "New in vX.Y.Z" / "Added in vX.Y.Z" badges (see CONTRIBUTING.md).
+"""MkDocs hook: "New in" / "Added in" / "Changed in vX.Y.Z" badges (see CONTRIBUTING.md).
 
-Marker <!-- md:since 0.2.0 -->: on its own line under a heading, or inline (e.g. in a list item).
+Markers <!-- md:since 0.2.0 --> and <!-- md:changed 0.2.0 -->: on their own line under a
+heading, or inline (e.g. in a list item).
 Whole page: front matter `since: 0.2.0` (badge goes under the H1).
 since >= last stable tag, compared on X.Y (docs are published per minor) -> "New in"
-(and page status `new`), else "Added in".
+(and page status `new`), else "Added in"; `changed` is highlighted under the same rule.
 No git or no stable tag -> no reference: everything is "New".
 Self-check: python3 overrides/hooks/since.py
 """
@@ -12,7 +13,7 @@ import re
 import subprocess
 from pathlib import Path
 
-MARKER = re.compile(r"<!-- md:since (\d+(?:\.\d+)*) -->")
+MARKER = re.compile(r"<!-- md:(since|changed) (\d+(?:\.\d+)*) -->")
 H1 = re.compile(r"^# .*$", re.M)
 
 
@@ -37,15 +38,18 @@ def is_new(since, ref):
     return ref is None or parse(since) >= parse(ref)
 
 
-def badge(since, ref):
+def badge(since, ref, kind="since"):
     new = is_new(since, ref)
-    cls, label = ("md-since md-since--new", "New in") if new else ("md-since", "Added in")
+    if kind == "changed":
+        cls, label = ("md-since md-since--changed", "Changed in") if new else ("md-since", "Changed in")
+    else:
+        cls, label = ("md-since md-since--new", "New in") if new else ("md-since", "Added in")
     return f'<span class="{cls}">{label} v{since}</span>'
 
 
 def render(markdown, meta, ref):
     """Return (markdown, is_new_page)."""
-    markdown = MARKER.sub(lambda m: badge(m.group(1), ref), markdown)
+    markdown = MARKER.sub(lambda m: badge(m.group(2), ref, m.group(1)), markdown)
     page_new = False
     since = meta.get("since")
     if since:
@@ -70,6 +74,9 @@ if __name__ == "__main__":
     assert md == '- **A:** <span class="md-since md-since--new">New in v0.2.0</span> text\n'
     assert badge("0.2.0", "0.1.0") == '<span class="md-since md-since--new">New in v0.2.0</span>'
     assert badge("0.2.0", "0.3.0") == '<span class="md-since">Added in v0.2.0</span>'
+    assert badge("0.2.0", "0.1.0", "changed") == '<span class="md-since md-since--changed">Changed in v0.2.0</span>'
+    assert badge("0.2.0", "0.3.0", "changed") == '<span class="md-since">Changed in v0.2.0</span>'
+    assert "Changed in v0.2.0" in render("x <!-- md:changed 0.2.0 --> y", {}, "0.1.0")[0]
     md, new = render("# T\n\n## S\n<!-- md:since 0.2.0 -->\ntext\n", {}, "0.1.0")
     assert "New in v0.2.0" in md and "md:since" not in md and not new
     md, new = render("# T\n\nbody\n", {"since": "0.2.0"}, "0.1.0")

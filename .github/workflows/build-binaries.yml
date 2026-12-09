@@ -14,8 +14,6 @@ jobs:
   build:
     permissions:
       contents: read
-    outputs:
-      exists: ${{ steps.cli.outputs.exists }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,19 +29,12 @@ jobs:
         with:
           ref: ${{ inputs.tag }}
           persist-credentials: false
-      # ponytail: no-op until crates/mallops-cli exists.
-      - name: Check for CLI crate
-        id: cli
-        shell: bash
-        run: echo "exists=$([ -f crates/mallops-cli/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        if: steps.cli.outputs.exists == 'true'
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
       - name: Build archive
         id: build
-        if: steps.cli.outputs.exists == 'true'
         shell: bash
         env:
           NAME: mallops-${{ inputs.tag }}-${{ matrix.target }}
@@ -64,7 +55,6 @@ jobs:
           fi
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: steps.cli.outputs.exists == 'true'
         with:
           name: binary-${{ matrix.target }}
           path: ${{ steps.build.outputs.asset }}
@@ -72,7 +62,6 @@ jobs:
 
   upload:
     needs: build
-    if: needs.build.outputs.exists == 'true'
     permissions:
       contents: write
     runs-on: ubuntu-latest
@@ -91,4 +80,7 @@ jobs:
           cd dist
           LC_ALL=C sha256sum -- * | sort -k2 > ../SHA256SUMS
           mv ../SHA256SUMS ./SHA256SUMS
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" ./*
+          gh release upload --clobber "$TAG" -R "$GITHUB_REPOSITORY" ./*
+          # Publish the draft only now that every asset is attached (immutable releases).
+          # GitHub marks a newly published non-prerelease as latest.
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false

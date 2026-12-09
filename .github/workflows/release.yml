@@ -46,7 +46,8 @@ jobs:
           TAG: ${{ steps.v.outputs.tag }}
           NOTES_FILE: ${{ steps.notes.outputs.changelog }}
         run: |
-          gh release create "$TAG" --target main --latest \
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$(git rev-parse HEAD)"
+          gh release create "$TAG" --verify-tag --draft \
             --title "$TAG" --notes-file "$NOTES_FILE"
 
   binaries:
@@ -58,7 +59,7 @@ jobs:
       tag: ${{ needs.release.outputs.tag }}
 
   docs:
-    needs: release
+    needs: [release, binaries]
     permissions:
       contents: write
     uses: ./.github/workflows/docs.yml
@@ -66,7 +67,7 @@ jobs:
       tag: ${{ needs.release.outputs.tag }}
 
   publish:
-    needs: release
+    needs: [release, binaries]
     permissions:
       contents: read
     environment: release
@@ -90,7 +91,7 @@ jobs:
           cargo publish --workspace --locked
 
   back-merge:
-    needs: release
+    needs: [release, binaries]
     permissions:
       pull-requests: write
     runs-on: ubuntu-latest

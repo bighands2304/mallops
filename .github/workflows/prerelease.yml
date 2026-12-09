@@ -29,7 +29,9 @@ jobs:
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           n=$(( $(git tag -l "v$v-beta.*" | wc -l) + 1 ))
           tag="v$v-beta.$n"
-          gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
+          # Draft releases have no git tag: create it first; build-binaries publishes the draft.
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          gh release create "$tag" --verify-tag --draft --prerelease \
             --title "$tag" --generate-notes
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 

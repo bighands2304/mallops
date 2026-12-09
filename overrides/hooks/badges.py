@@ -22,7 +22,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSIONED = re.compile(r"<!-- md:(since|changed|deprecated|removed) (\d+(?:\.\d+)*) -->")
-FEATURE = re.compile(r"<!-- md:feature ([a-z0-9-]+) -->")
+FEATURE = re.compile(r"<!-- md:feature (\S+) -->")
 EXPERIMENTAL = "<!-- md:experimental -->"
 H1 = re.compile(r"^# .*\n(\n(?=<!-- md:))?", re.M)  # + a marker line right below, if any
 
@@ -46,10 +46,16 @@ def reference():
 
 @functools.cache
 def std_features():
-    """mallops-std public Cargo features and the `default` set."""
+    """mallops-std public Cargo features and the `default` set (transitively)."""
     with open(ROOT / "crates/mallops-std/Cargo.toml", "rb") as f:
         features = tomllib.load(f)["features"]
-    return {k for k in features if not k.startswith("_") and k != "default"}, set(features["default"])
+    default, todo = set(), list(features["default"])
+    while todo:
+        f = todo.pop()
+        if f in features and f not in default:
+            default.add(f)
+            todo += features[f]
+    return {k for k in features if not k.startswith("_") and k != "default"}, default
 
 
 def is_new(since, ref):
@@ -138,5 +144,12 @@ if __name__ == "__main__":
     md, new = render("# T\n\nbody\n", {"since": "0.2.0"}, "0.3.0", F)
     assert "Added in v0.2.0" in md and not new
     public, default = std_features()
-    assert "join" in public and "ingest" in default and "_ingest" not in public
+    assert "join" in public and "_ingest" not in public
+    assert {"ingest", "ingest-csv", "preprocess-tabular"} <= default and "join" not in default
+    for bad in ("_ingest", "train_smartcore"):
+        try:
+            render(f"<!-- md:feature {bad} -->", {}, None, (public, default))
+            raise AssertionError(bad)
+        except ValueError:
+            pass
     print("ok; reference =", reference())

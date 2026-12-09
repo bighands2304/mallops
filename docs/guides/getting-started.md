@@ -8,6 +8,8 @@ This guide walks through the end-to-end customer churn example in [`examples/chu
 
 Both the **pure Rust** variant (`mallops.smartcore.yaml`, zero Python) and the **Python** variant (`mallops.yaml`, scikit-learn via `std/external`) share the same 8-block DAG: ingest `customers.csv` and `holdout.csv` → validate schema/ranges → preprocess & split → train (`model`) → evaluate (`f1 >= 0.65` quality gate) → package (`model` + preprocessing transform + metrics) and batch-score `holdout`. See [`examples/churn/README.md`](https://github.com/bighands2304/mallops/blob/dev/examples/churn/README.md) for the full node list.
 
+Think of it as your first marshmallow skewer 🍡: eight blocks, wired together by their inputs, ready to toast.
+
 ## Prerequisites
 
 - The `mallops` CLI installed ([Installation](installation.md)) and a clone of the repository.

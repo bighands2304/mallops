@@ -1,5 +1,7 @@
 # `std/predict.batch`
 
+<!-- md:feature predict-batch -->
+
 Batch inference block inside the DAG. Applies a self-contained [`std/package`](package.md)
 (optional fitted preprocessing transform + `Predictor`) to a raw Parquet `dataset` and writes the
 predictions as a Parquet `dataset` artifact. Behind the optional `predict-batch` Cargo feature of

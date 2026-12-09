@@ -194,7 +194,9 @@ It validates compliance without panicking, returning `Err(String)` on the first 
 
 ## `SmartcorePredictor`
 
-Feature: `predict-smartcore`. Serves all models trained by
+<!-- md:feature predict-smartcore -->
+
+Serves all models trained by
 [`std/train.smartcore`](train-smartcore.md) in-process (pure Rust, no BLAS, zero unsafe code).
 Linear-family flavors (`smartcore-logistic`, `smartcore-linear`) are evaluated directly from the
 canonical `model.json`; all other flavors deserialize `smartcore` `0.7` `serde` payloads from a
@@ -280,7 +282,9 @@ before accepting a model:
 
 ## `OnnxPredictor`
 
-Feature: `predict-onnx`. Serves `onnx` model artifacts in-process in pure Rust via `tract`
+<!-- md:since 0.2.0 --> <!-- md:feature predict-onnx --> <!-- md:experimental -->
+
+Serves `onnx` model artifacts in-process in pure Rust via `tract`
 (`tract-onnx` `0.23` with `default-features = false` and `tract-onnx-opl` `0.23`), without Python
 or native C++ runtimes.
 
@@ -369,7 +373,9 @@ ranks or shapes, `ZipMap` sequence-of-maps outputs, more than 2 outputs) fails a
 
 ## `ExternalPythonPredictor`
 
-Feature: `predict-external`. Serves models through an external Python worker process speaking NDJSON
+<!-- md:feature predict-external -->
+
+Serves models through an external Python worker process speaking NDJSON
 protocol v1 over stdin/stdout.
 
 - **Flavors:** `sklearn-pickle`

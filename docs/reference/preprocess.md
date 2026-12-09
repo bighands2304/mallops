@@ -1,5 +1,7 @@
 # `std/preprocess.tabular`
 
+<!-- md:feature preprocess-tabular -->
+
 Tabular preprocessing block that applies an ordered sequence of steps to a Parquet `dataset`,
 emitting feature splits (`train`, `test`, and optionally `validation`) plus a fitted, serializable
 `transform` artifact (`transform.json`) for serving and batch inference. Enabled by default in
@@ -96,7 +98,7 @@ blocks:
 
 ## Ports
 
-`version: "0.2.0"`, `Stage::Preprocess`, block ID `std/preprocess.tabular`:
+`version: "0.2.0"` <!-- md:changed 0.2.0 --> (was `0.1.0`: the version is part of the cache key, so v0.1 cache entries are recomputed once), `Stage::Preprocess`, block ID `std/preprocess.tabular`:
 
 | Direction | Port | Kind | Format | Condition | Notes |
 |---|---|---|---|---|---|
@@ -144,7 +146,7 @@ Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp` (
 Any other column type fails with `Error::Runtime` (use a `select` step before the first time-series
 or `calendar` step, or `split`, to exclude unsupported columns).
 
-`timestamp` columns pass through unchanged: the default column sets of `impute`, `scale` and
+<!-- md:since 0.2.0 --> `timestamp` columns pass through unchanged: the default column sets of `impute`, `scale` and
 `encode` skip them, and naming one explicitly in `columns:` fails with `Error::Runtime`. `calendar`
 reads them and `date32` columns and turns them into numeric features.
 
@@ -178,7 +180,7 @@ time.
 | `value` | number \| string \| `bool` | none | Required for comparison operators; forbidden for `is_null` and `not_null`. |
 
 - Supported column types for comparisons: `int64` (accepts integer or float `value`, casting to
-  `float64` when `value` is a float), `float64` (numeric), `string` (string), `bool` (`bool`), `timestamp` (RFC 3339 string, e.g. `"2024-01-01T00:00:00Z"`;
+  `float64` when `value` is a float), `float64` (numeric), `string` (string), `bool` (`bool`), `timestamp` <!-- md:since 0.2.0 --> (RFC 3339 string, e.g. `"2024-01-01T00:00:00Z"`;
   an offset such as `+02:00` is converted to UTC, a naive value or a date-only value is read as UTC;
   sub-millisecond digits are truncated; an unparsable or non-string value fails with
   `Error::Runtime`). Other types (such as `date32`) fail with `Error::Runtime` on comparisons.
@@ -203,6 +205,8 @@ appear **exactly once** in `steps`. `split` is **not** recorded in `transform.js
     leaves the `test` partition unchanged. Each partition is sorted by original row index to
     preserve relative row order.
 
+<!-- md:since 0.2.0 -->
+
 !!! note "Time-ordered split (`by`)"
     Partition sizes use the same `floor` fractions. Rows tied on `by` at a boundary all go to the
     **later** partition, so every `train` value is strictly smaller than every `validation` value,
@@ -212,6 +216,8 @@ appear **exactly once** in `steps`. `split` is **not** recorded in `transform.js
     `ties`).
 
 ### `lag`
+
+<!-- md:since 0.2.0 -->
 
 Adds the value of `column` `k` rows back in the same series, for each `k` in `lags`.
 
@@ -223,6 +229,8 @@ Adds the value of `column` `k` rows back in the same series, for each `k` in `la
 | `group_by` | non-empty list of unique column names | none | One series per distinct key (must not contain `column` or `order_by`). |
 
 ### `window`
+
+<!-- md:since 0.2.0 -->
 
 Adds rolling aggregates of `column` over the `size` rows **before** the current one (`t-size`
 … `t-1`): the current row is never used, so a window on the target does not leak it.
@@ -238,6 +246,8 @@ The output is null while fewer than `size` past rows exist in the series, and wh
 contains a null.
 
 ### `diff`
+
+<!-- md:since 0.2.0 -->
 
 Adds differences of `column` ending at the previous row (`t-1`), for each period `p`.
 
@@ -271,6 +281,8 @@ The output is null without enough history or when a value involved is null.
     [#85](https://github.com/bighands2304/mallops/issues/85).
 
 ### `calendar`
+
+<!-- md:since 0.2.0 -->
 
 Derives calendar features from a `timestamp` or `date32` column. Not fitted: each row is computed on
 its own, in **UTC** (no time zones, no holidays).
@@ -338,7 +350,7 @@ Applies affine scaling `x' = (x - offset) / scale` fitted on `train`. Must appea
 
 ### `encode`
 
-Encodes `string` columns (or, when listed explicitly in `columns`, `int64` columns) using
+Encodes `string` columns (or, when listed explicitly in `columns`, `int64` columns <!-- md:since 0.2.0 -->) using
 categories discovered on `train` (sorted lexicographically). Must appear after `split`.
 
 | Field | Type | Default | Description |

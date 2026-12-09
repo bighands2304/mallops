@@ -1,4 +1,10 @@
+---
+since: 0.2.0
+---
+
 # `std/join`
+
+<!-- md:feature join -->
 
 Joins two tabular datasets on key columns, so features that live in several sources (sensor
 readings, weather per site and timestamp, static device metadata) are assembled natively instead

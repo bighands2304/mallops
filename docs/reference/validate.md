@@ -1,5 +1,7 @@
 # `std/validate.tabular`
 
+<!-- md:feature validate -->
+
 Tabular data validation block with a built-in quality gate. Checks a Parquet dataset against
 declared schema, row-count, and per-column expectations before it reaches preprocessing or
 training. Behind the optional `validate` Cargo feature of `mallops-std` (not in `default`, no new
@@ -76,6 +78,10 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 | `max` | `f64` or RFC 3339 string | Inclusive upper bound (`value <= max`): finite number for numeric columns (`int64`, `float64`), or RFC 3339 / ISO-8601 timestamp string for `timestamp` columns (compared in UTC milliseconds). |
 | `allowed` | list of JSON scalars | Set of permitted non-null values. Supported only on `string`, `int64`, and `bool` columns. |
 | `unique` | `bool` | When `true`, all non-null values in the column must be distinct (supported on `string`, `int64`, `float64`, `bool`, `date32`, `timestamp`; `-0.0` equals `0.0` and all `NaN` are one value). `unique: false` is not an active check. |
+
+<!-- md:since 0.2.0 -->
+
+`timestamp` columns are supported: `min`/`max` as RFC 3339 strings, and `unique`.
 
 Validation rules (`validate_config`):
 

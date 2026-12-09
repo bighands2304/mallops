@@ -2,6 +2,8 @@
 
 A `mallops.yaml` file declares a finite batch DAG (`blocks:`), where artifacts and lineage are stored (`store:`, `lineage:`), and optionally which packaged output [`mallops serve`](../reference/serve.md) exposes over HTTP (`serve:`).
 
+In marshmallow terms, the YAML file is the skewer: it decides which blocks go on and how they connect (each block's `in:` sets the order, not its place in the file). 🍡
+
 Every configuration struct uses strict parsing (`deny_unknown_fields`): unknown keys, duplicate node IDs in `blocks:`, and duplicate port names in `blocks.<node>.in:` are rejected with file, line, and column diagnostics. YAML alias bombs and excessive nesting depth are also rejected.
 
 ## Top-level structure

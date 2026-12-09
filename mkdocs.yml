@@ -19,6 +19,7 @@ theme:
     - search.highlight
     - content.code.copy
     - content.action.edit
+    - announce.dismiss
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
@@ -31,6 +32,9 @@ theme:
       accent: deep orange
       toggle: { icon: material/weather-sunny, name: Light mode }
 
+hooks:
+  - overrides/hooks/badges.py
+
 extra_css:
   - stylesheets/extra.css
 
@@ -42,6 +46,8 @@ extra:
   version:
     provider: mike
     default: latest
+  status:
+    new: Recently added
 
 markdown_extensions:
   - admonition

@@ -6,9 +6,11 @@ run in-process on `tokio` without serialization overhead. They stay format-agnos
 `BlockRegistry` ([ADR-0007 D8](../adr/0007-core-contracts-revision.md#d8-explicit-blockregistry-in-v01-no-inventory)),
 and compose with standard blocks in library mode via `PipelineBuilder` and `Runtime`.
 
+Think of it as making your own marshmallow 🍡: once it fits the `Block` contract, it slides onto any pipeline skewer.
+
 ## Dependencies
 
-Requires Rust 1.91+ (edition 2024). `PipelineBuilder` and `Runtime` work with
+Requires Rust 1.91+ (edition 2024) <!-- md:changed 0.2.0 -->. `PipelineBuilder` and `Runtime` work with
 `default-features = false` on `mallops-core` (no YAML parser needed):
 
 ```toml

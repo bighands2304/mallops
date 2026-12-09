@@ -1,5 +1,7 @@
 # `std/evaluate` (`std/evaluate.classification`, `std/evaluate.regression`, `std/evaluate.clustering`)
 
+<!-- md:feature evaluate -->
+
 Model evaluation and quality-gate blocks for classification, regression, and clustering. Behind the
 optional `evaluate` Cargo feature of `mallops-std` (`evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]`,
 not in `default`, no new crate dependency; enabled in `mallops-cli` together with `predict-smartcore`

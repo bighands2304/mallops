@@ -1,5 +1,7 @@
 # `std/preprocess.tabular`
 
+<!-- md:feature preprocess-tabular -->
+
 Tabular preprocessing block that applies an ordered sequence of steps to a Parquet `dataset`,
 emitting feature splits (`train`, `test`, and optionally `validation`) plus a fitted, serializable
 `transform` artifact (`transform.json`) for serving and batch inference. Enabled by default in

@@ -4,6 +4,8 @@ since: 0.2.0
 
 # `std/predict.forecast`
 
+<!-- md:feature predict-forecast --> <!-- md:experimental -->
+
 Batch multi-step forecasting block inside the DAG. Takes a self-contained
 [`std/package`](package.md) trained with time-series preprocessing steps (`lag`, `window`, `diff`)
 and a raw Parquet `history` `dataset` of recent observations, and forecasts the next `horizon`

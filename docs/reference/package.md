@@ -1,5 +1,7 @@
 # `std/package`
 
+<!-- md:feature package -->
+
 Model packaging block that bundles a trained model, an optional fitted preprocessing transform, and
 optional evaluation metrics into a self-contained `package` artifact (`format: dir`). Behind the
 optional `package` Cargo feature of `mallops-std` (`package = []`, not in `default`, no new crate

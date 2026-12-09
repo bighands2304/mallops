@@ -1,5 +1,7 @@
 # `std/train.smartcore`
 
+<!-- md:feature train-smartcore -->
+
 Native classic machine-learning training block in Rust backed by [`smartcore`](https://smartcorelib.org/)
 `0.7` (pure Rust, Apache-2.0, no BLAS). Behind the optional `train-smartcore` Cargo feature of
 `mallops-std` (not in `default`). Block version: `0.2.0`.

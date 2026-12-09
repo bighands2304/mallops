@@ -1,5 +1,7 @@
 # `mallops serve`
 
+<!-- md:feature serve-http -->
+
 HTTP/JSON inference server that serves a self-contained `package` artifact produced by `mallops run`
 ([`std/package`](package.md)). Serving runs as a native process (`mallops` binary) outside the batch
 DAG; container packaging (`FR-PKG-2`) and Docker/Kubernetes deploy targets (`FR-DEP-1`) are deferred

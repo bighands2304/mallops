@@ -1,5 +1,7 @@
 # `std/ingest.csv` and `std/ingest.parquet`
 
+<!-- md:feature ingest -->
+
 Local file ingestion blocks that read a CSV or Parquet file and emit a deterministic, uncompressed
 Parquet `dataset` artifact (`data.parquet`). Both blocks are enabled by default in `mallops-std`
 (features `ingest-csv` and `ingest-parquet`, grouped under `ingest`, and enabled in `mallops-cli`).

@@ -1,5 +1,7 @@
 # `std/validate.tabular`
 
+<!-- md:feature validate -->
+
 Tabular data validation block with a built-in quality gate. Checks a Parquet dataset against
 declared schema, row-count, and per-column expectations before it reaches preprocessing or
 training. Behind the optional `validate` Cargo feature of `mallops-std` (not in `default`, no new

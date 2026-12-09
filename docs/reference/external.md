@@ -1,5 +1,7 @@
 # `std/external`
 
+<!-- md:feature external -->
+
 Runs any command (Python, R, Julia, a container…) as a pipeline step — custom preprocessing,
 feature engineering, model training, custom evaluation metrics, report generation, or anything
 else. Behind the optional `external` Cargo feature of `mallops-std` (`Stage::Custom`, version

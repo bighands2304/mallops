@@ -41,3 +41,19 @@ div.mermaid:focus-visible {
 .mermaid-zoom__close:focus-visible {
   color: var(--md-accent-fg-color);
 }
+
+/* Version badges (overrides/hooks/since.py) */
+.md-since {
+  display: inline-block;
+  padding: 0.1em 0.6em;
+  border-radius: 0.8em;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1.5;
+  color: var(--md-default-fg-color--light);
+  background: var(--md-default-fg-color--lightest);
+}
+.md-since--new {
+  color: var(--md-accent-bg-color);
+  background: var(--md-accent-fg-color);
+}

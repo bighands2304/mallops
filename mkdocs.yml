@@ -31,6 +31,9 @@ theme:
       accent: deep orange
       toggle: { icon: material/weather-sunny, name: Light mode }
 
+hooks:
+  - overrides/hooks/since.py
+
 extra_css:
   - stylesheets/extra.css
 

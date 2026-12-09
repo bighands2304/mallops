@@ -144,7 +144,7 @@ Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp` (
 Any other column type fails with `Error::Runtime` (use a `select` step before the first time-series
 or `calendar` step, or `split`, to exclude unsupported columns).
 
-`timestamp` columns pass through unchanged: the default column sets of `impute`, `scale` and
+<!-- md:since 0.2.0 --> `timestamp` columns pass through unchanged: the default column sets of `impute`, `scale` and
 `encode` skip them, and naming one explicitly in `columns:` fails with `Error::Runtime`. `calendar`
 reads them and `date32` columns and turns them into numeric features.
 
@@ -178,7 +178,7 @@ time.
 | `value` | number \| string \| `bool` | none | Required for comparison operators; forbidden for `is_null` and `not_null`. |
 
 - Supported column types for comparisons: `int64` (accepts integer or float `value`, casting to
-  `float64` when `value` is a float), `float64` (numeric), `string` (string), `bool` (`bool`), `timestamp` (RFC 3339 string, e.g. `"2024-01-01T00:00:00Z"`;
+  `float64` when `value` is a float), `float64` (numeric), `string` (string), `bool` (`bool`), `timestamp` <!-- md:since 0.2.0 --> (RFC 3339 string, e.g. `"2024-01-01T00:00:00Z"`;
   an offset such as `+02:00` is converted to UTC, a naive value or a date-only value is read as UTC;
   sub-millisecond digits are truncated; an unparsable or non-string value fails with
   `Error::Runtime`). Other types (such as `date32`) fail with `Error::Runtime` on comparisons.
@@ -348,7 +348,7 @@ Applies affine scaling `x' = (x - offset) / scale` fitted on `train`. Must appea
 
 ### `encode`
 
-Encodes `string` columns (or, when listed explicitly in `columns`, `int64` columns) using
+Encodes `string` columns (or, when listed explicitly in `columns`, `int64` columns <!-- md:since 0.2.0 -->) using
 categories discovered on `train` (sorted lexicographically). Must appear after `split`.
 
 | Field | Type | Default | Description |

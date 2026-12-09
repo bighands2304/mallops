@@ -97,13 +97,11 @@ catches configuration errors before execution.
   timestamp. The parser accepts ISO-8601 / RFC 3339 (`2024-01-01T00:00:00Z`, `+02:00` offsets are
   converted to UTC), a space instead of `T`, and plain `YYYY-MM-DD`. A value without an offset is
   read as UTC. Sub-millisecond digits are truncated (rounded down: `1969-12-31T23:59:59.9985Z` becomes `-2 ms`).
-- **`timestamp_format`:** for other layouts, give a strftime pattern (jiff `strtime` syntax) shared by all
+- **`timestamp_format`:** <!-- md:since 0.2.0 --> for other layouts, give a strftime pattern (jiff `strtime` syntax) shared by all
   `timestamp` columns; the columns are then parsed row by row. With an offset specifier (`%z`, `%:z`, `%::z`, `%#z`, `%+`) the offset is honoured,
   otherwise the value is read as UTC; date-only patterns mean midnight UTC; `%s` is epoch seconds.
   An unparsable value fails with an error naming the column, the (1-based, header excluded) row and
   the value. Empty cells stay `null`.
-
-  <!-- md:since 0.2.0 -->
 
   ```yaml
   with:
@@ -130,11 +128,9 @@ catches configuration errors before execution.
 - **Metadata stripping:** source schema and field key-value metadata (such as `pandas` or `polars`
   metadata) is stripped before writing, so identical rows from different writers produce
   byte-identical Parquet artifacts.
-- **Timestamps:** every `Timestamp` column, whatever its unit (s/ms/µs/ns) or time zone (or none,
+- **Timestamps:** <!-- md:since 0.2.0 --> every `Timestamp` column, whatever its unit (s/ms/µs/ns) or time zone (or none,
   read as UTC), is written as `Timestamp(Millisecond, UTC)`. Sub-millisecond precision is truncated
   toward zero (so `-1.5 ms` becomes `-1 ms`).
-
-  <!-- md:since 0.2.0 -->
 - **Schema check:** when `schema` is set, the source Parquet schema is checked before any batches
   are read, after timestamp normalization (a `Timestamp(ns)` file matches `type: timestamp`).
 

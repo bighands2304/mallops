@@ -98,9 +98,39 @@
     </div>
     <div data-md-component="announce">
       
+        <aside class="md-banner">
+          <div class="md-banner__inner md-grid md-typeset">
+            
+              <button class="md-banner__button md-icon" aria-label="Don't show this again">
+                
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+              </button>
+            
+            🍡 mallops v0.1.0 is out.
+    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.1.0">
+      <strong>Read the release notes.</strong>
+    </a>
+          </div>
+          
+            <script>var el=document.querySelector("[data-md-component=announce]");if(el){var content=el.querySelector(".md-typeset");__md_hash(content.innerHTML)===__md_get("__announce")&&(el.hidden=!0)}</script>
+          
+        </aside>
+      
     </div>
     
       <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're viewing documentation for an unreleased or older version.
+  <a href="../../..">
+    <strong>Go to the latest release.</strong>
+  </a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL("../.."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
         
       </div>
     
@@ -988,6 +1018,14 @@
   </span>
   
   
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
 
       </a>
     </li>
@@ -1155,6 +1193,14 @@
     
   </span>
   
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
   
 
       </a>
@@ -1518,6 +1564,7 @@
 
 
 <h1 id="stdingestcsv-and-stdingestparquet"><code>std/ingest.csv</code> and <code>std/ingest.parquet</code><a class="headerlink" href="#stdingestcsv-and-stdingestparquet" title="Permanent link">&para;</a></h1>
+<p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>ingest</code> · default</span></p>
 <p>Local file ingestion blocks that read a CSV or Parquet file and emit a deterministic, uncompressed
 Parquet <code>dataset</code> artifact (<code>data.parquet</code>). Both blocks are enabled by default in <code>mallops-std</code>
 (features <code>ingest-csv</code> and <code>ingest-parquet</code>, grouped under <code>ingest</code>, and enabled in <code>mallops-cli</code>).
@@ -1562,7 +1609,7 @@ See <a href="../../SPEC/#31-data-ingestion">SPEC §3.1 Data ingestion</a> and
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">churned</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">int64</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
 <h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p>Both blocks have <code>version: "0.2.0"</code>, <code>Stage::Ingest</code>, no input ports, and one output port:</p>
+<p>Both blocks have <code>version: "0.2.0"</code> <span class="md-badge md-badge--changed">Changed in v0.2.0</span> (was <code>0.1.0</code>: the version is part of the cache key, so v0.1 cache entries are recomputed once), <code>Stage::Ingest</code>, no input ports, and one output port:</p>
 <table>
 <thead>
 <tr>
@@ -1675,7 +1722,7 @@ catches configuration errors before execution.</p>
   timestamp. The parser accepts ISO-8601 / RFC 3339 (<code>2024-01-01T00:00:00Z</code>, <code>+02:00</code> offsets are
   converted to UTC), a space instead of <code>T</code>, and plain <code>YYYY-MM-DD</code>. A value without an offset is
   read as UTC. Sub-millisecond digits are truncated (rounded down: <code>1969-12-31T23:59:59.9985Z</code> becomes <code>-2 ms</code>).</li>
-<li><strong><code>timestamp_format</code>:</strong> for other layouts, give a strftime pattern (jiff <code>strtime</code> syntax) shared by all
+<li><strong><code>timestamp_format</code>:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> for other layouts, give a strftime pattern (jiff <code>strtime</code> syntax) shared by all
   <code>timestamp</code> columns; the columns are then parsed row by row. With an offset specifier (<code>%z</code>, <code>%:z</code>, <code>%::z</code>, <code>%#z</code>, <code>%+</code>) the offset is honoured,
   otherwise the value is read as UTC; date-only patterns mean midnight UTC; <code>%s</code> is epoch seconds.
   An unparsable value fails with an error naming the column, the (1-based, header excluded) row and
@@ -1704,7 +1751,7 @@ catches configuration errors before execution.</p>
 <li><strong>Metadata stripping:</strong> source schema and field key-value metadata (such as <code>pandas</code> or <code>polars</code>
   metadata) is stripped before writing, so identical rows from different writers produce
   byte-identical Parquet artifacts.</li>
-<li><strong>Timestamps:</strong> every <code>Timestamp</code> column, whatever its unit (s/ms/µs/ns) or time zone (or none,
+<li><strong>Timestamps:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> every <code>Timestamp</code> column, whatever its unit (s/ms/µs/ns) or time zone (or none,
   read as UTC), is written as <code>Timestamp(Millisecond, UTC)</code>. Sub-millisecond precision is truncated
   toward zero (so <code>-1.5 ms</code> becomes <code>-1 ms</code>).</li>
 <li><strong>Schema check:</strong> when <code>schema</code> is set, the source Parquet schema is checked before any batches
@@ -1860,7 +1907,7 @@ returns <code>Error::Runtime</code>.</p>
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.suggest", "search.highlight", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.suggest", "search.highlight", "content.code.copy", "content.action.edit", "announce.dismiss"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>

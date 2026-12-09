@@ -98,9 +98,39 @@
     </div>
     <div data-md-component="announce">
       
+        <aside class="md-banner">
+          <div class="md-banner__inner md-grid md-typeset">
+            
+              <button class="md-banner__button md-icon" aria-label="Don't show this again">
+                
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+              </button>
+            
+            🍡 mallops v0.1.0 is out.
+    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.1.0">
+      <strong>Read the release notes.</strong>
+    </a>
+          </div>
+          
+            <script>var el=document.querySelector("[data-md-component=announce]");if(el){var content=el.querySelector(".md-typeset");__md_hash(content.innerHTML)===__md_get("__announce")&&(el.hidden=!0)}</script>
+          
+        </aside>
+      
     </div>
     
       <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're viewing documentation for an unreleased or older version.
+  <a href="../../..">
+    <strong>Go to the latest release.</strong>
+  </a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL("../.."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
         
       </div>
     
@@ -1076,6 +1106,14 @@
   </span>
   
   
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
 
       </a>
     </li>
@@ -1243,6 +1281,14 @@
     
   </span>
   
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
   
 
       </a>
@@ -1694,6 +1740,7 @@
 
 
 <h1 id="stdpreprocesstabular"><code>std/preprocess.tabular</code><a class="headerlink" href="#stdpreprocesstabular" title="Permanent link">&para;</a></h1>
+<p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>preprocess-tabular</code> · default</span></p>
 <p>Tabular preprocessing block that applies an ordered sequence of steps to a Parquet <code>dataset</code>,
 emitting feature splits (<code>train</code>, <code>test</code>, and optionally <code>validation</code>) plus a fitted, serializable
 <code>transform</code> artifact (<code>transform.json</code>) for serving and batch inference. Enabled by default in
@@ -1772,7 +1819,7 @@ timestamp dropped:</p>
 <span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">encode</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> method</span><span class="p">:</span><span class="w"> </span><span class="nv">one_hot</span><span class="p p-Indicator">,</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">ts_weekday</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
 <h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p><code>version: "0.2.0"</code>, <code>Stage::Preprocess</code>, block ID <code>std/preprocess.tabular</code>:</p>
+<p><code>version: "0.2.0"</code> <span class="md-badge md-badge--changed">Changed in v0.2.0</span> (was <code>0.1.0</code>: the version is part of the cache key, so v0.1 cache entries are recomputed once), <code>Stage::Preprocess</code>, block ID <code>std/preprocess.tabular</code>:</p>
 <table>
 <thead>
 <tr>
@@ -1883,7 +1930,7 @@ there is none; after the pre-split <code>select</code>/<code>filter</code> befor
 Arrow type subset: <code>bool</code>, <code>int64</code>, <code>float64</code>, <code>string</code>, <code>date32</code>, <code>timestamp</code> (<code>Timestamp(ms, "UTC")</code>).
 Any other column type fails with <code>Error::Runtime</code> (use a <code>select</code> step before the first time-series
 or <code>calendar</code> step, or <code>split</code>, to exclude unsupported columns).</p>
-<p><code>timestamp</code> columns pass through unchanged: the default column sets of <code>impute</code>, <code>scale</code> and
+<p><span class="md-badge md-badge--new">New in v0.2.0</span> <code>timestamp</code> columns pass through unchanged: the default column sets of <code>impute</code>, <code>scale</code> and
 <code>encode</code> skip them, and naming one explicitly in <code>columns:</code> fails with <code>Error::Runtime</code>. <code>calendar</code>
 reads them and <code>date32</code> columns and turns them into numeric features.</p>
 <div class="admonition warning">
@@ -1951,7 +1998,7 @@ time.</p>
 </table>
 <ul>
 <li>Supported column types for comparisons: <code>int64</code> (accepts integer or float <code>value</code>, casting to
-  <code>float64</code> when <code>value</code> is a float), <code>float64</code> (numeric), <code>string</code> (string), <code>bool</code> (<code>bool</code>), <code>timestamp</code> (RFC 3339 string, e.g. <code>"2024-01-01T00:00:00Z"</code>;
+  <code>float64</code> when <code>value</code> is a float), <code>float64</code> (numeric), <code>string</code> (string), <code>bool</code> (<code>bool</code>), <code>timestamp</code> <span class="md-badge md-badge--new">New in v0.2.0</span> (RFC 3339 string, e.g. <code>"2024-01-01T00:00:00Z"</code>;
   an offset such as <code>+02:00</code> is converted to UTC, a naive value or a date-only value is read as UTC;
   sub-millisecond digits are truncated; an unparsable or non-string value fails with
   <code>Error::Runtime</code>). Other types (such as <code>date32</code>) fail with <code>Error::Runtime</code> on comparisons.</li>
@@ -2004,6 +2051,7 @@ appear <strong>exactly once</strong> in <code>steps</code>. <code>split</code> i
 leaves the <code>test</code> partition unchanged. Each partition is sorted by original row index to
 preserve relative row order.</p>
 </div>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <div class="admonition note">
 <p class="admonition-title">Time-ordered split (<code>by</code>)</p>
 <p>Partition sizes use the same <code>floor</code> fractions. Rows tied on <code>by</code> at a boundary all go to the
@@ -2014,6 +2062,7 @@ must not contain nulls or non-finite values. If ties leave a partition empty the
 <code>ties</code>).</p>
 </div>
 <h3 id="lag"><code>lag</code><a class="headerlink" href="#lag" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <p>Adds the value of <code>column</code> <code>k</code> rows back in the same series, for each <code>k</code> in <code>lags</code>.</p>
 <table>
 <thead>
@@ -2052,6 +2101,7 @@ must not contain nulls or non-finite values. If ties leave a partition empty the
 </tbody>
 </table>
 <h3 id="window"><code>window</code><a class="headerlink" href="#window" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <p>Adds rolling aggregates of <code>column</code> over the <code>size</code> rows <strong>before</strong> the current one (<code>t-size</code>
 … <code>t-1</code>): the current row is never used, so a window on the target does not leak it.</p>
 <table>
@@ -2093,6 +2143,7 @@ must not contain nulls or non-finite values. If ties leave a partition empty the
 <p>The output is null while fewer than <code>size</code> past rows exist in the series, and when the window
 contains a null.</p>
 <h3 id="diff"><code>diff</code><a class="headerlink" href="#diff" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <p>Adds differences of <code>column</code> ending at the previous row (<code>t-1</code>), for each period <code>p</code>.</p>
 <table>
 <thead>
@@ -2156,6 +2207,7 @@ missing from the input. Keeping that history inside <code>mallops serve</code> i
 <a href="https://github.com/bighands2304/mallops/issues/85">#85</a>.</p>
 </div>
 <h3 id="calendar"><code>calendar</code><a class="headerlink" href="#calendar" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <p>Derives calendar features from a <code>timestamp</code> or <code>date32</code> column. Not fitted: each row is computed on
 its own, in <strong>UTC</strong> (no time zones, no holidays).</p>
 <table>
@@ -2324,7 +2376,7 @@ its own, in <strong>UTC</strong> (no time zones, no holidays).</p>
   <code>Error::Runtime</code>.</li>
 </ul>
 <h3 id="encode"><code>encode</code><a class="headerlink" href="#encode" title="Permanent link">&para;</a></h3>
-<p>Encodes <code>string</code> columns (or, when listed explicitly in <code>columns</code>, <code>int64</code> columns) using
+<p>Encodes <code>string</code> columns (or, when listed explicitly in <code>columns</code>, <code>int64</code> columns <span class="md-badge md-badge--new">New in v0.2.0</span>) using
 categories discovered on <code>train</code> (sorted lexicographically). Must appear after <code>split</code>.</p>
 <table>
 <thead>
@@ -2576,7 +2628,7 @@ categories discovered on <code>train</code> (sorted lexicographically). Must app
     
       
       
-      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.suggest", "search.highlight", "content.code.copy", "content.action.edit"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.suggest", "search.highlight", "content.code.copy", "content.action.edit", "announce.dismiss"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
     
     
       <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>

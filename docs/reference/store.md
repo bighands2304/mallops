@@ -25,13 +25,14 @@ store:
 store for tests (not persistent, so `mallops serve` rejects it). `file://` is not supported: use `kind: local`.
 `path` supports `${env:NAME}` interpolation.
 
-A URL with user info (`s3://key:secret@bucket`), a query or a fragment is rejected, and the error never echoes the URL.
+A URL with user info (`s3://key:secret@bucket`, anywhere in the URL), a query or a fragment is rejected, and so is a
+bucket/container name other than letters, digits, `.`, `-` and `_`. Errors never echo any part of the URL.
 
 ## Features
 
 In `mallops-std`, `ObjectArtifactStore` lives in `mallops_std::store`, one Cargo feature per backend:
 `store-s3`, `store-gcs`, `store-azure`. In `mallops-cli`, the `store-remote` feature enables all three and is on
-by default, so release binaries include them. Without it, `kind: object` fails with a clear error.
+by default, so release binaries include them. Without it, `kind: object` fails with a clear error (already at `mallops validate`).
 HTTPS uses rustls with the `ring` provider (no OpenSSL, no aws-lc).
 
 ## Credentials
@@ -56,6 +57,7 @@ backend supports it.
 
 - One payload file is held in memory at a time, and uploads are single requests (no multipart): a file must fit
   in memory and in the backend's single-PUT limit (5 GiB on S3).
-- `put_meta` is not atomic against concurrent writers of the same key (the prefix rule of `object_store`
-  applies); run one pipeline per store prefix at a time.
+- A single `put_meta` is atomic (last write wins), but the `ArtifactStore` rule that a metadata key cannot be a
+  prefix of another (`a` vs `a/b`) is checked before writing, so it can race with a concurrent writer of a
+  conflicting key; run one pipeline per store prefix at a time.
 - No garbage collection of old artifacts yet.

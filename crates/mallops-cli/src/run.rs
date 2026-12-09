@@ -22,6 +22,7 @@ enum StoreKind {
     Local,
     Memory,
     /// Remote object store addressed by a URL in `store.path` (`s3://`, `gs://`, `az://`).
+    #[cfg(feature = "store-remote")]
     Object,
 }
 
@@ -29,7 +30,12 @@ fn parse_store_kind(kind: &str) -> anyhow::Result<StoreKind> {
     match kind {
         "local" => Ok(StoreKind::Local),
         "memory" => Ok(StoreKind::Memory),
+        #[cfg(feature = "store-remote")]
         "object" => Ok(StoreKind::Object),
+        #[cfg(not(feature = "store-remote"))]
+        "object" => anyhow::bail!(
+            "store kind `object` needs a `mallops` built with the `store-remote` feature"
+        ),
         other => anyhow::bail!(
             "unsupported store kind `{other}` (supported: `local`, `memory`, `object`)"
         ),
@@ -76,21 +82,11 @@ pub(crate) fn open_store(
     match parse_store_kind(&cfg.store.kind)? {
         StoreKind::Local => Ok(Arc::new(LocalStore::new(base.join(&cfg.store.path))?)),
         StoreKind::Memory => Ok(Arc::new(MemoryStore::new())),
-        StoreKind::Object => open_object_store(&cfg.store.path),
+        #[cfg(feature = "store-remote")]
+        StoreKind::Object => Ok(Arc::new(mallops_std::store::ObjectArtifactStore::from_url(
+            &cfg.store.path,
+        )?)),
     }
-}
-
-/// `from_url` rejects credentials in the URL and never echoes it in its errors.
-#[cfg(feature = "store-remote")]
-fn open_object_store(url: &str) -> anyhow::Result<Arc<dyn ArtifactStore>> {
-    Ok(Arc::new(mallops_std::store::ObjectArtifactStore::from_url(
-        url,
-    )?))
-}
-
-#[cfg(not(feature = "store-remote"))]
-fn open_object_store(_url: &str) -> anyhow::Result<Arc<dyn ArtifactStore>> {
-    anyhow::bail!("store kind `object` needs a `mallops` built with the `store-remote` feature")
 }
 
 /// Like [`open_store`], but a local store must already exist (it is never created).
@@ -325,7 +321,7 @@ mod tests {
         let ok = parse_cfg(
             "version: 1\nname: p\nstore: { kind: object, path: \"memory://\" }\nblocks: {}\n",
         );
-        assert!(check_backends(&ok).is_ok());
+        assert_eq!(check_backends(&ok).is_ok(), cfg!(feature = "store-remote"));
         #[cfg(feature = "store-remote")]
         {
             assert!(open_store(Path::new("."), &ok).is_ok());

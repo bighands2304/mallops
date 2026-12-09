@@ -94,7 +94,7 @@ mallops validate [-f <FILE>]
 ```
 
 - After YAML parsing and `${env:NAME}` interpolation succeed (which stop at the first syntax, schema, version, or missing-env error), reports **all** graph, port, config, and `serve.package` errors in one pass.
-- Rejects unsupported `store.kind` (supported: `local`, `memory`) and unsupported `lineage` sinks (supported: `json`, or `lineage: off`).
+- Rejects unsupported `store.kind` (supported: `local`, `memory`, `object`; `object` only in a build with the `store-remote` feature, the default) and unsupported `lineage` sinks (supported: `json`, or `lineage: off`).
 - Never executes blocks, spawns subprocesses, or creates the store directory.
 
 ```bash
@@ -162,7 +162,7 @@ Serves a packaged model over HTTP (`GET /health`, `POST /predict`) outside the b
 mallops serve [PACKAGE_ID] [OPTIONS]
 ```
 
-- **Precedence:** CLI flags > `serve:` in `mallops.yaml` > defaults. Requires a persistent store (`store.kind: local`) and logs at `INFO` by default.
+- **Precedence:** CLI flags > `serve:` in `mallops.yaml` > defaults. Requires a persistent store (`store.kind: local`, or `object` on a cloud URL) and logs at `INFO` by default.
 - **Signals:** `Ctrl-C` / `SIGTERM` shuts down gracefully; on Unix, `SIGHUP` reloads `runs/latest.json` (ignored when an explicit `PACKAGE_ID` was given).
 - See the [`mallops serve` reference](serve.md) for all flags, defaults, endpoints, bearer auth, `SIGHUP` hot-swap behavior, and reverse-proxy guidance.
 

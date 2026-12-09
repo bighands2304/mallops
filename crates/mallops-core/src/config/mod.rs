@@ -27,9 +27,9 @@ pub(crate) fn default_port() -> u16 {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct StoreConfig {
-    /// Store kind (`local`, `memory`, ...).
+    /// Store kind (`local`, `memory`, `object`, ...).
     pub kind: String,
-    /// Store location (used by `local`).
+    /// Store location: a directory for `local`, a URL (`s3://bucket/prefix`, ...) for `object`.
     pub path: String,
 }
 

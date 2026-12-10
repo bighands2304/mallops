@@ -900,6 +900,42 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifact stores
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1827,7 +1863,7 @@ mallops<span class="w"> </span>init<span class="w"> </span>demo
 </code></pre></div>
 <ul>
 <li>After YAML parsing and <code>${env:NAME}</code> interpolation succeed (which stop at the first syntax, schema, version, or missing-env error), reports <strong>all</strong> graph, port, config, and <code>serve.package</code> errors in one pass.</li>
-<li>Rejects unsupported <code>store.kind</code> (supported: <code>local</code>, <code>memory</code>) and unsupported <code>lineage</code> sinks (supported: <code>json</code>, or <code>lineage: off</code>).</li>
+<li>Rejects unsupported <code>store.kind</code> (supported: <code>local</code>, <code>memory</code>, <code>object</code>; <code>object</code> only in a build with the <code>store-remote</code> feature, the default) and unsupported <code>lineage</code> sinks (supported: <code>json</code>, or <code>lineage: off</code>).</li>
 <li>Never executes blocks, spawns subprocesses, or creates the store directory.</li>
 </ul>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>validate
@@ -1892,7 +1928,7 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span><span class="o">[</span>PACKAGE_ID<span class="o">]</span><span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
 </code></pre></div>
 <ul>
-<li><strong>Precedence:</strong> CLI flags &gt; <code>serve:</code> in <code>mallops.yaml</code> &gt; defaults. Requires a persistent store (<code>store.kind: local</code>) and logs at <code>INFO</code> by default.</li>
+<li><strong>Precedence:</strong> CLI flags &gt; <code>serve:</code> in <code>mallops.yaml</code> &gt; defaults. Requires a persistent store (<code>store.kind: local</code>, or <code>object</code> on a cloud URL) and logs at <code>INFO</code> by default.</li>
 <li><strong>Signals:</strong> <code>Ctrl-C</code> / <code>SIGTERM</code> shuts down gracefully; on Unix, <code>SIGHUP</code> reloads <code>runs/latest.json</code> (ignored when an explicit <code>PACKAGE_ID</code> was given).</li>
 <li>See the <a href="../serve/"><code>mallops serve</code> reference</a> for all flags, defaults, endpoints, bearer auth, <code>SIGHUP</code> hot-swap behavior, and reverse-proxy guidance.</li>
 </ul>

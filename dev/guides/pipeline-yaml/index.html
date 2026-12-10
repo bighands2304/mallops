@@ -887,6 +887,42 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifact stores
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1713,20 +1749,20 @@
 <td><code>string</code></td>
 <td><code>"local"</code></td>
 <td style="text-align: center;">No</td>
-<td>Store backend. The CLI supports <code>local</code> and <code>memory</code>.</td>
+<td>Store backend. The CLI supports <code>local</code>, <code>memory</code> and <code>object</code> (<a href="../../reference/store/">remote stores</a>).</td>
 </tr>
 <tr>
 <td><code>path</code></td>
 <td><code>string</code></td>
 <td><code>"./.mallops"</code></td>
 <td style="text-align: center;">No</td>
-<td>Store directory for <code>local</code> (ignored by <code>memory</code>). Resolved relative to the directory containing <code>mallops.yaml</code>. Supports <code>${env:NAME}</code>.</td>
+<td>Store directory for <code>local</code> (resolved relative to the directory containing <code>mallops.yaml</code>), URL for <code>object</code> (<code>s3://bucket/prefix</code>, …); ignored by <code>memory</code>. Supports <code>${env:NAME}</code>.</td>
 </tr>
 </tbody>
 </table>
 <div class="admonition warning">
 <p class="admonition-title"><code>mallops serve</code> needs a persistent store</p>
-<p><code>store.kind: memory</code> is useful for ephemeral runs and tests, but <code>mallops serve</code> refuses it (<code>error: serve needs a persistent store</code>). Use <code>kind: local</code> when serving packages.</p>
+<p><code>store.kind: memory</code> is useful for ephemeral runs and tests, but <code>mallops serve</code> refuses it (<code>error: serve needs a persistent store</code>). Use <code>kind: local</code> (or <code>object</code> on a cloud URL) when serving packages.</p>
 </div>
 <hr />
 <h2 id="lineage"><code>lineage</code><a class="headerlink" href="#lineage" title="Permanent link">&para;</a></h2>
@@ -2075,8 +2111,8 @@
 <tr>
 <td>Backends</td>
 <td>Unsupported store or lineage sink</td>
-<td><code>error: unsupported store kind `s3` (supported: `local`, `memory`)</code></td>
-<td>Use <code>local</code>/<code>memory</code> for <code>store.kind</code> and <code>json</code>/<code>off</code> for <code>lineage</code>.</td>
+<td><code>error: unsupported store kind `s3` (supported: `local`, `memory`, `object`)</code></td>
+<td>Use <code>local</code>/<code>memory</code>/<code>object</code> for <code>store.kind</code> and <code>json</code>/<code>off</code> for <code>lineage</code>.</td>
 </tr>
 </tbody>
 </table>

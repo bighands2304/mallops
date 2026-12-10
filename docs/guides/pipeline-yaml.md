@@ -35,11 +35,11 @@ Controls where content-addressed artifacts, cache entries (`cache/<key>.json`), 
 
 | Field | Type | Default | Required | Description |
 |---|---|---|:---:|---|
-| `kind` | `string` | `"local"` | No | Store backend. The CLI supports `local` and `memory`. |
-| `path` | `string` | `"./.mallops"` | No | Store directory for `local` (ignored by `memory`). Resolved relative to the directory containing `mallops.yaml`. Supports `${env:NAME}`. |
+| `kind` | `string` | `"local"` | No | Store backend. The CLI supports `local`, `memory` and `object` ([remote stores](../reference/store.md)). |
+| `path` | `string` | `"./.mallops"` | No | Store directory for `local` (resolved relative to the directory containing `mallops.yaml`), URL for `object` (`s3://bucket/prefix`, …); ignored by `memory`. Supports `${env:NAME}`. |
 
 !!! warning "`mallops serve` needs a persistent store"
-    `store.kind: memory` is useful for ephemeral runs and tests, but `mallops serve` refuses it (`error: serve needs a persistent store`). Use `kind: local` when serving packages.
+    `store.kind: memory` is useful for ephemeral runs and tests, but `mallops serve` refuses it (`error: serve needs a persistent store`). Use `kind: local` (or `object` on a cloud URL) when serving packages.
 
 ---
 
@@ -232,7 +232,7 @@ serve: { package: package.package }
 | Validate | Missing required input | `error: blocks.pkg.in.model: required input is not connected` | Wire the required port under `in:`. |
 | Validate | Port kind/format/flavor mismatch | ``error: blocks.pkg.in.model: kind mismatch: `raw.dataset` produces kind `dataset`, formats ["parquet"], flavors [], input `model` accepts kind `model`, formats [], flavors []`` | Connect an output matching the input's `kind`, `formats`, and `flavors`. |
 | Validate | Dependency cycle | ``error: blocks.c: dependency cycle between nodes `c`, `d` `` | Break the cycle so `blocks:` is a DAG. |
-| Backends | Unsupported store or lineage sink | ``error: unsupported store kind `s3` (supported: `local`, `memory`)`` | Use `local`/`memory` for `store.kind` and `json`/`off` for `lineage`. |
+| Backends | Unsupported store or lineage sink | ``error: unsupported store kind `s3` (supported: `local`, `memory`, `object`)`` | Use `local`/`memory`/`object` for `store.kind` and `json`/`off` for `lineage`. |
 
 ## See also
 

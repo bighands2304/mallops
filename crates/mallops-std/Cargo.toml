@@ -36,6 +36,14 @@ predict-external = ["predictor", "tokio/process", "tokio/io-util", "tokio/time"]
 predict-onnx = ["predictor", "dep:tract-onnx", "dep:tract-onnx-opl"]
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
 serve-http = ["package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
+# Remote artifact store on object_store (`store` module); alone it has only the in-memory backend.
+store-object = ["dep:object_store"]
+# One cloud backend each; credentials only from the environment / provider chain.
+store-s3 = ["_store-cloud", "object_store/aws-base"]
+store-gcs = ["_store-cloud", "object_store/gcp-base"]
+store-azure = ["_store-cloud", "object_store/azure-base"]
+# HTTPS transport: rustls with the `ring` provider (no aws-lc, no OpenSSL); not a public feature.
+_store-cloud = ["store-object", "object_store/reqwest", "object_store/ring", "dep:reqwest", "dep:rustls"]
 # Reading Parquet back into memory (preprocess, train, evaluate, validate, predict-batch); not a public feature.
 _read_parquet = []
 # Shared Arrow/Parquet plumbing (Parquet writer, schema subset); not a public feature.
@@ -66,6 +74,11 @@ parquet = { version = "60", default-features = false, features = ["arrow", "snap
 # of tract-onnx, named directly for the tree-ensemble types it does not re-export (#78).
 tract-onnx = { version = "0.23", default-features = false, optional = true }
 tract-onnx-opl = { version = "0.23", optional = true }
+# Remote artifact stores (#108). `reqwest`/`rustls` are named only to pick rustls + ring for
+# object_store's HTTP client (`rustls-no-provider` + `ring::default_provider().install_default()`).
+object_store = { version = "0.14", default-features = false, optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 smartcore = { version = "0.7", default-features = false, features = ["std", "serde"], optional = true }
 
 # Process-group kill for external (safe `killpg`; `unsafe_code` is forbidden).
@@ -73,6 +86,9 @@ smartcore = { version = "0.7", default-features = false, features = ["std", "ser
 nix = { version = "0.32", default-features = false, features = ["signal"], optional = true }
 
 [dev-dependencies]
+# Only for the test `ObjectStore` wrapper in `store.rs` (`object_store` does not re-export them).
+async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

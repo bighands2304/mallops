@@ -41,6 +41,8 @@ mod rows;
 pub mod serve;
 #[cfg(any(feature = "train-smartcore", feature = "predict-smartcore"))]
 mod smartcore_model;
+#[cfg(feature = "store-object")]
+pub mod store;
 #[cfg(feature = "train-smartcore")]
 mod train;
 #[cfg(feature = "validate")]
@@ -50,6 +52,8 @@ mod validate;
 pub use package::Package;
 #[cfg(feature = "preprocess-tabular")]
 pub use preprocess::transform::{FittedTransform, TRANSFORM_FILE};
+#[cfg(feature = "store-object")]
+pub use store::ObjectArtifactStore;
 
 use mallops_core::{BlockRegistry, Error};
 

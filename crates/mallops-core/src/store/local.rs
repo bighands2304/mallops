@@ -1140,9 +1140,8 @@ mod tests {
         }
     }
 
-    mod conformance {
-        use super::*;
-
-        crate::store::conformance::conformance_tests!(|| TestStore::new().into_parts());
+    #[tokio::test]
+    async fn conformance() {
+        crate::store::conformance::check_store(|| TestStore::new().into_parts()).await;
     }
 }

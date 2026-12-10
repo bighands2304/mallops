@@ -444,3 +444,30 @@ blocks:
         stderr(&lineage_out)
     );
 }
+
+#[cfg(feature = "store-remote")]
+#[test]
+fn run_object_store_url_with_credentials_is_rejected_without_echo() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &TWO_NODE_PIPELINE.replace(
+            "blocks:",
+            "store: { kind: object, path: \"${env:STORE_URL}\" }\nblocks:",
+        ),
+    );
+    let out = std::process::Command::new(common::BIN)
+        .current_dir(wd.path())
+        .env("STORE_URL", "s3://AKIDEXAMPLE:topsecret@bucket/p")
+        .arg("run")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(all.contains("credentials"), "{all}");
+    assert!(
+        !all.contains("topsecret") && !all.contains("AKIDEXAMPLE"),
+        "{all}"
+    );
+    assert!(!wd.path().join(".mallops").exists());
+}

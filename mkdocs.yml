@@ -79,6 +79,7 @@ nav:
       - CLI:
           - mallops commands: reference/cli.md
           - mallops serve: reference/serve.md
+          - Artifact stores: reference/store.md
       - Blocks:
           - std/ingest: reference/ingest.md
           - std/validate.tabular: reference/validate.md

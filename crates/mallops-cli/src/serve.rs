@@ -162,7 +162,9 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'stati
 pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
     let pipeline = crate::load(file)?;
     let cfg = pipeline.config();
-    if cfg.store.kind == "memory" {
+    if cfg.store.kind == "memory"
+        || (cfg.store.kind == "object" && cfg.store.path.starts_with("memory://"))
+    {
         anyhow::bail!("serve needs a persistent store");
     }
     let store = open_existing_store(base_dir(file), cfg)?;

@@ -66,8 +66,8 @@ serve:
   ```
 - **With explicit `PACKAGE_ID`:** loads that `ArtifactId` directly from the store configured in
   `mallops.yaml`. `mallops.yaml` is still required to locate and open the store.
-- **Persistent store required:** `mallops serve` requires a persistent store (`store.kind: local`
-  in v0.1). Configuring `store.kind: memory` fails with:
+- **Persistent store required:** `mallops serve` requires a persistent store (`store.kind: local`,
+  or `object` on an `s3://`, `gs://` or `az://` URL). Configuring `store.kind: memory` (or `object` on `memory://`) fails with:
   ```text
   error: serve needs a persistent store
   ```

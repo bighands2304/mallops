@@ -65,7 +65,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 
 **b) Artifact store** — the internal mechanism through which blocks hand artifacts to each other. Not a block: it sits on every edge of the DAG.
 - FR-STO-2: the core defines the immutable `ArtifactStore` contract (plus an auxiliary metadata API for cache entries, run lineage records, and future registry entries) and ships two minimal implementations: `local` (filesystem, default) and `memory` (ephemeral, for tests and throwaway runs) — v0.1 ([ADR-0007](adr/0007-core-contracts-revision.md)).
-- FR-STO-3: remote backends (S3, GCS, Azure, …) are optional (`mallops-std` features or plugins) — v0.2.
+- FR-STO-3: remote backends (S3, GCS, Azure, …) are optional (`mallops-std` features or plugins) — v0.2. `ObjectArtifactStore` in `mallops-std` (features `store-s3`, `store-gcs`, `store-azure`; `mallops-cli` feature `store-remote`, on by default) implements it on `object_store`: `store: { kind: object, path: "s3://bucket/prefix" }` (also `gs://`, `az://`). Credentials come only from the environment / provider chain; URLs with user info are rejected. See [Artifact stores](reference/store.md).
 - FR-STO-4: content addressing (canonical BLAKE3 over manifest and payload, excluding run provenance) — identical content is stored once; enables caching and resume.
 - FR-STO-5: garbage collection of artifacts unreachable from retained runs — v0.2.
 
@@ -194,7 +194,7 @@ version: 1
 name: churn-classifier
 
 store:                   # artifact store (optional, this is the default)
-  kind: local            # local | memory | s3 | gcs | azure | plugin:<name>
+  kind: local            # local | memory | object (path: s3://… gs://… az://…) | plugin:<name>
   path: ./.mallops
 
 lineage:                 # optional; default is [{ sink: json }]
@@ -261,7 +261,7 @@ Rules:
 - Values may reference environment variables `${env:NAME}` (resolved into `config` and included in `config_hash`; `NAME` is `[A-Za-z0-9_]+`; interpolated only in string values of each block's `with`, of lineage sink `with`, and in `store.path`, never in keys, `in`, `seed` or elsewhere; replaced text is not re-scanned; no escape syntax; a missing variable is an error naming the file and the block, sink or `store.path`) and secrets `${secret:NAME}` (same `NAME` charset, validated at load; kept literally in the config, never resolved at load time; resolved on demand via `MALLOPS_SECRET_<NAME>` in v0.1 into a redacted `Secret`, never written to `config.json`, cache keys, logs, or lineage).
 - Unknown keys are rejected (`deny_unknown_fields`); `lineage` accepts only `off` or a list of sinks; `version` must be `1`; duplicate block ids (or `in` ports) are rejected. Syntax and schema errors are reported as `<file>:<line>:<column>: <message>`.
 - Store and lineage backend mapping in the v0.1 CLI (`check_backends`, enforced by `validate`, `run`, and `store verify`):
-  - `store.kind` accepts `local` (`LocalStore` at `<yaml-dir>/<store.path>`, where `<yaml-dir>` is the parent directory of the `mallops.yaml` path, defaulting to `.` when empty) and `memory` (`MemoryStore`). Any other `store.kind` fails with an error.
+  - `store.kind` accepts `local` (`LocalStore` at `<yaml-dir>/<store.path>`, where `<yaml-dir>` is the parent directory of the `mallops.yaml` path, defaulting to `.` when empty), `memory` (`MemoryStore`) and `object` (`ObjectArtifactStore` on the URL in `store.path`, needs the `store-remote` feature, on by default; see FR-STO-3). Any other `store.kind` fails with an error.
   - `lineage: off` disables lineage (`RuntimeConfig::lineage = vec![]`); otherwise every configured sink must have `sink: json` (`JsonSink` on the configured store). Any other sink name fails with an error.
 - Built-in blocks in `mallops-cli`: `core/noop` (version `1.0.0`, `Stage::Custom`, optional input `in: blob`, output `out: blob` with `format: noop` and empty payload; test affordances `fail: "<message>"` and `skip: "<reason>"` in `with:`) plus all feature-enabled standard blocks registered via `mallops_std::register_std(&mut registry)` (so far: `std/evaluate.classification`, `std/evaluate.clustering`, `std/evaluate.regression`, `std/external`, `std/ingest.csv`, `std/ingest.parquet`, `std/package`, `std/predict.batch`, `std/predict.forecast`, `std/preprocess.tabular`, `std/train.smartcore`, `std/validate.tabular`).
 - Latest run pointer (`runs/latest.json`): after `mallops run`, if and only if every node is `Succeeded`, the CLI writes `runs/latest.json` via `ArtifactStore::put_meta` (`meta/runs/latest.json` on `LocalStore`) as `{"v":1,"pipeline":"<name>","run":"<run-id>","outputs":{"<node>":{"<port>":"<artifact-id>"}}}` (deterministic key order via `BTreeMap`), so `mallops serve` can resolve `serve.package` without an explicit id. If any node is `Skipped` (with no failed/cancelled nodes), `mallops run` leaves any previous `runs/latest.json` unchanged, prints `latest.json not updated: <S> skipped`, and exits `0`. A failed run leaves any previous `runs/latest.json` unchanged and exits `1` (`error: run failed`).

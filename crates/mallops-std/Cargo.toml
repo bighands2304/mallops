@@ -86,6 +86,9 @@ smartcore = { version = "0.7", default-features = false, features = ["std", "ser
 nix = { version = "0.32", default-features = false, features = ["signal"], optional = true }
 
 [dev-dependencies]
+# Only for the test `ObjectStore` wrapper in `store.rs` (`object_store` does not re-export them).
+async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }

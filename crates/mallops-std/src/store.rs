@@ -100,38 +100,31 @@ impl ObjectArtifactStore {
         // object_store errors (`Path::parse`, builders) echo their input: never forwarded.
         let prefix = Path::parse(path)
             .map_err(|_| err("the prefix has empty, `.` or `..` segments or invalid characters"))?;
+        #[cfg(feature = "_store-cloud")]
+        install_tls();
         let store: Arc<dyn ObjectStore> = match scheme {
             "memory" => Arc::new(InMemory::new()),
             #[cfg(feature = "store-s3")]
-            "s3" => {
-                install_tls();
-                Arc::new(
-                    object_store::aws::AmazonS3Builder::from_env()
-                        .with_bucket_name(bucket)
-                        .build()
-                        .map_err(|_| cloud_config())?,
-                )
-            }
+            "s3" => Arc::new(
+                object_store::aws::AmazonS3Builder::from_env()
+                    .with_bucket_name(bucket)
+                    .build()
+                    .map_err(|_| cloud_config())?,
+            ),
             #[cfg(feature = "store-gcs")]
-            "gs" => {
-                install_tls();
-                Arc::new(
-                    object_store::gcp::GoogleCloudStorageBuilder::from_env()
-                        .with_bucket_name(bucket)
-                        .build()
-                        .map_err(|_| cloud_config())?,
-                )
-            }
+            "gs" => Arc::new(
+                object_store::gcp::GoogleCloudStorageBuilder::from_env()
+                    .with_bucket_name(bucket)
+                    .build()
+                    .map_err(|_| cloud_config())?,
+            ),
             #[cfg(feature = "store-azure")]
-            "az" => {
-                install_tls();
-                Arc::new(
-                    object_store::azure::MicrosoftAzureBuilder::from_env()
-                        .with_container_name(bucket)
-                        .build()
-                        .map_err(|_| cloud_config())?,
-                )
-            }
+            "az" => Arc::new(
+                object_store::azure::MicrosoftAzureBuilder::from_env()
+                    .with_container_name(bucket)
+                    .build()
+                    .map_err(|_| cloud_config())?,
+            ),
             _ => {
                 return Err(err(
                     "unsupported scheme: use memory://, or s3:// gs:// az:// with the store-s3 / \
@@ -207,16 +200,7 @@ impl ObjectArtifactStore {
             .ok_or(StoreError::NotFound(*id))?;
         let manifest: Manifest = serde_json::from_slice(&bytes)
             .map_err(|e| corrupted(id, format!("malformed manifest.json: {e}")))?;
-        if manifest.schema_version != Manifest::SCHEMA_VERSION {
-            return Err(corrupted(
-                id,
-                format!(
-                    "unsupported manifest schema_version {}, expected {}",
-                    manifest.schema_version,
-                    Manifest::SCHEMA_VERSION
-                ),
-            ));
-        }
+        payload::check_schema(&manifest).map_err(|e| corrupted(id, e.to_string()))?;
         Ok(manifest)
     }
 
@@ -265,10 +249,6 @@ fn backend(e: object_store::Error) -> Error {
 
 fn corrupted(id: &ArtifactId, reason: String) -> Error {
     StoreError::Corrupted { id: *id, reason }.into()
-}
-
-fn join_error(e: tokio::task::JoinError) -> Error {
-    StoreError::Backend(e.to_string()).into()
 }
 
 /// `key` relative to `dir` as a [`RelPath`], if it is strictly under `dir`.
@@ -368,7 +348,9 @@ impl ArtifactStore for ObjectArtifactStore {
                 }
             }
             drop(tx);
-            writer.await.map_err(join_error)??;
+            writer
+                .await
+                .map_err(|e| StoreError::Backend(e.to_string()))??;
             check_id(id, &manifest, &files)?;
             Ok(dest.to_path_buf())
         })
@@ -526,6 +508,9 @@ mod tests {
             ("hunter2", &["hunter2"]),
             ("memory://bkt/a/../hunter2", &["bkt", "hunter2"]),
             ("memory://bkt/a//hunter2", &["bkt", "hunter2"]),
+            ("ftp://host/x", &[]),
+            ("file:///tmp/x", &[]),
+            ("s3://", &[]),
         ] {
             let err = ObjectArtifactStore::from_url(url).unwrap_err();
             assert!(matches!(err, Error::Config(_)), "{url}: {err:?}");
@@ -581,13 +566,96 @@ mod tests {
         );
     }
 
-    /// A put that fails after uploading part of the payload leaves no artifact behind; also
-    /// covers a file changed between the hashing pass and the upload pass.
-    #[cfg(feature = "_store-cloud")] // `ThrottledStore` needs object_store's `tokio` feature
+    #[derive(Debug)]
+    struct FaultyStore {
+        inner: Arc<InMemory>,
+        rewrite_on_head: Option<PathBuf>,
+        fail_put_suffix: Option<&'static str>,
+    }
+
+    impl std::fmt::Display for FaultyStore {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("FaultyStore")
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ObjectStore for FaultyStore {
+        async fn put_opts(
+            &self,
+            location: &Path,
+            payload: object_store::PutPayload,
+            opts: object_store::PutOptions,
+        ) -> object_store::Result<object_store::PutResult> {
+            if let Some(suffix) = self.fail_put_suffix
+                && location.as_ref().ends_with(suffix)
+            {
+                return Err(object_store::Error::Generic {
+                    store: "FaultyStore",
+                    source: "injected put failure".into(),
+                });
+            }
+            self.inner.put_opts(location, payload, opts).await
+        }
+
+        async fn put_multipart_opts(
+            &self,
+            location: &Path,
+            opts: object_store::PutMultipartOptions,
+        ) -> object_store::Result<Box<dyn object_store::MultipartUpload>> {
+            self.inner.put_multipart_opts(location, opts).await
+        }
+
+        async fn get_opts(
+            &self,
+            location: &Path,
+            options: object_store::GetOptions,
+        ) -> object_store::Result<object_store::GetResult> {
+            // The manifest `head` is the only backend call between pass 1 (hash) and pass 2 (upload).
+            if options.head
+                && let Some(path) = &self.rewrite_on_head
+            {
+                std::fs::write(path, b"BBB").unwrap();
+            }
+            self.inner.get_opts(location, options).await
+        }
+
+        fn delete_stream(
+            &self,
+            locations: futures_util::stream::BoxStream<'static, object_store::Result<Path>>,
+        ) -> futures_util::stream::BoxStream<'static, object_store::Result<Path>> {
+            self.inner.delete_stream(locations)
+        }
+
+        fn list(
+            &self,
+            prefix: Option<&Path>,
+        ) -> futures_util::stream::BoxStream<'static, object_store::Result<object_store::ObjectMeta>>
+        {
+            self.inner.list(prefix)
+        }
+
+        async fn list_with_delimiter(
+            &self,
+            prefix: Option<&Path>,
+        ) -> object_store::Result<ListResult> {
+            self.inner.list_with_delimiter(prefix).await
+        }
+
+        async fn copy_opts(
+            &self,
+            from: &Path,
+            to: &Path,
+            options: object_store::CopyOptions,
+        ) -> object_store::Result<()> {
+            self.inner.copy_opts(from, to, options).await
+        }
+    }
+
+    /// A put that fails after uploading part of the payload leaves no artifact behind; covers both
+    /// a file changed between pass 1 and pass 2 and a backend upload error mid-way.
     #[tokio::test]
     async fn interrupted_put_leaves_no_artifact() {
-        use object_store::throttle::{ThrottleConfig, ThrottledStore};
-
         let tmp = tempfile::tempdir().unwrap();
         let src = tmp.path().join("src");
         std::fs::create_dir(&src).unwrap();
@@ -603,40 +671,62 @@ mod tests {
         )
         .unwrap();
 
-        let inner = Arc::new(InMemory::new());
-        // The only backend call between the passes is the manifest `head`: slowing it opens a
-        // window to change `b.bin` after it was hashed and before it is uploaded.
-        // ponytail: timing-based (pass 1 on two 3-byte files must end within 500 ms, the head
-        // waits 3 s); a recording `ObjectStore` wrapper would need the `futures` crate.
-        let throttled = ThrottledStore::new(
-            Arc::clone(&inner),
-            ThrottleConfig {
-                wait_get_per_call: std::time::Duration::from_secs(3),
-                ..ThrottleConfig::default()
-            },
-        );
-        let store = ObjectArtifactStore::new(Arc::new(throttled), "p").unwrap();
-        let put = store.put(manifest, PayloadSource::Dir(&src));
-        let change = tokio::task::spawn_blocking({
-            let b = src.join("b.bin");
-            move || {
-                std::thread::sleep(std::time::Duration::from_millis(500));
-                std::fs::write(b, b"BBB").unwrap();
-            }
-        });
-        let (got, changed) = tokio::join!(put, change);
-        changed.unwrap();
-        let err = got.unwrap_err();
-        assert!(err.to_string().contains("changed during put"), "{err:?}");
+        let assert_uncommitted = async |inner: Arc<InMemory>| {
+            inner
+                .head(&Path::from(format!("p/artifacts/{id}/payload/a.bin")))
+                .await
+                .unwrap();
+            assert!(matches!(
+                inner
+                    .head(&Path::from(format!("p/artifacts/{id}/manifest.json")))
+                    .await,
+                Err(object_store::Error::NotFound { .. })
+            ));
+            let store = ObjectArtifactStore::new(inner, "p").unwrap();
+            assert!(!store.exists(&id).await.unwrap());
+            assert!(store.get(&id).await.unwrap().is_none());
+        };
 
-        // `a.bin` was uploaded, the manifest (the commit) was not.
-        inner
-            .head(&Path::from(format!("p/artifacts/{id}/payload/a.bin")))
+        // 1. `b.bin` changes on disk between pass 1 (hash) and pass 2 (upload).
+        let inner = Arc::new(InMemory::new());
+        let faulty = FaultyStore {
+            inner: Arc::clone(&inner),
+            rewrite_on_head: Some(src.join("b.bin")),
+            fail_put_suffix: None,
+        };
+        let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
+        let err = store
+            .put(manifest.clone(), PayloadSource::Dir(&src))
             .await
-            .unwrap();
-        let store = ObjectArtifactStore::new(inner, "p").unwrap();
-        assert!(!store.exists(&id).await.unwrap());
-        assert!(store.get(&id).await.unwrap().is_none());
+            .unwrap_err();
+        assert!(err.to_string().contains("changed during put"), "{err:?}");
+        assert_uncommitted(inner).await;
+
+        // 2. Backend upload fails on `b.bin` after `a.bin` was uploaded.
+        let inner = Arc::new(InMemory::new());
+        let faulty = FaultyStore {
+            inner: Arc::clone(&inner),
+            rewrite_on_head: None,
+            fail_put_suffix: Some("/b.bin"),
+        };
+        let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
+        let err = store
+            .put(
+                manifest,
+                PayloadSource::Files(
+                    [("a.bin", &b"aaa"[..]), ("b.bin", b"bbb")]
+                        .into_iter()
+                        .map(|(p, b)| (RelPath::parse(p).unwrap(), b))
+                        .collect(),
+                ),
+            )
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Store(StoreError::Backend(_))),
+            "{err:?}"
+        );
+        assert_uncommitted(inner).await;
     }
 
     #[tokio::test]
@@ -738,14 +828,6 @@ mod tests {
                 !bytes.windows(SECRET.len()).any(|w| w == SECRET.as_bytes()),
                 "secret in {key}"
             );
-        }
-    }
-
-    #[test]
-    fn unsupported_scheme_is_rejected() {
-        for url in ["ftp://host/x", "no-scheme", "file:///tmp/x", "s3://"] {
-            let err = ObjectArtifactStore::from_url(url).unwrap_err();
-            assert!(matches!(err, Error::Config(_)), "{url}: {err:?}");
         }
     }
 }

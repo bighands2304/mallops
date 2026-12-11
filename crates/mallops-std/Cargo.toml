@@ -42,6 +42,9 @@ store-object = ["dep:object_store"]
 store-s3 = ["_store-cloud", "object_store/aws-base"]
 store-gcs = ["_store-cloud", "object_store/gcp-base"]
 store-azure = ["_store-cloud", "object_store/azure-base"]
+# `std/ingest.*` `path` as an `http(s)://` URL (HttpStore) or `s3://` / `gs://` / `az://` (with the matching store-* feature).
+# `object_store/http-base` only: `object_store/http` would pull aws-lc.
+ingest-remote = ["_ingest", "_store-cloud", "object_store/http-base", "dep:futures-util", "tokio/time"]
 # HTTPS transport: rustls with the `ring` provider (no aws-lc, no OpenSSL); not a public feature.
 _store-cloud = ["store-object", "object_store/reqwest", "object_store/ring", "dep:reqwest", "dep:rustls"]
 # Reading Parquet back into memory (preprocess, train, evaluate, validate, predict-batch); not a public feature.
@@ -80,6 +83,8 @@ object_store = { version = "0.14", default-features = false, optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 smartcore = { version = "0.7", default-features = false, features = ["std", "serde"], optional = true }
+# Streams the body of a remote ingest source to disk (#114).
+futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 
 # Process-group kill for external (safe `killpg`; `unsafe_code` is forbidden).
 [target.'cfg(unix)'.dependencies]
@@ -90,7 +95,8 @@ nix = { version = "0.32", default-features = false, features = ["signal"], optio
 async-trait = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread"] }
+# `net`: local HTTP server of the remote ingest tests.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [[test]]

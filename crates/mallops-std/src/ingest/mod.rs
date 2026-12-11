@@ -9,6 +9,8 @@ pub(crate) mod csv;
 pub(crate) mod normalize;
 #[cfg(feature = "ingest-parquet")]
 pub(crate) mod parquet;
+#[cfg(feature = "ingest-remote")]
+pub(crate) mod remote;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -25,8 +27,8 @@ use arrow_schema::{DataType, TimeUnit};
 #[cfg(feature = "_read_parquet")]
 use arrow_select::concat::concat_batches;
 use mallops_core::{
-    ArtifactKind, BlockOutcome, CachePolicy, CancelToken, Digest, DraftPayload, Error, Manifest,
-    OutputDraft, OutputDrafts, Port,
+    ArtifactKind, BlockOutcome, CachePolicy, CancelToken, Context, Digest, DraftPayload, Error,
+    Manifest, OutputDraft, OutputDrafts, Port,
 };
 use serde::{Deserialize, Serialize};
 
@@ -194,6 +196,73 @@ pub(crate) async fn source_policy(path: PathBuf) -> Result<CachePolicy, Error> {
     Ok(CachePolicy::Deterministic {
         extra_hash: Some(digest),
     })
+}
+
+/// Options that only make sense with a URL `path` (`auth_secret`, `max_bytes`, `timeout_secs`).
+#[derive(Debug, Default)]
+pub(crate) struct RemoteOpts<'a> {
+    pub(crate) auth_secret: Option<&'a str>,
+    pub(crate) max_bytes: Option<u64>,
+    pub(crate) timeout_secs: Option<u64>,
+}
+
+/// Where an ingest block reads from: a local file or (feature `ingest-remote`) a URL.
+pub(crate) enum Source {
+    Local(PathBuf),
+    #[cfg(feature = "ingest-remote")]
+    Remote(remote::Remote),
+}
+
+/// Classifies `path`: a `scheme://` string is a URL, anything else a local path.
+///
+/// # Errors
+///
+/// [`Error::Config`] for remote-only options with a local path, or an invalid / unsupported URL.
+pub(crate) fn source(path: &Path, opts: &RemoteOpts<'_>) -> Result<Source, Error> {
+    let url = path.to_str().filter(|s| {
+        s.split_once("://").is_some_and(|(scheme, _)| {
+            !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphabetic())
+        })
+    });
+    let Some(url) = url else {
+        if opts.auth_secret.is_some() || opts.max_bytes.is_some() || opts.timeout_secs.is_some() {
+            return Err(Error::Config(
+                "auth_secret, max_bytes and timeout_secs only apply when `path` is a URL"
+                    .to_owned(),
+            ));
+        }
+        return Ok(Source::Local(path.to_path_buf()));
+    };
+    #[cfg(feature = "ingest-remote")]
+    return remote::parse(url, opts).map(Source::Remote);
+    #[cfg(not(feature = "ingest-remote"))]
+    {
+        let _ = (url, opts);
+        Err(Error::Config(
+            "a URL `path` requires feature ingest-remote (and store-s3 / store-gcs / store-azure for cloud URLs)"
+                .to_owned(),
+        ))
+    }
+}
+
+/// Cache policy of `src`; a remote source is downloaded into the workdir here.
+#[cfg_attr(not(feature = "ingest-remote"), allow(unused_variables))]
+pub(crate) async fn cache_policy(ctx: &Context, src: Source) -> Result<CachePolicy, Error> {
+    match src {
+        Source::Local(path) => source_policy(path).await,
+        #[cfg(feature = "ingest-remote")]
+        Source::Remote(r) => remote::policy(ctx, &r).await,
+    }
+}
+
+/// Local file to read for `src` (the downloaded copy for a remote source).
+#[cfg_attr(not(feature = "ingest-remote"), allow(unused_variables))]
+pub(crate) async fn local_file(ctx: &Context, src: Source) -> Result<PathBuf, Error> {
+    match src {
+        Source::Local(path) => Ok(path),
+        #[cfg(feature = "ingest-remote")]
+        Source::Remote(r) => remote::local(ctx, &r).await,
+    }
 }
 
 /// Output port shared by the ingest blocks: `dataset` (`kind: dataset`, `format: parquet`).

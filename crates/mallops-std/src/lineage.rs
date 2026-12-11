@@ -7,13 +7,15 @@
 use std::fmt;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use mallops_core::{BoxFuture, Error, LineageEvent, LineageSink};
 use rusqlite::Connection;
 
 /// Schema version written to `PRAGMA user_version`.
 const SCHEMA_VERSION: i64 = 1;
+
+const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SCHEMA_V1: &str = "
 CREATE TABLE IF NOT EXISTS events(id INTEGER PRIMARY KEY, run TEXT NOT NULL, event TEXT NOT NULL, body TEXT NOT NULL);
@@ -55,22 +57,47 @@ impl SqliteSink {
     /// [`Error::Runtime`] when the database cannot be opened or initialized;
     /// [`Error::Config`] when its schema is newer than v1.
     pub fn open(path: &Path) -> Result<Self, Error> {
-        let conn = Connection::open(path).map_err(db_err)?;
-        conn.busy_timeout(Duration::from_secs(5)).map_err(db_err)?;
-        conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
-            .map_err(db_err)?;
-        conn.execute_batch("BEGIN IMMEDIATE").map_err(db_err)?;
-        let init = Self::init_schema(&conn);
-        match init {
-            Ok(()) => conn.execute_batch("COMMIT").map_err(db_err)?,
-            Err(e) => {
-                let _ = conn.execute_batch("ROLLBACK");
-                return Err(e);
+        // SQLite does not call the busy handler for every contention of the journal-mode switch
+        // (and of the transaction right after it), so a parallel first open can fail at once with
+        // SQLITE_BUSY: retry the whole sequence, with the same 5 s budget as `busy_timeout`.
+        let deadline = Instant::now() + BUSY_TIMEOUT;
+        loop {
+            match Self::try_open(path) {
+                Ok(conn) => {
+                    return Ok(Self {
+                        conn: Arc::new(Mutex::new(conn)),
+                    });
+                }
+                Err((true, _)) if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                Err((_, e)) => return Err(e),
             }
         }
-        Ok(Self {
-            conn: Arc::new(Mutex::new(conn)),
-        })
+    }
+
+    /// One open attempt; the error carries whether it is a busy/locked contention worth retrying.
+    fn try_open(path: &Path) -> Result<Connection, (bool, Error)> {
+        let fail = |e: rusqlite::Error| {
+            let busy = matches!(
+                e.sqlite_error_code(),
+                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+            );
+            (busy, db_err(e))
+        };
+        let conn = Connection::open(path).map_err(fail)?;
+        conn.busy_timeout(BUSY_TIMEOUT).map_err(fail)?;
+        conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
+            .map_err(fail)?;
+        conn.execute_batch("BEGIN IMMEDIATE").map_err(fail)?;
+        match Self::init_schema(&conn) {
+            Ok(()) => conn.execute_batch("COMMIT").map_err(fail)?,
+            Err(e) => {
+                let _ = conn.execute_batch("ROLLBACK");
+                return Err((false, e));
+            }
+        }
+        Ok(conn)
     }
 
     fn init_schema(conn: &Connection) -> Result<(), Error> {

@@ -36,7 +36,7 @@ lineage:
 
 ## Features
 
-In `mallops-std` the sink is `mallops_std::lineage::SqliteSink`, behind the `lineage-sqlite` Cargo feature (not in
+In `mallops-std` the sink is `mallops_std::SqliteSink`, behind the `lineage-sqlite` Cargo feature (not in
 `default`; it bundles SQLite through `rusqlite`, so no system library is needed). `mallops-cli` enables it, so release
 binaries include it. `SqliteSink::open(path)` returns `Result<SqliteSink, mallops_core::Error>`.
 
@@ -88,7 +88,7 @@ transaction. Several `mallops run` processes (or several sinks on the same file)
 once; opening a new database is serialized, so concurrent first opens are safe. Do not put the file on a network
 filesystem (NFS, SMB): WAL does not work there. Next to the database SQLite keeps `-wal` and `-shm` files while it is open.
 
-A database whose schema version is newer than the one this build supports is refused rather than modified.
+A database whose schema version is not the one this build supports (v1) is refused rather than modified.
 
 ## Errors
 

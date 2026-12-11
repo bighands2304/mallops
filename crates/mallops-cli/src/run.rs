@@ -12,7 +12,7 @@ use mallops_core::{
     RelPath, RunSummary, Runtime, RuntimeConfig, Status, ValidatedPipeline,
 };
 use mallops_core::{EnvSecretProvider, SecretProvider};
-use mallops_std::{OpenLineageSink, SqliteSink};
+use mallops_std::{MlflowSink, OpenLineageSink, SqliteSink};
 
 /// Store metadata key of the latest successful run pointer (SPEC §4.1, ARCHITECTURE §6.1).
 pub(crate) const LATEST_PATH: &str = "runs/latest.json";
@@ -54,6 +54,13 @@ enum SinkKind {
         url: String,
         namespace: String,
         api_key_secret: Option<String>,
+        timeout_secs: u64,
+    },
+    /// MLflow tracking server; the token secret is resolved only when the sink is built.
+    Mlflow {
+        tracking_uri: String,
+        experiment: String,
+        token_secret: Option<String>,
         timeout_secs: u64,
     },
 }
@@ -114,6 +121,46 @@ fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
     })
 }
 
+/// `sink: mlflow` options; unknown keys and invalid values are errors, the secret is not read.
+fn parse_mlflow(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<SinkKind> {
+    let err = |m: &str| anyhow::anyhow!("lineage sink `mlflow`: {m}");
+    let map = with_map(
+        "mlflow",
+        with,
+        &["tracking_uri", "experiment", "token_secret", "timeout_secs"],
+    )?;
+    let string = |key: &str| match map.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(err(&format!("`{key}` must be a string"))),
+    };
+    let tracking_uri = string("tracking_uri")?.ok_or_else(|| err("needs `with.tracking_uri`"))?;
+    let experiment = string("experiment")?.unwrap_or_else(|| cfg.name.clone());
+    let token_secret = string("token_secret")?;
+    if token_secret.as_deref().is_some_and(|k| k.trim().is_empty()) {
+        return Err(err("`token_secret` must not be empty"));
+    }
+    let timeout_secs = match map.get("timeout_secs") {
+        None => 5,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| err("`timeout_secs` must be a positive integer"))?,
+    };
+    MlflowSink::check_config(
+        &tracking_uri,
+        &experiment,
+        timeout_secs,
+        token_secret.is_some(),
+    )
+    .map_err(|e| err(&e.to_string()))?;
+    Ok(SinkKind::Mlflow {
+        tracking_uri,
+        experiment,
+        token_secret,
+        timeout_secs,
+    })
+}
+
 /// Database path of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
 fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
     let path = match with_map("sqlite", with, &["path"])?.get("path") {
@@ -147,8 +194,9 @@ fn parse_lineage_sinks(cfg: &PipelineConfig) -> anyhow::Result<Vec<SinkKind>> {
                 "json" => Ok(SinkKind::Json),
                 "sqlite" => parse_sqlite_path(cfg, &sink.with).map(SinkKind::Sqlite),
                 "openlineage" => parse_openlineage(&sink.with),
+                "mlflow" => parse_mlflow(cfg, &sink.with),
                 other => anyhow::bail!(
-                    "unsupported lineage sink `{other}` (supported: `json`, `sqlite`, `openlineage`)"
+                    "unsupported lineage sink `{other}` (supported: `json`, `sqlite`, `openlineage`, `mlflow`)"
                 ),
             })
             .collect(),
@@ -225,6 +273,34 @@ fn build_lineage(
                 })
                 .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
                 .map_err(|e| anyhow::anyhow!("lineage sink openlineage: {e}")),
+            SinkKind::Mlflow {
+                tracking_uri,
+                experiment,
+                token_secret,
+                timeout_secs,
+            } => {
+                let params = cfg
+                    .blocks
+                    .iter()
+                    .map(|(id, b)| (id.clone(), b.with.clone()))
+                    .collect();
+                token_secret
+                    .map(|name| EnvSecretProvider.get(&name))
+                    .transpose()
+                    .and_then(|token| {
+                        MlflowSink::new(
+                            &tracking_uri,
+                            &experiment,
+                            &cfg.name,
+                            params,
+                            Arc::clone(store),
+                            token.as_ref(),
+                            timeout_secs,
+                        )
+                    })
+                    .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
+                    .map_err(|e| anyhow::anyhow!("lineage sink mlflow: {e}"))
+            }
         })
         .collect()
 }
@@ -467,6 +543,44 @@ mod tests {
         assert!(err.contains("https"), "{err}");
         assert!(
             openlineage_err("{ url: \"http://h/x\", timeout_secs: 0 }").contains("timeout_secs")
+        );
+    }
+
+    fn mlflow_err(with: &str) -> String {
+        let cfg = parse_cfg(&format!(
+            "version: 1\nname: p\nlineage: [{{ sink: mlflow, with: {with} }}]\nblocks: {{}}\n"
+        ));
+        check_backends(&cfg).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn run_mlflow_parser() {
+        for with in [
+            "{ tracking_uri: \"https://h/mlflow\", token_secret: K }",
+            "{ tracking_uri: \"http://localhost:5000\", experiment: e, token_secret: K }",
+        ] {
+            let ok = parse_cfg(&format!(
+                "version: 1\nname: p\nlineage: [{{ sink: mlflow, with: {with} }}]\nblocks: {{}}\n"
+            ));
+            assert!(check_backends(&ok).is_ok(), "{with}");
+        }
+        let err = mlflow_err("{ tracking_uri: \"not a url\" }");
+        assert!(
+            err.contains("not a valid URL") && !err.contains("not a url"),
+            "{err}"
+        );
+        assert!(mlflow_err("{ }").contains("needs `with.tracking_uri`"));
+        assert!(
+            mlflow_err("{ tracking_uri: \"http://h\", colour: red }").contains("`with.colour`")
+        );
+        let err = mlflow_err("{ tracking_uri: \"http://example.com\", token_secret: K }");
+        assert!(err.contains("https"), "{err}");
+        assert!(
+            mlflow_err("{ tracking_uri: \"http://h\", timeout_secs: 0 }").contains("timeout_secs")
+        );
+        assert!(
+            mlflow_err("{ tracking_uri: \"http://h\", experiment: \"${secret:E}\" }")
+                .contains("secret")
         );
     }
 

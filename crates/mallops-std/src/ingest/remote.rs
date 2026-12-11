@@ -202,6 +202,7 @@ pub(crate) mod testutil {
 
     pub(crate) struct TestServer {
         pub(crate) addr: SocketAddr,
+        #[allow(dead_code)] // changed by the csv tests only
         pub(crate) body: Arc<Mutex<Vec<u8>>>,
         /// Request heads (request line + headers) in arrival order.
         pub(crate) requests: Arc<Mutex<Vec<String>>>,

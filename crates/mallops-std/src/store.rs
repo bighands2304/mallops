@@ -255,6 +255,7 @@ pub(crate) fn open(
         "memory" => Arc::new(InMemory::new()),
         #[cfg(feature = "store-s3")]
         "s3" => {
+            #[cfg_attr(not(feature = "ingest-remote"), allow(unused_mut))]
             let mut b = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(bucket);
             #[cfg(feature = "ingest-remote")]
             if let Some(t) = timeout {
@@ -269,6 +270,7 @@ pub(crate) fn open(
         }
         #[cfg(feature = "store-gcs")]
         "gs" => {
+            #[cfg_attr(not(feature = "ingest-remote"), allow(unused_mut))]
             let mut b =
                 object_store::gcp::GoogleCloudStorageBuilder::from_env().with_bucket_name(bucket);
             #[cfg(feature = "ingest-remote")]
@@ -284,6 +286,7 @@ pub(crate) fn open(
         }
         #[cfg(feature = "store-azure")]
         "az" => {
+            #[cfg_attr(not(feature = "ingest-remote"), allow(unused_mut))]
             let mut b =
                 object_store::azure::MicrosoftAzureBuilder::from_env().with_container_name(bucket);
             #[cfg(feature = "ingest-remote")]

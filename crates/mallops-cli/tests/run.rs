@@ -471,3 +471,78 @@ fn run_object_store_url_with_credentials_is_rejected_without_echo() {
     );
     assert!(!wd.path().join(".mallops").exists());
 }
+
+fn sqlite_pipeline(extra_store: &str, with: &str) -> String {
+    format!(
+        "version: 1\nname: sq\n{extra_store}lineage:\n  - sink: sqlite\n{with}blocks:\n  only:\n    use: core/noop\n"
+    )
+}
+
+#[test]
+fn run_sqlite_sink_writes_default_database_in_store() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &sqlite_pipeline("", ""));
+
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    let run_id = text
+        .lines()
+        .find_map(|l| l.strip_prefix("run ")?.split(':').next())
+        .expect("run summary line")
+        .to_owned();
+    let db = fs::read(wd.path().join(".mallops/lineage.db")).unwrap_or_default();
+    let wal = fs::read(wd.path().join(".mallops/lineage.db-wal")).unwrap_or_default();
+    let has = |b: &[u8]| b.windows(run_id.len()).any(|w| w == run_id.as_bytes());
+    assert!(
+        has(&db) || has(&wal),
+        "run id {run_id} not found in lineage.db"
+    );
+    // the json sink is not implied by `sqlite`
+    assert!(
+        !wd.path()
+            .join(format!(".mallops/meta/runs/{run_id}/lineage.json"))
+            .exists()
+    );
+}
+
+#[test]
+fn run_sqlite_sink_custom_path_and_open_failure() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &sqlite_pipeline("", "    with: { path: lin.db }\n"),
+    );
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(wd.path().join("lin.db").exists());
+
+    wd.write(
+        "mallops.yaml",
+        &sqlite_pipeline("", "    with: { path: missing/lin.db }\n"),
+    );
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("lineage sink sqlite: missing/lin.db"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn validate_rejects_bad_sqlite_sink_config() {
+    let wd = WorkDir::new();
+    let cases = [
+        ("store:\n  kind: memory\n", "", "needs `with.path`"),
+        ("", "    with: { file: x }\n", "with.file"),
+        ("", "    with: { path: \"\" }\n", "must not be empty"),
+        ("", "    with: { path: \"${secret:P}\" }\n", "secret"),
+    ];
+    for (store, with, needle) in cases {
+        wd.write("mallops.yaml", &sqlite_pipeline(store, with));
+        let out = run_cli(wd.path(), &["validate"]);
+        assert_eq!(out.status.code(), Some(1), "{needle}");
+        assert!(stderr(&out).contains(needle), "{needle}: {}", stderr(&out));
+    }
+}

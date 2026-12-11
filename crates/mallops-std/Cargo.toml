@@ -36,6 +36,8 @@ predict-external = ["predictor", "tokio/process", "tokio/io-util", "tokio/time"]
 predict-onnx = ["predictor", "dep:tract-onnx", "dep:tract-onnx-opl"]
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
 serve-http = ["package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
+# SQLite lineage sink (`lineage` module, #109); bundled SQLite, WAL.
+lineage-sqlite = ["dep:rusqlite"]
 # Remote artifact store on object_store (`store` module); alone it has only the in-memory backend.
 store-object = ["dep:object_store"]
 # One cloud backend each; credentials only from the environment / provider chain.
@@ -83,6 +85,8 @@ object_store = { version = "0.14", default-features = false, optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 smartcore = { version = "0.7", default-features = false, features = ["std", "serde"], optional = true }
+# Lineage sink on SQLite (#109); `bundled` compiles SQLite (with JSON1) through `cc`, no system library.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"], optional = true }
 # Streams the body of a remote ingest source to disk (#114).
 futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 

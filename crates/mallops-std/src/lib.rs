@@ -16,6 +16,8 @@ mod external;
 mod ingest;
 #[cfg(feature = "join")]
 mod join;
+#[cfg(feature = "lineage-sqlite")]
+pub mod lineage;
 #[cfg(any(feature = "evaluate", feature = "train-smartcore"))]
 // Without `evaluate` (only `train.smartcore`'s `with.search`), clustering metrics and the JSON
 // label helpers are unused.
@@ -48,6 +50,8 @@ mod train;
 #[cfg(feature = "validate")]
 mod validate;
 
+#[cfg(feature = "lineage-sqlite")]
+pub use lineage::SqliteSink;
 #[cfg(feature = "package")]
 pub use package::Package;
 #[cfg(feature = "preprocess-tabular")]

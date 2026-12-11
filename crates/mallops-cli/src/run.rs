@@ -1,7 +1,7 @@
 //! `run` (with `runs/latest.json`) and `store verify` (task 10.2).
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
@@ -11,6 +11,7 @@ use mallops_core::{
     ArtifactId, ArtifactStore, CancelSource, JsonSink, LineageSink, LocalStore, MemoryStore,
     RelPath, RunSummary, Runtime, RuntimeConfig, Status, ValidatedPipeline,
 };
+use mallops_std::SqliteSink;
 
 /// Store metadata key of the latest successful run pointer (SPEC §4.1, ARCHITECTURE §6.1).
 pub(crate) const LATEST_PATH: &str = "runs/latest.json";
@@ -42,20 +43,61 @@ fn parse_store_kind(kind: &str) -> anyhow::Result<StoreKind> {
     }
 }
 
-fn parse_lineage_sinks(lineage: &LineageConfig) -> anyhow::Result<usize> {
-    match lineage {
-        LineageConfig::Off => Ok(0),
-        LineageConfig::Sinks(sinks) => {
-            for sink in sinks {
-                if sink.sink != "json" {
-                    anyhow::bail!(
-                        "unsupported lineage sink `{}` (supported: `json`)",
-                        sink.sink
-                    );
-                }
-            }
-            Ok(sinks.len())
+/// A validated lineage sink of `mallops.yaml`.
+enum SinkKind {
+    Json,
+    /// SQLite database, relative to the pipeline directory.
+    Sqlite(PathBuf),
+}
+
+/// `with.path` of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
+fn sqlite_with_path(with: &serde_json::Value) -> anyhow::Result<Option<String>> {
+    let map = match with {
+        serde_json::Value::Null => return Ok(None),
+        serde_json::Value::Object(map) => map,
+        _ => anyhow::bail!("lineage sink `sqlite`: `with` must be a mapping"),
+    };
+    if let Some(key) = map.keys().find(|k| k.as_str() != "path") {
+        anyhow::bail!("lineage sink `sqlite`: unknown key `with.{key}` (supported: `path`)");
+    }
+    match map.get("path") {
+        None => Ok(None),
+        Some(serde_json::Value::String(path)) => Ok(Some(path.clone())),
+        Some(_) => anyhow::bail!("lineage sink `sqlite`: `path` must be a string"),
+    }
+}
+
+fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
+    match sqlite_with_path(with)? {
+        Some(path) if path.contains("${secret:") => {
+            anyhow::bail!("lineage sink `sqlite`: `path` cannot reference a secret")
         }
+        Some(path) if path.is_empty() => {
+            anyhow::bail!("lineage sink `sqlite`: `path` must not be empty")
+        }
+        Some(path) => Ok(PathBuf::from(path)),
+        None if matches!(parse_store_kind(&cfg.store.kind)?, StoreKind::Local) => {
+            Ok(Path::new(&cfg.store.path).join("lineage.db"))
+        }
+        None => {
+            anyhow::bail!("lineage sink `sqlite` needs `with.path` when the store is not `local`")
+        }
+    }
+}
+
+fn parse_lineage_sinks(cfg: &PipelineConfig) -> anyhow::Result<Vec<SinkKind>> {
+    match &cfg.lineage {
+        LineageConfig::Off => Ok(Vec::new()),
+        LineageConfig::Sinks(sinks) => sinks
+            .iter()
+            .map(|sink| match sink.sink.as_str() {
+                "json" => Ok(SinkKind::Json),
+                "sqlite" => parse_sqlite_path(cfg, &sink.with).map(SinkKind::Sqlite),
+                other => anyhow::bail!(
+                    "unsupported lineage sink `{other}` (supported: `json`, `sqlite`)"
+                ),
+            })
+            .collect(),
         _ => anyhow::bail!("unsupported lineage configuration"),
     }
 }
@@ -63,7 +105,7 @@ fn parse_lineage_sinks(lineage: &LineageConfig) -> anyhow::Result<usize> {
 /// Verifies that the store kind and lineage sinks configured in `cfg` are supported by the CLI.
 pub(crate) fn check_backends(cfg: &PipelineConfig) -> anyhow::Result<()> {
     parse_store_kind(&cfg.store.kind)?;
-    parse_lineage_sinks(&cfg.lineage)?;
+    parse_lineage_sinks(cfg)?;
     Ok(())
 }
 
@@ -107,10 +149,17 @@ fn build_lineage(
     cfg: &PipelineConfig,
     store: &Arc<dyn ArtifactStore>,
 ) -> anyhow::Result<Vec<Arc<dyn LineageSink>>> {
-    let count = parse_lineage_sinks(&cfg.lineage)?;
-    Ok((0..count)
-        .map(|_| Arc::new(JsonSink::new(Arc::clone(store))) as Arc<dyn LineageSink>)
-        .collect())
+    parse_lineage_sinks(cfg)?
+        .into_iter()
+        .map(|kind| match kind {
+            SinkKind::Json => {
+                Ok(Arc::new(JsonSink::new(Arc::clone(store))) as Arc<dyn LineageSink>)
+            }
+            SinkKind::Sqlite(path) => SqliteSink::open(&path)
+                .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
+                .map_err(|e| anyhow::anyhow!("lineage sink sqlite: {}: {e}", path.display())),
+        })
+        .collect()
 }
 
 /// Best-effort `git rev-parse HEAD` in `base`; only called by `run`.
@@ -272,7 +321,7 @@ pub(crate) fn verify(file: &Path, id: &str) -> anyhow::Result<()> {
         .with_context(|| format!("invalid artifact id `{id}`"))?;
     let cfg = PipelineConfig::from_yaml_file(file, &|n| std::env::var(n).ok())?;
     parse_store_kind(&cfg.store.kind)?;
-    parse_lineage_sinks(&cfg.lineage)?;
+    parse_lineage_sinks(&cfg)?;
 
     let store = open_existing_store(base_dir(file), &cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;

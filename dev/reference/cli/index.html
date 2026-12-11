@@ -936,6 +936,42 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../lineage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lineage sinks
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1726,7 +1762,7 @@
 </table>
 <div class="admonition note">
 <p class="admonition-title">Relative paths</p>
-<p>For commands that read a store or run blocks (<code>run</code>, <code>serve</code>, <code>store verify</code>), relative paths in <code>store.path</code> and block <code>with:</code> configs resolve against the directory containing <code>--file</code>, not the caller's working directory.</p>
+<p>For commands that read a store or run blocks (<code>run</code>, <code>serve</code>, <code>store verify</code>), relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block <code>with:</code> configs resolve against the directory containing <code>--file</code>, not the caller's working directory.</p>
 </div>
 <h2 id="subcommands-overview">Subcommands overview<a class="headerlink" href="#subcommands-overview" title="Permanent link">&para;</a></h2>
 <table>
@@ -1863,7 +1899,7 @@ mallops<span class="w"> </span>init<span class="w"> </span>demo
 </code></pre></div>
 <ul>
 <li>After YAML parsing and <code>${env:NAME}</code> interpolation succeed (which stop at the first syntax, schema, version, or missing-env error), reports <strong>all</strong> graph, port, config, and <code>serve.package</code> errors in one pass.</li>
-<li>Rejects unsupported <code>store.kind</code> (supported: <code>local</code>, <code>memory</code>, <code>object</code>; <code>object</code> only in a build with the <code>store-remote</code> feature, the default) and unsupported <code>lineage</code> sinks (supported: <code>json</code>, or <code>lineage: off</code>).</li>
+<li>Rejects unsupported <code>store.kind</code> (supported: <code>local</code>, <code>memory</code>, <code>object</code>; <code>object</code> only in a build with the <code>store-remote</code> feature, the default) and unsupported <code>lineage</code> sinks (supported: <code>json</code>, <code>sqlite</code> <span class="md-badge md-badge--changed">Changed in v0.2.0</span>, or <code>lineage: off</code>). A <code>sqlite</code> sink on a <code>memory</code> or <code>object</code> store needs an explicit <code>path</code>; see <a href="../lineage/">Lineage sinks</a>.</li>
 <li>Never executes blocks, spawns subprocesses, or creates the store directory.</li>
 </ul>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>validate
@@ -1901,7 +1937,7 @@ mallops<span class="w"> </span>validate<span class="w"> </span>-f<span class="w"
 </table>
 <h3 id="behavior">Behavior<a class="headerlink" href="#behavior" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Working directory:</strong> changes into the directory of <code>--file</code> before opening the store and running blocks, so relative paths in <code>store.path</code> and block configs resolve against the pipeline file.</li>
+<li><strong>Working directory:</strong> changes into the directory of <code>--file</code> before opening the store and running blocks, so relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block configs resolve against the pipeline file.</li>
 <li><strong>Lineage &amp; git commit:</strong> runs <code>git rev-parse HEAD</code> (best effort) in the pipeline directory and records it in the <code>RunStarted</code> lineage event.</li>
 <li><strong>Cancellation:</strong> <code>Ctrl-C</code> (<code>SIGINT</code>) cancels the run cooperatively so blocks (such as <a href="../external/"><code>std/external</code></a>) can stop child processes cleanly.</li>
 <li><strong>Output format:</strong> prints one line per node in topological order (<code>&lt;node&gt; &lt;status&gt;[ (cached)] &lt;ms&gt;ms[: &lt;detail&gt;]</code>), followed by a run summary line with the ULID run ID and per-status counts.</li>

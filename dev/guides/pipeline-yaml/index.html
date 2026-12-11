@@ -923,6 +923,42 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/lineage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lineage sinks
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1783,7 +1819,7 @@
 <td><code>string</code></td>
 <td>—</td>
 <td style="text-align: center;">Yes</td>
-<td>Sink name. The CLI currently supports <code>json</code>.</td>
+<td>Sink name. The CLI supports <code>json</code> and <code>sqlite</code> <span class="md-badge md-badge--new">New in v0.2.0</span>; see <a href="../../reference/lineage/">Lineage sinks</a>.</td>
 </tr>
 <tr>
 <td><code>with</code></td>
@@ -1800,6 +1836,13 @@
 <span class="c1"># Explicit default</span>
 <span class="nt">lineage</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">json</span>
+
+<span class="c1"># JSON file plus a SQLite database (path relative to mallops.yaml; default &lt;store.path&gt;/lineage.db)</span>
+<span class="nt">lineage</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">json</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sqlite</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">lineage.db</span>
 </code></pre></div>
 <hr />
 <h2 id="blocksnode"><code>blocks.&lt;node&gt;</code><a class="headerlink" href="#blocksnode" title="Permanent link">&para;</a></h2>
@@ -2112,7 +2155,7 @@
 <td>Backends</td>
 <td>Unsupported store or lineage sink</td>
 <td><code>error: unsupported store kind `s3` (supported: `local`, `memory`, `object`)</code></td>
-<td>Use <code>local</code>/<code>memory</code>/<code>object</code> for <code>store.kind</code> and <code>json</code>/<code>off</code> for <code>lineage</code>.</td>
+<td>Use <code>local</code>/<code>memory</code>/<code>object</code> for <code>store.kind</code> and <code>json</code>, <code>sqlite</code> or <code>off</code> for <code>lineage</code> (<a href="../../reference/lineage/">details</a>).</td>
 </tr>
 </tbody>
 </table>

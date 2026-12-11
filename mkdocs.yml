@@ -80,6 +80,7 @@ nav:
           - mallops commands: reference/cli.md
           - mallops serve: reference/serve.md
           - Artifact stores: reference/store.md
+          - Lineage sinks: reference/lineage.md
       - Blocks:
           - std/ingest: reference/ingest.md
           - std/validate.tabular: reference/validate.md

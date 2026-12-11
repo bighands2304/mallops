@@ -94,7 +94,7 @@ mallops validate [-f <FILE>]
 ```
 
 - After YAML parsing and `${env:NAME}` interpolation succeed (which stop at the first syntax, schema, version, or missing-env error), reports **all** graph, port, config, and `serve.package` errors in one pass.
-- Rejects unsupported `store.kind` (supported: `local`, `memory`, `object`; `object` only in a build with the `store-remote` feature, the default) and unsupported `lineage` sinks (supported: `json`, or `lineage: off`).
+- Rejects unsupported `store.kind` (supported: `local`, `memory`, `object`; `object` only in a build with the `store-remote` feature, the default) and unsupported `lineage` sinks (supported: `json`, `sqlite` <!-- md:changed 0.2.0 -->, or `lineage: off`). A `sqlite` sink on a `memory` or `object` store needs an explicit `path`; see [Lineage sinks](lineage.md).
 - Never executes blocks, spawns subprocesses, or creates the store directory.
 
 ```bash

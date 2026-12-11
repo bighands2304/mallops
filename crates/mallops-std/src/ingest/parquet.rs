@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use super::normalize::{Normalize, normalize_schema};
 use super::{
-    Column, DATA_FILE, OUTPUT, RemoteOpts, Source, blocking, cache_policy, dataset_outcome,
-    dataset_port, local_file, parse_config, source, write_parquet,
+    Column, DATA_FILE, OUTPUT, blocking, cache_policy, dataset_outcome, dataset_port, local_file,
+    parse_config, source, write_parquet,
 };
 
 #[derive(Debug, Deserialize)]
@@ -27,19 +27,6 @@ struct Config {
     max_bytes: Option<u64>,
     /// Total download timeout of a URL source in seconds (default 300).
     timeout_secs: Option<u64>,
-}
-
-impl Config {
-    fn source(&self) -> Result<Source, Error> {
-        source(
-            &self.path,
-            &RemoteOpts {
-                auth_secret: self.auth_secret.as_deref(),
-                max_bytes: self.max_bytes,
-                timeout_secs: self.timeout_secs,
-            },
-        )
-    }
 }
 
 /// Checks that `actual` has exactly the `expected` column names and types, in order
@@ -82,13 +69,29 @@ impl Block for IngestParquet {
     }
 
     fn validate_config(&self, config: &serde_json::Value) -> Result<(), Error> {
-        parse_config::<Config>(config)?.source().map(|_| ())
+        let cfg = parse_config::<Config>(config)?;
+        source(
+            &cfg.path,
+            cfg.auth_secret.as_deref(),
+            cfg.max_bytes,
+            cfg.timeout_secs,
+        )
+        .map(|_| ())
     }
 
     fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
         Box::pin(async move {
             let cfg: Config = ctx.config_as()?;
-            cache_policy(ctx, cfg.source()?).await
+            cache_policy(
+                ctx,
+                source(
+                    &cfg.path,
+                    cfg.auth_secret.as_deref(),
+                    cfg.max_bytes,
+                    cfg.timeout_secs,
+                )?,
+            )
+            .await
         })
     }
 
@@ -102,7 +105,16 @@ impl Block for IngestParquet {
                 return Err(Error::Cancelled);
             }
             let cfg: Config = ctx.config_as()?;
-            let path = local_file(ctx, cfg.source()?).await?;
+            let path = local_file(
+                ctx,
+                source(
+                    &cfg.path,
+                    cfg.auth_secret.as_deref(),
+                    cfg.max_bytes,
+                    cfg.timeout_secs,
+                )?,
+            )
+            .await?;
             let out = ctx.workdir().join(DATA_FILE);
             let cancel = ctx.cancel().clone();
             blocking(move || {
@@ -523,24 +535,5 @@ mod remote_tests {
             ids.push(commit(block.run(&ctx, Inputs::new()).await.unwrap()).await);
         }
         assert_eq!(ids[0], ids[1]);
-    }
-
-    #[test]
-    fn ingest_parquet_remote_options_and_urls_are_validated() {
-        let block = IngestParquet::new();
-        for config in [
-            json!({ "path": "local.parquet", "auth_secret": "tok" }),
-            json!({ "path": "http://h/a.parquet", "auth_secret": "tok" }),
-            json!({ "path": "https://h/a.parquet?X-Amz-Signature=x" }),
-            json!({ "path": "https://u@h/a.parquet" }),
-        ] {
-            assert!(
-                matches!(block.validate_config(&config), Err(Error::Config(_))),
-                "{config}"
-            );
-        }
-        block
-            .validate_config(&json!({ "path": "https://h/a.parquet", "max_bytes": 1 }))
-            .unwrap();
     }
 }

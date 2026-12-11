@@ -18,8 +18,8 @@ use serde::Deserialize;
 
 use super::normalize::Normalize;
 use super::{
-    Column, ColumnType, DATA_FILE, OUTPUT, RemoteOpts, Source, blocking, cache_policy,
-    dataset_outcome, dataset_port, local_file, parse_config, source, write_parquet,
+    Column, ColumnType, DATA_FILE, OUTPUT, blocking, cache_policy, dataset_outcome, dataset_port,
+    local_file, parse_config, source, write_parquet,
 };
 
 fn default_delimiter() -> char {
@@ -50,19 +50,13 @@ struct CsvConfig {
 }
 
 impl CsvConfig {
-    fn source(&self) -> Result<Source, Error> {
+    fn check(self) -> Result<Self, Error> {
         source(
             &self.path,
-            &RemoteOpts {
-                auth_secret: self.auth_secret.as_deref(),
-                max_bytes: self.max_bytes,
-                timeout_secs: self.timeout_secs,
-            },
-        )
-    }
-
-    fn check(self) -> Result<Self, Error> {
-        self.source()?;
+            self.auth_secret.as_deref(),
+            self.max_bytes,
+            self.timeout_secs,
+        )?;
         if self.timestamp_format.is_some()
             && !self
                 .schema
@@ -283,7 +277,16 @@ impl Block for IngestCsv {
     fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
         Box::pin(async move {
             let cfg = ctx.config_as::<CsvConfig>()?.check()?;
-            cache_policy(ctx, cfg.source()?).await
+            cache_policy(
+                ctx,
+                source(
+                    &cfg.path,
+                    cfg.auth_secret.as_deref(),
+                    cfg.max_bytes,
+                    cfg.timeout_secs,
+                )?,
+            )
+            .await
         })
     }
 
@@ -297,7 +300,16 @@ impl Block for IngestCsv {
                 return Err(Error::Cancelled);
             }
             let cfg = ctx.config_as::<CsvConfig>()?.check()?;
-            let file = local_file(ctx, cfg.source()?).await?;
+            let file = local_file(
+                ctx,
+                source(
+                    &cfg.path,
+                    cfg.auth_secret.as_deref(),
+                    cfg.max_bytes,
+                    cfg.timeout_secs,
+                )?,
+            )
+            .await?;
             let out = ctx.workdir().join(DATA_FILE);
             let cancel = ctx.cancel().clone();
             blocking(move || read_and_write_csv(&cfg, &file, &out, &cancel)).await?;
@@ -901,11 +913,15 @@ mod remote_tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ingest::remote::testutil::{commit, serve};
+    use crate::ingest::remote::testutil::{commit, serve, serve_stalled};
 
     const CSV: &str = "id,name\n1,a\n2,b\n";
 
     fn ctx(dir: &Path, name: &str, config: serde_json::Value) -> Context {
+        ctx_with(dir, name, config, CancelSource::new().token())
+    }
+
+    fn ctx_with(dir: &Path, name: &str, config: serde_json::Value, cancel: CancelToken) -> Context {
         let workdir = dir.join(name);
         std::fs::create_dir(&workdir).unwrap();
         Context::new(
@@ -913,8 +929,12 @@ mod remote_tests {
             workdir,
             Arc::new(MemoryStore::new()),
             config,
-            CancelSource::new().token(),
-            Arc::new(MemorySecretProvider::default().with_secret("tok", "Bearer topsecret-value")),
+            cancel,
+            Arc::new(
+                MemorySecretProvider::default()
+                    .with_secret("tok", "Bearer topsecret-value")
+                    .with_secret("bad", "Bearer bad\r\nvalue-secret"),
+            ),
         )
     }
 
@@ -1012,13 +1032,105 @@ mod remote_tests {
             json!({ "path": "https://h/a.csv#f" }),
             json!({ "path": "memory://b/a.csv" }),
             json!({ "path": "https://h/" }),
+            json!({ "path": "https:///a.csv" }),
+            json!({ "path": "gs:///a.csv" }),
+            json!({ "path": "https://bad host/a.csv" }),
+            json!({ "path": "gs://bad!bkt/a.csv" }),
+            json!({ "path": "https://host/a/../b.csv" }),
+            json!({ "path": "https://h/a.csv", "max_bytes": 0 }),
+            json!({ "path": "https://h/a.csv", "timeout_secs": 0 }),
+            json!({ "path": "s3://k:s@bucket/a.csv" }),
         ] {
             let err = block.validate_config(&config).unwrap_err();
             assert!(matches!(err, Error::Config(_)), "{config}: {err}");
+            assert!(!err.to_string().contains("k:s"), "{err}");
         }
         block
             .validate_config(&json!({ "path": "https://h/a.csv", "auth_secret": "tok", "max_bytes": 1, "timeout_secs": 2 }))
             .unwrap();
+    }
+
+    /// `s3://` is a URL, not a local path called `s3:`.
+    #[cfg(feature = "store-s3")]
+    #[test]
+    fn ingest_csv_s3_url_is_a_remote_source() {
+        let block = IngestCsv::new();
+        block
+            .validate_config(&json!({ "path": "s3://bucket/a.csv" }))
+            .unwrap();
+        block
+            .validate_config(
+                &json!({ "path": "s3://bucket/a.csv", "max_bytes": 1, "timeout_secs": 2 }),
+            )
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ingest_csv_in_memory_object_store_gives_the_same_artifact_as_the_local_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("in.csv");
+        std::fs::write(&local, CSV).unwrap();
+        let block = IngestCsv::new();
+        let l = ctx(dir.path(), "l", json!({ "path": local }));
+        let local_id = commit(block.run(&l, Inputs::new()).await.unwrap()).await;
+
+        let store = object_store::memory::InMemory::new();
+        let key = object_store::path::Path::from("data/in.csv");
+        object_store::ObjectStoreExt::put(&store, &key, CSV.as_bytes().to_vec().into())
+            .await
+            .unwrap();
+        // The URL is never contacted: `run` reuses the copy `fetch` left in the workdir.
+        let r = ctx(dir.path(), "r", json!({ "path": "https://h/data/in.csv" }));
+        crate::ingest::remote::fetch(&store, &key, &r.workdir().join("source"), 1024)
+            .await
+            .unwrap();
+        let remote_id = commit(block.run(&r, Inputs::new()).await.unwrap()).await;
+        assert_eq!(local_id, remote_id);
+    }
+
+    #[tokio::test]
+    async fn ingest_csv_remote_timeout_cancel_and_bad_auth_header() {
+        let dir = tempfile::tempdir().unwrap();
+        let block = IngestCsv::new();
+
+        let stalled = serve_stalled().await;
+        let config = json!({ "path": stalled.url("/in.csv"), "timeout_secs": 1 });
+        let err = block
+            .cache_policy(&ctx(dir.path(), "t", config))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, Error::Runtime(m) if m.contains("timed out")),
+            "{err}"
+        );
+
+        let config = json!({ "path": stalled.url("/in.csv"), "timeout_secs": 30 });
+        let source = CancelSource::new();
+        let c = ctx_with(dir.path(), "c", config.clone(), source.token());
+        let cancel = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            source.cancel();
+        });
+        let err = block.cache_policy(&c).await.unwrap_err();
+        cancel.await.unwrap();
+        assert!(matches!(err, Error::Cancelled), "{err}");
+
+        // Already cancelled: nothing runs, not even the secret lookup (which would fail here).
+        let source = CancelSource::new();
+        source.cancel();
+        let config = json!({ "path": "https://127.0.0.1:1/in.csv", "auth_secret": "nope" });
+        let c = ctx_with(dir.path(), "p", config, source.token());
+        let err = block.cache_policy(&c).await.unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "{err}");
+
+        // An invalid header value is a config error that never echoes the secret.
+        let config = json!({ "path": "https://127.0.0.1:1/in.csv", "auth_secret": "bad" });
+        let err = block
+            .cache_policy(&ctx(dir.path(), "h", config))
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Config(_)), "{err}");
+        assert!(!err.to_string().contains("value-secret"), "{err}");
     }
 
     #[tokio::test]

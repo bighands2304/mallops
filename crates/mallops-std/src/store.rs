@@ -17,7 +17,7 @@ use mallops_core::{
 };
 use object_store::memory::InMemory;
 use object_store::path::Path;
-use object_store::{HeaderValue, ListResult, ObjectStore, ObjectStoreExt};
+use object_store::{ListResult, ObjectStore, ObjectStoreExt};
 // Named only to enable `rustls-no-provider` on object_store's HTTP client (see Cargo.toml).
 #[cfg(feature = "_store-cloud")]
 use reqwest as _;
@@ -75,11 +75,8 @@ impl ObjectArtifactStore {
     /// cannot be built. Messages never echo any part of the URL (it may hold a credential pasted
     /// by mistake).
     pub fn from_url(url: &str) -> Result<Self, Error> {
-        // `http(s)://` is a read-only source for `std/ingest.*`, not a store backend.
-        if url.starts_with("http://") || url.starts_with("https://") {
-            return Err(unsupported_scheme());
-        }
-        let (store, prefix) = open(url, None, None)?;
+        // `http(s)://` is a read-only source for `std/ingest.*`: `open` rejects it.
+        let (store, prefix) = open(url, None)?;
         Ok(Self { store, prefix })
     }
 
@@ -173,129 +170,129 @@ impl ObjectArtifactStore {
     }
 }
 
-/// Opens the backend of `url` (`memory://`, `s3://`, `gs://`, `az://`, and with `ingest-remote`
-/// `http(s)://host[:port]/key`) and returns it with the key / prefix part of the URL.
-///
-/// `auth` is sent as the `Authorization` header (HTTP(S) only); `timeout_secs` sets the
-/// per-request timeout of the backend client (default 30 s covers the whole body, too short for
-/// large downloads). Validation is shared by [`ObjectArtifactStore::from_url`] and the ingest
-/// blocks; messages never echo any part of the URL.
-pub(crate) fn open(
-    url: &str,
-    auth: Option<HeaderValue>,
-    timeout_secs: Option<u64>,
-) -> Result<(Arc<dyn ObjectStore>, Path), Error> {
-    let err = |msg: &str| Error::Config(format!("invalid store URL: {msg}"));
+/// A syntactically valid store / source URL.
+pub(crate) struct UrlParts<'a> {
+    pub(crate) scheme: &'a str,
+    /// Bucket, container or (HTTP) `host[:port]`; empty only for `memory://`.
+    pub(crate) bucket: &'a str,
+    /// Key or prefix part, validated; may be empty.
+    pub(crate) path: Path,
+}
+
+/// Pure syntax check of `url` (no network, no environment, no client): user info, query or
+/// fragment, a scheme other than `http(s)` / `memory` / `s3` / `gs` / `az`, a missing or
+/// ill-formed host / bucket, or invalid path segments. The error never echoes any part of the URL
+/// (it may hold a credential pasted by mistake).
+pub(crate) fn check_url(url: &str) -> Result<UrlParts<'_>, &'static str> {
     // Before any split: a secret key may itself contain `/`.
     if url.contains('@') {
-        return Err(err(
-            "it must not contain credentials (user or password): they come from the \
-             environment / provider chain",
-        ));
+        return Err("it must not contain credentials (user or password)");
     }
     if url.contains(['?', '#']) {
-        return Err(err("it must not have a query or fragment"));
+        return Err("it must not have a query or fragment");
     }
     let (scheme, rest) = url
         .split_once("://")
-        .ok_or_else(|| err("it needs a scheme (e.g. `s3://`)"))?;
+        .ok_or("it needs a scheme (e.g. `s3://`)")?;
     let (bucket, path) = rest.split_once('/').unwrap_or((rest, ""));
-    #[cfg(not(feature = "ingest-remote"))]
-    let _ = (&auth, &timeout_secs);
-    #[cfg(feature = "ingest-remote")]
-    let timeout = timeout_secs.map(|s| format!("{s}s"));
-    #[cfg(feature = "ingest-remote")]
-    if matches!(scheme, "http" | "https") {
-        // host[:port] or [v6]:port; the key is percent-decoded like a URL path.
-        let valid =
-            |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ':' | '[' | ']');
-        if bucket.is_empty() || !bucket.chars().all(valid) {
-            return Err(err(
-                "the host must be non-empty (letters, digits, `.`, `-`, `_`, `:`)",
-            ));
-        }
-        let key = Path::from_url_path(path)
-            .map_err(|_| err("the path has empty, `.` or `..` segments or invalid characters"))?;
-        install_tls();
-        let mut options = object_store::ClientOptions::new().with_allow_http(scheme == "http");
-        if let Some(mut v) = auth {
-            v.set_sensitive(true);
-            let mut h = object_store::HeaderMap::new();
-            h.insert("authorization", v);
-            options = options.with_default_headers(h);
-        }
-        let mut b = object_store::http::HttpBuilder::new()
-            .with_url(format!("{scheme}://{bucket}"))
-            .with_client_options(options)
-            // A total timeout wraps the download; the default 10 retries over 3 min would outlive it.
-            .with_retry(object_store::RetryConfig {
-                max_retries: 2,
-                retry_timeout: std::time::Duration::from_secs(30),
-                ..Default::default()
-            });
-        if let Some(t) = timeout {
-            b = b.with_config(object_store::ClientConfigKey::Timeout, t);
-        }
-        let store = b.build().map_err(|_| err("cannot build the HTTP client"))?;
-        return Ok((Arc::new(store), key));
+    let http = matches!(scheme, "http" | "https");
+    if !(http || matches!(scheme, "memory" | "s3" | "gs" | "az")) {
+        return Err("unsupported scheme");
     }
-    let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+    // host[:port] or [v6]:port for HTTP; bucket / container names otherwise.
+    let valid = |c: char| {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') || (http && ":[]".contains(c))
+    };
     if (bucket.is_empty() && scheme != "memory") || !bucket.chars().all(valid) {
-        return Err(err(
-            "the bucket/container name must be non-empty and contain only letters, digits, \
-             `.`, `-` and `_`",
-        ));
+        return Err(
+            "the host, bucket or container name must be non-empty and contain only letters, \
+             digits, `.`, `-`, `_` (and `:` in a host)",
+        );
     }
     // object_store errors (`Path::parse`, builders) echo their input: never forwarded.
-    let prefix = Path::parse(path)
-        .map_err(|_| err("the prefix has empty, `.` or `..` segments or invalid characters"))?;
+    // An HTTP key is percent-decoded like a URL path.
+    let path = if http {
+        Path::from_url_path(path)
+    } else {
+        Path::parse(path)
+    }
+    .map_err(|_| "the path has empty, `.` or `..` segments or invalid characters")?;
+    Ok(UrlParts {
+        scheme,
+        bucket,
+        path,
+    })
+}
+
+/// Retry policy of the ingest sources: a total timeout wraps the download, and the default 10
+/// retries over 3 min would outlive it.
+#[cfg(feature = "ingest-remote")]
+pub(crate) fn short_retry() -> object_store::RetryConfig {
+    object_store::RetryConfig {
+        max_retries: 2,
+        retry_timeout: std::time::Duration::from_secs(30),
+        ..Default::default()
+    }
+}
+
+/// Opens the cloud / in-memory backend of `url` (`memory://`, `s3://`, `gs://`, `az://`) and
+/// returns it with the prefix part of the URL.
+///
+/// `timeout_secs` (ingest sources only) sets the per-request timeout of the backend client
+/// (default 30 s covers the whole body, too short for large downloads) and the reduced retries.
+/// Validation is [`check_url`]; messages never echo any part of the URL.
+pub(crate) fn open(
+    url: &str,
+    timeout_secs: Option<u64>,
+) -> Result<(Arc<dyn ObjectStore>, Path), Error> {
+    let UrlParts {
+        scheme,
+        bucket,
+        path: prefix,
+    } = check_url(url).map_err(|m| Error::Config(format!("invalid store URL: {m}")))?;
+    #[cfg(not(any(feature = "store-s3", feature = "store-gcs", feature = "store-azure")))]
+    let _ = (bucket, timeout_secs);
     #[cfg(feature = "_store-cloud")]
     install_tls();
     let store: Arc<dyn ObjectStore> = match scheme {
         "memory" => Arc::new(InMemory::new()),
         #[cfg(feature = "store-s3")]
         "s3" => {
-            #[cfg_attr(not(feature = "ingest-remote"), allow(unused_mut))]
             let mut b = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(bucket);
-            #[cfg(feature = "ingest-remote")]
-            if let Some(t) = timeout {
-                b = b.with_config(
+            if let Some(t) = timeout_secs {
+                b = b.with_retry(short_retry()).with_config(
                     object_store::aws::AmazonS3ConfigKey::Client(
                         object_store::ClientConfigKey::Timeout,
                     ),
-                    t,
+                    format!("{t}s"),
                 );
             }
             Arc::new(b.build().map_err(|_| cloud_config())?)
         }
         #[cfg(feature = "store-gcs")]
         "gs" => {
-            #[cfg_attr(not(feature = "ingest-remote"), allow(unused_mut))]
             let mut b =
                 object_store::gcp::GoogleCloudStorageBuilder::from_env().with_bucket_name(bucket);
-            #[cfg(feature = "ingest-remote")]
-            if let Some(t) = timeout {
-                b = b.with_config(
+            if let Some(t) = timeout_secs {
+                b = b.with_retry(short_retry()).with_config(
                     object_store::gcp::GoogleConfigKey::Client(
                         object_store::ClientConfigKey::Timeout,
                     ),
-                    t,
+                    format!("{t}s"),
                 );
             }
             Arc::new(b.build().map_err(|_| cloud_config())?)
         }
         #[cfg(feature = "store-azure")]
         "az" => {
-            #[cfg_attr(not(feature = "ingest-remote"), allow(unused_mut))]
             let mut b =
                 object_store::azure::MicrosoftAzureBuilder::from_env().with_container_name(bucket);
-            #[cfg(feature = "ingest-remote")]
-            if let Some(t) = timeout {
-                b = b.with_config(
+            if let Some(t) = timeout_secs {
+                b = b.with_retry(short_retry()).with_config(
                     object_store::azure::AzureConfigKey::Client(
                         object_store::ClientConfigKey::Timeout,
                     ),
-                    t,
+                    format!("{t}s"),
                 );
             }
             Arc::new(b.build().map_err(|_| cloud_config())?)
@@ -314,7 +311,7 @@ fn unsupported_scheme() -> Error {
 }
 
 #[cfg(feature = "_store-cloud")]
-fn install_tls() {
+pub(crate) fn install_tls() {
     // Fails only when a process-wide provider is already installed, which is then used as is.
     // ponytail: rustls deprecates the ring provider (no post-quantum key exchange); ring is the
     // chosen provider (no aws-lc / C toolchain), move to aws-lc-rs if PQ TLS becomes a requirement.
@@ -599,6 +596,9 @@ mod tests {
             ("ftp://host/x", &[]),
             ("file:///tmp/x", &[]),
             ("s3://", &[]),
+            // Read-only ingest sources, not store backends.
+            ("https://hunter2/a", &["hunter2"]),
+            ("http://hunter2/a", &["hunter2"]),
         ] {
             let err = ObjectArtifactStore::from_url(url).unwrap_err();
             assert!(matches!(err, Error::Config(_)), "{url}: {err:?}");

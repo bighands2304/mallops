@@ -15,6 +15,10 @@ pub(crate) mod remote;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 
+// `_ingest` pulls arrow-cast; named here so `ingest-remote` alone (no block uses it) stays warning-free.
+#[cfg(not(any(feature = "ingest-csv", feature = "ingest-parquet")))]
+use arrow_cast as _;
+
 use ::parquet::arrow::ArrowWriter;
 #[cfg(feature = "_read_parquet")]
 use ::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
@@ -198,14 +202,6 @@ pub(crate) async fn source_policy(path: PathBuf) -> Result<CachePolicy, Error> {
     })
 }
 
-/// Options that only make sense with a URL `path` (`auth_secret`, `max_bytes`, `timeout_secs`).
-#[derive(Debug, Default)]
-pub(crate) struct RemoteOpts<'a> {
-    pub(crate) auth_secret: Option<&'a str>,
-    pub(crate) max_bytes: Option<u64>,
-    pub(crate) timeout_secs: Option<u64>,
-}
-
 /// Where an ingest block reads from: a local file or (feature `ingest-remote`) a URL.
 pub(crate) enum Source {
     Local(PathBuf),
@@ -215,17 +211,20 @@ pub(crate) enum Source {
 
 /// Classifies `path`: a `scheme://` string is a URL, anything else a local path.
 ///
+/// `auth_secret`, `max_bytes` and `timeout_secs` only apply to a URL.
+///
 /// # Errors
 ///
 /// [`Error::Config`] for remote-only options with a local path, or an invalid / unsupported URL.
-pub(crate) fn source(path: &Path, opts: &RemoteOpts<'_>) -> Result<Source, Error> {
-    let url = path.to_str().filter(|s| {
-        s.split_once("://").is_some_and(|(scheme, _)| {
-            !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphabetic())
-        })
-    });
-    let Some(url) = url else {
-        if opts.auth_secret.is_some() || opts.max_bytes.is_some() || opts.timeout_secs.is_some() {
+pub(crate) fn source(
+    path: &Path,
+    auth_secret: Option<&str>,
+    max_bytes: Option<u64>,
+    timeout_secs: Option<u64>,
+) -> Result<Source, Error> {
+    // Unknown schemes are rejected by the URL check, not mistaken for a local path.
+    let Some(url) = path.to_str().filter(|s| s.contains("://")) else {
+        if auth_secret.is_some() || max_bytes.is_some() || timeout_secs.is_some() {
             return Err(Error::Config(
                 "auth_secret, max_bytes and timeout_secs only apply when `path` is a URL"
                     .to_owned(),
@@ -234,10 +233,10 @@ pub(crate) fn source(path: &Path, opts: &RemoteOpts<'_>) -> Result<Source, Error
         return Ok(Source::Local(path.to_path_buf()));
     };
     #[cfg(feature = "ingest-remote")]
-    return remote::parse(url, opts).map(Source::Remote);
+    return remote::parse(url, auth_secret, max_bytes, timeout_secs).map(Source::Remote);
     #[cfg(not(feature = "ingest-remote"))]
     {
-        let _ = (url, opts);
+        let _ = (url, auth_secret, max_bytes, timeout_secs);
         Err(Error::Config(
             "a URL `path` requires feature ingest-remote (and store-s3 / store-gcs / store-azure for cloud URLs)"
                 .to_owned(),

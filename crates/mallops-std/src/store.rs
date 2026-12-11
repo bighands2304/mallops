@@ -319,7 +319,7 @@ fn install_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-#[cfg(feature = "_store-cloud")]
+#[cfg(any(feature = "store-s3", feature = "store-gcs", feature = "store-azure"))]
 fn cloud_config() -> Error {
     Error::Config(
         "cannot open object store: check the backend's credential, region and account variables \

@@ -133,17 +133,18 @@ The mapping is 1:1 and stateless: each mallops event becomes one OpenLineage eve
 
 | mallops event | OpenLineage `eventType` | Job `name` | Content |
 | --- | --- | --- | --- |
-| `run_started` | `START` | `<pipeline>` | Run facet `mallops` (pipeline). |
-| `block_started` | `START` | `<pipeline>.<node>` | Facets `parent` (the pipeline run, `ParentRunFacet` 1-0-1) and `mallops` (block); `inputs`. |
-| `artifact_produced` | `RUNNING` | `<pipeline>.<node>` | `outputs`. |
-| `block_finished` | `COMPLETE` (`succeeded`), `FAIL` (`failed`), `ABORT` (`cancelled`, `skipped` or unknown status) | `<pipeline>.<node>` | Facet `mallops` (block). |
-| `run_finished` | `COMPLETE`, `FAIL` or `ABORT`, same rule | `<pipeline>` | Facet `mallops` (pipeline). |
+| `run_started` | `START` | `<pipeline>` | Run facet `mallops` (pipeline: `run`, `pipeline_hash`, `git_commit`). |
+| `block_started` | `START` | `<pipeline>.<node>` | Facets `parent` (the pipeline run, `ParentRunFacet` 1-0-1) and `mallops` (`block`, `block_version`, `config_hash`, `seed`); `inputs`. |
+| `artifact_produced` | `RUNNING` | `<pipeline>.<node>` | Facet `parent`; `outputs`. |
+| `block_finished` | `COMPLETE` (`succeeded`), `FAIL` (`failed`), `ABORT` (`cancelled`, `skipped` or unknown status) | `<pipeline>.<node>` | Facets `parent` and `mallops` (only `cached`). |
+| `run_finished` | `COMPLETE`, `FAIL` or `ABORT`, same rule | `<pipeline>` | No facets. |
 
 - **`runId`**: a UUID derived with BLAKE3 from the mallops run id (and the node id for a block), so it is stable and
   the same for every event of the same run or block.
 - **Datasets** (`inputs`, `outputs`): `namespace` is the sink's `namespace`, `name` is the hex `ArtifactId`; no facets.
-- **Run facet `mallops`**: for the pipeline, the run ULID, `pipeline_hash` and `git_commit`; for a block, `block`,
-  `block_version`, `config_hash`, `seed` and `cached`. Host information is not sent.
+- **Run facet `mallops`**: `run_started` carries the run ULID, `pipeline_hash` and `git_commit`; `block_started`
+  carries `block`, `block_version`, `config_hash` and `seed`; `block_finished` carries `cached`. Null values are
+  omitted and host information is not sent.
 
 ### Delivery: best effort
 
@@ -152,9 +153,10 @@ The mapping is 1:1 and stateless: each mallops event becomes one OpenLineage eve
   error is logged, the rest are counted in the final warning; only the HTTP status or error kind, never a body).
 - On `run_finished` the sink waits for the queue to drain, for at most twice `timeout_secs`; if it expires, a warning
   says how many events may be undelivered. The run is never failed.
-- Events can therefore be lost: on Ctrl-C, when the endpoint is down or slow, or when `record` returned `Err`
+- Events can therefore be lost: on Ctrl-C, when the endpoint is down or slow, or when `Runtime::run` returns `Err`
   before `run_finished`. Use the `json` or `sqlite` sink for a complete local record.
-- Each sink owns its own `tokio` runtime and worker thread, started lazily at the first event.
+- The worker is a task spawned lazily, at the first event, on the tokio runtime of the caller; do not reuse a sink on a
+  second runtime (its events would fail with a "worker stopped" warning).
 
 ### Features and errors
 

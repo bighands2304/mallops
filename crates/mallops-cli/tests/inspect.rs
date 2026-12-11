@@ -254,7 +254,7 @@ fn inspect_validate_rejects_unknown_store_and_sink() {
     let dir = tempfile::tempdir().unwrap();
     for (section, needle) in [
         ("store: { kind: s3 }", "store kind `s3`"),
-        ("lineage: [{ sink: openlineage }]", "openlineage"),
+        ("lineage: [{ sink: kafka }]", "kafka"),
     ] {
         let yaml = format!("version: 1\nname: p\n{section}\nblocks:\n  a: {{ use: core/noop }}\n");
         fs::write(dir.path().join("mallops.yaml"), yaml).unwrap();

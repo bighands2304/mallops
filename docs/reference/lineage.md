@@ -14,6 +14,7 @@ to every configured sink.
 | `json` (default) | `runs/<run-id>/lineage.json` in the store | One file per run, rewritten on every event. |
 | `sqlite` <!-- md:since 0.2.0 --> | One SQLite database file | All runs in one queryable file. |
 | [`openlineage`](#openlineage) <!-- md:since 0.2.0 --> | An OpenLineage HTTP endpoint (e.g. Marquez) | Best effort, one `POST` per event. |
+| [`mlflow`](#mlflow) <!-- md:since 0.2.0 --> | An MLflow tracking server | Best effort; one run per pipeline run, nested run per node. |
 
 `lineage: off` disables lineage entirely (caching still works: it relies on artifact hashes, not on lineage).
 Several sinks can be active at once.
@@ -169,3 +170,74 @@ include it.
   (keys, `url`, `timeout_secs`, token over plain non-loopback `http`) without contacting the endpoint or resolving
   the secret.
 - Secrets never appear in request bodies, errors, `Debug` output or logs (FR-LIN-4; checked by `lineage_anti_leak_*`).
+
+## MLflow
+<!-- md:since 0.2.0 -->
+
+The `mlflow` sink records every pipeline run in an [MLflow](https://mlflow.org) tracking server (REST API 2.0): a
+parent run for the pipeline and one nested run per node, with the node's `with:` as params and the numeric metrics
+it produced as metrics.
+
+```yaml
+lineage:
+  - sink: json
+  - sink: mlflow
+    with:
+      tracking_uri: http://localhost:5000
+      experiment: churn              # optional, default: pipeline name
+      token_secret: MLFLOW_TOKEN     # optional
+      timeout_secs: 5
+```
+
+`with` is mandatory (`tracking_uri` is required); unknown keys are rejected.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `tracking_uri` | — (required) | Base URL of the tracking server, also with a path prefix (e.g. `https://host/mlflow`); mallops appends `api/2.0/mlflow/...`. `http` or `https`; no userinfo, query or fragment. May use `${env:NAME}`; `${secret:…}` is rejected. Redirects are not followed. |
+| `experiment` | pipeline name | Experiment name, created on first use. `${secret:…}` is rejected. On Databricks it must be an absolute workspace path (e.g. `/Users/me@example.com/churn`). |
+| `token_secret` | none | Name of a secret (resolved like every `${secret:…}`, through the environment) holding the **bare** token: the sink sends `Authorization: Bearer <token>` (marked sensitive). Allowed only with `https` or with `http` on a loopback host. Only Bearer is supported: there is no Basic auth. |
+| `timeout_secs` | `5` | Timeout of each request; must be greater than 0. |
+
+!!! warning "Credentials only in `${secret:…}`"
+
+    The `with:` of every node is sent to MLflow as **params**. Never put a credential in a `with:` value unless it
+    is written as `${secret:NAME}` (it stays symbolic and is never resolved into what is sent). An `${env:NAME}`
+    value is interpolated and would be sent in clear.
+
+### Mapping
+
+| mallops event | MLflow call | Content |
+| --- | --- | --- |
+| `run_started` | `runs/create` (parent) | `run_name` = pipeline; tags `mallops.run`, `mallops.pipeline_hash`, `mlflow.source.git.commit`. |
+| `block_started` | `runs/create` (nested) + `runs/log-batch` | `run_name` = node; tags `mlflow.parentRunId`, `mallops.block`, `mallops.block_version`, `mallops.config_hash`, `mallops.seed`, `mallops.inputs` (artifact ids, comma separated); params = the node's `with:`. |
+| `artifact_produced` | — (buffered) | Only artifacts of `kind: metrics` are read: the top-level finite numbers of their `metrics.json` become metrics. |
+| `block_finished` | `runs/log-batch` + `runs/update` | Tag `mallops.outputs` (artifact ids, comma separated) and the buffered metrics; status `FINISHED` (`succeeded`), `FAILED` (`failed`) or `KILLED` (anything else), plus `end_time`. Nodes that never started are ignored. |
+| `run_finished` | `runs/log-batch` + `runs/update` (parent) | Every node metric is also copied on the parent as `<node>.<metric>` (to compare runs in the experiment table); parent status as above. |
+
+The experiment is resolved once per sink (`experiments/get-by-name`, then `create` if it does not exist). Timestamps
+are sent in milliseconds since the epoch.
+
+- **Params** are the node's `with:` flattened with dotted keys (`a.b`); values are JSON-encoded and truncated to 500
+  characters; keys that MLflow does not accept are dropped (and counted); they are sent in batches of 100.
+- **Limits**: `mallops.inputs` is truncated to 5000 characters; `metrics.json` is read only up to 1 MiB; non-numeric
+  or non-finite values are skipped.
+
+### Delivery: best effort
+
+- `record` never waits for the network: requests are queued (bounded queue of 1024) to a sequential worker, with
+  no retry. A full queue or a failed request is a `tracing::warn!` (the first error is logged, the rest are counted;
+  never a body, URL or token). An event of a run whose MLflow run could not be created is skipped and counted.
+- On `run_finished` the sink waits for the queue to drain, for at most twice `timeout_secs`. If it expires, the parent
+  run **stays `RUNNING`** in MLflow and some events are lost; the mallops run is never failed.
+- Events can also be lost on Ctrl-C or when the server is down or slow. Use the `json` or `sqlite` sink for a
+  complete local record. As for OpenLineage, do not reuse a sink on a second tokio runtime.
+
+### Features and errors
+
+In `mallops-std` the sink is `mallops_std::MlflowSink` (`MlflowSink::new(…)`), behind the `lineage-mlflow` Cargo
+feature (not in `default`; no new dependency: it reuses `reqwest` with `rustls`). `mallops-cli` enables it.
+
+- A configuration or construction error is a startup error: `mallops run` prints `lineage sink mlflow: <cause>`,
+  exits `1` and runs no node. `mallops validate` checks the configuration (keys, `tracking_uri`, `timeout_secs`, token
+  over plain non-loopback `http`) without contacting the server or resolving the secret.
+- Secrets never appear in request bodies, errors, `Debug` output or logs (FR-LIN-4).

@@ -58,25 +58,34 @@ enum SinkKind {
     },
 }
 
+/// `with` of sink `sink` as a map (null is empty); keys outside `allowed` are errors.
+fn with_map(
+    sink: &str,
+    with: &serde_json::Value,
+    allowed: &[&str],
+) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+    let map = match with {
+        serde_json::Value::Null => serde_json::Map::new(),
+        serde_json::Value::Object(map) => map.clone(),
+        _ => anyhow::bail!("lineage sink `{sink}`: `with` must be a mapping"),
+    };
+    if let Some(key) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        let supported = allowed.join("`, `");
+        anyhow::bail!(
+            "lineage sink `{sink}`: unknown key `with.{key}` (supported: `{supported}`)"
+        );
+    }
+    Ok(map)
+}
+
 /// `sink: openlineage` options; unknown keys and invalid values are errors, the secret is not read.
 fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
     let err = |m: &str| anyhow::anyhow!("lineage sink `openlineage`: {m}");
-    let empty = serde_json::Map::new();
-    let map = match with {
-        serde_json::Value::Null => &empty,
-        serde_json::Value::Object(map) => map,
-        _ => return Err(err("`with` must be a mapping")),
-    };
-    if let Some(key) = map.keys().find(|k| {
-        !matches!(
-            k.as_str(),
-            "url" | "namespace" | "api_key_secret" | "timeout_secs"
-        )
-    }) {
-        return Err(err(&format!(
-            "unknown key `with.{key}` (supported: `url`, `namespace`, `api_key_secret`, `timeout_secs`)"
-        )));
-    }
+    let map = with_map(
+        "openlineage",
+        with,
+        &["url", "namespace", "api_key_secret", "timeout_secs"],
+    )?;
     let string = |key: &str| match map.get(key) {
         None => Ok(None),
         Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
@@ -85,6 +94,9 @@ fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
     let url = string("url")?.ok_or_else(|| err("needs `with.url`"))?;
     let namespace = string("namespace")?.unwrap_or_else(|| "mallops".into());
     let api_key_secret = string("api_key_secret")?;
+    if api_key_secret.as_deref().is_some_and(|k| k.trim().is_empty()) {
+        return Err(err("`api_key_secret` must not be empty"));
+    }
     let timeout_secs = match map.get("timeout_secs") {
         None => 5,
         Some(v) => v
@@ -103,21 +115,10 @@ fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
 
 /// Database path of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
 fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
-    let path = match with {
-        serde_json::Value::Null => None,
-        serde_json::Value::Object(map) => {
-            if let Some(key) = map.keys().find(|k| k.as_str() != "path") {
-                anyhow::bail!(
-                    "lineage sink `sqlite`: unknown key `with.{key}` (supported: `path`)"
-                );
-            }
-            match map.get("path") {
-                None => None,
-                Some(serde_json::Value::String(path)) => Some(path),
-                Some(_) => anyhow::bail!("lineage sink `sqlite`: `path` must be a string"),
-            }
-        }
-        _ => anyhow::bail!("lineage sink `sqlite`: `with` must be a mapping"),
+    let path = match with_map("sqlite", with, &["path"])?.get("path") {
+        None => None,
+        Some(serde_json::Value::String(path)) => Some(path.clone()),
+        Some(_) => anyhow::bail!("lineage sink `sqlite`: `path` must be a string"),
     };
     match path {
         Some(path) if path.contains("${secret:") => {
@@ -215,13 +216,13 @@ fn build_lineage(
                 namespace,
                 api_key_secret,
                 timeout_secs,
-            } => (|| {
-                let key = api_key_secret
-                    .map(|name| EnvSecretProvider.get(&name))
-                    .transpose()?;
-                OpenLineageSink::new(&url, &namespace, &cfg.name, key.as_ref(), timeout_secs)
-            })()
-            .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
+            } => api_key_secret
+                .map(|name| EnvSecretProvider.get(&name))
+                .transpose()
+                .and_then(|key| {
+                    OpenLineageSink::new(&url, &namespace, &cfg.name, key.as_ref(), timeout_secs)
+                })
+                .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
             .map_err(|e| anyhow::anyhow!("lineage sink openlineage: {e}")),
         })
         .collect()

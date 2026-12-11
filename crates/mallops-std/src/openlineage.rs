@@ -80,7 +80,7 @@ impl OpenLineageSink {
         if url.contains("${secret:") || namespace.contains("${secret:") {
             return Err(bad("`url` and `namespace` cannot reference a secret"));
         }
-        if namespace.is_empty() {
+        if namespace.trim().is_empty() {
             return Err(bad("`namespace` must not be empty"));
         }
         if timeout_secs == 0 {
@@ -266,7 +266,7 @@ impl LineageSink for OpenLineageSink {
                 });
             }
             let (done_tx, done_rx) = oneshot::channel();
-            let drained = tokio::time::timeout(self.timeout * 2, async {
+            let drained = tokio::time::timeout(self.timeout.saturating_mul(2), async {
                 tx.send(Msg::Event(body)).await.ok()?;
                 tx.send(Msg::Flush(done_tx)).await.ok()?;
                 done_rx.await.ok()

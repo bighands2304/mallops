@@ -860,6 +860,56 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#openlineage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OpenLineage
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="OpenLineage">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-best-effort" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery: best effort
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#features-and-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Features and errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1484,6 +1534,56 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#openlineage" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        OpenLineage
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="OpenLineage">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mapping" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-best-effort" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery: best effort
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#features-and-errors" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Features and errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1533,6 +1633,11 @@ to every configured sink.</p>
 <td><code>sqlite</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
 <td>One SQLite database file</td>
 <td>All runs in one queryable file.</td>
+</tr>
+<tr>
+<td><a href="#openlineage"><code>openlineage</code></a> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
+<td>An OpenLineage HTTP endpoint (e.g. Marquez)</td>
+<td>Best effort, one <code>POST</code> per event.</td>
 </tr>
 </tbody>
 </table>
@@ -1605,6 +1710,127 @@ filesystem (NFS, SMB): WAL does not work there. Next to the database SQLite keep
 <li><strong>Writing</strong> an event is warn-only: a failing <code>record</code> logs a <code>tracing::warn!</code> and never fails the run
   (FR-LIN-3).</li>
 <li>Secrets are never written to the database, as for every sink (FR-LIN-4; checked by <code>lineage_anti_leak_*</code>).</li>
+</ul>
+<h2 id="openlineage">OpenLineage<a class="headerlink" href="#openlineage" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p>The <code>openlineage</code> sink sends every lineage event to an <a href="https://openlineage.io">OpenLineage</a> HTTP backend such as
+Marquez, as one <code>RunEvent</code> (spec 2-0-2) per <code>POST</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">lineage</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">json</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openlineage</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http://localhost:5000/api/v1/lineage</span><span class="w">   </span><span class="c1"># Marquez</span>
+<span class="w">      </span><span class="nt">namespace</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mallops</span>
+<span class="w">      </span><span class="nt">api_key_secret</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MARQUEZ_API_KEY</span><span class="w">             </span><span class="c1"># optional</span>
+<span class="w">      </span><span class="nt">timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+</code></pre></div>
+<p><code>with</code> is mandatory (<code>url</code> is required); unknown keys are rejected.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>url</code></td>
+<td>— (required)</td>
+<td>The <strong>complete</strong> endpoint, e.g. <code>http://host:5000/api/v1/lineage</code>; mallops appends nothing. <code>http</code> or <code>https</code>; no userinfo, query or fragment. May use <code>${env:NAME}</code>; <code>${secret:…}</code> is rejected. Error messages never print the URL.</td>
+</tr>
+<tr>
+<td><code>namespace</code></td>
+<td><code>mallops</code></td>
+<td>Job and dataset namespace; non-empty. <code>${secret:…}</code> is rejected.</td>
+</tr>
+<tr>
+<td><code>api_key_secret</code></td>
+<td>none</td>
+<td>Name of a secret (resolved like every <code>${secret:…}</code>, through the environment) holding the <strong>bare</strong> key: the sink sends <code>Authorization: Bearer &lt;key&gt;</code> (marked sensitive). Allowed only with <code>https</code> or with <code>http</code> on a loopback host (<code>127.0.0.1</code>, <code>::1</code>, <code>localhost</code>).</td>
+</tr>
+<tr>
+<td><code>timeout_secs</code></td>
+<td><code>5</code></td>
+<td>Timeout of each request; must be greater than 0.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="mapping">Mapping<a class="headerlink" href="#mapping" title="Permanent link">&para;</a></h3>
+<p>The mapping is 1:1 and stateless: each mallops event becomes one OpenLineage event. The <code>producer</code> is
+<code>https://github.com/bighands2304/mallops</code>.</p>
+<table>
+<thead>
+<tr>
+<th>mallops event</th>
+<th>OpenLineage <code>eventType</code></th>
+<th>Job <code>name</code></th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>run_started</code></td>
+<td><code>START</code></td>
+<td><code>&lt;pipeline&gt;</code></td>
+<td>Run facet <code>mallops</code> (pipeline: <code>run</code>, <code>pipeline_hash</code>, <code>git_commit</code>).</td>
+</tr>
+<tr>
+<td><code>block_started</code></td>
+<td><code>START</code></td>
+<td><code>&lt;pipeline&gt;.&lt;node&gt;</code></td>
+<td>Facets <code>parent</code> (the pipeline run, <code>ParentRunFacet</code> 1-0-1) and <code>mallops</code> (<code>block</code>, <code>block_version</code>, <code>config_hash</code>, <code>seed</code>); <code>inputs</code>.</td>
+</tr>
+<tr>
+<td><code>artifact_produced</code></td>
+<td><code>RUNNING</code></td>
+<td><code>&lt;pipeline&gt;.&lt;node&gt;</code></td>
+<td>Facet <code>parent</code>; <code>outputs</code>.</td>
+</tr>
+<tr>
+<td><code>block_finished</code></td>
+<td><code>COMPLETE</code> (<code>succeeded</code>), <code>FAIL</code> (<code>failed</code>), <code>ABORT</code> (<code>cancelled</code>, <code>skipped</code> or unknown status)</td>
+<td><code>&lt;pipeline&gt;.&lt;node&gt;</code></td>
+<td>Facets <code>parent</code> and <code>mallops</code> (only <code>cached</code>).</td>
+</tr>
+<tr>
+<td><code>run_finished</code></td>
+<td><code>COMPLETE</code>, <code>FAIL</code> or <code>ABORT</code>, same rule</td>
+<td><code>&lt;pipeline&gt;</code></td>
+<td>No facets.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong><code>runId</code></strong>: a UUID derived with BLAKE3 from the mallops run id (and the node id for a block), so it is stable and
+  the same for every event of the same run or block.</li>
+<li><strong>Datasets</strong> (<code>inputs</code>, <code>outputs</code>): <code>namespace</code> is the sink's <code>namespace</code>, <code>name</code> is the hex <code>ArtifactId</code>; no facets.</li>
+<li><strong>Run facet <code>mallops</code></strong>: <code>run_started</code> carries the run ULID, <code>pipeline_hash</code> and <code>git_commit</code>; <code>block_started</code>
+  carries <code>block</code>, <code>block_version</code>, <code>config_hash</code> and <code>seed</code>; <code>block_finished</code> carries <code>cached</code>. Null values are
+  omitted and host information is not sent.</li>
+</ul>
+<h3 id="delivery-best-effort">Delivery: best effort<a class="headerlink" href="#delivery-best-effort" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>record</code> never waits for the network: the event is serialized and queued (bounded queue of 1024) to a worker
+  that sends one <code>POST</code> per event, with no retry. A full queue or a failed <code>POST</code> is a <code>tracing::warn!</code> (the first
+  error is logged, the rest are counted in the final warning; only the HTTP status or error kind, never a body).</li>
+<li>On <code>run_finished</code> the sink waits for the queue to drain, for at most twice <code>timeout_secs</code>; if it expires, a warning
+  says how many events may be undelivered. The run is never failed.</li>
+<li>Events can therefore be lost: on Ctrl-C, when the endpoint is down or slow, or when <code>Runtime::run</code> returns <code>Err</code>
+  before <code>run_finished</code>. Use the <code>json</code> or <code>sqlite</code> sink for a complete local record.</li>
+<li>The worker is a task spawned lazily, at the first event, on the tokio runtime of the caller; do not reuse a sink on a
+  second runtime (its events would fail with a "worker stopped" warning).</li>
+</ul>
+<h3 id="features-and-errors">Features and errors<a class="headerlink" href="#features-and-errors" title="Permanent link">&para;</a></h3>
+<p>In <code>mallops-std</code> the sink is <code>mallops_std::OpenLineageSink</code>, behind the <code>lineage-openlineage</code> Cargo feature (not in
+<code>default</code>; no new dependency: it reuses <code>reqwest</code> with <code>rustls</code>). <code>mallops-cli</code> enables it, so release binaries
+include it.</p>
+<ul>
+<li>A configuration or construction error is a startup error: <code>mallops run</code> prints
+  <code>lineage sink openlineage: &lt;cause&gt;</code>, exits <code>1</code> and runs no node. <code>mallops validate</code> checks the configuration
+  (keys, <code>url</code>, <code>timeout_secs</code>, token over plain non-loopback <code>http</code>) without contacting the endpoint or resolving
+  the secret.</li>
+<li>Secrets never appear in request bodies, errors, <code>Debug</code> output or logs (FR-LIN-4; checked by <code>lineage_anti_leak_*</code>).</li>
 </ul>
 
 

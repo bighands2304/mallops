@@ -1819,7 +1819,7 @@
 <td><code>string</code></td>
 <td>—</td>
 <td style="text-align: center;">Yes</td>
-<td>Sink name. The CLI supports <code>json</code> and <code>sqlite</code> <span class="md-badge md-badge--new">New in v0.2.0</span>; see <a href="../../reference/lineage/">Lineage sinks</a>.</td>
+<td>Sink name. The CLI supports <code>json</code>, <code>sqlite</code> <span class="md-badge md-badge--new">New in v0.2.0</span> and <code>openlineage</code> <span class="md-badge md-badge--new">New in v0.2.0</span>; see <a href="../../reference/lineage/">Lineage sinks</a>.</td>
 </tr>
 <tr>
 <td><code>with</code></td>
@@ -1843,6 +1843,16 @@
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sqlite</span>
 <span class="w">    </span><span class="nt">with</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">lineage.db</span>
+
+<span class="c1"># JSON file plus an OpenLineage backend (Marquez); url is the full endpoint</span>
+<span class="nt">lineage</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">json</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">openlineage</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http://localhost:5000/api/v1/lineage</span>
+<span class="w">      </span><span class="nt">namespace</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mallops</span><span class="w">          </span><span class="c1"># default</span>
+<span class="w">      </span><span class="nt">api_key_secret</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MARQUEZ_KEY</span><span class="w"> </span><span class="c1"># optional, Bearer; https or loopback http only</span>
+<span class="w">      </span><span class="nt">timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span><span class="w">             </span><span class="c1"># default</span>
 </code></pre></div>
 <hr />
 <h2 id="blocksnode"><code>blocks.&lt;node&gt;</code><a class="headerlink" href="#blocksnode" title="Permanent link">&para;</a></h2>
@@ -2155,7 +2165,7 @@
 <td>Backends</td>
 <td>Unsupported store or lineage sink</td>
 <td><code>error: unsupported store kind `s3` (supported: `local`, `memory`, `object`)</code></td>
-<td>Use <code>local</code>/<code>memory</code>/<code>object</code> for <code>store.kind</code> and <code>json</code>, <code>sqlite</code> or <code>off</code> for <code>lineage</code> (<a href="../../reference/lineage/">details</a>).</td>
+<td>Use <code>local</code>/<code>memory</code>/<code>object</code> for <code>store.kind</code> and <code>json</code>, <code>sqlite</code>, <code>openlineage</code> or <code>off</code> for <code>lineage</code> (<a href="../../reference/lineage/">details</a>).</td>
 </tr>
 </tbody>
 </table>

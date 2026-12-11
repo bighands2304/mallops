@@ -282,8 +282,7 @@ fn build_lineage(
                 let params = cfg
                     .blocks
                     .iter()
-                    .map(|(id, b)| (id.clone(), b.with.clone()))
-                    .collect();
+                    .map(|(id, b)| (id.clone(), b.with.clone()));
                 token_secret
                     .map(|name| EnvSecretProvider.get(&name))
                     .transpose()

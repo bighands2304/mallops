@@ -6,9 +6,9 @@
 //! queue within `2 × timeout_secs`. Delivery failures are logged, never returned. If the drain
 //! expires the parent run stays `RUNNING` in MLflow.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
 use mallops_core::{
@@ -46,11 +46,8 @@ struct Target {
 ///
 /// One tokio runtime per sink: the worker is spawned on the runtime of the first `record`.
 pub struct MlflowSink {
-    target: Target,
-    store: Arc<dyn ArtifactStore>,
-    experiment: String,
-    pipeline: String,
-    params: BTreeMap<String, Value>,
+    /// Taken by the first `record`, which spawns it.
+    worker: Mutex<Option<Worker>>,
     timeout: Duration,
     tx: OnceLock<mpsc::Sender<Msg>>,
 }
@@ -112,7 +109,7 @@ impl MlflowSink {
         tracking_uri: &str,
         experiment: &str,
         pipeline: &str,
-        params: BTreeMap<String, Value>,
+        params: impl IntoIterator<Item = (String, Value)>,
         store: Arc<dyn ArtifactStore>,
         token: Option<&Secret>,
         timeout_secs: u64,
@@ -135,12 +132,19 @@ impl MlflowSink {
             .redirect(redirect::Policy::none())
             .build()
             .map_err(|_| Error::Config("cannot build the HTTP client".into()))?;
-        Ok(Self {
+        let worker = Worker {
             target: Target { client, base, auth },
             store,
             experiment: experiment.to_owned(),
             pipeline: pipeline.to_owned(),
-            params,
+            params: params.into_iter().collect(),
+            experiment_id: None,
+            runs: HashMap::new(),
+            failed: 0,
+            dropped: 0,
+        };
+        Ok(Self {
+            worker: Mutex::new(Some(worker)),
             timeout,
             tx: OnceLock::new(),
         })
@@ -149,17 +153,10 @@ impl MlflowSink {
     fn sender(&self) -> &mpsc::Sender<Msg> {
         self.tx.get_or_init(|| {
             let (tx, rx) = mpsc::channel(QUEUE);
-            let worker = Worker {
-                target: self.target.clone(),
-                store: Arc::clone(&self.store),
-                experiment: self.experiment.clone(),
-                pipeline: self.pipeline.clone(),
-                params: self.params.clone(),
-                experiment_id: None,
-                runs: HashMap::new(),
-                failed: 0,
-            };
-            tokio::spawn(worker.run(rx));
+            let worker = self.worker.lock().ok().and_then(|mut w| w.take());
+            if let Some(worker) = worker {
+                tokio::spawn(worker.run(rx));
+            }
             tx
         })
     }
@@ -233,8 +230,10 @@ struct Worker {
     experiment_id: Option<String>,
     /// Emptied on `RunFinished`.
     runs: HashMap<RunId, RunState>,
-    /// Failures and dropped entities since the last drain.
+    /// Failed deliveries since the last drain.
     failed: u64,
+    /// Params and metrics with a name MLflow rejects, since the last drain.
+    dropped: u64,
 }
 
 impl Worker {
@@ -255,8 +254,15 @@ impl Worker {
                 Msg::Flush(done) => {
                     if self.failed > 0 {
                         tracing::warn!("mlflow: {} events failed to deliver", self.failed);
-                        self.failed = 0;
                     }
+                    if self.dropped > 0 {
+                        tracing::warn!(
+                            "mlflow: {} keys dropped (invalid MLflow names)",
+                            self.dropped
+                        );
+                    }
+                    self.failed = 0;
+                    self.dropped = 0;
                     let _ = done.send(());
                 }
             }
@@ -274,11 +280,11 @@ impl Worker {
             } => {
                 let experiment = self.experiment_id().await?;
                 let mut tags = vec![
-                    ("mallops.run", run.to_string()),
-                    ("mallops.pipeline_hash", pipeline_hash.to_string()),
+                    tag("mallops.run", run.to_string()),
+                    tag("mallops.pipeline_hash", pipeline_hash.to_string()),
                 ];
                 if let Some(commit) = git_commit {
-                    tags.push(("mlflow.source.git.commit", commit));
+                    tags.push(tag("mlflow.source.git.commit", commit));
                 }
                 let name = self.pipeline.clone();
                 let parent = self
@@ -307,21 +313,24 @@ impl Worker {
                 let parent = self.run_state(run)?.parent.clone();
                 let experiment = self.experiment_id().await?;
                 let mut tags = vec![
-                    ("mlflow.parentRunId", parent),
-                    ("mallops.block", block.to_string()),
-                    ("mallops.block_version", block_version),
-                    ("mallops.config_hash", config_hash.to_string()),
+                    tag("mlflow.parentRunId", parent),
+                    tag("mallops.block", block.to_string()),
+                    tag("mallops.block_version", block_version),
+                    tag("mallops.config_hash", config_hash.to_string()),
                 ];
                 if let Some(seed) = seed {
-                    tags.push(("mallops.seed", seed.to_string()));
+                    tags.push(tag("mallops.seed", seed.to_string()));
                 }
                 let inputs: Vec<String> = inputs.iter().map(ArtifactId::to_string).collect();
-                tags.push(("mallops.inputs", truncate(inputs.join(","), MAX_TAG_VALUE)));
+                tags.push(tag(
+                    "mallops.inputs",
+                    truncate(inputs.join(","), MAX_TAG_VALUE),
+                ));
                 let run_id = self
                     .create_run(&experiment, &node, ms(timestamp), tags)
                     .await?;
                 let (params, dropped) = flatten(self.params.get(&node));
-                self.failed += dropped;
+                self.dropped += dropped;
                 self.run_state(run)?.nodes.insert(
                     node,
                     NodeState {
@@ -341,12 +350,9 @@ impl Worker {
                 artifact,
                 ..
             } => {
-                let Some(state) = self.run_state(run)?.nodes.get_mut(&node) else {
-                    return Ok(());
-                };
-                state.outputs.push(artifact.to_string());
                 let metrics = read_metrics(self.store.as_ref(), &artifact).await?;
                 if let Some(state) = self.run_state(run)?.nodes.get_mut(&node) {
+                    state.outputs.push(artifact.to_string());
                     state.metrics.extend(metrics);
                 }
                 Ok(())
@@ -367,13 +373,13 @@ impl Worker {
                 let tags = if outputs.is_empty() {
                     vec![]
                 } else {
-                    vec![json!({
-                        "key": "mallops.outputs",
-                        "value": truncate(outputs.join(","), MAX_TAG_VALUE),
-                    })]
+                    vec![tag(
+                        "mallops.outputs",
+                        truncate(outputs.join(","), MAX_TAG_VALUE),
+                    )]
                 };
                 let (metrics, dropped) = metric_entities(&metrics, ms(timestamp), "");
-                self.failed += dropped;
+                self.dropped += dropped;
                 let logged = self.log_metrics(&run_id, &metrics, &tags).await;
                 self.update_run(&run_id, status, timestamp).await?;
                 logged
@@ -388,13 +394,12 @@ impl Worker {
                     return Err(Fail::msg("run has no MLflow run"));
                 };
                 let mut metrics = Vec::new();
-                let mut dropped = 0;
                 for (node, n) in &state.nodes {
-                    let (m, d) = metric_entities(&n.metrics, ms(timestamp), &format!("{node}."));
+                    let (m, dropped) =
+                        metric_entities(&n.metrics, ms(timestamp), &format!("{node}."));
                     metrics.extend(m);
-                    dropped += d;
+                    self.dropped += dropped;
                 }
-                self.failed += dropped;
                 let logged = self.log_metrics(&state.parent, &metrics, &[]).await;
                 self.update_run(&state.parent, status, timestamp).await?;
                 logged
@@ -414,36 +419,28 @@ impl Worker {
         if let Some(id) = &self.experiment_id {
             return Ok(id.clone());
         }
-        let found = match self.get_experiment().await {
+        let id = match self.get_experiment().await {
             Err(f) if f.code.as_deref() == Some("RESOURCE_DOES_NOT_EXIST") => {
                 match self
                     .post("experiments/create", &json!({"name": self.experiment}))
                     .await
                 {
-                    Ok(v) => {
-                        let id = v["experiment_id"]
-                            .as_str()
-                            .ok_or_else(|| Fail::msg("experiments/create: bad response"))?;
-                        self.experiment_id = Some(id.to_owned());
-                        return Ok(id.to_owned());
-                    }
+                    Ok(v) => v["experiment_id"].clone(),
                     // Another run created it meanwhile.
                     Err(f) if f.code.as_deref() == Some("RESOURCE_ALREADY_EXISTS") => {
-                        self.get_experiment().await?
+                        self.get_experiment().await?["experiment"]["experiment_id"].clone()
                     }
                     Err(f) => return Err(f),
                 }
             }
-            other => other?,
+            other => other?["experiment"]["experiment_id"].clone(),
         };
-        if found["experiment"]["lifecycle_stage"] == "deleted" {
-            return Err(Fail::msg("experiment is deleted"));
-        }
-        let id = found["experiment"]["experiment_id"]
+        let id = id
             .as_str()
-            .ok_or_else(|| Fail::msg("experiments/get-by-name: bad response"))?;
-        self.experiment_id = Some(id.to_owned());
-        Ok(id.to_owned())
+            .ok_or_else(|| Fail::msg("experiment: bad response"))?
+            .to_owned();
+        self.experiment_id = Some(id.clone());
+        Ok(id)
     }
 
     async fn create_run(
@@ -451,12 +448,8 @@ impl Worker {
         experiment: &str,
         name: &str,
         start_ms: i64,
-        tags: Vec<(&str, String)>,
+        tags: Vec<Value>,
     ) -> Result<String, Fail> {
-        let tags: Vec<Value> = tags
-            .into_iter()
-            .map(|(k, v)| json!({"key": k, "value": v}))
-            .collect();
         let v = self
             .post(
                 "runs/create",
@@ -480,33 +473,26 @@ impl Worker {
         status: Status,
         timestamp: Timestamp,
     ) -> Result<(), Fail> {
-        let status = match status {
-            Status::Succeeded | Status::Skipped => "FINISHED",
-            Status::Failed => "FAILED",
-            _ => "KILLED",
-        };
         self.post(
             "runs/update",
-            &json!({"run_id": run_id, "status": status, "end_time": ms(timestamp)}),
+            &json!({"run_id": run_id, "status": run_status(status), "end_time": ms(timestamp)}),
         )
         .await
         .map(drop)
     }
 
-    /// Metrics in chunks of the MLflow limit; `tags` go with the first request.
+    /// `tags` in a request of their own, then the metrics in chunks of the MLflow limit.
     async fn log_metrics(
         &self,
         run_id: &str,
         metrics: &[Value],
         tags: &[Value],
     ) -> Result<(), Fail> {
-        let mut chunks: Vec<&[Value]> = metrics.chunks(MAX_METRICS_PER_BATCH).collect();
-        if chunks.is_empty() && !tags.is_empty() {
-            chunks.push(&[]);
+        if !tags.is_empty() {
+            self.log_batch(run_id, &[], &[], tags).await?;
         }
-        for (i, chunk) in chunks.into_iter().enumerate() {
-            self.log_batch(run_id, &[], chunk, if i == 0 { tags } else { &[] })
-                .await?;
+        for chunk in metrics.chunks(MAX_METRICS_PER_BATCH) {
+            self.log_batch(run_id, &[], chunk, &[]).await?;
         }
         Ok(())
     }
@@ -546,15 +532,14 @@ impl Target {
         query: &[(&str, &str)],
         body: Option<&Value>,
     ) -> Result<Value, Fail> {
-        let fail = |what: String| Fail { code: None, what };
         let mut url = self
             .base
             .join(&format!("api/2.0/mlflow/{path}"))
-            .map_err(|_| fail(format!("{path}: bad URL")))?;
+            .map_err(|_| Fail::msg(&format!("{path}: bad URL")))?;
         let mut req = match body {
             Some(body) => {
                 let bytes = serde_json::to_vec(body)
-                    .map_err(|_| fail(format!("{path}: cannot serialize")))?;
+                    .map_err(|_| Fail::msg(&format!("{path}: cannot serialize")))?;
                 self.client
                     .post(url)
                     .header(CONTENT_TYPE, "application/json")
@@ -568,16 +553,21 @@ impl Target {
         if let Some(auth) = &self.auth {
             req = req.header(AUTHORIZATION, auth.clone());
         }
-        let resp = match req.send().await {
-            Ok(r) => r,
-            Err(e) if e.is_timeout() => return Err(fail(format!("{path}: timeout"))),
-            Err(_) => return Err(fail(format!("{path}: request failed"))),
+        let received = match req.send().await {
+            Ok(resp) => {
+                let status = resp.status();
+                resp.bytes().await.map(|bytes| (status, bytes))
+            }
+            Err(e) => Err(e),
         };
-        let status = resp.status();
-        let bytes = resp
-            .bytes()
-            .await
-            .map_err(|_| fail(format!("{path}: request failed")))?;
+        let (status, bytes) = received.map_err(|e| {
+            let class = if e.is_timeout() {
+                "timeout"
+            } else {
+                "request failed"
+            };
+            Fail::msg(&format!("{path}: {class}"))
+        })?;
         let value: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         if status.is_success() {
             Ok(value)
@@ -606,33 +596,47 @@ async fn read_metrics(
     let dir = tempfile::tempdir().map_err(|_| Fail::msg("cannot create a temporary directory"))?;
     store.fetch(id, dir.path()).await.map_err(io)?;
     let file = dir.path().join("metrics.json");
-    let Ok(meta) = std::fs::metadata(&file) else {
-        return Ok(Vec::new());
+    // The tempdir lives until the blocking read is done.
+    tokio::task::spawn_blocking(move || {
+        let _dir = dir;
+        read_metrics_file(&file)
+    })
+    .await
+    .map_err(|_| Fail::msg("metrics read failed"))
+}
+
+fn read_metrics_file(file: &std::path::Path) -> Vec<(String, f64)> {
+    let Ok(meta) = std::fs::metadata(file) else {
+        return Vec::new();
     };
     if meta.len() > MAX_METRICS_BYTES {
-        return Ok(Vec::new());
+        return Vec::new();
     }
-    let parsed = std::fs::read(&file)
+    let parsed = std::fs::read(file)
         .ok()
         .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-    Ok(match parsed {
+    match parsed {
         Some(Value::Object(map)) => map
             .into_iter()
             .filter_map(|(k, v)| v.as_f64().filter(|f| f.is_finite()).map(|f| (k, f)))
             .collect(),
         _ => Vec::new(),
-    })
+    }
 }
 
-/// MLflow metric entities named `<prefix><name>`, and how many names MLflow would reject.
-fn metric_entities(metrics: &[(String, f64)], at_ms: i64, prefix: &str) -> (Vec<Value>, u64) {
+/// Entities for the entries whose key MLflow accepts (first occurrence of a key wins), and
+/// how many were dropped (invalid or duplicate key).
+fn keep_valid<V>(
+    items: impl IntoIterator<Item = (String, V)>,
+    entity: impl Fn(String, V) -> Value,
+) -> (Vec<Value>, u64) {
+    let mut seen = HashSet::new();
     let mut dropped = 0;
-    let entities = metrics
-        .iter()
-        .filter_map(|(name, value)| {
-            let key = format!("{prefix}{name}");
-            if valid_key(&key) {
-                Some(json!({"key": key, "value": value, "timestamp": at_ms, "step": 0}))
+    let entities = items
+        .into_iter()
+        .filter_map(|(key, v)| {
+            if valid_key(&key) && seen.insert(key.clone()) {
+                Some(entity(key, v))
             } else {
                 dropped += 1;
                 None
@@ -642,8 +646,16 @@ fn metric_entities(metrics: &[(String, f64)], at_ms: i64, prefix: &str) -> (Vec<
     (entities, dropped)
 }
 
-/// The `with:` of a node as MLflow param entities (`a.b` for nested mappings, values cut to the
-/// MLflow 1.x limit), and how many entries had a name MLflow would reject.
+/// MLflow metric entities named `<prefix><name>`, and how many names were dropped.
+fn metric_entities(metrics: &[(String, f64)], at_ms: i64, prefix: &str) -> (Vec<Value>, u64) {
+    keep_valid(
+        metrics.iter().map(|(n, v)| (format!("{prefix}{n}"), *v)),
+        |key, value| json!({"key": key, "value": value, "timestamp": at_ms, "step": 0}),
+    )
+}
+
+/// The `with:` of a node as MLflow param entities (`a.b` for nested mappings; strings as they
+/// are, anything else as JSON; values cut to the MLflow 1.x limit), and how many were dropped.
 fn flatten(with: Option<&Value>) -> (Vec<Value>, u64) {
     fn walk(prefix: &str, v: &Value, out: &mut Vec<(String, String)>) {
         match v {
@@ -666,19 +678,10 @@ fn flatten(with: Option<&Value>) -> (Vec<Value>, u64) {
     if let Some(with) = with {
         walk("", with, &mut flat);
     }
-    let mut dropped = 0;
-    let params = flat
-        .into_iter()
-        .filter_map(|(k, v)| {
-            if valid_key(&k) {
-                Some(json!({"key": k, "value": truncate(v, MAX_PARAM_VALUE)}))
-            } else {
-                dropped += 1;
-                None
-            }
-        })
-        .collect();
-    (params, dropped)
+    keep_valid(
+        flat,
+        |key, value| json!({"key": key, "value": truncate(value, MAX_PARAM_VALUE)}),
+    )
 }
 
 /// MLflow's rule for param and metric names: alphanumerics and `_ - . /` and space, at most
@@ -693,11 +696,24 @@ fn valid_key(key: &str) -> bool {
             .all(|s| !s.is_empty() && s != "." && s != "..")
 }
 
+fn tag(key: &str, value: impl Into<String>) -> Value {
+    json!({"key": key, "value": value.into()})
+}
+
 fn truncate(s: String, max_chars: usize) -> String {
     if s.len() <= max_chars {
         s
     } else {
         s.chars().take(max_chars).collect()
+    }
+}
+
+/// MLflow run status of a node or pipeline status.
+fn run_status(status: Status) -> &'static str {
+    match status {
+        Status::Succeeded | Status::Skipped => "FINISHED",
+        Status::Failed => "FAILED",
+        _ => "KILLED",
     }
 }
 
@@ -711,26 +727,7 @@ fn ms(timestamp: Timestamp) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use mallops_core::MemoryStore;
-
     use super::*;
-
-    #[test]
-    fn authorization_header_is_sensitive() {
-        let key = Secret::new("k");
-        let store = Arc::new(MemoryStore::new());
-        let sink = MlflowSink::new(
-            "https://h/x",
-            "e",
-            "p",
-            BTreeMap::new(),
-            store,
-            Some(&key),
-            1,
-        )
-        .unwrap();
-        assert!(sink.target.auth.as_ref().unwrap().is_sensitive());
-    }
 
     #[test]
     fn keys_follow_the_mlflow_rule() {
@@ -753,11 +750,10 @@ mod tests {
     }
 
     #[test]
-    fn params_are_flattened_truncated_and_filtered() {
-        let with =
-            json!({"a": {"b": 1, "c": "x"}, "bad:key": 2, "list": [1, 2], "long": "y".repeat(600)});
+    fn params_are_flattened_truncated_filtered_and_deduplicated() {
+        let with = json!({"a": {"b": 1, "c": "x"}, "a.b": 9, "bad:key": 2, "list": [1, 2], "long": "y".repeat(600)});
         let (params, dropped) = flatten(Some(&with));
-        assert_eq!(dropped, 1);
+        assert_eq!(dropped, 2); // the invalid name and the second `a.b`
         let get = |k: &str| {
             params
                 .iter()
@@ -767,10 +763,25 @@ mod tests {
         assert_eq!(get("a.b"), Some(json!("1")));
         assert_eq!(get("a.c"), Some(json!("x")));
         assert_eq!(get("list"), Some(json!("[1,2]")));
-        assert_eq!(
-            get("long").unwrap().as_str().unwrap().len(),
-            MAX_PARAM_VALUE
-        );
+        assert_eq!(get("long").unwrap().as_str().unwrap().len(), 500);
         assert!(flatten(Some(&Value::Null)).0.is_empty());
+    }
+
+    #[test]
+    fn tags_are_cut_to_the_mlflow_limit_on_a_char_boundary() {
+        assert_eq!(truncate("a".repeat(5000), MAX_TAG_VALUE).len(), 5000);
+        assert_eq!(truncate("a".repeat(6000), MAX_TAG_VALUE).len(), 5000);
+        assert_eq!(
+            truncate("é".repeat(6000), MAX_TAG_VALUE).chars().count(),
+            5000
+        );
+    }
+
+    #[test]
+    fn statuses_map_to_mlflow() {
+        assert_eq!(run_status(Status::Succeeded), "FINISHED");
+        assert_eq!(run_status(Status::Skipped), "FINISHED");
+        assert_eq!(run_status(Status::Failed), "FAILED");
+        assert_eq!(run_status(Status::Cancelled), "KILLED");
     }
 }

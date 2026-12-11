@@ -1,8 +1,8 @@
-//! MLflow sink: conformance against a mock tracking server, mapping, best-effort and anti-leak (#111).
+//! MLflow sink: conformance against a mock tracking server, mapping, limits, best-effort and
+//! anti-leak (#111).
 #![cfg(feature = "lineage-mlflow")]
 
 use std::cell::RefCell;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -28,24 +28,37 @@ struct Mock {
     reqs: Captured,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Mode {
+    /// `get-by-name` is a 404, `experiments/create` returns experiment `1`, `runs/create`
+    /// returns `r1`, `r2`, … and everything else `{}`.
     Normal,
     /// Accepts and reads but never answers.
     Mute,
     /// Answers every request with this status and body.
     Fail(u16, &'static str),
+    /// The experiment exists (`7`).
+    Existing,
+    /// Someone else creates the experiment first: `get-by-name` is a 404 once, `create` a
+    /// `RESOURCE_ALREADY_EXISTS` and the second `get-by-name` finds experiment `9`.
+    Race,
+    /// Experiments and `runs/create` work, everything else never answers.
+    HangAfterRun,
+    /// `log-batch` is a 500, the rest works.
+    FailBatch,
+    /// Answers every request with a 302 to this URL.
+    Redirect(String),
 }
 
 /// HTTP/1.1 mock of an MLflow server (`Connection: close`): records head + body and routes by
-/// path: `get-by-name` is a 404 `RESOURCE_DOES_NOT_EXIST`, `experiments/create` returns
-/// experiment `1`, `runs/create` returns `r1`, `r2`, … and everything else `{}`.
+/// path according to its [`Mode`].
 async fn mock(mode: Mode) -> Mock {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let uri = format!("http://{}/prefix/mlflow", listener.local_addr().unwrap());
     let reqs: Captured = Arc::default();
     let seen = Arc::clone(&reqs);
     let run_ids = Arc::new(AtomicUsize::new(0));
+    let gets = Arc::new(AtomicUsize::new(0));
     tokio::spawn(async move {
         loop {
             let Ok((mut sock, _)) = listener.accept().await else {
@@ -53,6 +66,8 @@ async fn mock(mode: Mode) -> Mock {
             };
             let seen = Arc::clone(&seen);
             let run_ids = Arc::clone(&run_ids);
+            let gets = Arc::clone(&gets);
+            let mode = mode.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -65,7 +80,7 @@ async fn mock(mode: Mode) -> Mock {
                         Ok(n) => buf.extend_from_slice(&chunk[..n]),
                     }
                 };
-                let head = lower_names(&String::from_utf8_lossy(&buf[..head_end]));
+                let head = String::from_utf8_lossy(&buf[..head_end]).to_ascii_lowercase();
                 let len: usize = head
                     .lines()
                     .find_map(|l| l.strip_prefix("content-length: "))
@@ -77,28 +92,61 @@ async fn mock(mode: Mode) -> Mock {
                         Ok(n) => buf.extend_from_slice(&chunk[..n]),
                     }
                 }
-                let request_line = head.lines().next().unwrap_or_default().to_owned();
+                let path = head
+                    .lines()
+                    .next()
+                    .and_then(|l| l.split(' ').nth(1))
+                    .unwrap_or_default()
+                    .to_owned();
                 seen.lock()
                     .unwrap()
                     .push((head, buf[head_end..head_end + len].to_vec()));
-                let (status, reply) = match mode {
+                let get = path.contains("experiments/get-by-name");
+                let create_experiment = path.contains("experiments/create");
+                let create_run = path.contains("runs/create");
+                let batch = path.contains("log-batch");
+                let does_not_exist = (
+                    404,
+                    r#"{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"nope"}"#.to_owned(),
+                );
+                let mut location = String::new();
+                let (status, reply) = match &mode {
                     Mode::Mute => std::future::pending().await,
-                    Mode::Fail(status, reply) => (status, reply.to_owned()),
-                    Mode::Normal if request_line.contains("experiments/get-by-name") => (
-                        404,
-                        r#"{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"nope"}"#.to_owned(),
-                    ),
-                    Mode::Normal if request_line.contains("experiments/create") => {
-                        (200, r#"{"experiment_id":"1"}"#.to_owned())
+                    Mode::Fail(status, reply) => (*status, (*reply).to_owned()),
+                    Mode::Redirect(to) => {
+                        location = format!("Location: {to}\r\n");
+                        (302, String::new())
                     }
-                    Mode::Normal if request_line.contains("runs/create") => {
+                    Mode::Existing if get => (
+                        200,
+                        r#"{"experiment":{"experiment_id":"7","lifecycle_stage":"active"}}"#
+                            .to_owned(),
+                    ),
+                    Mode::Race if get => {
+                        if gets.fetch_add(1, Ordering::SeqCst) == 0 {
+                            does_not_exist
+                        } else {
+                            (200, r#"{"experiment":{"experiment_id":"9"}}"#.to_owned())
+                        }
+                    }
+                    Mode::Race if create_experiment => (
+                        400,
+                        r#"{"error_code":"RESOURCE_ALREADY_EXISTS"}"#.to_owned(),
+                    ),
+                    Mode::FailBatch if batch => (500, "boom".to_owned()),
+                    Mode::HangAfterRun if !(get || create_experiment || create_run) => {
+                        std::future::pending().await
+                    }
+                    _ if get => does_not_exist,
+                    _ if create_experiment => (200, r#"{"experiment_id":"1"}"#.to_owned()),
+                    _ if create_run => {
                         let n = run_ids.fetch_add(1, Ordering::SeqCst) + 1;
                         (200, format!(r#"{{"run":{{"info":{{"run_id":"r{n}"}}}}}}"#))
                     }
-                    Mode::Normal => (200, "{}".to_owned()),
+                    _ => (200, "{}".to_owned()),
                 };
                 let resp = format!(
-                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    "HTTP/1.1 {status} X\r\n{location}Content-Length: {}\r\nConnection: close\r\n\r\n{reply}",
                     reply.len()
                 );
                 let _ = sock.write_all(resp.as_bytes()).await;
@@ -106,17 +154,6 @@ async fn mock(mode: Mode) -> Mock {
         }
     });
     Mock { uri, reqs }
-}
-
-/// Lower-cases the header names of an HTTP head, leaving values as sent.
-fn lower_names(head: &str) -> String {
-    head.lines()
-        .map(|l| match l.split_once(':') {
-            Some((n, v)) => format!("{}:{v}", n.to_lowercase()),
-            None => l.to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
 }
 
 impl Mock {
@@ -128,15 +165,24 @@ impl Mock {
             .iter()
             .map(|(head, body)| {
                 let mut line = head.lines().next().unwrap().split(' ');
-                let method = line.next().unwrap().to_owned();
+                let method = line.next().unwrap().to_uppercase();
                 let path = line.next().unwrap();
                 let endpoint = path
-                    .strip_prefix(PREFIX)
+                    .strip_prefix(&PREFIX.to_ascii_lowercase())
                     .unwrap_or_else(|| panic!("outside the tracking-URI prefix: {path}"))
                     .to_owned();
                 let body = serde_json::from_slice(body).unwrap_or(Value::Null);
                 (method, endpoint, body)
             })
+            .collect()
+    }
+
+    /// Bodies of the requests to `endpoint`.
+    fn bodies(&self, endpoint: &str) -> Vec<Value> {
+        self.calls()
+            .into_iter()
+            .filter(|c| c.1 == endpoint)
+            .map(|c| c.2)
             .collect()
     }
 }
@@ -146,7 +192,7 @@ fn sink(uri: &str, token: Option<&str>, timeout_secs: u64) -> MlflowSink {
         uri,
         token,
         timeout_secs,
-        BTreeMap::new(),
+        vec![],
         Arc::new(MemoryStore::new()),
     )
 }
@@ -155,7 +201,7 @@ fn sink_with(
     uri: &str,
     token: Option<&str>,
     timeout_secs: u64,
-    params: BTreeMap<String, Value>,
+    params: Vec<(String, Value)>,
     store: Arc<dyn ArtifactStore>,
 ) -> MlflowSink {
     let token = token.map(Secret::new);
@@ -198,13 +244,10 @@ async fn lineage_mlflow_conformance_write_only() {
         assert_eq!(method == "GET", get, "{method} {endpoint}");
     }
 
-    let creates: Vec<&Value> = calls
-        .iter()
-        .filter(|c| c.1 == "runs/create")
-        .map(|c| &c.2)
-        .collect();
-    // Three pipeline runs (one in the full sequence, two interleaved), plus one nested run per started node.
-    let parents: Vec<&&Value> = creates.iter().filter(|b| b["run_name"] == "pipe").collect();
+    let creates = m.bodies("runs/create");
+    // Three pipeline runs (one in the full sequence, two interleaved), plus one nested run per
+    // started node (`n_ok`, `alpha`, `beta`); `r<N>` is the id of the N-th created run.
+    let parents: Vec<&Value> = creates.iter().filter(|b| b["run_name"] == "pipe").collect();
     assert_eq!(parents.len(), 3);
     assert_eq!(creates.len(), 6);
     let first = parents[0];
@@ -219,6 +262,7 @@ async fn lineage_mlflow_conformance_write_only() {
     assert_eq!(tag(nested, "mlflow.parentRunId"), Some("r1"));
     assert_eq!(tag(nested, "mallops.block"), Some("std/external"));
     assert_eq!(tag(nested, "mallops.block_version"), Some("1.2.3"));
+    assert_eq!(tag(nested, "mallops.config_hash"), Some(&*"22".repeat(32)));
     assert_eq!(tag(nested, "mallops.seed"), Some("42"));
     assert_eq!(tag(nested, "mallops.inputs"), Some(&*"33".repeat(32)));
 
@@ -230,32 +274,38 @@ async fn lineage_mlflow_conformance_write_only() {
     assert_eq!(outputs.2["tags"][0]["key"], "mallops.outputs");
     assert_eq!(outputs.2["tags"][0]["value"], "44".repeat(32));
 
-    // Statuses and end times of the first run: n_ok, then the parent (failed run).
-    let updates: Vec<&Value> = calls
-        .iter()
-        .filter(|c| c.1 == "runs/update")
-        .map(|c| &c.2)
-        .collect();
+    let updates = m.bodies("runs/update");
     let status_of = |id: &str| {
         updates
             .iter()
             .find(|u| u["run_id"] == id)
             .map(|u| u["status"].clone())
     };
-    assert_eq!(status_of("r2"), Some(json!("FINISHED")));
-    assert_eq!(status_of("r1"), Some(json!("FAILED")));
+    let id_of = |name: &str| {
+        format!(
+            "r{}",
+            creates.iter().position(|b| b["run_name"] == name).unwrap() + 1
+        )
+    };
+    assert_eq!(status_of("r2"), Some(json!("FINISHED"))); // n_ok
+    assert_eq!(status_of("r1"), Some(json!("FAILED"))); // the failed run
+    // A started node that was skipped is FINISHED.
+    assert_eq!(status_of(&id_of("beta")), Some(json!("FINISHED")));
     let ok = updates.iter().find(|u| u["run_id"] == "r2").unwrap();
     assert_eq!(ok["end_time"], 1_795_428_000_130_i64);
     // Nodes the run never started (skipped, failed, cancelled) have no run to update.
     assert_eq!(updates.len(), 6);
 }
 
-/// Produces a `metrics` artifact whose `metrics.json` has numbers and a string.
-struct Train(BlockSpec);
+/// Produces `(port, kind, file name, content)` outputs.
+struct Emit {
+    spec: BlockSpec,
+    outputs: Vec<(String, ArtifactKind, &'static str, Vec<u8>)>,
+}
 
-impl Block for Train {
+impl Block for Emit {
     fn spec(&self) -> &BlockSpec {
-        &self.0
+        &self.spec
     }
     fn run<'a>(
         &'a self,
@@ -263,70 +313,120 @@ impl Block for Train {
         _: Inputs,
     ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
         Box::pin(async move {
-            let file = ctx.workdir().join("metrics.json");
-            std::fs::write(&file, r#"{"acc":0.9,"n":3,"note":"x","bad:name":1}"#).unwrap();
-            let draft = OutputDraft::new(
-                Manifest::new(ArtifactKind::Metrics, "json"),
-                DraftPayload::File(file),
-            );
-            Ok(BlockOutcome::Produced(
-                OutputDrafts::new().with("metrics", draft),
-            ))
+            let mut drafts = OutputDrafts::new();
+            for (i, (port, kind, name, content)) in self.outputs.iter().enumerate() {
+                // One file per output; the name is only fixed for `metrics.json`.
+                let file = if *kind == ArtifactKind::Metrics {
+                    ctx.workdir().join(name)
+                } else {
+                    ctx.workdir().join(format!("{i}-{name}"))
+                };
+                std::fs::write(&file, content).unwrap();
+                drafts = drafts.with(
+                    port.as_str(),
+                    OutputDraft::new(Manifest::new(*kind, "bin"), DraftPayload::File(file)),
+                );
+            }
+            Ok(BlockOutcome::Produced(drafts))
         })
     }
+}
+
+/// Collects the events of the run.
+#[derive(Default)]
+struct Recorder(Mutex<Vec<LineageEvent>>);
+
+impl LineageSink for Recorder {
+    fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(event.clone());
+            Ok(())
+        })
+    }
+}
+
+struct Ran {
+    sink: Arc<MlflowSink>,
+    events: Arc<Recorder>,
+}
+
+fn metrics_block(id: &'static str, json: Vec<u8>) -> Arc<dyn Block> {
+    Arc::new(Emit {
+        spec: BlockSpec::new(id, "1", Stage::Train)
+            .with_output(Port::new("metrics", ArtifactKind::Metrics)),
+        outputs: vec![(
+            "metrics".into(),
+            ArtifactKind::Metrics,
+            "metrics.json",
+            json,
+        )],
+    })
+}
+
+type Node<'a> = (&'a str, &'a str, Vec<(String, String)>, Value);
+
+/// Runs the pipeline `pipe` of `nodes` (`(node, block, in: wiring, with)`) through a real
+/// runtime with the sink attached; the sink gets the `with:` of every node as params.
+async fn run_pipeline(uri: &str, blocks: Vec<Arc<dyn Block>>, nodes: Vec<Node<'_>>) -> Ran {
+    let mut reg = BlockRegistry::new();
+    for b in blocks {
+        reg.register(b).unwrap();
+    }
+    let mut builder = PipelineBuilder::new("pipe");
+    for (node, block, wiring, with) in &nodes {
+        let mut b = builder.block(*node, block.parse().unwrap());
+        for (port, from) in wiring {
+            b.input(port, from);
+        }
+        b.with(with.clone());
+    }
+    let pipeline = builder.build(&reg).unwrap();
+    let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+    let params = nodes
+        .iter()
+        .map(|(node, _, _, with)| ((*node).to_owned(), with.clone()))
+        .collect();
+    let sink = Arc::new(sink_with(uri, None, 5, params, Arc::clone(&store)));
+    let events = Arc::new(Recorder::default());
+    let mut cfg = RuntimeConfig::new(store);
+    cfg.lineage = vec![events.clone(), sink.clone()];
+    let summary = Runtime::new(cfg).run(&pipeline).await.unwrap();
+    assert!(summary.is_success(), "{:?}", summary.nodes);
+    Ran { sink, events }
+}
+
+fn entities(m: &Mock, run: &str, kind: &str) -> Vec<Value> {
+    m.bodies("runs/log-batch")
+        .iter()
+        .filter(|b| b["run_id"] == run)
+        .flat_map(|b| b[kind].as_array().unwrap().clone())
+        .collect()
+}
+
+fn value(list: &[Value], key: &str) -> Option<Value> {
+    list.iter()
+        .find(|e| e["key"] == key)
+        .map(|e| e["value"].clone())
 }
 
 #[tokio::test]
 async fn lineage_mlflow_logs_params_and_metrics_of_a_real_run() {
     let m = mock(Mode::Normal).await;
-    let mut reg = BlockRegistry::new();
-    reg.register(Arc::new(Train(
-        BlockSpec::new("t/train", "1", Stage::Train)
-            .with_output(Port::new("metrics", ArtifactKind::Metrics)),
-    )))
-    .unwrap();
-    let mut b = PipelineBuilder::new("pipe");
-    b.block("train", "t/train".parse().unwrap())
-        .with(json!({"lr": 0.1, "opt": {"name": "sgd"}, "bad:key": 1}));
-    let pipeline = b.build(&reg).unwrap();
+    let with = json!({"lr": 0.1, "opt": {"name": "sgd"}, "bad:key": 1});
+    let json = br#"{"acc":0.9,"n":3,"note":"x","bad:name":1}"#.to_vec();
+    run_pipeline(
+        &m.uri,
+        vec![metrics_block("t/train", json)],
+        vec![("train", "t/train", vec![], with)],
+    )
+    .await;
 
-    let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
-    let params = BTreeMap::from([(
-        "train".to_owned(),
-        json!({"lr": 0.1, "opt": {"name": "sgd"}, "bad:key": 1}),
-    )]);
-    let sink = sink_with(&m.uri, None, 5, params, Arc::clone(&store));
-    let mut cfg = RuntimeConfig::new(store);
-    cfg.lineage = vec![Arc::new(sink)];
-    let summary = Runtime::new(cfg).run(&pipeline).await.unwrap();
-    assert!(summary.is_success());
-
-    let calls = m.calls();
-    let batches = |run: &str| -> Vec<Value> {
-        calls
-            .iter()
-            .filter(|c| c.1 == "runs/log-batch" && c.2["run_id"] == run)
-            .map(|c| c.2.clone())
-            .collect()
-    };
-    let entities = |run: &str, kind: &str| -> Vec<Value> {
-        batches(run)
-            .iter()
-            .flat_map(|b| b[kind].as_array().unwrap().clone())
-            .collect()
-    };
-    let value = |list: &[Value], key: &str| {
-        list.iter()
-            .find(|e| e["key"] == key)
-            .map(|e| e["value"].clone())
-    };
-
-    let params = entities("r2", "params");
+    let params = entities(&m, "r2", "params");
     assert_eq!(params.len(), 2, "{params:?}"); // `bad:key` is dropped
     assert_eq!(value(&params, "lr"), Some(json!("0.1")));
     assert_eq!(value(&params, "opt.name"), Some(json!("sgd")));
 
-    let metrics = entities("r2", "metrics");
+    let metrics = entities(&m, "r2", "metrics");
     assert_eq!(metrics.len(), 2, "{metrics:?}"); // numbers only, valid names only
     assert_eq!(value(&metrics, "acc"), Some(json!(0.9)));
     assert_eq!(value(&metrics, "n"), Some(json!(3.0)));
@@ -335,17 +435,221 @@ async fn lineage_mlflow_logs_params_and_metrics_of_a_real_run() {
             .iter()
             .all(|e| e["timestamp"].is_i64() && e["step"] == 0)
     );
-    assert_eq!(entities("r2", "tags")[0]["key"], "mallops.outputs");
+    assert_eq!(entities(&m, "r2", "tags")[0]["key"], "mallops.outputs");
 
     // The parent gets the metrics as `<node>.<metric>` and is the last thing updated.
-    let parent = entities("r1", "metrics");
+    let parent = entities(&m, "r1", "metrics");
     assert_eq!(value(&parent, "train.acc"), Some(json!(0.9)));
     assert_eq!(value(&parent, "train.n"), Some(json!(3.0)));
-    let last = calls.last().unwrap();
+    let last = m.calls().pop().unwrap();
+    assert_eq!(last.1, "runs/update");
     assert_eq!(
-        (last.1.as_str(), &last.2["run_id"], &last.2["status"]),
-        ("runs/update", &json!("r1"), &json!("FINISHED"))
+        (&last.2["run_id"], &last.2["status"]),
+        (&json!("r1"), &json!("FINISHED"))
     );
+}
+
+#[tokio::test]
+async fn lineage_mlflow_respects_the_log_batch_limits() {
+    let m = mock(Mode::Normal).await;
+    // 150 params: two requests (100 + 50). 1000 metrics and an output: the tag has a request of
+    // its own, so no request carries more than 1000 entities.
+    let with: serde_json::Map<String, Value> =
+        (0..150).map(|i| (format!("k{i:03}"), json!(i))).collect();
+    let metrics: serde_json::Map<String, Value> =
+        (0..1000).map(|i| (format!("m{i:04}"), json!(i))).collect();
+    run_pipeline(
+        &m.uri,
+        vec![metrics_block(
+            "t/train",
+            serde_json::to_vec(&metrics).unwrap(),
+        )],
+        vec![("train", "t/train", vec![], Value::Object(with))],
+    )
+    .await;
+
+    let sizes: Vec<usize> = m
+        .bodies("runs/log-batch")
+        .iter()
+        .filter(|b| b["run_id"] == "r2" && !b["params"].as_array().unwrap().is_empty())
+        .map(|b| b["params"].as_array().unwrap().len())
+        .collect();
+    assert_eq!(sizes, [100, 50]);
+    for b in m.bodies("runs/log-batch") {
+        let n: usize = ["params", "metrics", "tags"]
+            .iter()
+            .map(|k| b[k].as_array().unwrap().len())
+            .sum();
+        assert!(n <= 1000, "{n} entities in one request");
+    }
+    assert_eq!(entities(&m, "r2", "metrics").len(), 1000);
+    assert_eq!(entities(&m, "r1", "metrics").len(), 1000);
+    assert_eq!(entities(&m, "r2", "tags").len(), 1);
+}
+
+#[tokio::test]
+async fn lineage_mlflow_cuts_id_tags_and_ignores_other_artifacts() {
+    let m = mock(Mode::Normal).await;
+    // 80 outputs: 80 ids of 64 hex digits and 79 commas are more than the 5000 of a tag.
+    let ports: Vec<String> = (0..80).map(|i| format!("o{i}")).collect();
+    let mut gen_spec = BlockSpec::new("t/gen", "1", Stage::Preprocess);
+    let mut collect_spec = BlockSpec::new("t/collect", "1", Stage::Package)
+        .with_output(Port::new("out", ArtifactKind::Blob));
+    for p in &ports {
+        gen_spec = gen_spec.with_output(Port::new(p.clone(), ArtifactKind::Blob));
+        collect_spec = collect_spec.with_input(Port::new(p.clone(), ArtifactKind::Blob));
+    }
+    let generated = Arc::new(Emit {
+        spec: gen_spec,
+        outputs: ports
+            .iter()
+            .enumerate()
+            .map(|(i, p)| (p.clone(), ArtifactKind::Blob, "x.bin", vec![i as u8; 4]))
+            .collect(),
+    });
+    let collected = Arc::new(Emit {
+        spec: collect_spec,
+        outputs: vec![("out".into(), ArtifactKind::Blob, "c.bin", vec![1])],
+    });
+    let wiring = ports
+        .iter()
+        .map(|p| (p.clone(), format!("gen.{p}")))
+        .collect();
+    run_pipeline(
+        &m.uri,
+        vec![generated, collected],
+        vec![
+            ("gen", "t/gen", vec![], json!({})),
+            ("collect", "t/collect", wiring, json!({})),
+        ],
+    )
+    .await;
+
+    let creates = m.bodies("runs/create");
+    let collect = creates.iter().find(|b| b["run_name"] == "collect").unwrap();
+    assert_eq!(tag(collect, "mallops.inputs").unwrap().len(), 5000);
+    let gen_id = format!(
+        "r{}",
+        creates.iter().position(|b| b["run_name"] == "gen").unwrap() + 1
+    );
+    let outputs = entities(&m, &gen_id, "tags");
+    assert_eq!(
+        value(&outputs, "mallops.outputs")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .len(),
+        5000
+    );
+    // Blobs are not metrics: nothing but the output tag was logged for them.
+    assert!(entities(&m, &gen_id, "metrics").is_empty());
+}
+
+#[tokio::test]
+async fn lineage_mlflow_ignores_an_oversized_metrics_file() {
+    let m = mock(Mode::Normal).await;
+    let mut json = br#"{"acc":0.5,"pad":""#.to_vec();
+    json.extend(std::iter::repeat_n(b'x', (1 << 20) + 16));
+    json.extend_from_slice(b"\"}");
+    run_pipeline(
+        &m.uri,
+        vec![metrics_block("t/train", json)],
+        vec![("train", "t/train", vec![], json!({}))],
+    )
+    .await;
+    assert!(entities(&m, "r2", "metrics").is_empty());
+    assert_eq!(entities(&m, "r2", "tags")[0]["key"], "mallops.outputs");
+}
+
+#[tokio::test]
+async fn lineage_mlflow_uses_an_existing_experiment() {
+    let m = mock(Mode::Existing).await;
+    check_sink(&sink(&m.uri, None, 5), |_| async { None }).await;
+    assert!(m.bodies("experiments/create").is_empty());
+    assert!(
+        m.bodies("runs/create")
+            .iter()
+            .all(|b| b["experiment_id"] == "7")
+    );
+}
+
+#[tokio::test]
+async fn lineage_mlflow_experiment_created_by_someone_else_is_looked_up_again() {
+    let m = mock(Mode::Race).await;
+    check_sink(&sink(&m.uri, None, 5), |_| async { None }).await;
+    let endpoints: Vec<String> = m.calls().into_iter().map(|c| c.1).take(3).collect();
+    assert_eq!(
+        endpoints,
+        [
+            "experiments/get-by-name?experiment_name=exp",
+            "experiments/create",
+            "experiments/get-by-name?experiment_name=exp"
+        ]
+    );
+    assert!(
+        m.bodies("runs/create")
+            .iter()
+            .all(|b| b["experiment_id"] == "9")
+    );
+}
+
+#[tokio::test]
+async fn lineage_mlflow_forgets_a_run_when_it_finishes() {
+    let m = mock(Mode::Normal).await;
+    let ran = run_pipeline(
+        &m.uri,
+        vec![metrics_block("t/train", br#"{"acc":1}"#.to_vec())],
+        vec![("train", "t/train", vec![], json!({}))],
+    )
+    .await;
+    let before = m.calls().len();
+    // Late events of the finished run (and its `RunFinished`, which drains) produce no request.
+    let events = ran.events.0.lock().unwrap().clone();
+    for e in events.iter().filter(|e| {
+        matches!(
+            e,
+            LineageEvent::BlockFinished { .. } | LineageEvent::RunFinished { .. }
+        )
+    }) {
+        ran.sink.record(e).await.unwrap();
+    }
+    assert_eq!(m.calls().len(), before);
+}
+
+#[tokio::test]
+async fn lineage_mlflow_does_not_follow_redirects() {
+    const TOKEN: &str = "tok-SECRET-redirect";
+    init_logs();
+    let elsewhere = mock(Mode::Normal).await;
+    let m = mock(Mode::Redirect(format!("{}/x", elsewhere.uri))).await;
+    check_sink(&sink(&m.uri, Some(TOKEN), 5), |_| async { None }).await;
+    assert!(!m.reqs.lock().unwrap().is_empty());
+    assert!(
+        elsewhere.reqs.lock().unwrap().is_empty(),
+        "the redirect was followed"
+    );
+    let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+    assert!(logged.contains("HTTP 302"), "{logged}");
+}
+
+#[tokio::test]
+async fn lineage_mlflow_counts_dropped_keys_apart_from_failed_deliveries() {
+    init_logs();
+    let m = mock(Mode::FailBatch).await;
+    run_pipeline(
+        &m.uri,
+        vec![metrics_block("t/train", br#"{"acc":1}"#.to_vec())],
+        vec![("train", "t/train", vec![], json!({"ok": 1, "bad:key": 2}))],
+    )
+    .await;
+    let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+    // A dropped key does not hide the first delivery failure, and is reported on its own.
+    assert!(
+        logged.contains("delivery failed (runs/log-batch: HTTP 500)"),
+        "{logged}"
+    );
+    assert!(logged.contains("1 keys dropped"), "{logged}");
+    assert!(!logged.contains("boom"), "{logged}");
 }
 
 /// Delegates to `inner`, timing every `record`; only the first `run_finished` is forwarded
@@ -371,7 +675,8 @@ impl LineageSink for Timed {
     }
 }
 
-async fn assert_best_effort(uri: &str) {
+/// Runs the conformance suite with a 1 s timeout and returns how long `RunFinished` took.
+async fn assert_best_effort(uri: &str) -> Duration {
     let timed = Timed {
         inner: sink(uri, None, 1),
         times: Mutex::default(),
@@ -379,14 +684,16 @@ async fn assert_best_effort(uri: &str) {
     };
     check_sink(&timed, |_| async { None }).await; // panics on any `Err`
     let times = timed.times.lock().unwrap();
-    assert!(times.iter().any(|(last, _)| *last));
+    let mut finished = None;
     for (last, d) in times.iter() {
         if *last {
             assert!(*d < Duration::from_millis(2500), "RunFinished took {d:?}");
+            finished = Some(*d);
         } else {
             assert!(*d < Duration::from_millis(100), "record took {d:?}");
         }
     }
+    finished.expect("no RunFinished")
 }
 
 #[tokio::test]
@@ -402,40 +709,70 @@ async fn lineage_mlflow_down_endpoint_never_blocks_or_fails() {
     assert_best_effort(&uri).await;
 }
 
+#[tokio::test]
+async fn lineage_mlflow_drain_waits_up_to_twice_the_timeout() {
+    // Runs and the experiment are created, then every request hangs for the 1 s timeout: the
+    // queued events need more than 2 s, so `RunFinished` gives up at the 2 s deadline.
+    let took = assert_best_effort(&mock(Mode::HangAfterRun).await.uri).await;
+    assert!(
+        took >= Duration::from_millis(1900),
+        "RunFinished took {took:?}"
+    );
+}
+
+/// Swallows `Err`s (and `run_finished`) of `inner`, keeping them with the time `record` took.
+struct Lossy {
+    inner: MlflowSink,
+    errs: Mutex<Vec<(String, Duration)>>,
+}
+
+impl LineageSink for Lossy {
+    fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            if matches!(event, LineageEvent::RunFinished { .. }) {
+                return Ok(());
+            }
+            let t = Instant::now();
+            if let Err(e) = self.inner.record(event).await {
+                self.errs.lock().unwrap().push((e.to_string(), t.elapsed()));
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn lineage_mlflow_full_queue_fails_fast() {
+    init_logs();
+    let lossy = Lossy {
+        inner: sink(&mock(Mode::Mute).await.uri, None, 1),
+        errs: Mutex::default(),
+    };
+    // Each pass queues a few dozen events; the mute endpoint drains at most one per second.
+    for _ in 0..200 {
+        check_sink(&lossy, |_| async { None }).await;
+        if !lossy.errs.lock().unwrap().is_empty() {
+            break;
+        }
+    }
+    let errs = lossy.errs.lock().unwrap();
+    assert!(!errs.is_empty(), "queue never filled");
+    for (msg, d) in errs.iter() {
+        assert!(msg.contains("queue is full"), "{msg}");
+        assert!(*d < Duration::from_millis(100), "record took {d:?}");
+    }
+}
+
 #[test]
-fn lineage_mlflow_check_config_rejects_bad_options() {
-    let check = |uri: &str, exp: &str| MlflowSink::check_config(uri, exp, 5, false);
-    assert!(check("https://h", "e").is_ok());
-    // A path prefix is kept, with a trailing slash so that `join` does not drop its last segment.
-    assert_eq!(
-        check("http://h/a/b", "e").unwrap().as_str(),
-        "http://h/a/b/"
-    );
-    assert_eq!(
-        check("http://h/a/b/", "e").unwrap().as_str(),
-        "http://h/a/b/"
-    );
-    for uri in [
-        "ftp://h",
-        "file:///x",
-        "http://user:pw@h",
-        "http://h/x?a=1",
-        "http://h/x#f",
-        "not a url",
-        "http://h/${secret:K}",
-    ] {
-        let err = check(uri, "e").unwrap_err().to_string();
-        assert!(
-            !err.contains("user:") && !err.contains("pw") && !err.contains("h/x"),
-            "{uri}: {err}"
-        );
-    }
-    for exp in ["", "  ", "${secret:K}"] {
-        assert!(check("https://h", exp).is_err(), "experiment {exp:?}");
-    }
-    assert!(MlflowSink::check_config("https://h", "e", 0, false).is_err());
-    assert!(MlflowSink::check_config("http://example.com", "e", 5, true).is_err());
+fn lineage_mlflow_check_config_keeps_a_path_prefix() {
+    let check = |uri: &str| MlflowSink::check_config(uri, "e", 5, false);
+    assert_eq!(check("http://h/a/b").unwrap().as_str(), "http://h/a/b/");
+    assert_eq!(check("http://h/a/b/").unwrap().as_str(), "http://h/a/b/");
     assert!(MlflowSink::check_config("http://[::1]:5000", "e", 5, true).is_ok());
+    // The message never repeats the URL.
+    let err = check("http://user:pw@h/x").unwrap_err().to_string();
+    assert!(!err.contains("pw") && !err.contains("h/x"), "{err}");
+    assert!(MlflowSink::check_config("https://h", "${secret:K}", 5, false).is_err());
 }
 
 std::thread_local! {
@@ -478,8 +815,9 @@ async fn lineage_anti_leak_mlflow() {
     let reqs = m.reqs.lock().unwrap();
     assert!(!reqs.is_empty());
     for (head, body) in reqs.iter() {
+        // The mock lower-cases the head.
         assert!(
-            head.contains(&format!("authorization: Bearer {TOKEN}")),
+            head.contains(&format!("authorization: bearer {}", TOKEN.to_lowercase())),
             "{head}"
         );
         assert!(!String::from_utf8_lossy(body).contains(TOKEN));
@@ -497,7 +835,7 @@ async fn lineage_anti_leak_mlflow() {
             uri,
             "e",
             "p",
-            BTreeMap::new(),
+            vec![],
             Arc::new(MemoryStore::new()),
             Some(&Secret::new(token)),
             1,

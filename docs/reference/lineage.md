@@ -211,15 +211,17 @@ lineage:
 | `run_started` | `runs/create` (parent) | `run_name` = pipeline; tags `mallops.run`, `mallops.pipeline_hash`, `mlflow.source.git.commit`. |
 | `block_started` | `runs/create` (nested) + `runs/log-batch` | `run_name` = node; tags `mlflow.parentRunId`, `mallops.block`, `mallops.block_version`, `mallops.config_hash`, `mallops.seed`, `mallops.inputs` (artifact ids, comma separated); params = the node's `with:`. |
 | `artifact_produced` | — (buffered) | Only artifacts of `kind: metrics` are read: the top-level finite numbers of their `metrics.json` become metrics. |
-| `block_finished` | `runs/log-batch` + `runs/update` | Tag `mallops.outputs` (artifact ids, comma separated) and the buffered metrics; status `FINISHED` (`succeeded`), `FAILED` (`failed`) or `KILLED` (anything else), plus `end_time`. Nodes that never started are ignored. |
+| `block_finished` | `runs/log-batch` + `runs/update` | Tag `mallops.outputs` (artifact ids, comma separated, truncated to 5000 characters) and the buffered metrics, in separate `log-batch` requests; status `FINISHED` (`succeeded` or `skipped`), `FAILED` (`failed`) or `KILLED` (`cancelled`), plus `end_time`. Nodes that never started are ignored. |
 | `run_finished` | `runs/log-batch` + `runs/update` (parent) | Every node metric is also copied on the parent as `<node>.<metric>` (to compare runs in the experiment table); parent status as above. |
 
 The experiment is resolved once per sink (`experiments/get-by-name`, then `create` if it does not exist). Timestamps
 are sent in milliseconds since the epoch.
 
-- **Params** are the node's `with:` flattened with dotted keys (`a.b`); values are JSON-encoded and truncated to 500
-  characters; keys that MLflow does not accept are dropped (and counted); they are sent in batches of 100.
-- **Limits**: `mallops.inputs` is truncated to 5000 characters; `metrics.json` is read only up to 1 MiB; non-numeric
+- **Params** are the node's `with:` flattened with dotted keys (`a.b`); string values are sent as they are (no quotes), anything else as JSON, truncated to 500
+  characters; keys that MLflow does not accept, and repeated keys (the first one wins), are dropped and counted
+  apart from failed deliveries (one warning at the end of the run); params are sent in batches of 100, metrics in
+  batches of 1000.
+- **Limits**: `mallops.inputs` and `mallops.outputs` are truncated to 5000 characters; `metrics.json` is read only up to 1 MiB; non-numeric
   or non-finite values are skipped.
 
 ### Delivery: best effort

@@ -49,7 +49,7 @@ Set `lineage: off` to disable lineage emission, or provide a list of sink entrie
 
 | Field | Type | Default | Required | Description |
 |---|---|---|:---:|---|
-| `sink` | `string` | — | Yes | Sink name. The CLI supports `json`, `sqlite` <!-- md:since 0.2.0 --> `openlineage` <!-- md:since 0.2.0 --> and `mlflow` <!-- md:since 0.2.0 -->; see [Lineage sinks](../reference/lineage.md). |
+| `sink` | `string` | — | Yes | Sink name. The CLI supports `json`, `sqlite` <!-- md:since 0.2.0 -->, `openlineage` <!-- md:since 0.2.0 --> and `mlflow` <!-- md:since 0.2.0 -->; see [Lineage sinks](../reference/lineage.md). |
 | `with` | `any` (JSON value) | `null` | No | Sink-specific configuration. String values support `${env:NAME}` interpolation and `${secret:NAME}` validation. |
 
 ```yaml

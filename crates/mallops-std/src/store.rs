@@ -253,7 +253,7 @@ pub(crate) fn open(
     #[cfg(not(any(feature = "store-s3", feature = "store-gcs", feature = "store-azure")))]
     let _ = (bucket, timeout_secs);
     #[cfg(feature = "_store-cloud")]
-    install_tls();
+    crate::install_tls();
     let store: Arc<dyn ObjectStore> = match scheme {
         "memory" => Arc::new(InMemory::new()),
         #[cfg(feature = "store-s3")]
@@ -308,15 +308,6 @@ fn unsupported_scheme() -> Error {
          store-s3 / store-gcs / store-azure feature"
             .to_owned(),
     )
-}
-
-#[cfg(feature = "_store-cloud")]
-pub(crate) fn install_tls() {
-    // Fails only when a process-wide provider is already installed, which is then used as is.
-    // ponytail: rustls deprecates the ring provider (no post-quantum key exchange); ring is the
-    // chosen provider (no aws-lc / C toolchain), move to aws-lc-rs if PQ TLS becomes a requirement.
-    #[allow(deprecated)]
-    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
 #[cfg(any(feature = "store-s3", feature = "store-gcs", feature = "store-azure"))]

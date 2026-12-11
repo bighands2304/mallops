@@ -30,7 +30,7 @@ ingest-remote = ["mallops-std/ingest-remote", "store-remote"]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 mallops-core = { path = "../mallops-core", version = "0.1.0" }
-mallops-std = { path = "../mallops-std", version = "0.1.0", features = ["external", "train-smartcore", "evaluate", "predict-smartcore", "predict-external", "predict-onnx", "package", "serve-http", "validate", "predict-batch", "predict-forecast", "join", "lineage-sqlite"] }
+mallops-std = { path = "../mallops-std", version = "0.1.0", features = ["external", "train-smartcore", "evaluate", "predict-smartcore", "predict-external", "predict-onnx", "package", "serve-http", "validate", "predict-batch", "predict-forecast", "join", "lineage-sqlite", "lineage-openlineage"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }

@@ -23,6 +23,8 @@ mod lineage;
 // label helpers are unused.
 #[cfg_attr(not(feature = "evaluate"), allow(dead_code))]
 mod metrics;
+#[cfg(feature = "lineage-openlineage")]
+mod openlineage;
 #[cfg(feature = "package")]
 mod package;
 #[cfg(feature = "predict-batch")]
@@ -52,6 +54,8 @@ mod validate;
 
 #[cfg(feature = "lineage-sqlite")]
 pub use lineage::SqliteSink;
+#[cfg(feature = "lineage-openlineage")]
+pub use openlineage::OpenLineageSink;
 #[cfg(feature = "package")]
 pub use package::Package;
 #[cfg(feature = "preprocess-tabular")]
@@ -60,6 +64,15 @@ pub use preprocess::transform::{FittedTransform, TRANSFORM_FILE};
 pub use store::ObjectArtifactStore;
 
 use mallops_core::{BlockRegistry, Error};
+
+#[cfg(any(feature = "_store-cloud", feature = "lineage-openlineage"))]
+pub(crate) fn install_tls() {
+    // Fails only when a process-wide provider is already installed, which is then used as is.
+    // ponytail: rustls deprecates the ring provider (no post-quantum key exchange); ring is the
+    // chosen provider (no aws-lc / C toolchain), move to aws-lc-rs if PQ TLS becomes a requirement.
+    #[allow(deprecated)]
+    let _ = rustls::crypto::ring::default_provider().install_default();
+}
 
 /// Whether any string (key or value) in `value` contains `${secret:`; JSON never escapes `$`,
 /// `{` or `:`.

@@ -150,11 +150,9 @@ async fn lineage_openlineage_conformance_matches_fixture() {
     if std::env::var_os("UPDATE_FIXTURE").is_some() {
         std::fs::write(path, &actual).unwrap();
     }
-    assert_eq!(
-        actual,
-        std::fs::read_to_string(path).unwrap(),
-        "fixture {path}"
-    );
+    // Compared as JSON: a Windows checkout may turn the fixture's line endings into CRLF.
+    let expected: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    assert_eq!(Value::Array(bodies), expected, "fixture {path}");
 }
 
 /// Delegates to `inner`, timing every `record`; only the first `run_finished` is forwarded

@@ -4,8 +4,8 @@
 //! Best effort: `record` never waits for the network except on `RunFinished`, which drains the
 //! queue within `2 × timeout_secs`. Delivery failures are logged, never returned.
 
-use std::fmt::{self, Write as _};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
@@ -33,21 +33,13 @@ struct Target {
     auth: Option<HeaderValue>,
 }
 
-#[derive(Default)]
-struct Counters {
-    /// Queued events not yet POSTed.
-    pending: AtomicU64,
-    /// Failed POSTs since the last drain.
-    failed: AtomicU64,
-    warned: AtomicBool,
-}
-
 /// Lineage sink POSTing OpenLineage `RunEvent`s to an HTTP endpoint.
 ///
 /// One tokio runtime per sink: the worker is spawned on the runtime of the first `record`.
 pub struct OpenLineageSink {
     target: Arc<Target>,
-    counters: Arc<Counters>,
+    /// Failed POSTs since the last drain.
+    failed: Arc<AtomicU64>,
     namespace: String,
     pipeline: String,
     timeout: Duration,
@@ -146,7 +138,7 @@ impl OpenLineageSink {
             .map_err(|_| Error::Config("cannot build the HTTP client".into()))?;
         Ok(Self {
             target: Arc::new(Target { client, url, auth }),
-            counters: Arc::default(),
+            failed: Arc::default(),
             namespace: namespace.to_owned(),
             pipeline: pipeline.to_owned(),
             timeout,
@@ -159,7 +151,7 @@ impl OpenLineageSink {
             let (tx, rx) = mpsc::channel(QUEUE);
             tokio::spawn(worker(
                 Arc::clone(&self.target),
-                Arc::clone(&self.counters),
+                Arc::clone(&self.failed),
                 rx,
             ));
             tx
@@ -216,14 +208,16 @@ impl OpenLineageSink {
                 .as_array()
                 .map_or_else(Vec::new, |a| a.iter().map(dataset).collect())
         };
-        let mut inputs = list("inputs");
-        let mut outputs = Vec::new();
-        if kind == "artifact_produced" {
-            outputs.push(dataset(&v["artifact"]));
-        }
-        if kind != "block_started" {
-            inputs.clear();
-        }
+        let inputs = if kind == "block_started" {
+            list("inputs")
+        } else {
+            vec![]
+        };
+        let outputs = if kind == "artifact_produced" {
+            vec![dataset(&v["artifact"])]
+        } else {
+            vec![]
+        };
         Some(json!({
             "eventType": event_type,
             "eventTime": v["timestamp"],
@@ -234,13 +228,6 @@ impl OpenLineageSink {
             "producer": PRODUCER,
             "schemaURL": SCHEMA_URL,
         }))
-    }
-
-    fn warn_undelivered(&self) {
-        tracing::warn!(
-            "openlineage: {} events may be undelivered",
-            self.counters.pending.load(Ordering::Relaxed)
-        );
     }
 }
 
@@ -255,10 +242,8 @@ impl LineageSink for OpenLineageSink {
             let body = serde_json::to_vec(&ol)
                 .map_err(|e| Error::Runtime(format!("cannot serialize lineage event: {e}")))?;
             let tx = self.sender();
-            self.counters.pending.fetch_add(1, Ordering::Relaxed);
             if v["event"] != "run_finished" {
                 return tx.try_send(Msg::Event(body)).map_err(|e| {
-                    self.counters.pending.fetch_sub(1, Ordering::Relaxed);
                     Error::Runtime(match e {
                         mpsc::error::TrySendError::Full(_) => "openlineage queue is full".into(),
                         mpsc::error::TrySendError::Closed(_) => "openlineage worker stopped".into(),
@@ -273,29 +258,30 @@ impl LineageSink for OpenLineageSink {
             })
             .await;
             if !matches!(drained, Ok(Some(()))) {
-                self.warn_undelivered();
+                tracing::warn!(
+                    "openlineage: {} events may be undelivered",
+                    tx.max_capacity() - tx.capacity()
+                );
             }
             Ok(())
         })
     }
 }
 
-async fn worker(target: Arc<Target>, counters: Arc<Counters>, mut rx: mpsc::Receiver<Msg>) {
+async fn worker(target: Arc<Target>, failed: Arc<AtomicU64>, mut rx: mpsc::Receiver<Msg>) {
     while let Some(msg) = rx.recv().await {
         match msg {
             Msg::Event(body) => {
-                if let Err(why) = target.post(body).await {
-                    counters.failed.fetch_add(1, Ordering::Relaxed);
-                    if !counters.warned.swap(true, Ordering::Relaxed) {
-                        tracing::warn!(
-                            "openlineage: delivery failed ({why}); further failures are only counted"
-                        );
-                    }
+                if let Err(why) = target.post(body).await
+                    && failed.fetch_add(1, Ordering::Relaxed) == 0
+                {
+                    tracing::warn!(
+                        "openlineage: delivery failed ({why}); further failures are only counted"
+                    );
                 }
-                counters.pending.fetch_sub(1, Ordering::Relaxed);
             }
             Msg::Flush(done) => {
-                let failed = counters.failed.swap(0, Ordering::Relaxed);
+                let failed = failed.swap(0, Ordering::Relaxed);
                 if failed > 0 {
                     tracing::warn!("openlineage: {failed} events failed to deliver");
                 }
@@ -320,7 +306,6 @@ impl Target {
             Ok(r) if r.status().is_success() => Ok(()),
             Ok(r) => Err(format!("HTTP {}", r.status().as_u16())),
             Err(e) if e.is_timeout() => Err("timeout".into()),
-            Err(e) if e.is_connect() => Err("connection failed".into()),
             Err(_) => Err("request failed".into()),
         }
     }
@@ -356,12 +341,13 @@ fn uuid(run: &str, node: Option<&str>) -> String {
     b.copy_from_slice(&h.finalize().as_bytes()[..16]);
     b[6] = b[6] & 0x0f | 0x80;
     b[8] = b[8] & 0x3f | 0x80;
-    let mut s = String::with_capacity(36);
-    for (i, x) in b.iter().enumerate() {
-        if matches!(i, 4 | 6 | 8 | 10) {
-            s.push('-');
-        }
-        let _ = write!(s, "{x:02x}");
-    }
-    s
+    let x = format!("{:032x}", u128::from_be_bytes(b));
+    format!(
+        "{}-{}-{}-{}-{}",
+        &x[..8],
+        &x[8..12],
+        &x[12..16],
+        &x[16..20],
+        &x[20..]
+    )
 }

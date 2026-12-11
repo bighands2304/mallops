@@ -71,9 +71,7 @@ fn with_map(
     };
     if let Some(key) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
         let supported = allowed.join("`, `");
-        anyhow::bail!(
-            "lineage sink `{sink}`: unknown key `with.{key}` (supported: `{supported}`)"
-        );
+        anyhow::bail!("lineage sink `{sink}`: unknown key `with.{key}` (supported: `{supported}`)");
     }
     Ok(map)
 }
@@ -94,7 +92,10 @@ fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
     let url = string("url")?.ok_or_else(|| err("needs `with.url`"))?;
     let namespace = string("namespace")?.unwrap_or_else(|| "mallops".into());
     let api_key_secret = string("api_key_secret")?;
-    if api_key_secret.as_deref().is_some_and(|k| k.trim().is_empty()) {
+    if api_key_secret
+        .as_deref()
+        .is_some_and(|k| k.trim().is_empty())
+    {
         return Err(err("`api_key_secret` must not be empty"));
     }
     let timeout_secs = match map.get("timeout_secs") {
@@ -223,7 +224,7 @@ fn build_lineage(
                     OpenLineageSink::new(&url, &namespace, &cfg.name, key.as_ref(), timeout_secs)
                 })
                 .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
-            .map_err(|e| anyhow::anyhow!("lineage sink openlineage: {e}")),
+                .map_err(|e| anyhow::anyhow!("lineage sink openlineage: {e}")),
         })
         .collect()
 }

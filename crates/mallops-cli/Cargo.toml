@@ -20,9 +20,11 @@ workspace = true
 
 [features]
 # Release binaries are built without extra flags (`build-binaries.yml`), so remote stores are default.
-default = ["store-remote"]
+default = ["store-remote", "ingest-remote"]
 # `store: { kind: object, path: "s3://…" }` (also `gs://`, `az://`).
 store-remote = ["mallops-std/store-s3", "mallops-std/store-gcs", "mallops-std/store-azure"]
+# `path: "https://…"` (also `http://`, `s3://`, `gs://`, `az://`) in `std/ingest.csv` and `std/ingest.parquet`.
+ingest-remote = ["mallops-std/ingest-remote", "store-remote"]
 
 [dependencies]
 anyhow = "1"

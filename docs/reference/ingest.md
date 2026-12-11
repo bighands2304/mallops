@@ -2,9 +2,11 @@
 
 <!-- md:feature ingest -->
 
-Local file ingestion blocks that read a CSV or Parquet file and emit a deterministic, uncompressed
+File ingestion blocks that read a CSV or Parquet file — from a local path or a remote URL
+(`https://`, `http://`, `s3://`, `gs://`, `az://`) — and emit a deterministic, uncompressed
 Parquet `dataset` artifact (`data.parquet`). Both blocks are enabled by default in `mallops-std`
-(features `ingest-csv` and `ingest-parquet`, grouped under `ingest`, and enabled in `mallops-cli`).
+(features `ingest-csv` and `ingest-parquet`, grouped under `ingest`, and enabled in `mallops-cli`);
+remote URLs require the `ingest-remote` feature (enabled by default in `mallops-cli`).
 See [SPEC §3.1 Data ingestion](../SPEC.md#31-data-ingestion) and
 [ADR-0002](../adr/0002-arrow-default-interchange.md).
 
@@ -56,6 +58,19 @@ blocks:
         - { name: churned, type: int64 }
 ```
 
+Ingesting a remote Parquet file over HTTPS with an `Authorization` header from a secret:
+
+```yaml
+blocks:
+  raw:
+    use: std/ingest.parquet
+    with:
+      path: https://data.example.com/exports/customers.parquet
+      auth_secret: DATA_API_AUTH   # env MALLOPS_SECRET_DATA_API_AUTH="Bearer …"
+      max_bytes: 536870912         # 512 MiB
+      timeout_secs: 120
+```
+
 ## Ports
 
 Both blocks have `version: "0.2.0"` <!-- md:changed 0.2.0 --> (was `0.1.0`: the version is part of the cache key, so v0.1 cache entries are recomputed once), `Stage::Ingest`, no input ports, and one output port:
@@ -75,18 +90,75 @@ catches configuration errors before execution.
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `path` | string (path) | required | Local path to the input CSV file. |
+| `path` | string (path or URL) | required | Local path or remote URL (`https://`, `http://`, `s3://`, `gs://`, `az://`) <!-- md:since 0.2.0 --> to the input CSV file. |
 | `delimiter` | single ASCII char | `,` | Field separator. Must be an ASCII character other than `\n`, `\r`, or `"`. |
 | `has_header` | `bool` | `true` | Whether the first row contains column names. When `false` and `schema` is omitted, columns are named `column_1`, `column_2`, … |
 | `schema` | list of `{ name, type }` | none (infer) | Expected columns in exact order. Supported types: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`. All declared fields are nullable. |
 | `timestamp_format` | string (strftime, [jiff `strtime`](https://docs.rs/jiff/latest/jiff/fmt/strtime/)) | none | Layout of every `timestamp` column of `schema`, e.g. `"%d/%m/%Y %H:%M"`. Must be a valid non-empty strftime pattern and requires at least one `timestamp` column in `schema` (`Error::Config` otherwise). |
+| `auth_secret` <!-- md:since 0.2.0 --> | string (secret name) | none | Name of a secret resolved via `ctx.secret` (`MALLOPS_SECRET_<NAME>`), sent as the full `Authorization` header value (e.g. `Bearer <token>`). Allowed only with `https://` (`Error::Config` on `http://`, cloud URLs, or local paths). |
+| `max_bytes` <!-- md:since 0.2.0 --> | integer (`u64`) | `1073741824` (1 GiB) | Maximum download size in bytes, checked on reported size and while streaming. Allowed only with a URL (`Error::Config` on local paths). |
+| `timeout_secs` <!-- md:since 0.2.0 --> | integer (`u64`) | `300` | Total download timeout in seconds. Allowed only with a URL (`Error::Config` on local paths). |
 
 ### `std/ingest.parquet`
 
 | Field | Type | Default | Description |
 |---|---|---|---|
-| `path` | string (path) | required | Local path to the input Parquet file. Supports uncompressed files as well as Snappy, LZ4_RAW, GZIP, and ZSTD compression. |
+| `path` | string (path or URL) | required | Local path or remote URL (`https://`, `http://`, `s3://`, `gs://`, `az://`) <!-- md:since 0.2.0 --> to the input Parquet file. Supports uncompressed files as well as Snappy, LZ4_RAW, GZIP, and ZSTD compression. |
 | `schema` | list of `{ name, type }` | none | Optional expected columns in exact order. Column names and Arrow types must match; nullability is ignored. Supported types: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp` (any `Timestamp` unit or time zone in the file matches `timestamp`). |
+| `auth_secret` <!-- md:since 0.2.0 --> | string (secret name) | none | Name of a secret resolved via `ctx.secret` (`MALLOPS_SECRET_<NAME>`), sent as the full `Authorization` header value (e.g. `Bearer <token>`). Allowed only with `https://` (`Error::Config` on `http://`, cloud URLs, or local paths). |
+| `max_bytes` <!-- md:since 0.2.0 --> | integer (`u64`) | `1073741824` (1 GiB) | Maximum download size in bytes, checked on reported size and while streaming. Allowed only with a URL (`Error::Config` on local paths). |
+| `timeout_secs` <!-- md:since 0.2.0 --> | integer (`u64`) | `300` | Total download timeout in seconds. Allowed only with a URL (`Error::Config` on local paths). |
+
+## Remote sources
+
+<!-- md:since 0.2.0 -->
+
+`with.path` accepts either a local filesystem path (relative paths resolve against the directory of
+`mallops.yaml`, unchanged from v0.1) or a remote URL with one of the following schemes and a
+non-empty object key:
+
+- `https://` and `http://` (plain HTTP is allowed explicitly, without `auth_secret`).
+- `s3://bucket/key`, `gs://bucket/key`, and `az://container/key`.
+
+`memory://` is rejected as a `path`. URLs containing `@` (user info), a query string (`?...`), or a
+fragment (`#...`) are rejected with `Error::Config`; the rejection message never echoes the URL
+(validated URLs may appear in runtime errors).
+
+### Features
+
+- **In `mallops-std`:** remote ingestion lives behind the optional `ingest-remote` Cargo feature
+  (not in `default`), which enables `https://` and `http://` over rustls with the `ring` provider
+  (no OpenSSL or aws-lc). Reading `s3://`, `gs://`, or `az://` also requires the matching
+  `store-s3`, `store-gcs`, or `store-azure` feature.
+- **In `mallops-cli`:** the `ingest-remote` feature (enabled by default, like `store-remote`)
+  enables `mallops-std/ingest-remote` together with `store-s3`, `store-gcs`, and `store-azure`.
+- Using a remote URL without the required feature compiled in fails with a clear `Error::Config`
+  naming the missing feature (e.g. `ingest-remote` or `store-s3`), rather than treating the URL as
+  a local path.
+
+### Authentication and cloud credentials
+
+- **HTTPS (`auth_secret`):** set `auth_secret` to the **name** of a secret resolved through
+  `ctx.secret` (`MALLOPS_SECRET_<NAME>` in the CLI). Its entire value is sent as the
+  `Authorization` HTTP header (for example `Bearer <token>` or `Basic <base64>`). The secret value
+  never enters `with:` config, cache keys, lineage, or error messages. `auth_secret` is allowed
+  only with `https://` (rejected with `Error::Config` on `http://`, cloud URLs, or local paths).
+- **Cloud object stores (`s3://`, `gs://`, `az://`):** credentials come only from the environment
+  and the `object_store` provider chain (`AWS_*`, `GOOGLE_*`, `AZURE_STORAGE_*`, or instance /
+  workload identity), with no extra YAML fields — identical to
+  [remote artifact stores](store.md#credentials).
+
+### Limits
+
+- **No presigned URLs or SAS tokens:** because URLs with `@`, query strings, or fragments are
+  rejected, presigned S3/GCS URLs and Azure SAS URLs are not supported.
+- **`Content-Length` required for HTTP(S):** the underlying `object_store` HTTP client requires a
+  `Content-Length` response header; servers that respond with chunked transfer encoding and no
+  `Content-Length` fail with `Error::Runtime`.
+- **Size and timeout:** `max_bytes` (default `1073741824`, 1 GiB) is checked both against the
+  reported object size and by counting bytes while streaming. `timeout_secs` (default `300`) caps
+  the **total** download duration, and `ctx.cancel()` is checked during the transfer.
+- **One download even on a cache hit:** see [Cache](#cache) below.
 
 ## Execution semantics
 
@@ -142,23 +214,40 @@ catches configuration errors before execution.
 
 ## Cache
 
-Both blocks return `CachePolicy::Deterministic { extra_hash: Some(digest) }`, where `digest` is the
-streaming **BLAKE3** hash of the local file at `with.path`.
+Both blocks return `CachePolicy::Deterministic { extra_hash: Some(digest) }`, where `digest` is a
+streaming **BLAKE3** hash of the source bytes:
 
-!!! tip "Automatic invalidation on file edits"
-    Editing the file at `with.path` changes `extra_hash` and invalidates the cache key automatically
-    without changing `mallops.yaml`. Downstream blocks whose inputs depend on `dataset` re-run only
-    if the ingested `data.parquet` bytes change.
+- **Local path:** `cache_policy` hashes the file at `with.path` directly. Editing the file changes
+  `extra_hash` and invalidates the cache key automatically without changing `mallops.yaml`.
+  (Because `run` reads the local file again on a cache miss, modifying it concurrently during a run
+  has a TOCTOU window.)
+- **Remote URL:** <!-- md:since 0.2.0 --> `cache_policy` streams the remote object into
+  `ctx.workdir()/source` while computing its BLAKE3 digest. On a cache miss, `run` reuses that
+  already-downloaded file directly (downloading it only if caching was bypassed via `cache: false`
+  or `--no-cache`), so there is **one download per run** and **no TOCTOU** window between hashing
+  and reading.
+- **Cache hits on remote URLs:** because `extra_hash` is computed from the downloaded bytes, a
+  remote source is still downloaded once even when the cache hits (an ETag/version shortcut is
+  deferred to v0.3).
+- **Config invalidation:** `max_bytes` and `timeout_secs` are part of `with:`, so changing either
+  changes `config_hash` and invalidates the cache key. Rotating the value of the secret named by
+  `auth_secret` does not invalidate the cache (only the secret name is in `with:`).
 
-If the file at `with.path` is missing or unreadable when computing the cache policy, `cache_policy`
-returns `Error::Runtime`.
+!!! tip "Automatic invalidation on source changes"
+    Updating the local file or remote object at `with.path` changes `extra_hash` and invalidates
+    the cache key automatically without changing `mallops.yaml`. Downstream blocks whose inputs
+    depend on `dataset` re-run only if the ingested `data.parquet` bytes change.
+
+If the source file is missing, unreadable, or fails to download when computing the cache policy,
+`cache_policy` returns `Error::Runtime` (or `Error::Secret` if `auth_secret` cannot be resolved).
 
 ## Errors
 
 | Situation | Error |
 |---|---|
-| Missing `path`, unknown field in `with:` or `schema`, unsupported `schema` type, (CSV) `timestamp_format` that is empty, not a valid strftime pattern, or set without a `timestamp` column in `schema`, or (CSV) `delimiter` that is non-ASCII, multi-character, `\n`, `\r`, or `"` | `Error::Config` (caught by `mallops validate`) |
-| Missing or unreadable source file (during `cache_policy` or `run`) | `Error::Runtime` |
+| Missing `path`, unknown field in `with:` or `schema`, unsupported `schema` type, (CSV) `timestamp_format` that is empty, not a valid strftime pattern, or set without a `timestamp` column in `schema`, (CSV) `delimiter` that is non-ASCII, multi-character, `\n`, `\r`, or `"`, `auth_secret` / `max_bytes` / `timeout_secs` used with a local path, `auth_secret` used with a non-`https://` URL, malformed or disallowed URL (`memory://`, empty object key, `@`, query, or fragment), or URL scheme whose Cargo feature (`ingest-remote`, `store-s3`, `store-gcs`, `store-azure`) is not enabled | `Error::Config` (caught by `mallops validate`) |
+| Missing secret named by `auth_secret` | `Error::Secret` |
+| Missing or unreadable source file, failed remote download, missing `Content-Length`, download exceeding `max_bytes`, or total download time exceeding `timeout_secs` (during `cache_policy` or `run`) | `Error::Runtime` |
 | Empty CSV file (`empty CSV: no columns`) | `Error::Runtime` |
 | Schema mismatch (wrong column names, order, count, or Parquet types) or unparseable CSV value | `Error::Runtime` |
 | Non-Parquet or corrupted Parquet file | `Error::Runtime` |

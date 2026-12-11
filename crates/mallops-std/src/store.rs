@@ -75,63 +75,8 @@ impl ObjectArtifactStore {
     /// cannot be built. Messages never echo any part of the URL (it may hold a credential pasted
     /// by mistake).
     pub fn from_url(url: &str) -> Result<Self, Error> {
-        let err = |msg: &str| Error::Config(format!("invalid store URL: {msg}"));
-        // Before any split: a secret key may itself contain `/`.
-        if url.contains('@') {
-            return Err(err(
-                "it must not contain credentials (user or password): they come from the \
-                 environment / provider chain",
-            ));
-        }
-        if url.contains(['?', '#']) {
-            return Err(err("it must not have a query or fragment"));
-        }
-        let (scheme, rest) = url
-            .split_once("://")
-            .ok_or_else(|| err("it needs a scheme (e.g. `s3://`)"))?;
-        let (bucket, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
-        if (bucket.is_empty() && scheme != "memory") || !bucket.chars().all(valid) {
-            return Err(err(
-                "the bucket/container name must be non-empty and contain only letters, digits, \
-                 `.`, `-` and `_`",
-            ));
-        }
-        // object_store errors (`Path::parse`, builders) echo their input: never forwarded.
-        let prefix = Path::parse(path)
-            .map_err(|_| err("the prefix has empty, `.` or `..` segments or invalid characters"))?;
-        #[cfg(feature = "_store-cloud")]
-        install_tls();
-        let store: Arc<dyn ObjectStore> = match scheme {
-            "memory" => Arc::new(InMemory::new()),
-            #[cfg(feature = "store-s3")]
-            "s3" => Arc::new(
-                object_store::aws::AmazonS3Builder::from_env()
-                    .with_bucket_name(bucket)
-                    .build()
-                    .map_err(|_| cloud_config())?,
-            ),
-            #[cfg(feature = "store-gcs")]
-            "gs" => Arc::new(
-                object_store::gcp::GoogleCloudStorageBuilder::from_env()
-                    .with_bucket_name(bucket)
-                    .build()
-                    .map_err(|_| cloud_config())?,
-            ),
-            #[cfg(feature = "store-azure")]
-            "az" => Arc::new(
-                object_store::azure::MicrosoftAzureBuilder::from_env()
-                    .with_container_name(bucket)
-                    .build()
-                    .map_err(|_| cloud_config())?,
-            ),
-            _ => {
-                return Err(err(
-                    "unsupported scheme: use memory://, or s3:// gs:// az:// with the store-s3 / \
-                     store-gcs / store-azure feature",
-                ));
-            }
-        };
+        // `http(s)://` is a read-only source for `std/ingest.*`: `open` rejects it.
+        let (store, prefix) = open(url, None)?;
         Ok(Self { store, prefix })
     }
 
@@ -225,8 +170,148 @@ impl ObjectArtifactStore {
     }
 }
 
+/// A syntactically valid store / source URL.
+pub(crate) struct UrlParts<'a> {
+    pub(crate) scheme: &'a str,
+    /// Bucket, container or (HTTP) `host[:port]`; empty only for `memory://`.
+    pub(crate) bucket: &'a str,
+    /// Key or prefix part, validated; may be empty.
+    pub(crate) path: Path,
+}
+
+/// Pure syntax check of `url` (no network, no environment, no client): user info, query or
+/// fragment, a scheme other than `http(s)` / `memory` / `s3` / `gs` / `az`, a missing or
+/// ill-formed host / bucket, or invalid path segments. The error never echoes any part of the URL
+/// (it may hold a credential pasted by mistake).
+pub(crate) fn check_url(url: &str) -> Result<UrlParts<'_>, &'static str> {
+    // Before any split: a secret key may itself contain `/`.
+    if url.contains('@') {
+        return Err("it must not contain credentials (user or password)");
+    }
+    if url.contains(['?', '#']) {
+        return Err("it must not have a query or fragment");
+    }
+    let (scheme, rest) = url
+        .split_once("://")
+        .ok_or("it needs a scheme (e.g. `s3://`)")?;
+    let (bucket, path) = rest.split_once('/').unwrap_or((rest, ""));
+    let http = matches!(scheme, "http" | "https");
+    if !(http || matches!(scheme, "memory" | "s3" | "gs" | "az")) {
+        return Err("unsupported scheme");
+    }
+    // host[:port] or [v6]:port for HTTP; bucket / container names otherwise.
+    let valid = |c: char| {
+        c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') || (http && ":[]".contains(c))
+    };
+    if (bucket.is_empty() && scheme != "memory") || !bucket.chars().all(valid) {
+        return Err(
+            "the host, bucket or container name must be non-empty and contain only letters, \
+             digits, `.`, `-`, `_` (and `:` in a host)",
+        );
+    }
+    // object_store errors (`Path::parse`, builders) echo their input: never forwarded.
+    // An HTTP key is percent-decoded like a URL path.
+    let path = if http {
+        Path::from_url_path(path)
+    } else {
+        Path::parse(path)
+    }
+    .map_err(|_| "the path has empty, `.` or `..` segments or invalid characters")?;
+    Ok(UrlParts {
+        scheme,
+        bucket,
+        path,
+    })
+}
+
+/// Retry policy of the ingest sources: a total timeout wraps the download, and the default 10
+/// retries over 3 min would outlive it.
+#[cfg(feature = "ingest-remote")]
+pub(crate) fn short_retry() -> object_store::RetryConfig {
+    object_store::RetryConfig {
+        max_retries: 2,
+        retry_timeout: std::time::Duration::from_secs(30),
+        ..Default::default()
+    }
+}
+
+/// Opens the cloud / in-memory backend of `url` (`memory://`, `s3://`, `gs://`, `az://`) and
+/// returns it with the prefix part of the URL.
+///
+/// `timeout_secs` (ingest sources only) sets the per-request timeout of the backend client
+/// (default 30 s covers the whole body, too short for large downloads) and the reduced retries.
+/// Validation is [`check_url`]; messages never echo any part of the URL.
+pub(crate) fn open(
+    url: &str,
+    timeout_secs: Option<u64>,
+) -> Result<(Arc<dyn ObjectStore>, Path), Error> {
+    let UrlParts {
+        scheme,
+        bucket,
+        path: prefix,
+    } = check_url(url).map_err(|m| Error::Config(format!("invalid store URL: {m}")))?;
+    #[cfg(not(any(feature = "store-s3", feature = "store-gcs", feature = "store-azure")))]
+    let _ = (bucket, timeout_secs);
+    #[cfg(feature = "_store-cloud")]
+    install_tls();
+    let store: Arc<dyn ObjectStore> = match scheme {
+        "memory" => Arc::new(InMemory::new()),
+        #[cfg(feature = "store-s3")]
+        "s3" => {
+            let mut b = object_store::aws::AmazonS3Builder::from_env().with_bucket_name(bucket);
+            if let Some(t) = timeout_secs {
+                b = b.with_retry(short_retry()).with_config(
+                    object_store::aws::AmazonS3ConfigKey::Client(
+                        object_store::ClientConfigKey::Timeout,
+                    ),
+                    format!("{t}s"),
+                );
+            }
+            Arc::new(b.build().map_err(|_| cloud_config())?)
+        }
+        #[cfg(feature = "store-gcs")]
+        "gs" => {
+            let mut b =
+                object_store::gcp::GoogleCloudStorageBuilder::from_env().with_bucket_name(bucket);
+            if let Some(t) = timeout_secs {
+                b = b.with_retry(short_retry()).with_config(
+                    object_store::gcp::GoogleConfigKey::Client(
+                        object_store::ClientConfigKey::Timeout,
+                    ),
+                    format!("{t}s"),
+                );
+            }
+            Arc::new(b.build().map_err(|_| cloud_config())?)
+        }
+        #[cfg(feature = "store-azure")]
+        "az" => {
+            let mut b =
+                object_store::azure::MicrosoftAzureBuilder::from_env().with_container_name(bucket);
+            if let Some(t) = timeout_secs {
+                b = b.with_retry(short_retry()).with_config(
+                    object_store::azure::AzureConfigKey::Client(
+                        object_store::ClientConfigKey::Timeout,
+                    ),
+                    format!("{t}s"),
+                );
+            }
+            Arc::new(b.build().map_err(|_| cloud_config())?)
+        }
+        _ => return Err(unsupported_scheme()),
+    };
+    Ok((store, prefix))
+}
+
+fn unsupported_scheme() -> Error {
+    Error::Config(
+        "invalid store URL: unsupported scheme: use memory://, or s3:// gs:// az:// with the \
+         store-s3 / store-gcs / store-azure feature"
+            .to_owned(),
+    )
+}
+
 #[cfg(feature = "_store-cloud")]
-fn install_tls() {
+pub(crate) fn install_tls() {
     // Fails only when a process-wide provider is already installed, which is then used as is.
     // ponytail: rustls deprecates the ring provider (no post-quantum key exchange); ring is the
     // chosen provider (no aws-lc / C toolchain), move to aws-lc-rs if PQ TLS becomes a requirement.
@@ -234,7 +319,7 @@ fn install_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-#[cfg(feature = "_store-cloud")]
+#[cfg(any(feature = "store-s3", feature = "store-gcs", feature = "store-azure"))]
 fn cloud_config() -> Error {
     Error::Config(
         "cannot open object store: check the backend's credential, region and account variables \
@@ -511,6 +596,9 @@ mod tests {
             ("ftp://host/x", &[]),
             ("file:///tmp/x", &[]),
             ("s3://", &[]),
+            // Read-only ingest sources, not store backends.
+            ("https://hunter2/a", &["hunter2"]),
+            ("http://hunter2/a", &["hunter2"]),
         ] {
             let err = ObjectArtifactStore::from_url(url).unwrap_err();
             assert!(matches!(err, Error::Config(_)), "{url}: {err:?}");

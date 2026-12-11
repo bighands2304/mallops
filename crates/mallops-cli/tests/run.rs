@@ -430,7 +430,7 @@ blocks:
         r#"version: 1
 name: bad-lineage
 lineage:
-  - sink: openlineage
+  - sink: kafka
 blocks:
   only:
     use: core/noop
@@ -549,4 +549,56 @@ fn validate_rejects_bad_sqlite_sink_config() {
         assert_eq!(out.status.code(), Some(1), "{needle}");
         assert!(stderr(&out).contains(needle), "{needle}: {}", stderr(&out));
     }
+}
+
+const OL_TOKEN: &str = "tok-SECRET-9c1e";
+
+fn openlineage_pipeline() -> String {
+    // Nothing listens on port 9: delivery fails, which must never matter.
+    "version: 1\nname: ol\nlineage:\n  - sink: openlineage\n    with:\n      url: http://127.0.0.1:9/api/v1/lineage\n      api_key_secret: OL_KEY\n      timeout_secs: 1\nblocks:\n  only:\n    use: core/noop\n".to_owned()
+}
+
+fn run_with_key(wd: &WorkDir, args: &[&str], key: Option<&str>) -> std::process::Output {
+    let mut cmd = std::process::Command::new(common::BIN);
+    cmd.current_dir(wd.path())
+        .args(args)
+        .env_remove("MALLOPS_SECRET_OL_KEY");
+    if let Some(key) = key {
+        cmd.env("MALLOPS_SECRET_OL_KEY", key);
+    }
+    cmd.output().unwrap()
+}
+
+#[test]
+fn run_openlineage_missing_secret_is_startup_error() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &openlineage_pipeline());
+    let out = run_with_key(&wd, &["run"], None);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("lineage sink openlineage:"), "{err}");
+    assert!(err.contains("MALLOPS_SECRET_OL_KEY"), "{err}");
+    assert!(
+        !stdout(&out).contains("only"),
+        "a node ran: {}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn run_openlineage_with_secret_runs_even_when_endpoint_is_down() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &openlineage_pipeline());
+    let out = run_with_key(&wd, &["run"], Some(OL_TOKEN));
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!all.contains(OL_TOKEN), "{all}");
+}
+
+#[test]
+fn validate_openlineage_does_not_need_the_secret() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &openlineage_pipeline());
+    let out = run_with_key(&wd, &["validate"], None);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
 }

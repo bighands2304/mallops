@@ -21,7 +21,7 @@ use mallops_core::{CachePolicy, Context, Digest, Error};
 use object_store::path::Path;
 use object_store::{HeaderValue, ObjectStore, ObjectStoreExt};
 
-use crate::store::{UrlParts, check_url, install_tls, open, short_retry};
+use crate::store::{UrlParts, check_url, open, short_retry};
 
 /// Name of the downloaded copy inside the block workdir.
 const SOURCE_FILE: &str = "source";
@@ -96,7 +96,7 @@ fn open_remote(
     if !matches!(scheme, "http" | "https") {
         return open(&remote.url, Some(remote.timeout_secs));
     }
-    install_tls();
+    crate::install_tls();
     let mut options = object_store::ClientOptions::new().with_allow_http(scheme == "http");
     if let Some(mut v) = auth {
         v.set_sensitive(true);

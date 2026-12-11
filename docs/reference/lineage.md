@@ -13,6 +13,7 @@ to every configured sink.
 | --- | --- | --- |
 | `json` (default) | `runs/<run-id>/lineage.json` in the store | One file per run, rewritten on every event. |
 | `sqlite` <!-- md:since 0.2.0 --> | One SQLite database file | All runs in one queryable file. |
+| [`openlineage`](#openlineage) <!-- md:since 0.2.0 --> | An OpenLineage HTTP endpoint (e.g. Marquez) | Best effort, one `POST` per event. |
 
 `lineage: off` disables lineage entirely (caching still works: it relies on artifact hashes, not on lineage).
 Several sinks can be active at once.
@@ -98,3 +99,73 @@ A database whose schema version is not the one this build supports (v1) is refus
 - **Writing** an event is warn-only: a failing `record` logs a `tracing::warn!` and never fails the run
   (FR-LIN-3).
 - Secrets are never written to the database, as for every sink (FR-LIN-4; checked by `lineage_anti_leak_*`).
+
+## OpenLineage
+<!-- md:since 0.2.0 -->
+
+The `openlineage` sink sends every lineage event to an [OpenLineage](https://openlineage.io) HTTP backend such as
+Marquez, as one `RunEvent` (spec 2-0-2) per `POST`.
+
+```yaml
+lineage:
+  - sink: json
+  - sink: openlineage
+    with:
+      url: http://localhost:5000/api/v1/lineage   # Marquez
+      namespace: mallops
+      api_key_secret: MARQUEZ_API_KEY             # optional
+      timeout_secs: 5
+```
+
+`with` is mandatory (`url` is required); unknown keys are rejected.
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `url` | — (required) | The **complete** endpoint, e.g. `http://host:5000/api/v1/lineage`; mallops appends nothing. `http` or `https`; no userinfo, query or fragment. May use `${env:NAME}`; `${secret:…}` is rejected. Error messages never print the URL. |
+| `namespace` | `mallops` | Job and dataset namespace; non-empty. `${secret:…}` is rejected. |
+| `api_key_secret` | none | Name of a secret (resolved like every `${secret:…}`, through the environment) holding the **bare** key: the sink sends `Authorization: Bearer <key>` (marked sensitive). Allowed only with `https` or with `http` on a loopback host (`127.0.0.1`, `::1`, `localhost`). |
+| `timeout_secs` | `5` | Timeout of each request; must be greater than 0. |
+
+### Mapping
+
+The mapping is 1:1 and stateless: each mallops event becomes one OpenLineage event. The `producer` is
+`https://github.com/bighands2304/mallops`.
+
+| mallops event | OpenLineage `eventType` | Job `name` | Content |
+| --- | --- | --- | --- |
+| `run_started` | `START` | `<pipeline>` | Run facet `mallops` (pipeline: `run`, `pipeline_hash`, `git_commit`). |
+| `block_started` | `START` | `<pipeline>.<node>` | Facets `parent` (the pipeline run, `ParentRunFacet` 1-0-1) and `mallops` (`block`, `block_version`, `config_hash`, `seed`); `inputs`. |
+| `artifact_produced` | `RUNNING` | `<pipeline>.<node>` | Facet `parent`; `outputs`. |
+| `block_finished` | `COMPLETE` (`succeeded`), `FAIL` (`failed`), `ABORT` (`cancelled`, `skipped` or unknown status) | `<pipeline>.<node>` | Facets `parent` and `mallops` (only `cached`). |
+| `run_finished` | `COMPLETE`, `FAIL` or `ABORT`, same rule | `<pipeline>` | No facets. |
+
+- **`runId`**: a UUID derived with BLAKE3 from the mallops run id (and the node id for a block), so it is stable and
+  the same for every event of the same run or block.
+- **Datasets** (`inputs`, `outputs`): `namespace` is the sink's `namespace`, `name` is the hex `ArtifactId`; no facets.
+- **Run facet `mallops`**: `run_started` carries the run ULID, `pipeline_hash` and `git_commit`; `block_started`
+  carries `block`, `block_version`, `config_hash` and `seed`; `block_finished` carries `cached`. Null values are
+  omitted and host information is not sent.
+
+### Delivery: best effort
+
+- `record` never waits for the network: the event is serialized and queued (bounded queue of 1024) to a worker
+  that sends one `POST` per event, with no retry. A full queue or a failed `POST` is a `tracing::warn!` (the first
+  error is logged, the rest are counted in the final warning; only the HTTP status or error kind, never a body).
+- On `run_finished` the sink waits for the queue to drain, for at most twice `timeout_secs`; if it expires, a warning
+  says how many events may be undelivered. The run is never failed.
+- Events can therefore be lost: on Ctrl-C, when the endpoint is down or slow, or when `Runtime::run` returns `Err`
+  before `run_finished`. Use the `json` or `sqlite` sink for a complete local record.
+- The worker is a task spawned lazily, at the first event, on the tokio runtime of the caller; do not reuse a sink on a
+  second runtime (its events would fail with a "worker stopped" warning).
+
+### Features and errors
+
+In `mallops-std` the sink is `mallops_std::OpenLineageSink`, behind the `lineage-openlineage` Cargo feature (not in
+`default`; no new dependency: it reuses `reqwest` with `rustls`). `mallops-cli` enables it, so release binaries
+include it.
+
+- A configuration or construction error is a startup error: `mallops run` prints
+  `lineage sink openlineage: <cause>`, exits `1` and runs no node. `mallops validate` checks the configuration
+  (keys, `url`, `timeout_secs`, token over plain non-loopback `http`) without contacting the endpoint or resolving
+  the secret.
+- Secrets never appear in request bodies, errors, `Debug` output or logs (FR-LIN-4; checked by `lineage_anti_leak_*`).

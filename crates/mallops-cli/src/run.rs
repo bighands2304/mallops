@@ -11,7 +11,8 @@ use mallops_core::{
     ArtifactId, ArtifactStore, CancelSource, JsonSink, LineageSink, LocalStore, MemoryStore,
     RelPath, RunSummary, Runtime, RuntimeConfig, Status, ValidatedPipeline,
 };
-use mallops_std::SqliteSink;
+use mallops_core::{EnvSecretProvider, SecretProvider};
+use mallops_std::{OpenLineageSink, SqliteSink};
 
 /// Store metadata key of the latest successful run pointer (SPEC §4.1, ARCHITECTURE §6.1).
 pub(crate) const LATEST_PATH: &str = "runs/latest.json";
@@ -48,25 +49,77 @@ enum SinkKind {
     Json,
     /// SQLite database, relative to the pipeline directory.
     Sqlite(PathBuf),
+    /// OpenLineage HTTP endpoint; the secret is resolved only when the sink is built.
+    OpenLineage {
+        url: String,
+        namespace: String,
+        api_key_secret: Option<String>,
+        timeout_secs: u64,
+    },
+}
+
+/// `with` of sink `sink` as a map (null is empty); keys outside `allowed` are errors.
+fn with_map(
+    sink: &str,
+    with: &serde_json::Value,
+    allowed: &[&str],
+) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+    let map = match with {
+        serde_json::Value::Null => serde_json::Map::new(),
+        serde_json::Value::Object(map) => map.clone(),
+        _ => anyhow::bail!("lineage sink `{sink}`: `with` must be a mapping"),
+    };
+    if let Some(key) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        let supported = allowed.join("`, `");
+        anyhow::bail!("lineage sink `{sink}`: unknown key `with.{key}` (supported: `{supported}`)");
+    }
+    Ok(map)
+}
+
+/// `sink: openlineage` options; unknown keys and invalid values are errors, the secret is not read.
+fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
+    let err = |m: &str| anyhow::anyhow!("lineage sink `openlineage`: {m}");
+    let map = with_map(
+        "openlineage",
+        with,
+        &["url", "namespace", "api_key_secret", "timeout_secs"],
+    )?;
+    let string = |key: &str| match map.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => Err(err(&format!("`{key}` must be a string"))),
+    };
+    let url = string("url")?.ok_or_else(|| err("needs `with.url`"))?;
+    let namespace = string("namespace")?.unwrap_or_else(|| "mallops".into());
+    let api_key_secret = string("api_key_secret")?;
+    if api_key_secret
+        .as_deref()
+        .is_some_and(|k| k.trim().is_empty())
+    {
+        return Err(err("`api_key_secret` must not be empty"));
+    }
+    let timeout_secs = match map.get("timeout_secs") {
+        None => 5,
+        Some(v) => v
+            .as_u64()
+            .ok_or_else(|| err("`timeout_secs` must be a positive integer"))?,
+    };
+    OpenLineageSink::check_config(&url, &namespace, timeout_secs, api_key_secret.is_some())
+        .map_err(|e| err(&e.to_string()))?;
+    Ok(SinkKind::OpenLineage {
+        url,
+        namespace,
+        api_key_secret,
+        timeout_secs,
+    })
 }
 
 /// Database path of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
 fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
-    let path = match with {
-        serde_json::Value::Null => None,
-        serde_json::Value::Object(map) => {
-            if let Some(key) = map.keys().find(|k| k.as_str() != "path") {
-                anyhow::bail!(
-                    "lineage sink `sqlite`: unknown key `with.{key}` (supported: `path`)"
-                );
-            }
-            match map.get("path") {
-                None => None,
-                Some(serde_json::Value::String(path)) => Some(path),
-                Some(_) => anyhow::bail!("lineage sink `sqlite`: `path` must be a string"),
-            }
-        }
-        _ => anyhow::bail!("lineage sink `sqlite`: `with` must be a mapping"),
+    let path = match with_map("sqlite", with, &["path"])?.get("path") {
+        None => None,
+        Some(serde_json::Value::String(path)) => Some(path.clone()),
+        Some(_) => anyhow::bail!("lineage sink `sqlite`: `path` must be a string"),
     };
     match path {
         Some(path) if path.contains("${secret:") => {
@@ -93,8 +146,9 @@ fn parse_lineage_sinks(cfg: &PipelineConfig) -> anyhow::Result<Vec<SinkKind>> {
             .map(|sink| match sink.sink.as_str() {
                 "json" => Ok(SinkKind::Json),
                 "sqlite" => parse_sqlite_path(cfg, &sink.with).map(SinkKind::Sqlite),
+                "openlineage" => parse_openlineage(&sink.with),
                 other => anyhow::bail!(
-                    "unsupported lineage sink `{other}` (supported: `json`, `sqlite`)"
+                    "unsupported lineage sink `{other}` (supported: `json`, `sqlite`, `openlineage`)"
                 ),
             })
             .collect(),
@@ -158,6 +212,19 @@ fn build_lineage(
             SinkKind::Sqlite(path) => SqliteSink::open(&path)
                 .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
                 .map_err(|e| anyhow::anyhow!("lineage sink sqlite: {}: {e}", path.display())),
+            SinkKind::OpenLineage {
+                url,
+                namespace,
+                api_key_secret,
+                timeout_secs,
+            } => api_key_secret
+                .map(|name| EnvSecretProvider.get(&name))
+                .transpose()
+                .and_then(|key| {
+                    OpenLineageSink::new(&url, &namespace, &cfg.name, key.as_ref(), timeout_secs)
+                })
+                .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
+                .map_err(|e| anyhow::anyhow!("lineage sink openlineage: {e}")),
         })
         .collect()
 }
@@ -363,11 +430,44 @@ mod tests {
         assert!(check_backends(&sqlite).is_ok());
 
         let bad_sink = parse_cfg(
-            "version: 1\nname: p\nlineage: [{ sink: json }, { sink: openlineage }]\nblocks: {}\n",
+            "version: 1\nname: p\nlineage: [{ sink: json }, { sink: kafka }]\nblocks: {}\n",
         );
         let err = check_backends(&bad_sink).unwrap_err().to_string();
-        assert!(err.contains("openlineage"), "{err}");
-        assert!(err.contains("`sqlite`"), "{err}");
+        assert!(err.contains("kafka"), "{err}");
+        assert!(err.contains("`openlineage`"), "{err}");
+    }
+
+    fn openlineage_err(with: &str) -> String {
+        let cfg = parse_cfg(&format!(
+            "version: 1\nname: p\nlineage: [{{ sink: openlineage, with: {with} }}]\nblocks: {{}}\n"
+        ));
+        check_backends(&cfg).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn run_openlineage_parser() {
+        let ok = parse_cfg(
+            "version: 1\nname: p\nlineage: [{ sink: openlineage, with: { url: \"https://h/api/v1/lineage\", api_key_secret: K } }]\nblocks: {}\n",
+        );
+        assert!(check_backends(&ok).is_ok());
+        let local = parse_cfg(
+            "version: 1\nname: p\nlineage: [{ sink: openlineage, with: { url: \"http://localhost:5000/api/v1/lineage\", api_key_secret: K } }]\nblocks: {}\n",
+        );
+        assert!(check_backends(&local).is_ok());
+
+        let err = openlineage_err("{ url: \"not a url\" }");
+        assert!(
+            err.contains("not a valid URL") && !err.contains("not a url"),
+            "{err}"
+        );
+        assert!(openlineage_err("{ }").contains("needs `with.url`"));
+        let err = openlineage_err("{ url: \"http://h/x\", colour: red }");
+        assert!(err.contains("`with.colour`"), "{err}");
+        let err = openlineage_err("{ url: \"http://example.com/x\", api_key_secret: K }");
+        assert!(err.contains("https"), "{err}");
+        assert!(
+            openlineage_err("{ url: \"http://h/x\", timeout_secs: 0 }").contains("timeout_secs")
+        );
     }
 
     #[test]

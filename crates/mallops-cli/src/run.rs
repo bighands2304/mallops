@@ -50,29 +50,29 @@ enum SinkKind {
     Sqlite(PathBuf),
 }
 
-/// `with.path` of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
-fn sqlite_with_path(with: &serde_json::Value) -> anyhow::Result<Option<String>> {
-    let map = match with {
-        serde_json::Value::Null => return Ok(None),
-        serde_json::Value::Object(map) => map,
+/// Database path of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
+fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
+    let path = match with {
+        serde_json::Value::Null => None,
+        serde_json::Value::Object(map) => {
+            if let Some(key) = map.keys().find(|k| k.as_str() != "path") {
+                anyhow::bail!(
+                    "lineage sink `sqlite`: unknown key `with.{key}` (supported: `path`)"
+                );
+            }
+            match map.get("path") {
+                None => None,
+                Some(serde_json::Value::String(path)) => Some(path),
+                Some(_) => anyhow::bail!("lineage sink `sqlite`: `path` must be a string"),
+            }
+        }
         _ => anyhow::bail!("lineage sink `sqlite`: `with` must be a mapping"),
     };
-    if let Some(key) = map.keys().find(|k| k.as_str() != "path") {
-        anyhow::bail!("lineage sink `sqlite`: unknown key `with.{key}` (supported: `path`)");
-    }
-    match map.get("path") {
-        None => Ok(None),
-        Some(serde_json::Value::String(path)) => Ok(Some(path.clone())),
-        Some(_) => anyhow::bail!("lineage sink `sqlite`: `path` must be a string"),
-    }
-}
-
-fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
-    match sqlite_with_path(with)? {
+    match path {
         Some(path) if path.contains("${secret:") => {
             anyhow::bail!("lineage sink `sqlite`: `path` cannot reference a secret")
         }
-        Some(path) if path.is_empty() => {
+        Some(path) if path.trim().is_empty() => {
             anyhow::bail!("lineage sink `sqlite`: `path` must not be empty")
         }
         Some(path) => Ok(PathBuf::from(path)),
@@ -320,8 +320,7 @@ pub(crate) fn verify(file: &Path, id: &str) -> anyhow::Result<()> {
         .parse()
         .with_context(|| format!("invalid artifact id `{id}`"))?;
     let cfg = PipelineConfig::from_yaml_file(file, &|n| std::env::var(n).ok())?;
-    parse_store_kind(&cfg.store.kind)?;
-    parse_lineage_sinks(&cfg)?;
+    check_backends(&cfg)?;
 
     let store = open_existing_store(base_dir(file), &cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
@@ -358,11 +357,17 @@ mod tests {
         let err = check_backends(&bad_store).unwrap_err().to_string();
         assert!(err.contains("s3"), "{err}");
 
+        let sqlite = parse_cfg(
+            "version: 1\nname: p\nlineage: [{ sink: sqlite, with: { path: l.db } }]\nblocks: {}\n",
+        );
+        assert!(check_backends(&sqlite).is_ok());
+
         let bad_sink = parse_cfg(
             "version: 1\nname: p\nlineage: [{ sink: json }, { sink: openlineage }]\nblocks: {}\n",
         );
         let err = check_backends(&bad_sink).unwrap_err().to_string();
         assert!(err.contains("openlineage"), "{err}");
+        assert!(err.contains("`sqlite`"), "{err}");
     }
 
     #[test]

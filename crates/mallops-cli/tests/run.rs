@@ -537,6 +537,10 @@ fn validate_rejects_bad_sqlite_sink_config() {
         ("store:\n  kind: memory\n", "", "needs `with.path`"),
         ("", "    with: { file: x }\n", "with.file"),
         ("", "    with: { path: \"\" }\n", "must not be empty"),
+        ("", "    with: { path: \"  \" }\n", "must not be empty"),
+        ("", "    with: 42\n", "must be a mapping"),
+        #[cfg(feature = "store-remote")]
+        ("store:\n  kind: object\n", "", "needs `with.path`"),
         ("", "    with: { path: \"${secret:P}\" }\n", "secret"),
     ];
     for (store, with, needle) in cases {

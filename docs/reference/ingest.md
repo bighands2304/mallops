@@ -96,8 +96,8 @@ catches configuration errors before execution.
 | `schema` | list of `{ name, type }` | none (infer) | Expected columns in exact order. Supported types: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`. All declared fields are nullable. |
 | `timestamp_format` | string (strftime, [jiff `strtime`](https://docs.rs/jiff/latest/jiff/fmt/strtime/)) | none | Layout of every `timestamp` column of `schema`, e.g. `"%d/%m/%Y %H:%M"`. Must be a valid non-empty strftime pattern and requires at least one `timestamp` column in `schema` (`Error::Config` otherwise). |
 | `auth_secret` <!-- md:since 0.2.0 --> | string (secret name) | none | Name of a secret resolved via `ctx.secret` (`MALLOPS_SECRET_<NAME>`), sent as the full `Authorization` header value (e.g. `Bearer <token>`). Allowed only with `https://` (`Error::Config` on `http://`, cloud URLs, or local paths). |
-| `max_bytes` <!-- md:since 0.2.0 --> | integer (`u64`) | `1073741824` (1 GiB) | Maximum download size in bytes, checked on reported size and while streaming. Allowed only with a URL (`Error::Config` on local paths). |
-| `timeout_secs` <!-- md:since 0.2.0 --> | integer (`u64`) | `300` | Total download timeout in seconds. Allowed only with a URL (`Error::Config` on local paths). |
+| `max_bytes` <!-- md:since 0.2.0 --> | integer (`u64`) | `1073741824` (1 GiB) | Maximum download size in bytes, checked on reported size and while streaming. Allowed only with a URL (`Error::Config` on local paths); `0` is `Error::Config`. |
+| `timeout_secs` <!-- md:since 0.2.0 --> | integer (`u64`) | `300` | Total download timeout in seconds. Allowed only with a URL (`Error::Config` on local paths); `0` is `Error::Config`. |
 
 ### `std/ingest.parquet`
 
@@ -106,8 +106,8 @@ catches configuration errors before execution.
 | `path` | string (path or URL) | required | Local path or remote URL (`https://`, `http://`, `s3://`, `gs://`, `az://`) <!-- md:since 0.2.0 --> to the input Parquet file. Supports uncompressed files as well as Snappy, LZ4_RAW, GZIP, and ZSTD compression. |
 | `schema` | list of `{ name, type }` | none | Optional expected columns in exact order. Column names and Arrow types must match; nullability is ignored. Supported types: `bool`, `int64`, `float64`, `string`, `date32`, `timestamp` (any `Timestamp` unit or time zone in the file matches `timestamp`). |
 | `auth_secret` <!-- md:since 0.2.0 --> | string (secret name) | none | Name of a secret resolved via `ctx.secret` (`MALLOPS_SECRET_<NAME>`), sent as the full `Authorization` header value (e.g. `Bearer <token>`). Allowed only with `https://` (`Error::Config` on `http://`, cloud URLs, or local paths). |
-| `max_bytes` <!-- md:since 0.2.0 --> | integer (`u64`) | `1073741824` (1 GiB) | Maximum download size in bytes, checked on reported size and while streaming. Allowed only with a URL (`Error::Config` on local paths). |
-| `timeout_secs` <!-- md:since 0.2.0 --> | integer (`u64`) | `300` | Total download timeout in seconds. Allowed only with a URL (`Error::Config` on local paths). |
+| `max_bytes` <!-- md:since 0.2.0 --> | integer (`u64`) | `1073741824` (1 GiB) | Maximum download size in bytes, checked on reported size and while streaming. Allowed only with a URL (`Error::Config` on local paths); `0` is `Error::Config`. |
+| `timeout_secs` <!-- md:since 0.2.0 --> | integer (`u64`) | `300` | Total download timeout in seconds. Allowed only with a URL (`Error::Config` on local paths); `0` is `Error::Config`. |
 
 ## Remote sources
 
@@ -245,8 +245,9 @@ If the source file is missing, unreadable, or fails to download when computing t
 
 | Situation | Error |
 |---|---|
-| Missing `path`, unknown field in `with:` or `schema`, unsupported `schema` type, (CSV) `timestamp_format` that is empty, not a valid strftime pattern, or set without a `timestamp` column in `schema`, (CSV) `delimiter` that is non-ASCII, multi-character, `\n`, `\r`, or `"`, `auth_secret` / `max_bytes` / `timeout_secs` used with a local path, `auth_secret` used with a non-`https://` URL, malformed or disallowed URL (`memory://`, empty object key, `@`, query, or fragment), or URL scheme whose Cargo feature (`ingest-remote`, `store-s3`, `store-gcs`, `store-azure`) is not enabled | `Error::Config` (caught by `mallops validate`) |
+| Missing `path`, unknown field in `with:` or `schema`, unsupported `schema` type, (CSV) `timestamp_format` that is empty, not a valid strftime pattern, or set without a `timestamp` column in `schema`, (CSV) `delimiter` that is non-ASCII, multi-character, `\n`, `\r`, or `"`, `auth_secret` / `max_bytes` / `timeout_secs` used with a local path, `auth_secret` used with a non-`https://` URL, `max_bytes` or `timeout_secs` equal to `0`, malformed or disallowed URL (`memory://`, empty host or bucket, invalid host, bucket or path characters, `.` / `..` / empty path segments, empty object key, `@`, query, or fragment), or URL scheme whose Cargo feature (`ingest-remote`, `store-s3`, `store-gcs`, `store-azure`) is not enabled | `Error::Config` (caught by `mallops validate`) |
 | Missing secret named by `auth_secret` | `Error::Secret` |
+| `auth_secret` value that is not a valid HTTP header value, or missing / wrong cloud credentials (checked when the download starts, not by `mallops validate`) | `Error::Config` at run time |
 | Missing or unreadable source file, failed remote download, missing `Content-Length`, download exceeding `max_bytes`, or total download time exceeding `timeout_secs` (during `cache_policy` or `run`) | `Error::Runtime` |
 | Empty CSV file (`empty CSV: no columns`) | `Error::Runtime` |
 | Schema mismatch (wrong column names, order, count, or Parquet types) or unparseable CSV value | `Error::Runtime` |

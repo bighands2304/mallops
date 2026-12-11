@@ -1,7 +1,9 @@
 //! OpenLineage sink: conformance against a mock endpoint, fixture, best-effort and anti-leak (#110).
 #![cfg(feature = "lineage-openlineage")]
 
+use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -44,7 +46,7 @@ async fn mock(status: u16, reply: &'static str, mute: bool) -> Mock {
                         Ok(n) => buf.extend_from_slice(&chunk[..n]),
                     }
                 };
-                let head = String::from_utf8_lossy(&buf[..head_end]).to_lowercase();
+                let head = lower_names(&String::from_utf8_lossy(&buf[..head_end]));
                 let len: usize = head
                     .lines()
                     .find_map(|l| l.strip_prefix("content-length: "))
@@ -73,6 +75,17 @@ async fn mock(status: u16, reply: &'static str, mute: bool) -> Mock {
     Mock { url, reqs }
 }
 
+/// Lower-cases the header names of an HTTP head, leaving values as sent.
+fn lower_names(head: &str) -> String {
+    head.lines()
+        .map(|l| match l.split_once(':') {
+            Some((n, v)) => format!("{}:{v}", n.to_lowercase()),
+            None => l.to_owned(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 fn sink(url: &str, key: Option<&str>, timeout_secs: u64) -> OpenLineageSink {
     let key = key.map(Secret::new);
     OpenLineageSink::new(url, "ns", "pipe", key.as_ref(), timeout_secs).unwrap()
@@ -83,13 +96,13 @@ fn normalize(v: &mut Value, seen: &mut HashMap<String, String>) {
     match v {
         Value::String(s) => {
             let b = s.as_bytes();
+            // Lowercase hex, version 8, RFC 4122 variant.
             let is_uuid = b.len() == 36
-                && b.iter().enumerate().all(|(i, c)| {
-                    if matches!(i, 8 | 13 | 18 | 23) {
-                        *c == b'-'
-                    } else {
-                        c.is_ascii_hexdigit()
-                    }
+                && b.iter().enumerate().all(|(i, c)| match i {
+                    8 | 13 | 18 | 23 => *c == b'-',
+                    14 => *c == b'8',
+                    19 => matches!(c, b'8' | b'9' | b'a' | b'b'),
+                    _ => matches!(c, b'0'..=b'9' | b'a'..=b'f'),
                 });
             let is_ulid = b.len() == 26
                 && b.iter()
@@ -121,7 +134,7 @@ async fn lineage_openlineage_conformance_matches_fixture() {
         .unwrap()
         .iter()
         .map(|(head, body)| {
-            assert!(head.starts_with("post /api/v1/lineage "), "{head}");
+            assert!(head.starts_with("POST /api/v1/lineage "), "{head}");
             assert!(head.contains("content-type: application/json"), "{head}");
             assert!(!head.contains("authorization"), "{head}");
             let mut v: Value = serde_json::from_slice(body).unwrap();
@@ -144,16 +157,21 @@ async fn lineage_openlineage_conformance_matches_fixture() {
     );
 }
 
-/// Delegates to `inner`, timing every `record` (final events are `run_finished`).
+/// Delegates to `inner`, timing every `record`; only the first `run_finished` is forwarded
+/// (each one waits up to the drain deadline on an unresponsive endpoint).
 struct Timed {
     inner: OpenLineageSink,
     times: Mutex<Vec<(bool, Duration)>>,
+    finals: AtomicUsize,
 }
 
 impl LineageSink for Timed {
     fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            let last = serde_json::to_value(event).unwrap()["event"] == "run_finished";
+            let last = matches!(event, LineageEvent::RunFinished { .. });
+            if last && self.finals.fetch_add(1, Ordering::Relaxed) > 0 {
+                return Ok(());
+            }
             let t = Instant::now();
             let r = self.inner.record(event).await;
             self.times.lock().unwrap().push((last, t.elapsed()));
@@ -163,9 +181,11 @@ impl LineageSink for Timed {
 }
 
 async fn assert_best_effort(url: &str) {
+    init_logs();
     let timed = Timed {
         inner: sink(url, None, 1),
         times: Mutex::default(),
+        finals: AtomicUsize::new(0),
     };
     check_sink(&timed, |_| async { None }).await; // panics on any `Err`
     let times = timed.times.lock().unwrap();
@@ -192,12 +212,84 @@ async fn lineage_openlineage_down_endpoint_never_blocks_or_fails() {
     assert_best_effort(&url).await;
 }
 
-#[derive(Clone, Default)]
-struct Logs(Arc<Mutex<Vec<u8>>>);
+/// Swallows `Err`s (and `run_finished`) of `inner`, keeping them with the time `record` took.
+struct Lossy {
+    inner: OpenLineageSink,
+    errs: Mutex<Vec<(String, Duration)>>,
+}
 
-impl std::io::Write for Logs {
+impl LineageSink for Lossy {
+    fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            if matches!(event, LineageEvent::RunFinished { .. }) {
+                return Ok(());
+            }
+            let t = Instant::now();
+            if let Err(e) = self.inner.record(event).await {
+                self.errs.lock().unwrap().push((e.to_string(), t.elapsed()));
+            }
+            Ok(())
+        })
+    }
+}
+
+#[tokio::test]
+async fn lineage_openlineage_full_queue_fails_fast() {
+    init_logs();
+    let lossy = Lossy {
+        inner: sink(&mock(200, "", true).await.url, None, 1),
+        errs: Mutex::default(),
+    };
+    // Each pass queues a few dozen events; the mute endpoint drains at most one per second.
+    for _ in 0..200 {
+        check_sink(&lossy, |_| async { None }).await;
+        if !lossy.errs.lock().unwrap().is_empty() {
+            break;
+        }
+    }
+    let errs = lossy.errs.lock().unwrap();
+    assert!(!errs.is_empty(), "queue never filled");
+    for (msg, d) in errs.iter() {
+        assert!(msg.contains("queue is full"), "{msg}");
+        assert!(*d < Duration::from_millis(100), "record took {d:?}");
+    }
+}
+
+#[test]
+fn lineage_openlineage_check_config_rejects_bad_options() {
+    let check = |url: &str, ns: &str| OpenLineageSink::check_config(url, ns, 5, false);
+    assert!(check("https://h/x", "ns").is_ok());
+    for url in [
+        "ftp://h/x",
+        "file:///x",
+        "http://user:pw@h/x",
+        "http://h/x?a=1",
+        "http://h/x#f",
+        "http://h/${secret:K}",
+    ] {
+        let err = check(url, "ns").unwrap_err().to_string();
+        assert!(
+            !err.contains("user:") && !err.contains("pw") && !err.contains("h/x"),
+            "{url}: {err}"
+        );
+    }
+    for ns in ["", "  ", "${secret:K}"] {
+        assert!(check("https://h/x", ns).is_err(), "namespace {ns:?}");
+    }
+    assert!(OpenLineageSink::check_config("https://h/x", "ns", 0, false).is_err());
+    assert!(OpenLineageSink::check_config("http://example.com/x", "ns", 5, true).is_err());
+    assert!(OpenLineageSink::check_config("http://[::1]:5000/x", "ns", 5, true).is_ok());
+}
+
+std::thread_local! {
+    static LOG: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+struct LogWriter;
+
+impl std::io::Write for LogWriter {
     fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(b);
+        LOG.with(|l| l.borrow_mut().extend_from_slice(b));
         Ok(b.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
@@ -205,23 +297,22 @@ impl std::io::Write for Logs {
     }
 }
 
+/// Global subscriber (a thread-local one would lose events to callsite interest caching) that
+/// writes into a per-thread buffer: every test runs on its own thread, so logs stay isolated.
+fn init_logs() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt().with_writer(|| LogWriter).finish(),
+        )
+        .unwrap();
+    });
+}
+
 #[tokio::test]
 async fn lineage_anti_leak_openlineage() {
     const TOKEN: &str = "tok-SECRET-4f9a";
-    // Global (not thread-local): tests of this binary hit the same callsites first without a
-    // subscriber, which would cache `Interest::never`. Other tests' logs never hold the token.
-    static LOGS: std::sync::OnceLock<Logs> = std::sync::OnceLock::new();
-    let logs = LOGS.get_or_init(|| {
-        let logs = Logs::default();
-        let w = logs.clone();
-        tracing::subscriber::set_global_default(
-            tracing_subscriber::fmt()
-                .with_writer(move || w.clone())
-                .finish(),
-        )
-        .unwrap();
-        logs
-    });
+    init_logs();
     // The endpoint rejects every event and echoes the token in its reply.
     let m = mock(500, "boom tok-SECRET-4f9a", false).await;
     let s = sink(&m.url, Some(TOKEN), 1);
@@ -231,13 +322,13 @@ async fn lineage_anti_leak_openlineage() {
     assert!(!reqs.is_empty());
     for (head, body) in reqs.iter() {
         assert!(
-            head.contains(&format!("authorization: bearer {}", TOKEN.to_lowercase())),
+            head.contains(&format!("authorization: Bearer {TOKEN}")),
             "{head}"
         );
         assert!(!String::from_utf8_lossy(body).contains(TOKEN));
     }
     assert!(!format!("{s:?}").contains(TOKEN));
-    let logged = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+    let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
     assert!(
         logged.contains("openlineage"),
         "no warning logged: {logged}"

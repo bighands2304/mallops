@@ -351,3 +351,15 @@ fn uuid(run: &str, node: Option<&str>) -> String {
         &x[20..]
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn authorization_header_is_sensitive() {
+        let key = Secret::new("k");
+        let sink = OpenLineageSink::new("https://h/x", "ns", "p", Some(&key), 1).unwrap();
+        assert!(sink.target.auth.as_ref().unwrap().is_sensitive());
+    }
+}

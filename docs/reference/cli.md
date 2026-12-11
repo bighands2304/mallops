@@ -18,7 +18,7 @@ Global flags are accepted either before or after the subcommand.
 | `-V`, `--version` | — | Print the `mallops` version (top-level only). |
 
 !!! note "Relative paths"
-    For commands that read a store or run blocks (`run`, `serve`, `store verify`), relative paths in `store.path` and block `with:` configs resolve against the directory containing `--file`, not the caller's working directory.
+    For commands that read a store or run blocks (`run`, `serve`, `store verify`), relative paths in `store.path`, `lineage[*].with.path` and block `with:` configs resolve against the directory containing `--file`, not the caller's working directory.
 
 ## Subcommands overview
 
@@ -94,7 +94,7 @@ mallops validate [-f <FILE>]
 ```
 
 - After YAML parsing and `${env:NAME}` interpolation succeed (which stop at the first syntax, schema, version, or missing-env error), reports **all** graph, port, config, and `serve.package` errors in one pass.
-- Rejects unsupported `store.kind` (supported: `local`, `memory`, `object`; `object` only in a build with the `store-remote` feature, the default) and unsupported `lineage` sinks (supported: `json`, or `lineage: off`).
+- Rejects unsupported `store.kind` (supported: `local`, `memory`, `object`; `object` only in a build with the `store-remote` feature, the default) and unsupported `lineage` sinks (supported: `json`, `sqlite` <!-- md:changed 0.2.0 -->, or `lineage: off`). A `sqlite` sink on a `memory` or `object` store needs an explicit `path`; see [Lineage sinks](lineage.md).
 - Never executes blocks, spawns subprocesses, or creates the store directory.
 
 ```bash
@@ -124,7 +124,7 @@ mallops run [-f <FILE>] [--jobs <JOBS>] [--no-cache]
 
 ### Behavior
 
-- **Working directory:** changes into the directory of `--file` before opening the store and running blocks, so relative paths in `store.path` and block configs resolve against the pipeline file.
+- **Working directory:** changes into the directory of `--file` before opening the store and running blocks, so relative paths in `store.path`, `lineage[*].with.path` and block configs resolve against the pipeline file.
 - **Lineage & git commit:** runs `git rev-parse HEAD` (best effort) in the pipeline directory and records it in the `RunStarted` lineage event.
 - **Cancellation:** `Ctrl-C` (`SIGINT`) cancels the run cooperatively so blocks (such as [`std/external`](external.md)) can stop child processes cleanly.
 - **Output format:** prints one line per node in topological order (`<node> <status>[ (cached)] <ms>ms[: <detail>]`), followed by a run summary line with the ULID run ID and per-status counts.

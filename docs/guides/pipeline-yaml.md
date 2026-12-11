@@ -49,7 +49,7 @@ Set `lineage: off` to disable lineage emission, or provide a list of sink entrie
 
 | Field | Type | Default | Required | Description |
 |---|---|---|:---:|---|
-| `sink` | `string` | — | Yes | Sink name. The CLI currently supports `json`. |
+| `sink` | `string` | — | Yes | Sink name. The CLI supports `json` and `sqlite` <!-- md:since 0.2.0 -->; see [Lineage sinks](../reference/lineage.md). |
 | `with` | `any` (JSON value) | `null` | No | Sink-specific configuration. String values support `${env:NAME}` interpolation and `${secret:NAME}` validation. |
 
 ```yaml
@@ -59,6 +59,13 @@ lineage: off
 # Explicit default
 lineage:
   - sink: json
+
+# JSON file plus a SQLite database (path relative to mallops.yaml; default <store.path>/lineage.db)
+lineage:
+  - sink: json
+  - sink: sqlite
+    with:
+      path: lineage.db
 ```
 
 ---
@@ -232,7 +239,7 @@ serve: { package: package.package }
 | Validate | Missing required input | `error: blocks.pkg.in.model: required input is not connected` | Wire the required port under `in:`. |
 | Validate | Port kind/format/flavor mismatch | ``error: blocks.pkg.in.model: kind mismatch: `raw.dataset` produces kind `dataset`, formats ["parquet"], flavors [], input `model` accepts kind `model`, formats [], flavors []`` | Connect an output matching the input's `kind`, `formats`, and `flavors`. |
 | Validate | Dependency cycle | ``error: blocks.c: dependency cycle between nodes `c`, `d` `` | Break the cycle so `blocks:` is a DAG. |
-| Backends | Unsupported store or lineage sink | ``error: unsupported store kind `s3` (supported: `local`, `memory`, `object`)`` | Use `local`/`memory`/`object` for `store.kind` and `json`/`off` for `lineage`. |
+| Backends | Unsupported store or lineage sink | ``error: unsupported store kind `s3` (supported: `local`, `memory`, `object`)`` | Use `local`/`memory`/`object` for `store.kind` and `json`, `sqlite` or `off` for `lineage` ([details](../reference/lineage.md)). |
 
 ## See also
 

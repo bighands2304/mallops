@@ -12,9 +12,6 @@ use std::time::{Duration, Instant};
 use mallops_core::{BoxFuture, Error, LineageEvent, LineageSink};
 use rusqlite::Connection;
 
-/// Schema version written to `PRAGMA user_version`.
-const SCHEMA_VERSION: i64 = 1;
-
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 const SCHEMA_V1: &str = "
@@ -29,6 +26,7 @@ CREATE VIEW IF NOT EXISTS runs AS SELECT run,
   FROM events GROUP BY run;
 CREATE VIEW IF NOT EXISTS artifacts AS SELECT run, json_extract(body,'$.node') AS node,
   json_extract(body,'$.artifact') AS artifact FROM events WHERE event='artifact_produced';
+PRAGMA user_version=1;
 ";
 
 /// Lineage sink writing one `events` row per event into a SQLite database (WAL mode).
@@ -55,14 +53,14 @@ impl SqliteSink {
     /// # Errors
     ///
     /// [`Error::Runtime`] when the database cannot be opened or initialized;
-    /// [`Error::Config`] when its schema is newer than v1.
+    /// [`Error::Config`] when its schema version is not 1.
     pub fn open(path: &Path) -> Result<Self, Error> {
         // SQLite does not call the busy handler for every contention of the journal-mode switch
         // (and of the transaction right after it), so a parallel first open can fail at once with
-        // SQLITE_BUSY: retry the whole sequence, with the same 5 s budget as `busy_timeout`.
+        // SQLITE_BUSY: retry the whole sequence within one 5 s budget.
         let deadline = Instant::now() + BUSY_TIMEOUT;
         loop {
-            match Self::try_open(path) {
+            match Self::try_open(path, deadline.saturating_duration_since(Instant::now())) {
                 Ok(conn) => {
                     return Ok(Self {
                         conn: Arc::new(Mutex::new(conn)),
@@ -77,16 +75,9 @@ impl SqliteSink {
     }
 
     /// One open attempt; the error carries whether it is a busy/locked contention worth retrying.
-    fn try_open(path: &Path) -> Result<Connection, (bool, Error)> {
-        let fail = |e: rusqlite::Error| {
-            let busy = matches!(
-                e.sqlite_error_code(),
-                Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-            );
-            (busy, db_err(e))
-        };
+    fn try_open(path: &Path, busy: Duration) -> Result<Connection, (bool, Error)> {
         let conn = Connection::open(path).map_err(fail)?;
-        conn.busy_timeout(BUSY_TIMEOUT).map_err(fail)?;
+        conn.busy_timeout(busy).map_err(fail)?;
         conn.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(()))
             .map_err(fail)?;
         conn.execute_batch("BEGIN IMMEDIATE").map_err(fail)?;
@@ -94,28 +85,42 @@ impl SqliteSink {
             Ok(()) => conn.execute_batch("COMMIT").map_err(fail)?,
             Err(e) => {
                 let _ = conn.execute_batch("ROLLBACK");
-                return Err((false, e));
+                return Err(e);
             }
         }
         Ok(conn)
     }
 
-    fn init_schema(conn: &Connection) -> Result<(), Error> {
+    fn init_schema(conn: &Connection) -> Result<(), (bool, Error)> {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
-            .map_err(db_err)?;
-        if version > SCHEMA_VERSION {
-            return Err(Error::Config(format!(
-                "lineage db schema v{version} is newer than supported v{SCHEMA_VERSION}"
-            )));
+            .map_err(fail)?;
+        match version {
+            0 => conn.execute_batch(SCHEMA_V1).map_err(fail),
+            1 => Ok(()),
+            v => Err((
+                false,
+                Error::Config(format!(
+                    "lineage db schema v{v} is not supported (expected v1)"
+                )),
+            )),
         }
-        if version == 0 {
-            conn.execute_batch(SCHEMA_V1).map_err(db_err)?;
-            conn.execute_batch(&format!("PRAGMA user_version={SCHEMA_VERSION}"))
-                .map_err(db_err)?;
-        }
-        Ok(())
     }
+}
+
+/// Maps a SQLite error to `(retryable, error)`: busy/locked contention is worth retrying.
+fn fail(e: rusqlite::Error) -> (bool, Error) {
+    let busy = matches!(
+        e.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
+    );
+    (busy, db_err(e))
+}
+
+#[derive(serde::Deserialize)]
+struct EventHeader<'a> {
+    run: &'a str,
+    event: &'a str,
 }
 
 impl LineageSink for SqliteSink {
@@ -123,10 +128,9 @@ impl LineageSink for SqliteSink {
         Box::pin(async move {
             let body = serde_json::to_string(event)
                 .map_err(|e| Error::Runtime(format!("cannot serialize lineage event: {e}")))?;
-            let value: serde_json::Value = serde_json::from_str(&body)
-                .map_err(|e| Error::Runtime(format!("cannot serialize lineage event: {e}")))?;
-            let field = |k: &str| value[k].as_str().unwrap_or_default().to_owned();
-            let (run, kind) = (field("run"), field("event"));
+            let EventHeader { run, event: kind } = serde_json::from_str(&body)
+                .map_err(|e| Error::Runtime(format!("malformed lineage event: {e}")))?;
+            let (run, kind) = (run.to_owned(), kind.to_owned());
             let conn = Arc::clone(&self.conn);
             tokio::task::spawn_blocking(move || {
                 let conn = conn

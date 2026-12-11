@@ -17,7 +17,7 @@ mod ingest;
 #[cfg(feature = "join")]
 mod join;
 #[cfg(feature = "lineage-sqlite")]
-pub mod lineage;
+mod lineage;
 #[cfg(any(feature = "evaluate", feature = "train-smartcore"))]
 // Without `evaluate` (only `train.smartcore`'s `with.search`), clustering metrics and the JSON
 // label helpers are unused.

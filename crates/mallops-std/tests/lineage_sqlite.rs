@@ -13,13 +13,9 @@ use serde_json::{Value, json};
 
 const SECRET: &str = "s3cr3t-T0KEN-4f9a1c";
 
-fn conn(path: &Path) -> Connection {
-    Connection::open(path).unwrap()
-}
-
 /// `{"v":1,"run":…,"events":[body… ORDER BY id]}` of `run`, like `lineage.json`.
 fn read_back(path: &Path, run: RunId) -> Option<Value> {
-    let c = conn(path);
+    let c = Connection::open(path).unwrap();
     let mut stmt = c
         .prepare("SELECT body FROM events WHERE run = ?1 ORDER BY id")
         .unwrap();
@@ -51,16 +47,17 @@ fn pipeline(n: usize) -> ValidatedPipeline {
     reg.register(Arc::new(SecretBlock(spec))).unwrap();
     let mut builder = PipelineBuilder::new("p");
     for i in 0..n {
-        builder.block(format!("n{i}"), "t/auth".parse().unwrap());
+        builder
+            .block(format!("n{i}"), "t/auth".parse().unwrap())
+            .with(json!({ "token": "${secret:TOKEN}" }));
     }
     builder.build(&reg).unwrap()
 }
 
-fn runtime(sink: SqliteSink, store: &Path) -> Runtime {
-    let store: Arc<dyn ArtifactStore> = Arc::new(LocalStore::new(store).unwrap());
-    let mut cfg = RuntimeConfig::new(store);
+fn runtime(sink: Arc<SqliteSink>) -> Runtime {
+    let mut cfg = RuntimeConfig::new(Arc::new(MemoryStore::new()));
     cfg.no_cache = true;
-    cfg.lineage = vec![Arc::new(sink)];
+    cfg.lineage = vec![sink];
     cfg.secret_provider = Arc::new(MemorySecretProvider::default().with_secret("TOKEN", SECRET));
     Runtime::new(cfg)
 }
@@ -75,16 +72,17 @@ async fn concurrent_opens_and_interleaved_runs_are_consistent() {
             std::thread::spawn(move || SqliteSink::open(&p).unwrap())
         })
         .collect();
-    let sinks: Vec<SqliteSink> = opens.into_iter().map(|h| h.join().unwrap()).collect();
+    let sinks: Vec<Arc<SqliteSink>> = opens
+        .into_iter()
+        .map(|h| Arc::new(h.join().unwrap()))
+        .collect();
 
     let pipe = Arc::new(pipeline(5));
     let tasks: Vec<_> = sinks
         .into_iter()
-        .enumerate()
-        .map(|(i, sink)| {
+        .map(|sink| {
             let pipe = Arc::clone(&pipe);
-            let store = dir.path().join(format!("store{i}"));
-            tokio::spawn(async move { runtime(sink, &store).run(&pipe).await.unwrap() })
+            tokio::spawn(async move { runtime(sink).run(&pipe).await.unwrap() })
         })
         .collect();
     let mut runs = Vec::new();
@@ -94,31 +92,20 @@ async fn concurrent_opens_and_interleaved_runs_are_consistent() {
         runs.push(summary.run_id.to_string());
     }
 
-    let c = conn(&path);
+    let c = Connection::open(&path).unwrap();
     for run in &runs {
         // run_started + 5 x (block_started, artifact_produced, block_finished) + run_finished
-        let n: i64 = c
-            .query_row("SELECT count(*) FROM events WHERE run = ?1", [run], |r| {
-                r.get(0)
-            })
-            .unwrap();
-        assert_eq!(n, 17);
-        let (status, started_at): (String, String) = c
+        let (events, status, started_at, artifacts): (i64, String, String, i64) = c
             .query_row(
-                "SELECT status, started_at FROM runs WHERE run = ?1",
+                "SELECT (SELECT count(*) FROM events WHERE run = ?1), status, started_at, \
+                 (SELECT count(*) FROM artifacts WHERE run = ?1) FROM runs WHERE run = ?1",
                 [run],
-                |r| Ok((r.get(0)?, r.get(1)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .unwrap();
+        assert_eq!(events, 17);
         assert_eq!(status, "succeeded");
         assert!(started_at.ends_with('Z'), "{started_at}");
-        let artifacts: i64 = c
-            .query_row(
-                "SELECT count(*) FROM artifacts WHERE run = ?1",
-                [run],
-                |r| r.get(0),
-            )
-            .unwrap();
         assert_eq!(artifacts, 5);
     }
     let rows: i64 = c
@@ -134,7 +121,10 @@ fn newer_schema_is_rejected_and_reopen_is_idempotent() {
     drop(SqliteSink::open(&path).unwrap());
     drop(SqliteSink::open(&path).unwrap());
 
-    conn(&path).execute_batch("PRAGMA user_version=2").unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch("PRAGMA user_version=2")
+        .unwrap();
     let err = SqliteSink::open(&path).unwrap_err();
     assert!(matches!(err, Error::Config(_)), "{err:?}");
     assert!(err.to_string().contains("v2"), "{err}");
@@ -193,32 +183,15 @@ fn db_files_containing(dir: &Path, needle: &[u8]) -> (usize, Vec<PathBuf>) {
 }
 
 #[tokio::test]
-async fn secret_never_reaches_the_database() {
-    let mut reg = BlockRegistry::new();
-    let spec = BlockSpec::new("t/auth", "1", Stage::Custom)
-        .with_output(Port::new("out", ArtifactKind::Blob));
-    reg.register(Arc::new(SecretBlock(spec))).unwrap();
-    let mut builder = PipelineBuilder::new("anti-leak");
-    builder
-        .block("auth", "t/auth".parse().unwrap())
-        .with(json!({ "token": "${secret:TOKEN}" }));
-    let pipeline = builder.build(&reg).unwrap();
-
+async fn lineage_anti_leak_sqlite() {
     let dir = tempfile::tempdir().unwrap();
-    let store_root = tempfile::tempdir().unwrap();
-    let work_root = tempfile::tempdir().unwrap();
-    let store: Arc<dyn ArtifactStore> = Arc::new(LocalStore::new(store_root.path()).unwrap());
     let path = dir.path().join("lineage.db");
     let sink = Arc::new(SqliteSink::open(&path).unwrap());
-
-    let mut cfg = RuntimeConfig::new(store);
-    cfg.lineage = vec![sink.clone()];
-    cfg.workdir_root = work_root.path().to_path_buf();
-    cfg.secret_provider = Arc::new(MemorySecretProvider::default().with_secret("TOKEN", SECRET));
-    let summary = Runtime::new(cfg).run(&pipeline).await.unwrap();
+    let summary = runtime(Arc::clone(&sink)).run(&pipeline(1)).await.unwrap();
     assert!(summary.is_success(), "{:?}", summary.nodes);
 
-    let n: i64 = conn(&path)
+    let n: i64 = Connection::open(&path)
+        .unwrap()
         .query_row(
             "SELECT count(*) FROM events WHERE run = ?1",
             [summary.run_id.to_string()],
@@ -229,7 +202,7 @@ async fn secret_never_reaches_the_database() {
 
     let (scanned, hits) = db_files_containing(dir.path(), SECRET.as_bytes());
     assert!(scanned > 0 && hits.is_empty(), "{hits:?}");
-    drop(sink); // the pipeline's RuntimeConfig clone is gone with `Runtime`; checkpoint on last close
+    drop(sink);
     let (scanned, hits) = db_files_containing(dir.path(), SECRET.as_bytes());
     assert!(scanned > 0 && hits.is_empty(), "{hits:?}");
 }

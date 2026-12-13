@@ -136,7 +136,7 @@ and request guard so orchestrators can probe readiness even when `/predict` is s
 
 ```json
 {
-  "status": "ok",
+  "status": "ready",
   "package": "<64-hex-artifact-id>",
   "flavor": "smartcore-logistic"
 }
@@ -295,8 +295,8 @@ kill -HUP <pid>
 
 ### Continuity guarantees
 
-- **Early signal installation:** the CLI installs the `SIGHUP` handler before initial
-  `Server::load`, so a signal arriving during startup never terminates the process.
+- **Early signal installation:** the CLI installs the `SIGHUP` handler before
+  `Server::new` and the initial load, so a signal arriving during startup never terminates the process.
 - **Metadata-only reload:** on `SIGHUP`, the CLI re-reads `runs/latest.json` from the store using
   the same `pipeline` name and `serve.package` reference configured at startup (`mallops.yaml` is
   not re-read) and calls `ServeHandle::swap`.
@@ -342,6 +342,9 @@ kill -HUP <pid>
 - **Single in-flight prediction with dynamic batching:** when `--max-batch-size > 1`, the batcher
   dispatches `predict_batch` sequentially (at most one prediction task in flight at a time, with
   the queue bounded by `--max-concurrency`).
+- **No multi-thread parallelism for in-process predictors with batching:** with
+  `--max-batch-size > 1`, synchronous in-process predictors (`SmartcorePredictor`) lose the
+  multi-thread parallelism of concurrent requests, because one batch runs at a time.
 - **Queue wait counts toward `--timeout`:** with dynamic batching enabled, time spent waiting in
   the batch queue counts against each request's `--timeout` budget. Setting `--max-batch-delay-ms`
   greater than or equal to `--timeout` is rejected at startup (`Error::Config`).

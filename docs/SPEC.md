@@ -127,8 +127,8 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 - FR-PKG-3: artifact signing (Sigstore/cosign or ed25519) — v0.3.
 
 ### 3.8 Model versioning
-- FR-VER-1: model registry backed by the artifact store: name → versions → stages (`staging`, `production`, `archived`) — v0.2 (`mallops models register|list|show|promote`; `mallops_core::models`; versions are immutable `registry/<model>/<n>.json`, stage changes are append-only `registry/<model>/stages/<ulid>.json` replayed in ULID order; one writer per model until a CAS lands with `#120`; see [`mallops models`](reference/models.md) and [ADR-0011](adr/0011-model-registry.md)).
-- FR-VER-2: every version links to the run lineage that produced it (data hashes, code version, config): the version records its `package` id and `run` id, and `mallops models show` lists the transitive `parents` of the package (datasets, transforms, models) read from the manifests.
+- FR-VER-1: model registry backed by the artifact store: name → versions → stages (`staging`, `production`, `archived`) — v0.2 (`mallops models register|list|show|promote`; `mallops_core::models`; versions are immutable `registry/<model>/<n>.json`, stage changes are append-only `registry/<model>/stages/<ulid>.json` replayed in ULID order; `register` accepts only a `package` artifact already in the store; one writer per model until a CAS lands with `#120`; see [`mallops models`](reference/models.md) and [ADR-0011](adr/0011-model-registry.md)).
+- FR-VER-2: every version links to the run lineage that produced it (data hashes, code version, config): the version records its `package` id and `run` id (`--run`, else the latest run if it produced the package), and `mallops models show` lists the transitive `parents` of the package (datasets, transforms, models) read from the manifests.
 
 ### 3.9 Deploy
 - FR-DEP-1: deploy targets as blocks: local process, Docker, Kubernetes manifest, SSH host, edge fleet — v0.2+.

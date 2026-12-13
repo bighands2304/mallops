@@ -269,6 +269,10 @@ mallops models [-f <FILE>] show <NAME>
 mallops models [-f <FILE>] promote <NAME> <VERSION> <STAGE>
 ```
 
+- Opens the store configured in `--file` without creating it; `memory` stores are rejected (`the model registry needs a persistent store`).
+- `register` takes a `package` artifact already in the store (default: the `serve.package` output of the latest run) and prints `<NAME>: registered version <N> (package <ID>)`; `promote` prints `<NAME>: version <VERSION> -> <STAGE>`; `list` prints one name per line; `show` prints `production: <N> (package <ID>)` (or `production: none`) on its second line.
+- Exits `0` on success, `1` on any error.
+
 ## `mallops store verify`
 
 Recomputes the canonical BLAKE3 `ArtifactId` from the stored manifest and payload files of an artifact and verifies that it matches `<ID>`.

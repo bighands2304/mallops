@@ -15,17 +15,17 @@ Free functions over `&dyn ArtifactStore` (`register`, `promote`, `load`, `list`;
 
 ### D2 — Layout: immutable versions, append-only stage transitions
 
-- `registry/<model>/<n>.json` = `{"v":1,"package":"<artifact-id>","run":"<run-id>|null","registered_at":"<rfc3339>"}`. `n` = max numeric stem + 1 (numeric, never bytewise: `10.json` sorts before `2.json`). A version is never rewritten: `register` fails with `concurrent register, retry` if the key already exists.
+- `registry/<model>/<n>.json` = `{"v":1,"package":"<artifact-id>","run":"<run-id>"|null,"registered_at":"<rfc3339>"}`. `n` = max numeric stem + 1 (numeric, never bytewise: `10.json` sorts before `2.json`). A version is never rewritten: `register` fails with `concurrent register of model … version <n>, retry` if the key already exists. `register` only accepts an artifact of kind `package` already in the store.
 - `registry/<model>/stages/<ulid>.json` = `{"v":1,"version":<n>,"stage":"<stage>"}`. The ULID is `max(Ulid::new(), last.increment())`, so it is monotonic even within one millisecond or with clock skew; the transition time is the ULID timestamp. The current state is the replay of the transitions in ULID order.
 - Model names match `[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?` (lowercase only: no case-folding collisions on APFS) and the key must also pass `RelPath::parse`.
 
 ### D3 — Stages
 
-`staging | production | archived`; a new version has no stage (`none`). Several versions may be `staging`; only one may be `production`: promoting another version to `production` archives the previous one in the replay. Rollback is `promote <name> <version> production`. Unknown model or version in `promote` is `Error::Config`; missing lookups are `Ok(None)`.
+`staging | production | archived`; a new version has no stage (`none`). Several versions may be `staging`; only one may be `production`: promoting another version to `production` archives the previous one in the replay. Rollback is `promote <name> <version> production`. Unknown model or version in `promote` is `Error::Config`; missing lookups are `Ok(None)`. `Model::resolve` takes a number (that version) or a stage (the version most recently moved to that stage and still in it). Malformed registry files (bad JSON, unknown `v`) are `StoreError::Backend`.
 
 ### D4 — Lineage link
 
-`run` is recorded at `register` time: the run of `runs/latest.json` if the package is among its outputs, else `--run`, else `null`. Inputs (datasets, models, transforms) are the transitive closure of the package manifest `parents`, computed when showing a version and not stored (the manifest is the single source of truth; no sink is read). The registry is a garbage-collection root through the `package` field (`#130`).
+`run` is recorded at `register` time: `--run` when given, else the run of `runs/latest.json` if the package is among its outputs, else `null`. Inputs (datasets, models, transforms) are the transitive closure of the package manifest `parents`, computed when showing a version and not stored (the manifest is the single source of truth; no sink is read). The registry is a garbage-collection root through the `package` field (`#130`).
 
 ### D5 — Single-writer limit
 

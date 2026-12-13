@@ -18,7 +18,7 @@ Global flags are accepted either before or after the subcommand.
 | `-V`, `--version` | — | Print the `mallops` version (top-level only). |
 
 !!! note "Relative paths"
-    For commands that read a store or run blocks (`run`, `serve`, `store verify`), relative paths in `store.path`, `lineage[*].with.path` and block `with:` configs resolve against the directory containing `--file`, not the caller's working directory.
+    For commands that read a store or run blocks (`run`, `serve`, `models`, `store verify`), relative paths in `store.path`, `lineage[*].with.path` and block `with:` configs resolve against the directory containing `--file`, not the caller's working directory.
 
 ## Subcommands overview
 
@@ -28,6 +28,7 @@ Global flags are accepted either before or after the subcommand.
 | [`validate`](#mallops-validate) | Yes | No | No | Parse and validate YAML, ports, types, configs, and backends. |
 | [`run`](#mallops-run) | Yes | Yes | Yes | Execute the batch DAG, commit artifacts, update `runs/latest.json`. |
 | [`serve`](#mallops-serve) | Yes | Flavor-dependent | No | Serve a packaged model over HTTP (see [`mallops serve`](serve.md)). |
+| [`models`](#mallops-models) | Yes | No | Yes (registry only) | Model registry: register, list, show, promote (see [`mallops models`](models.md)). |
 | [`graph`](#mallops-graph) | Yes | No | No | Print the validated DAG as Mermaid or Graphviz DOT. |
 | [`blocks list`](#mallops-blocks-list) | No | No | No | List every block registered in the CLI. |
 | [`store verify`](#mallops-store-verify) | Yes | No | No | Recompute and verify the BLAKE3 digest of a stored artifact. |
@@ -255,6 +256,13 @@ std/validate.tabular         0.1.0    preprocess  data:dataset                  
 
 ---
 
+## `mallops models`
+
+<!-- md:since 0.2.0 -->
+
+Model registry on the artifact store: `register`, `list`, `show`, `promote` (needs a persistent store, never runs blocks).
+Usage, output, stages and errors: [`mallops models`](models.md).
+
 ## `mallops store verify`
 
 Recomputes the canonical BLAKE3 `ArtifactId` from the stored manifest and payload files of an artifact and verifies that it matches `<ID>`.
@@ -282,6 +290,7 @@ mallops store verify -f mallops.smartcore.yaml 000000000000000000000000000000000
 ## See also
 
 - [Pipeline YAML guide](../guides/pipeline-yaml.md) — every field in `mallops.yaml`
+- [`mallops models` reference](models.md) — model registry, stages, rollback
 - [`mallops serve` reference](serve.md) — HTTP serving endpoints, auth, and `SIGHUP` hot-swaps
 - [Getting started](../guides/getting-started.md) — end-to-end churn walkthrough
 - [Security and trust model](../security.md) — trust boundaries and `--trust-unsafe-flavors`

@@ -127,14 +127,14 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 - FR-PKG-3: artifact signing (Sigstore/cosign or ed25519) — v0.3.
 
 ### 3.8 Model versioning
-- FR-VER-1: model registry backed by the artifact store: name → versions → stages (`staging`, `production`, `archived`) — v0.2.
-- FR-VER-2: every version links to the run lineage that produced it (data hashes, code version, config).
+- FR-VER-1: model registry backed by the artifact store: name → versions → stages (`staging`, `production`, `archived`), `mallops models` and `mallops_core::models` — v0.2 ([`mallops models`](reference/models.md), [ADR-0011](adr/0011-model-registry.md)).
+- FR-VER-2: every version links to the run lineage that produced it (data hashes, code version, config): the version records its `package` id and `run` id (`--run`, else the latest run if it produced the package), and `mallops models show` lists the transitive `parents` of the package (datasets, transforms, models) read from the manifests.
 
 ### 3.9 Deploy
 - FR-DEP-1: deploy targets as blocks: local process, Docker, Kubernetes manifest, SSH host, edge fleet — v0.2+.
 - FR-DEP-2: strategies: replace, canary, shadow — v0.3.
 - FR-DEP-4: remote execution of pipeline nodes (remote runners, Kubernetes jobs) — v0.3.
-- FR-DEP-3: rollback to a previous registry version in one command.
+- FR-DEP-3: rollback to a previous registry version in one command: `mallops models promote <name> <version> production` (the current `production` version becomes `archived`) — v0.2.
 
 ### 3.10 Model serving
 - FR-SRV-1: HTTP/JSON inference server (`mallops serve [PACKAGE_ID]`) running as a native process outside the batch DAG, consuming a `package` artifact produced by `mallops run` (behind the `serve-http` Cargo feature of `mallops-std`; enabled in `mallops-cli`) — v0.1 ([ADR-0007](adr/0007-core-contracts-revision.md)). Exposes `GET /health` (unauthenticated liveness/readiness probe reporting active `package` id and `flavor`) and `POST /predict` (single JSON object → object, array of objects → ordered array, `[]` → `[]`; replays any bundled `FittedTransform` before calling `Predictor`), with optional bearer-token auth from `MALLOPS_SECRET_<NAME>`, body size limit (default 10 MiB), request timeout (default 30 s), concurrency cap (default 64), metadata-only request logs, `--trust-unsafe-flavors` enforcement, and zero-downtime `SIGHUP` hot-swap on Unix via `runs/latest.json`. See [`mallops serve`](reference/serve.md).
@@ -285,6 +285,7 @@ Exit codes: `0` on success, `1` on configuration, validation, runtime, or store 
 | `mallops graph [--format mermaid\|dot]` | Prints the validated DAG in topological order as Mermaid (`flowchart TD`, default) or Graphviz DOT (`digraph`), with edges labeled by input port name, without executing blocks or spawning processes. |
 | `mallops blocks list` | Prints registered blocks (`ID`, `VERSION`, `STAGE`, `INPUTS`, `OUTPUTS`; optional inputs suffixed with `?`, empty port list shown as `-`), sorted by block id. |
 | `mallops store verify <ID>` | Parses `<ID>` as an `ArtifactId`, checks backends, opens the configured store (for `kind: local`, fails with `store not found: <path>` without creating it if absent), and calls `ArtifactStore::verify`. Prints `ok: <id>` on stdout on success; exits `1` on invalid id, missing store/artifact, or corruption/tampering. |
+| `mallops models register <NAME> [--package ID] [--run RUN]` / `list` / `show <NAME>` / `promote <NAME> <VERSION> <STAGE>` | Model registry on the artifact store (v0.2; requires a persistent store, `memory` is rejected). See [`mallops models`](reference/models.md). |
 | `mallops serve [PACKAGE_ID] [--host HOST] [--port PORT] [--trust-unsafe-flavors] [--max-body-bytes N] [--timeout SECS] [--max-concurrency N] [--auth-token-secret NAME]` | Serves a `package` artifact over HTTP/1.1 (`GET /health`, `POST /predict`) as a native process outside the batch DAG (requires a persistent store; logs at `INFO` by default). Precedence: CLI flags > `serve:` in `mallops.yaml` > defaults (`127.0.0.1:8080`, 10 MiB, 30 s, 64). Without `PACKAGE_ID`, resolves `serve.package` from `runs/latest.json` (matching `pipeline`; otherwise `error: no successful run: run \`mallops run\` first`). Prints `serving <id> on http://<addr>`, shuts down gracefully on `Ctrl-C` / `SIGTERM`, and hot-swaps via `runs/latest.json` on Unix `SIGHUP` (ignored with a warning when `PACKAGE_ID` is explicit). See [`mallops serve`](reference/serve.md). |
 
 ## 6. Artifact contract

@@ -211,6 +211,16 @@ pub(crate) fn check_backends(cfg: &PipelineConfig) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Fails with `<what> needs a persistent store` for `memory` stores (also `object` on `memory://`).
+pub(crate) fn require_persistent(cfg: &PipelineConfig, what: &str) -> anyhow::Result<()> {
+    if cfg.store.kind == "memory"
+        || (cfg.store.kind == "object" && cfg.store.path.starts_with("memory://"))
+    {
+        anyhow::bail!("{what} needs a persistent store");
+    }
+    Ok(())
+}
+
 /// Directory containing `file`, defaulting to `.` when `file` has no parent component.
 pub(crate) fn base_dir(file: &Path) -> &Path {
     match file.parent() {

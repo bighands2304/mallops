@@ -9,7 +9,7 @@ use mallops_core::{ArtifactId, EnvSecretProvider, RelPath, SecretProvider as _};
 use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
 use mallops_std::serve::{ServeOptions, Server};
 
-use crate::run::{LATEST_PATH, base_dir, open_existing_store};
+use crate::run::{LATEST_PATH, base_dir, open_existing_store, require_persistent};
 
 const NO_RUN: &str = "no successful run: run `mallops run` first";
 
@@ -70,7 +70,7 @@ fn resolve(
             let serve = from_yaml.context(
                 "no `serve:` section in the pipeline file (add one or pass a PACKAGE_ID)",
             )?;
-            let id = latest_package(&cfg.name, &serve.package, latest)?;
+            let id = latest_package(&cfg.name, &serve.package, parse_latest(latest)?.as_ref())?;
             let source = Source::Latest {
                 pipeline: cfg.name.clone(),
                 reference: serve.package.clone(),
@@ -101,15 +101,22 @@ fn resolve(
     Ok((o, source, id))
 }
 
-/// Reads output `reference` of `latest` (`runs/latest.json`) if it belongs to pipeline `name`.
-fn latest_package(
+/// Parses the content of `runs/latest.json`, if any.
+pub(crate) fn parse_latest(bytes: Option<&[u8]>) -> anyhow::Result<Option<serde_json::Value>> {
+    bytes
+        .map(serde_json::from_slice)
+        .transpose()
+        .context("cannot parse runs/latest.json")
+}
+
+/// Reads output `reference` of `latest` (parsed `runs/latest.json`) if it belongs to pipeline
+/// `name`.
+pub(crate) fn latest_package(
     name: &str,
     reference: &str,
-    latest: Option<&[u8]>,
+    latest: Option<&serde_json::Value>,
 ) -> anyhow::Result<ArtifactId> {
-    let bytes = latest.context(NO_RUN)?;
-    let doc: serde_json::Value =
-        serde_json::from_slice(bytes).context("cannot parse runs/latest.json")?;
+    let doc = latest.context(NO_RUN)?;
     if doc["pipeline"] != name {
         anyhow::bail!(NO_RUN);
     }
@@ -162,11 +169,7 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'stati
 pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
     let pipeline = crate::load(file)?;
     let cfg = pipeline.config();
-    if cfg.store.kind == "memory"
-        || (cfg.store.kind == "object" && cfg.store.path.starts_with("memory://"))
-    {
-        anyhow::bail!("serve needs a persistent store");
-    }
+    require_persistent(cfg, "serve")?;
     let store = open_existing_store(base_dir(file), cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
     rt.block_on(async {
@@ -205,7 +208,8 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
                     };
                     let reloaded = async {
                         let latest = store.get_meta(&latest_key).await?;
-                        let id = latest_package(pipeline, reference, latest.as_deref())?;
+                        let latest = parse_latest(latest.as_deref())?;
+                        let id = latest_package(pipeline, reference, latest.as_ref())?;
                         // `swap` logs its own failures.
                         let _ = handle.swap(&*store, &id, &predictors).await;
                         Ok::<_, anyhow::Error>(())

@@ -3,6 +3,7 @@
 //! `validate` and `graph` never execute blocks or spawn processes (SPEC §4.1).
 
 mod inspect;
+mod models;
 mod noop;
 mod run;
 mod serve;
@@ -58,6 +59,11 @@ enum Cmd {
     Blocks {
         #[command(subcommand)]
         cmd: BlocksCmd,
+    },
+    /// Model registry: named models, numbered versions, stages.
+    Models {
+        #[command(subcommand)]
+        cmd: models::Cmd,
     },
     /// Artifact store operations.
     Store {
@@ -142,6 +148,7 @@ fn main() -> ExitCode {
         Cmd::Blocks {
             cmd: BlocksCmd::List,
         } => inspect::blocks_list(),
+        Cmd::Models { cmd } => models::models(&cli.file, cmd),
         Cmd::Store {
             cmd: StoreCmd::Verify { id },
         } => run::verify(&cli.file, &id),

@@ -208,11 +208,12 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
             .await
             .with_context(|| format!("cannot bind {host}:{port}"))?;
         let addr = listener.local_addr()?;
-        // `/ready` answers 503 until the load ends; a failed load returns the error here and
-        // dropping the runtime stops the server. SIGTERM during the load waits for it.
+        // `/ready` is 503 until the load ends; a failed load returns here and ends the server.
         let mut task = tokio::spawn(server.run(listener, shutdown));
         handle.swap(&*store, &id, &predictors).await?;
-        println!("serving {id} on http://{addr}");
+        if !task.is_finished() {
+            println!("serving {id} on http://{addr}");
+        }
         let res = loop {
             tokio::select! {
                 res = &mut task => break res,

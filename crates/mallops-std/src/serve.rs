@@ -175,13 +175,6 @@ struct Entry {
     reply: oneshot::Sender<Result<Vec<PredictInput>, Error>>,
 }
 
-/// Batching parameters and the queue's receiver, taken by [`Server::run`].
-struct Batching {
-    rx: mpsc::Receiver<Entry>,
-    max_rows: usize,
-    max_delay: Duration,
-}
-
 /// State shared by the server and its [`ServeHandle`]s.
 struct Shared {
     /// `None` until the first package is loaded.
@@ -239,24 +232,21 @@ impl ServeHandle {
                 return Err(e);
             }
         };
-        let Some(old) = old else {
-            *self
-                .0
-                .current
-                .write()
-                .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(new));
-            tracing::info!(package = %id, "package loaded");
-            return Ok(true);
-        };
-        if new.io_schema != old.io_schema {
-            tracing::warn!(old = %old.id, new = %id, "the new package has a different io_schema");
+        match &old {
+            Some(o) if new.io_schema != o.io_schema => {
+                tracing::warn!(old = %o.id, new = %id, "the new package has a different io_schema");
+            }
+            _ => {}
         }
         *self
             .0
             .current
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(new));
-        tracing::info!(old = %old.id, new = %id, "package swapped");
+        match &old {
+            Some(o) => tracing::info!(old = %o.id, new = %id, "package swapped"),
+            None => tracing::info!(package = %id, "package loaded"),
+        }
         // ponytail: the last Arc removes the old package dir synchronously on this thread
         // (large models = a short stall); move it to spawn_blocking if that matters.
         Ok(true)
@@ -276,7 +266,10 @@ pub struct Server {
     handle: ServeHandle,
     guard: Arc<Guard>,
     max_body_bytes: usize,
-    batching: Option<Batching>,
+    /// Receiver of the batching queue (taken by `run`) with the batch limits.
+    queue_rx: Option<mpsc::Receiver<Entry>>,
+    max_batch_size: usize,
+    max_batch_delay: Duration,
 }
 
 impl Server {
@@ -321,21 +314,16 @@ impl Server {
         if opts.max_batch_size == 0 {
             return Err(Error::Config("max_batch_size must be at least 1".into()));
         }
-        let batching = opts.max_batch_size > 1;
-        if batching && opts.max_batch_delay >= opts.timeout {
+        let batch = opts.max_batch_size > 1;
+        if batch && opts.max_batch_delay >= opts.timeout {
             return Err(Error::Config(
                 "max_batch_delay must be below the request timeout".into(),
             ));
         }
         // The queue holds at most one entry per permit: the semaphore is the backpressure.
-        let (queue, batching) = if batching {
+        let (queue, queue_rx) = if batch {
             let (tx, rx) = mpsc::channel(opts.max_concurrency);
-            let b = Batching {
-                rx,
-                max_rows: opts.max_batch_size,
-                max_delay: opts.max_batch_delay,
-            };
-            (Some(tx), Some(b))
+            (Some(tx), Some(rx))
         } else {
             (None, None)
         };
@@ -352,7 +340,9 @@ impl Server {
                 token,
             }),
             max_body_bytes: opts.max_body_bytes,
-            batching,
+            queue_rx,
+            max_batch_size: opts.max_batch_size,
+            max_batch_delay: opts.max_batch_delay,
         })
     }
 
@@ -373,9 +363,9 @@ impl Server {
         listener: tokio::net::TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), Error> {
-        if let Some(b) = self.batching {
+        if let Some(rx) = self.queue_rx {
             // The task owns only the receiver: it ends when the last sender (in `Shared`) drops.
-            tokio::spawn(batch_loop(b.rx, b.max_rows, b.max_delay));
+            tokio::spawn(batch_loop(rx, self.max_batch_size, self.max_batch_delay));
         }
         let predict = post(predict)
             .layer(DefaultBodyLimit::max(self.max_body_bytes))
@@ -524,11 +514,10 @@ async fn answer(h: &ServeHandle, body: &[u8]) -> Result<Value, Fail> {
                 inputs,
                 reply,
             };
+            let stopped = || Error::Runtime("batcher stopped".into());
             match queue.send(entry).await {
-                Ok(()) => rx
-                    .await
-                    .unwrap_or_else(|_| Err(Error::Runtime("batcher stopped".into()))),
-                Err(_) => Err(Error::Runtime("batcher stopped".into())),
+                Ok(()) => rx.await.unwrap_or_else(|_| Err(stopped())),
+                Err(_) => Err(stopped()),
             }
         }
     }
@@ -576,10 +565,6 @@ async fn batch_loop(mut rx: mpsc::Receiver<Entry>, max_rows: usize, max_delay: D
                 None => return,
             },
         };
-        // The caller already gave up (timeout): skip the work.
-        if first.reply.is_closed() {
-            continue;
-        }
         let mut rows = first.inputs.len();
         let mut batch = vec![first];
         let deadline = TokioInstant::now() + max_delay;
@@ -587,9 +572,6 @@ async fn batch_loop(mut rx: mpsc::Receiver<Entry>, max_rows: usize, max_delay: D
             let Ok(Some(e)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
                 break;
             };
-            if e.reply.is_closed() {
-                continue;
-            }
             // Rows of another state cannot share a call; an entry that does not fit opens the
             // next batch (one larger than the max goes alone).
             if !Arc::ptr_eq(&e.state, &batch[0].state) || rows + e.inputs.len() > max_rows {
@@ -605,6 +587,11 @@ async fn batch_loop(mut rx: mpsc::Receiver<Entry>, max_rows: usize, max_delay: D
 
 /// Runs `batch` (all entries share a state) and answers each caller with its own rows.
 async fn flush(mut batch: Vec<Entry>) {
+    // Callers that already gave up (timeout) are skipped.
+    batch.retain(|e| !e.reply.is_closed());
+    if batch.is_empty() {
+        return;
+    }
     if batch.len() == 1 {
         let e = batch.remove(0);
         let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
@@ -617,8 +604,7 @@ async fn flush(mut batch: Vec<Entry>) {
     match predict_rows(&state, all).await {
         Ok(mut outputs) => {
             for e in batch {
-                let rest = outputs.split_off(e.inputs.len());
-                let _ = e.reply.send(Ok(std::mem::replace(&mut outputs, rest)));
+                let _ = e.reply.send(Ok(outputs.drain(..e.inputs.len()).collect()));
             }
         }
         Err(err) => {
@@ -1077,8 +1063,9 @@ mod tests {
         let s = serve(&store, &id, opts).await;
         let ok = [("Authorization", "Bearer s3cret")];
 
-        // health needs no token
+        // health and ready need no token
         assert_eq!(health(s.addr).await["package"], json!(id));
+        assert_eq!(get(s.addr, "/ready").await.0, 200);
 
         // auth
         for headers in [
@@ -1326,7 +1313,10 @@ mod tests {
         let (status, v) = get(s.addr, "/ready").await;
         assert_eq!(status, 200);
         assert_eq!(v["status"], "ready");
-        assert_eq!(v["package"], json!(id));
+        assert_eq!(
+            (v["package"].clone(), v["flavor"].clone()),
+            (json!(id), json!("mock-gated"))
+        );
         assert_eq!(answer(s.addr, "{}").await, "G");
     }
 
@@ -1378,7 +1368,10 @@ mod tests {
                 tokio::spawn(async move { post(addr, &[], &b).await })
             })
             .collect();
-        let got: Vec<_> = futures_join(tasks).await;
+        let mut got = Vec::new();
+        for t in tasks {
+            got.push(t.await.unwrap());
+        }
         assert_eq!(got[0], (200, json!({"answer": "A", "id": 0})));
         assert_eq!(
             got[1],
@@ -1403,14 +1396,6 @@ mod tests {
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
-    async fn futures_join<T>(tasks: Vec<JoinHandle<T>>) -> Vec<T> {
-        let mut out = Vec::new();
-        for t in tasks {
-            out.push(t.await.unwrap());
-        }
-        out
-    }
-
     #[tokio::test]
     async fn serve_http_batching_flushes_on_delay() {
         let store = new_store();
@@ -1430,8 +1415,9 @@ mod tests {
         let a = mock_package(&store, MOCK, "A").await;
         let b = mock_package(&store, MOCK, "B").await;
         let (reg, calls) = counting();
-        let s = serve_with(&store, &a, &reg, batching(2, Duration::from_millis(500))).await;
+        let s = serve_with(&store, &a, &reg, batching(2, Duration::from_secs(10))).await;
 
+        // The first request waits (10 s delay) until the swap makes the second one a new state.
         let addr = s.addr;
         let first = tokio::spawn(async move { answer(addr, "{}").await });
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1439,6 +1425,76 @@ mod tests {
         let second = answer(s.addr, "{}").await;
         assert_eq!((first.await.unwrap().as_str(), second.as_str()), ("A", "B"));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_overflow_opens_next_batch() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, calls) = counting();
+        let s = serve_with(&store, &id, &reg, batching(3, Duration::from_secs(10))).await;
+
+        // 2 rows, then 2 rows (do not fit: the first batch flushes, the second opens), then 1
+        // row (completes the second batch by size).
+        let bodies = [
+            r#"[{"id": 1}, {"id": 2}]"#,
+            r#"[{"id": 3}, {"id": 4}]"#,
+            r#"{"id": 5}"#,
+        ];
+        let mut tasks = Vec::new();
+        for b in bodies {
+            let addr = s.addr;
+            tasks.push(tokio::spawn(async move { post(addr, &[], b).await }));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut got = Vec::new();
+        for t in tasks {
+            got.push(t.await.unwrap());
+        }
+        let row = |i: u64| json!({"answer": "A", "id": i});
+        assert_eq!(got[0], (200, json!([row(1), row(2)])));
+        assert_eq!(got[1], (200, json!([row(3), row(4)])));
+        assert_eq!(got[2], (200, row(5)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn batching_flush_skips_closed_entries() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, calls) = counting();
+        let state = Arc::new(
+            LoadedState::load(store.as_ref(), &id, &reg, false)
+                .await
+                .unwrap(),
+        );
+        let entry = |i: u64| {
+            let (reply, rx) = oneshot::channel();
+            let inputs = vec![PredictInput::Json(json!({ "id": i }))];
+            (
+                Entry {
+                    state: Arc::clone(&state),
+                    inputs,
+                    reply,
+                },
+                rx,
+            )
+        };
+
+        // the caller of the first entry gave up: only the second reaches the predictor
+        let (e1, rx1) = entry(1);
+        let (e2, rx2) = entry(2);
+        drop(rx1);
+        flush(vec![e1, e2]).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rx2.await.unwrap().unwrap().len(), 1);
+
+        // all gone: no predictor call at all
+        let (e3, rx3) = entry(3);
+        let (e4, rx4) = entry(4);
+        drop((rx3, rx4));
+        flush(vec![e3, e4]).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

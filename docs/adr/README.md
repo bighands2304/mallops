@@ -14,3 +14,4 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0008](0008-edge-build-profiles-and-on-device-training.md) | Edge build profiles and on-device online learning | Accepted |
 | [0009](0009-mqtt-blocks-and-serve-transport.md) | MQTT blocks and MQTT serving transport | Accepted |
 | [0010](0010-smartcore-model-format.md) | Smartcore model format | Accepted |
+| [0011](0011-model-registry.md) | Model registry on the artifact store | Accepted |

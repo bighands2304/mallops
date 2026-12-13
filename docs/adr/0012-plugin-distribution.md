@@ -2,17 +2,17 @@
 
 - Status: Proposed · 2026-12-13
 - Refines: [0003](0003-plugins-wasm-and-grpc.md)
-- Related: [0007](0007-core-contracts-revision.md) D2, D7 (trust model); `FR-PKG-3` (signing), `FR-EDG-5` (fleet deploy) in the [SPEC](../SPEC.md)
+- Related: [0007](0007-core-contracts-revision.md) D2, D7 (trust model), D8; [0006](0006-store-and-lineage-contracts.md); `FR-PKG-3` (signing), `FR-EDG-2` (offline edge), `FR-EDG-5` (fleet deploy) in the [SPEC](../SPEC.md)
 
 ## Context
 
-SPEC §8 leaves open how plugins are discovered and distributed (issue `#127`). ADR-0003 defines three plugin kinds: native Rust crates, WASM components (`#122`) and external processes, including long-lived gRPC workers (`#123`). The runtimes arrive in v0.3. The `use:` syntax and the dynamic resolver hook belong to the ADR of `#122`. SPEC §5 reserves `wasm:` and `grpc:` for them. Any distribution scheme must keep the trust model of ADR-0007 D7. It must work offline and on edge devices (`FR-EDG-5`), and it must keep network and signing code out of `mallops-core` (ADR-0007 D2, `NFR-7`).
+SPEC §8 left open how plugins are discovered and distributed (issue `#127`). ADR-0003 defines three plugin kinds: native Rust crates, WASM components (`#122`) and external processes, including long-lived gRPC workers (`#123`). The runtimes arrive in v0.3. The `use:` syntax and the dynamic resolver hook belong to the ADR of `#122`. SPEC §5 reserves `wasm:` and `grpc:` for them. Any distribution scheme must keep the trust model of ADR-0007 D7. It must work offline and on edge devices (`FR-EDG-2`, `FR-EDG-5`), and it must keep network and signing code out of `mallops-core` (ADR-0007 D2, `NFR-7`).
 
 ## Decision
 
 ### D1 — WASM components: OCI registries, standard layout
 
-WASM components are distributed through OCI registries, following the OCI Image and Distribution Specs v1.1: an image manifest with `artifactType`, plus `subject` and the Referrers API to attach signatures. The artifact uses the CNCF TAG Runtime Wasm OCI artifact layout: config `application/vnd.wasm.config.v0+json` and one `application/wasm` layer. This is the layout `wkg` (wasm-pkg-tools) reads and writes. mallops defines no media types of its own. ORAS is a tool for pushing and copying such artifacts, not a format. The mallops block WIT world can be published as a WIT package the same way.
+WASM components are distributed through OCI registries, following the OCI Image and Distribution Specs v1.1: an image manifest identified by its config media type (or `artifactType`), plus `subject` and the Referrers API to attach signatures. The artifact uses the CNCF TAG Runtime Wasm OCI artifact layout: config `application/vnd.wasm.config.v0+json` and one `application/wasm` layer. This is the layout `wkg` (wasm-pkg-tools) reads and writes. mallops defines no media types of its own. ORAS is a tool for pushing and copying such artifacts, not a format. The mallops block WIT world can be published as a WIT package the same way. There is no central discovery index: if discovery is needed later, a namespace → registry mapping in the style of `wkg` (user config plus `/.well-known/wasm-pkg/registry.json`) covers it.
 
 A reference has this general form: `wasm:oci://ghcr.io/org/block@sha256:<digest>`. This form is only a hint: the `use:` grammar and the resolver are decided in the ADR of `#122`.
 
@@ -22,7 +22,7 @@ mallops does not download native binaries over OCI. A gRPC plugin ships as a con
 
 ### D3 — Native Rust blocks: crates.io
 
-Native blocks are ordinary crates on crates.io (or any Cargo registry) and are registered explicitly (ADR-0007 D8). There is no central discovery index. If discovery is needed later, a namespace → registry mapping in the style of `wkg` (user config plus `/.well-known/wasm-pkg/registry.json`) covers it without one.
+Native blocks are ordinary crates on crates.io (or any Cargo registry) and are registered explicitly (ADR-0007 D8). There is no central index of native blocks.
 
 ### D4 — Trust and signing
 
@@ -34,7 +34,7 @@ Native blocks are ordinary crates on crates.io (or any Cargo registry) and are r
 
 ### D5 — Offline and edge
 
-An air-gapped device receives plugins as an OCI image layout on disk (`oci-layout`, `index.json`, `blobs/sha256/`) or through a local registry mirror. The copy must include referrers (for example `oras copy -r`), so that signatures travel with the component. The device holds the trust material in advance: a static public key, or a preinstalled Sigstore trust root with the signature bundle. Registry support for the Referrers API, including GHCR, is to be verified in `#122`. Where it is missing, cosign's tag fallback (`sha256-<digest>.sig`) applies.
+An air-gapped device receives plugins as an OCI image layout on disk (`oci-layout`, `index.json`, `blobs/sha256/`) or through a local registry mirror. The copy must include referrers (for example `oras copy -r`), so that signatures travel with the component. The device holds the static public key in advance (D4). Registry support for the Referrers API, including GHCR, is to be verified in `#122`. Where it is missing, the OCI 1.1 referrers tag schema (`sha256-<digest>`) applies; signatures stored with cosign's legacy `sha256-<digest>.sig` tags are not referrers and need an explicit copy (`cosign copy`).
 
 ### D6 — Cache identity and location
 

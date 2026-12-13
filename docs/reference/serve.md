@@ -4,8 +4,8 @@
 
 HTTP/JSON inference server that serves a self-contained `package` artifact produced by `mallops run`
 ([`std/package`](package.md)). Serving runs as a native process (`mallops` binary) outside the batch
-DAG; container packaging (`FR-PKG-2`) and Docker/Kubernetes deploy targets (`FR-DEP-1`) are deferred
-to v0.2. Flavors backed by [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor)
+DAG; Docker/Kubernetes deploy targets (`FR-DEP-1`) are deferred to v0.2 and container packaging
+(`FR-PKG-2`) to v0.3. Flavors backed by [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor)
 (`sklearn-pickle`) spawn a local Python worker subprocess, not a container.
 
 In `mallops-std`, the HTTP server lives in `mallops_std::serve` behind the optional `serve-http`

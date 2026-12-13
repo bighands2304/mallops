@@ -5,6 +5,8 @@
 
 #[cfg(feature = "evaluate")]
 mod evaluate;
+#[cfg(feature = "explain")]
+mod explain;
 #[cfg(feature = "external")]
 mod external;
 #[cfg(feature = "_ingest")]
@@ -37,6 +39,8 @@ mod predict_forecast;
 pub mod predictor;
 #[cfg(feature = "preprocess-tabular")]
 mod preprocess;
+#[cfg(any(feature = "preprocess-tabular", feature = "explain"))]
+mod rng;
 #[cfg(any(
     feature = "evaluate",
     feature = "predict-batch",
@@ -176,6 +180,10 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
             &predictors,
         ))))?;
     }
+    #[cfg(feature = "explain")]
+    registry.register(Arc::new(explain::ExplainPermutation::new(Arc::clone(
+        &predictors,
+    ))))?;
     #[cfg(feature = "predict-batch")]
     registry.register(Arc::new(predict_batch::PredictBatch::new(Arc::clone(
         &predictors,
@@ -217,6 +225,7 @@ mod tests {
         let eval_cluster: BlockRef = "std/evaluate.clustering".parse().unwrap();
         let package: BlockRef = "std/package".parse().unwrap();
         let validate: BlockRef = "std/validate.tabular".parse().unwrap();
+        let explain: BlockRef = "std/explain.permutation".parse().unwrap();
         let predict_batch: BlockRef = "std/predict.batch".parse().unwrap();
         let predict_forecast: BlockRef = "std/predict.forecast".parse().unwrap();
 
@@ -238,6 +247,7 @@ mod tests {
         assert_eq!(registry.contains(&eval_cls), cfg!(feature = "evaluate"));
         assert_eq!(registry.contains(&eval_reg), cfg!(feature = "evaluate"));
         assert_eq!(registry.contains(&eval_cluster), cfg!(feature = "evaluate"));
+        assert_eq!(registry.contains(&explain), cfg!(feature = "explain"));
         assert_eq!(registry.contains(&package), cfg!(feature = "package"));
         assert_eq!(registry.contains(&validate), cfg!(feature = "validate"));
         assert_eq!(
@@ -262,6 +272,7 @@ mod tests {
             feature = "external",
             feature = "train-smartcore",
             feature = "evaluate",
+            feature = "explain",
             feature = "package",
             feature = "predict-batch",
             feature = "validate",

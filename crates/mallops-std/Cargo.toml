@@ -26,6 +26,8 @@ train-smartcore = ["_ingest", "_read_parquet", "dep:arrow-select", "dep:smartcor
 predictor = []
 package = []
 evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]
+# Permutation feature importance (`std/explain.permutation`); reuses the evaluate plumbing.
+explain = ["evaluate"]
 predict-batch = ["package", "predictor", "_ingest", "_read_parquet", "dep:arrow-select"]
 # Recursive multi-step forecast on a lag/window/diff package; also registers `std/predict.batch` (shared helpers).
 predict-forecast = ["predict-batch", "preprocess-tabular"]

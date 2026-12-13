@@ -21,6 +21,7 @@ use arrow_select::take::take_record_batch;
 use mallops_core::Error;
 
 use super::SplitStep;
+use crate::rng::SplitMix64;
 
 /// Partitioned batches produced by [`split_batch`].
 pub(crate) struct SplitBatches {
@@ -62,35 +63,6 @@ pub(crate) fn ensure_non_empty(partition: &str, rows: usize) -> Result<(), Error
         )));
     }
     Ok(())
-}
-
-/// Minimal deterministic SplitMix64 PRNG.
-struct SplitMix64(u64);
-
-impl SplitMix64 {
-    fn new(seed: u64) -> Self {
-        Self(seed)
-    }
-
-    fn next_u64(&mut self) -> u64 {
-        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
-        let mut z = self.0;
-        z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-        z ^ (z >> 31)
-    }
-
-    /// Unbiased uniform index in `0..bound` (`bound > 0`).
-    fn gen_range(&mut self, bound: usize) -> usize {
-        let bound_u64 = bound as u64;
-        let threshold = bound_u64.wrapping_neg() % bound_u64;
-        loop {
-            let r = self.next_u64();
-            if r >= threshold {
-                return (r % bound_u64) as usize;
-            }
-        }
-    }
 }
 
 fn take_rows(batch: &RecordBatch, indices: Vec<u64>) -> Result<RecordBatch, Error> {

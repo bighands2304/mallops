@@ -41,21 +41,23 @@ struct RawConfig {
     metric: String,
     target: Option<String>,
     positive: Option<Value>,
-    n_repeats: Option<usize>,
-    seed: Option<u64>,
+    #[serde(default = "default_repeats")]
+    n_repeats: usize,
+    #[serde(default)]
+    seed: u64,
     features: Option<Vec<String>>,
+}
+
+fn default_repeats() -> usize {
+    5
 }
 
 /// Validated `with:` configuration.
 #[derive(Debug)]
 struct Config {
-    metric: String,
+    raw: RawConfig,
     task: Task,
-    target: Option<String>,
     positive: Option<Label>,
-    n_repeats: usize,
-    seed: u64,
-    features: Option<Vec<String>>,
 }
 
 impl Config {
@@ -81,19 +83,18 @@ impl Config {
         if raw.target.as_deref().is_some_and(str::is_empty) {
             return Err(Error::Config("target must not be empty".into()));
         }
-        let positive = match raw.positive {
+        let positive = match &raw.positive {
             None => None,
             Some(_) if task != Task::Classification => {
                 return Err(Error::Config(
                     "`positive` is only valid for a classification metric".into(),
                 ));
             }
-            Some(v) => Some(Label::from_json(&v).ok_or_else(|| {
+            Some(v) => Some(Label::from_json(v).ok_or_else(|| {
                 Error::Config("`positive` must be an integer, boolean or string".into())
             })?),
         };
-        let n_repeats = raw.n_repeats.unwrap_or(5);
-        if !(1..=MAX_REPEATS).contains(&n_repeats) {
+        if !(1..=MAX_REPEATS).contains(&raw.n_repeats) {
             return Err(Error::Config(format!(
                 "`n_repeats` must be between 1 and {MAX_REPEATS}"
             )));
@@ -107,13 +108,9 @@ impl Config {
             }
         }
         Ok(Self {
-            metric: raw.metric,
+            raw,
             task,
-            target: raw.target,
             positive,
-            n_repeats,
-            seed: raw.seed.unwrap_or_default(),
-            features: raw.features,
         })
     }
 }
@@ -139,12 +136,15 @@ impl ExplainPermutation {
 
 /// Per-feature stream seed: first 8 bytes of blake3(`seed` LE ‖ feature name).
 fn feature_seed(seed: u64, feature: &str) -> u64 {
-    let mut h = blake3::Hasher::new();
-    h.update(&seed.to_le_bytes());
-    h.update(feature.as_bytes());
-    let mut b = [0u8; 8];
-    b.copy_from_slice(&h.finalize().as_bytes()[..8]);
-    u64::from_le_bytes(b)
+    let h = blake3::hash(&[&seed.to_le_bytes()[..], feature.as_bytes()].concat());
+    u64::from_le_bytes(h.as_bytes()[..8].try_into().unwrap_or_default())
+}
+
+/// Features by `importance_mean` descending; ties keep the (lexicographic) key order.
+fn rank<'a>(means: &BTreeMap<&'a str, f64>) -> Vec<&'a str> {
+    let mut names: Vec<&str> = means.keys().copied().collect();
+    names.sort_by(|a, b| means[b].total_cmp(&means[a]));
+    names
 }
 
 /// Mean and population standard deviation (ddof = 0, like scikit-learn).
@@ -203,7 +203,7 @@ impl Block for ExplainPermutation {
                 .flavor
                 .clone()
                 .ok_or_else(|| Error::Runtime("model artifact has no `flavor`".into()))?;
-            let target = resolve_target(cfg.target.as_deref(), test.manifest())?;
+            let target = resolve_target(cfg.raw.target.as_deref(), test.manifest())?;
 
             // The pipeline is trusted at run time (ADR-0007 D7), as in evaluate.
             let predictor = self.predictors.get(&flavor, true)?;
@@ -215,6 +215,9 @@ impl Block for ExplainPermutation {
                 .store()
                 .fetch(&test.id(), &ctx.workdir().join(TEST))
                 .await?;
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             let loaded = predictor.load(model, &model_dir).await?;
 
             let (task, cancel) = (cfg.task, ctx.cancel().clone());
@@ -227,7 +230,7 @@ impl Block for ExplainPermutation {
                 .as_object()
                 .map(|o| o.keys().cloned().collect())
                 .unwrap_or_default();
-            let features = match &cfg.features {
+            let features = match &cfg.raw.features {
                 None => columns,
                 Some(wanted) => {
                     if let Some(bad) = wanted.iter().find(|f| !columns.contains(f)) {
@@ -246,24 +249,20 @@ impl Block for ExplainPermutation {
                 loaded.as_ref(),
                 &set,
                 set.rows.clone(),
-                &cfg.metric,
+                &cfg.raw.metric,
                 cfg.positive.as_ref(),
             )
             .await?;
 
-            let sign = if LOWER_IS_BETTER.contains(&cfg.metric.as_str()) {
-                -1.0
-            } else {
-                1.0
-            };
+            let lower_is_better = LOWER_IS_BETTER.contains(&cfg.raw.metric.as_str());
             let mut values = BTreeMap::from([("baseline".to_owned(), baseline)]);
-            let mut ranking = Vec::with_capacity(features.len());
+            let mut means: BTreeMap<&str, f64> = BTreeMap::new();
             let mut work = set.rows.clone();
             for feature in &features {
                 let mut column: Vec<Value> = set.rows.iter().map(|r| r[feature].clone()).collect();
-                let mut rng = SplitMix64::new(feature_seed(cfg.seed, feature));
-                let mut drops = Vec::with_capacity(cfg.n_repeats);
-                for _ in 0..cfg.n_repeats {
+                let mut rng = SplitMix64::new(feature_seed(cfg.raw.seed, feature));
+                let mut drops = Vec::with_capacity(cfg.raw.n_repeats);
+                for _ in 0..cfg.raw.n_repeats {
                     for i in (1..rows).rev() {
                         column.swap(i, rng.gen_range(i + 1));
                     }
@@ -277,7 +276,7 @@ impl Block for ExplainPermutation {
                         loaded.as_ref(),
                         &set,
                         work.clone(),
-                        &cfg.metric,
+                        &cfg.raw.metric,
                         positive.as_ref(),
                     )
                     .await
@@ -285,17 +284,26 @@ impl Block for ExplainPermutation {
                         Error::Runtime(m) => Error::Runtime(format!("feature `{feature}`: {m}")),
                         e => e,
                     })?;
-                    drops.push(sign * (baseline - permuted));
+                    drops.push(if lower_is_better {
+                        permuted - baseline
+                    } else {
+                        baseline - permuted
+                    });
                 }
                 for (row, orig) in work.iter_mut().zip(&set.rows) {
                     row[feature] = orig[feature].clone();
                 }
                 let (mean, std) = mean_std(&drops);
+                if !mean.is_finite() || !std.is_finite() {
+                    return Err(Error::Runtime(format!(
+                        "feature `{feature}`: importance is not finite"
+                    )));
+                }
                 values.insert(format!("{feature}.importance_mean"), mean);
                 values.insert(format!("{feature}.importance_std"), std);
-                ranking.push((feature.clone(), mean));
+                means.insert(feature, mean);
             }
-            ranking.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let ranking = rank(&means);
 
             let payload = serde_json::to_vec(&values)
                 .map_err(|e| Error::Runtime(format!("failed to serialize explanation: {e}")))?;
@@ -305,15 +313,12 @@ impl Block for ExplainPermutation {
             let mut manifest = Manifest::new(ArtifactKind::Metrics, "json")
                 .with_metadata_entry("role", json!("explanation"))
                 .with_metadata_entry("method", json!("permutation"))
-                .with_metadata_entry("metric", json!(cfg.metric))
-                .with_metadata_entry("n_repeats", json!(cfg.n_repeats))
-                .with_metadata_entry("seed", json!(cfg.seed))
+                .with_metadata_entry("metric", json!(cfg.raw.metric))
+                .with_metadata_entry("n_repeats", json!(cfg.raw.n_repeats))
+                .with_metadata_entry("seed", json!(cfg.raw.seed))
                 .with_metadata_entry("target", json!(target))
                 .with_metadata_entry("rows", json!(rows))
-                .with_metadata_entry(
-                    "ranking",
-                    json!(ranking.into_iter().map(|(n, _)| n).collect::<Vec<_>>()),
-                );
+                .with_metadata_entry("ranking", json!(ranking));
             if let Some(p) = &positive {
                 manifest = manifest.with_metadata_entry("positive", p.to_json());
             }
@@ -328,6 +333,7 @@ impl Block for ExplainPermutation {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch, RecordBatchIterator};
     use mallops_core::{
@@ -341,9 +347,17 @@ mod tests {
 
     const FLAVOR: &str = "mock";
 
-    /// Predicts from column `a` only: `a` itself for an integer `a` (a label), else `3 * a`.
-    struct Mock;
-    struct MockLoaded;
+    /// Predicts from column `a` (plus `c` when present): `a (+ c)` for an integer `a` (a label),
+    /// else `3 * a`. Counts `predict_batch` calls and cancels `cancel` on the first one.
+    #[derive(Default)]
+    struct Mock {
+        calls: Arc<AtomicUsize>,
+        cancel: Option<Arc<CancelSource>>,
+    }
+    struct MockLoaded {
+        calls: Arc<AtomicUsize>,
+        cancel: Option<Arc<CancelSource>>,
+    }
 
     impl Predictor for Mock {
         fn flavors(&self) -> &[&str] {
@@ -357,7 +371,10 @@ mod tests {
             _: &'a Artifact,
             _: &'a Path,
         ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
-            Box::pin(async { Ok(Box::new(MockLoaded) as Box<dyn LoadedPredictor>) })
+            let (calls, cancel) = (self.calls.clone(), self.cancel.clone());
+            Box::pin(async move {
+                Ok(Box::new(MockLoaded { calls, cancel }) as Box<dyn LoadedPredictor>)
+            })
         }
     }
 
@@ -369,7 +386,7 @@ mod tests {
                 };
                 let a = &row["a"];
                 let p = if a.is_i64() {
-                    a.clone()
+                    json!(a.as_i64().unwrap_or(0) + row["c"].as_i64().unwrap_or(0))
                 } else {
                     json!(3.0 * a.as_f64().unwrap_or(0.0))
                 };
@@ -381,6 +398,10 @@ mod tests {
             inputs: Vec<PredictInput>,
         ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
             Box::pin(async move {
+                self.calls.fetch_add(1, Ordering::SeqCst);
+                if let Some(c) = &self.cancel {
+                    c.cancel();
+                }
                 let mut out = Vec::new();
                 for i in inputs {
                     out.push(self.predict(i).await?);
@@ -391,8 +412,12 @@ mod tests {
     }
 
     fn block() -> ExplainPermutation {
+        block_with(Mock::default())
+    }
+
+    fn block_with(mock: Mock) -> ExplainPermutation {
         let mut r = PredictorRegistry::new();
-        r.register(Arc::new(Mock)).unwrap();
+        r.register(Arc::new(mock)).unwrap();
         ExplainPermutation::new(Arc::new(r))
     }
 
@@ -448,6 +473,15 @@ mod tests {
         batch: &RecordBatch,
         config: Value,
     ) -> Result<(Manifest, BTreeMap<String, f64>, PathBuf), Error> {
+        run_with(block(), &CancelSource::new(), batch, config).await
+    }
+
+    async fn run_with(
+        block: ExplainPermutation,
+        cancel: &CancelSource,
+        batch: &RecordBatch,
+        config: Value,
+    ) -> Result<(Manifest, BTreeMap<String, f64>, PathBuf), Error> {
         let store = Arc::new(MemoryStore::new());
         let inputs = stage(&store, batch).await;
         let wd = tempfile::tempdir().unwrap().keep();
@@ -456,10 +490,10 @@ mod tests {
             wd,
             Arc::clone(&store) as Arc<dyn ArtifactStore>,
             config,
-            CancelSource::new().token(),
+            cancel.token(),
             Arc::new(MemorySecretProvider::default()),
         );
-        let BlockOutcome::Produced(d) = block().run(&ctx, inputs).await? else {
+        let BlockOutcome::Produced(d) = block.run(&ctx, inputs).await? else {
             panic!("expected Produced");
         };
         let draft = d.get(EXPLANATION).unwrap();
@@ -485,6 +519,9 @@ mod tests {
         assert_eq!(man.metadata["metric"], "rmse");
         assert_eq!(man.metadata["n_repeats"], 5);
         assert_eq!(man.metadata["rows"], 24);
+        assert_eq!(man.metadata["seed"], 1);
+        assert_eq!(man.metadata["target"], "y");
+        assert!(!man.metadata.contains_key("positive"));
         assert_eq!(man.kind, ArtifactKind::Metrics);
     }
 
@@ -497,21 +534,86 @@ mod tests {
         assert!(m["a.importance_mean"] > 0.1, "{m:?}");
         assert!(m["b.importance_mean"].abs() < 1e-12);
         assert_eq!(man.metadata["ranking"], json!(["a", "b"]));
+        assert_eq!(man.metadata["positive"], 1);
+    }
+
+    /// `y = a` except rows 0, 2, 4 (so F1 differs per positive class); `c` is 1 on a few rows
+    /// where `a = 0`, so permuting `c` can make `a + c = 2`, a class the baseline never predicts.
+    fn imbalanced_batch(with_c: bool) -> RecordBatch {
+        let a: Vec<i64> = (0..24).map(|i| i % 2).collect();
+        let c: Vec<i64> = (0..24).map(|i| i64::from(i % 4 == 0 && i > 4)).collect();
+        let y: Vec<i64> = a
+            .iter()
+            .enumerate()
+            .map(|(i, &v)| if i < 5 && i % 2 == 0 { 1 } else { v })
+            .collect();
+        let b: ArrayRef = Arc::new(Int64Array::from((0..24).collect::<Vec<i64>>()));
+        let mut cols = vec![("a", Arc::new(Int64Array::from(a)) as ArrayRef), ("b", b)];
+        if with_c {
+            cols.push(("c", Arc::new(Int64Array::from(c)) as _));
+        }
+        cols.push(("y", Arc::new(Int64Array::from(y)) as _));
+        RecordBatch::try_from_iter(cols).unwrap()
     }
 
     #[tokio::test]
-    async fn same_seed_same_artifact_id() {
+    async fn explicit_positive_is_kept_in_the_loop() {
+        // With `positive` dropped in the loop, F1 would be computed for the larger class and the
+        // unused `b` would show a non-zero importance. The batch has no `c`.
+        let cfg = json!({"metric": "f1", "positive": 0, "features": ["a", "b"], "n_repeats": 3});
+        let (man, m, _) = run(&imbalanced_batch(false), cfg).await.unwrap();
+        assert!(m["b.importance_mean"].abs() < 1e-12, "{m:?}");
+        assert!(m["a.importance_mean"] > 0.0, "{m:?}");
+        assert_eq!(man.metadata["positive"], 0);
+    }
+
+    #[tokio::test]
+    async fn new_class_in_permuted_run_is_a_clear_error() {
+        let cfg = json!({"metric": "f1", "features": ["c"], "n_repeats": 20});
+        let e = run(&imbalanced_batch(true), cfg).await.unwrap_err();
+        assert!(
+            matches!(&e, Error::Runtime(m) if m.starts_with("feature `c`: ")),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn cancellation_stops_before_the_next_predict_batch() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(CancelSource::new());
+        let mock = Mock {
+            calls: Arc::clone(&calls),
+            cancel: Some(Arc::clone(&cancel)),
+        };
+        // The mock cancels during the baseline call: no permuted batch may follow.
+        let e = run_with(
+            block_with(mock),
+            &cancel,
+            &reg_batch(),
+            json!({"metric": "rmse"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(e, Error::Cancelled), "{e:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn same_seed_same_values_and_artifact_id() {
         let cfg = json!({"metric": "mae", "seed": 7, "n_repeats": 3});
         let store = MemoryStore::new();
         let mut ids = Vec::new();
+        let mut all = Vec::new();
         for c in [
             cfg.clone(),
-            cfg.clone(),
+            cfg,
             json!({"metric": "mae", "seed": 8, "n_repeats": 3}),
         ] {
-            let (man, _, path) = run(&reg_batch(), c).await.unwrap();
+            let (man, m, path) = run(&reg_batch(), c).await.unwrap();
             ids.push(store.put(man, PayloadSource::File(&path)).await.unwrap());
+            all.push(m);
         }
+        assert_eq!(all[0], all[1]);
         assert_eq!(ids[0], ids[1]);
         assert_ne!(ids[0], ids[2]);
     }
@@ -522,6 +624,9 @@ mod tests {
             .await
             .unwrap();
         assert!(!m.contains_key("b.importance_mean"));
+        let (_, full, _) = run(&reg_batch(), json!({"metric": "rmse"})).await.unwrap();
+        assert_eq!(m["a.importance_mean"], full["a.importance_mean"]);
+        assert_eq!(m["a.importance_std"], full["a.importance_std"]);
         assert_eq!(man.metadata["ranking"], json!(["a"]));
 
         let e = run(&reg_batch(), json!({"metric": "rmse", "features": ["zzz"]}))
@@ -558,6 +663,13 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn std_is_population_and_ranking_breaks_ties_by_name() {
+        assert_eq!(mean_std(&[1.0, 3.0]), (2.0, 1.0)); // ddof = 0 (ddof = 1 would be 1.414…)
+        let means = BTreeMap::from([("b", 0.5), ("a", 0.5), ("c", 0.9), ("d", -0.1)]);
+        assert_eq!(rank(&means), ["c", "a", "b", "d"]);
     }
 
     #[test]

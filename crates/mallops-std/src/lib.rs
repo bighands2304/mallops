@@ -130,7 +130,6 @@ pub(crate) fn check_http_url(
     feature = "external",
     feature = "train-smartcore",
     feature = "evaluate",
-    feature = "explain",
     feature = "predict-batch",
     feature = "validate",
     feature = "join"

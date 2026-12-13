@@ -23,6 +23,8 @@ mallops serve [PACKAGE_ID] \
   [--max-body-bytes <N>] \
   [--timeout <SECS>] \
   [--max-concurrency <N>] \
+  [--max-batch-size <N>] \
+  [--max-batch-delay-ms <MS>] \
   [--auth-token-secret <NAME>]
 ```
 
@@ -52,6 +54,8 @@ serve:
 | Max request body | `--max-body-bytes <N>` | — | `10485760` (10 MiB) |
 | Request timeout | `--timeout <SECS>` | — | `30` s |
 | Max concurrent requests | `--max-concurrency <N>` | — | `64` |
+| Max dynamic batch size | `--max-batch-size <N>` <!-- md:since 0.2.0 --> | — | `1` (disabled) |
+| Max dynamic batch delay | `--max-batch-delay-ms <MS>` <!-- md:since 0.2.0 --> | — | `5` ms (used only when `--max-batch-size > 1`; ignored otherwise) |
 | Allow code-executing flavors | `--trust-unsafe-flavors` | — | `false` |
 | Bearer auth secret name | `--auth-token-secret <NAME>` | — | none (unauthenticated) |
 
@@ -74,20 +78,30 @@ serve:
 
 ### Startup and shutdown
 
-- Once the package and predictor are loaded and the listener is bound, the CLI prints:
+<!-- md:changed 0.2.0 -->
+
+- The CLI binds the TCP listener and starts the HTTP server **before** loading the initial package,
+  so `GET /health` and `GET /ready` are reachable while the model loads. During initial load,
+  `GET /health` returns `200 OK` with `"package": null` and `"flavor": null`, `GET /ready` returns
+  `503 Service Unavailable` (`{"status":"loading"}`), and `POST /predict` returns
+  `503 Service Unavailable` (`{"error":"package not loaded"}`).
+- Only **after** the initial package and predictor finish loading does the CLI print:
   ```text
   serving <artifact-id> on http://<addr>
   ```
+  If the initial load fails, the server shuts down and the CLI exits with an error.
 - Graceful shutdown is triggered by `Ctrl-C` (`SIGINT`) on all platforms and `SIGTERM` on Unix.
   In-flight requests finish before the server drops the active `LoadedPredictor` (terminating any
-  external Python worker) and removes its temporary package directory.
+  external Python worker) and removes its temporary package directory. If `SIGTERM` (or `SIGINT`)
+  arrives while the initial package is still loading, the process waits for the initial load to
+  finish before exiting.
 
 ## HTTP endpoints
 
 ### `GET /health`
 
-Liveness and readiness probe. Always unauthenticated and exempt from the request timeout and
-concurrency limiter so health checks do not fail with `503` when `/predict` is saturated.
+Liveness probe. Always unauthenticated and exempt from the request timeout and concurrency limiter
+so health checks do not fail with `503` when `/predict` is saturated.
 
 **Response (`200 OK`):**
 
@@ -99,7 +113,38 @@ concurrency limiter so health checks do not fail with `503` when `/predict` is s
 }
 ```
 
-After a hot-swap, `package` (and `flavor`) immediately report the newly active package.
+<!-- md:changed 0.2.0 --> While the initial package is loading (before the first load completes),
+`GET /health` still returns `200 OK`, with `"package": null` and `"flavor": null`. After a
+hot-swap, `package` (and `flavor`) immediately report the newly active package.
+
+### `GET /ready`
+
+<!-- md:since 0.2.0 -->
+
+Readiness probe. Always unauthenticated and exempt from the request timeout, concurrency limiter,
+and request guard so orchestrators can probe readiness even when `/predict` is saturated.
+
+**Before the initial package finishes loading (`503 Service Unavailable`):**
+
+```json
+{
+  "status": "loading"
+}
+```
+
+**Once a package is loaded (`200 OK`):**
+
+```json
+{
+  "status": "ok",
+  "package": "<64-hex-artifact-id>",
+  "flavor": "smartcore-logistic"
+}
+```
+
+During a `SIGHUP` hot-swap, `GET /ready` remains `200 OK` (reporting the previous package until the
+swap commits, then the new package) because the server stays ready to serve traffic throughout the
+reload.
 
 ### `POST /predict`
 
@@ -136,6 +181,37 @@ Runs inference against the active package's optional fitted transform and `Predi
   `Error::Config` if `mallops-std` was compiled without the `preprocess-tabular` feature.
 - **Package without a transform:** rows are passed directly to the predictor.
 
+#### Dynamic batching
+
+<!-- md:since 0.2.0 -->
+
+Dynamic batching is disabled by default (`--max-batch-size 1`). Passing `--max-batch-size <N>`
+with `N > 1` coalesces concurrent `POST /predict` requests into a single
+`LoadedPredictor::predict_batch` call:
+
+- **Row-based sizing:** the batcher counts input rows (a single JSON object is `1` row; an array of
+  `K` objects is `K` rows).
+- **Flush triggers:** a pending batch is dispatched as soon as it reaches `--max-batch-size` rows
+  or `--max-batch-delay-ms` (default `5` ms) has elapsed since the first queued request arrived.
+- **Oversized and splitting rules:** if an arriving request does not fit in the remaining capacity
+  of the current pending batch, the current batch is flushed immediately and the arriving request
+  starts the next batch. A single request with more than `--max-batch-size` rows is dispatched on
+  its own without splitting. Empty batches (`[]`) never enter the queue and return `200 OK` with
+  `[]` immediately.
+- **Per-request transform:** any bundled `FittedTransform::apply_json` runs per request **before**
+  entering the batch queue, so invalid inputs still return `400 Bad Request` immediately without
+  affecting other callers.
+- **Hot-swap isolation:** only requests targeting the same loaded package state are coalesced;
+  requests from before and after a `SIGHUP` hot-swap are never mixed in one `predict_batch` call.
+- **Cancellation and error isolation:** queued requests whose caller already timed out (`504`) are
+  discarded before dispatch. If a coalesced batch with more than one request fails in the
+  predictor, each request in the batch is retried individually so a single bad input returns `500`
+  only to its caller while valid requests still receive `200 OK`.
+- **Configuration validation:** `--max-batch-size 0` is rejected (`Error::Config`). When
+  `--max-batch-size > 1`, `--max-batch-delay-ms` must be strictly less than `--timeout`
+  (`delay >= timeout` is rejected with `Error::Config`). When `--max-batch-size` is `1`,
+  `--max-batch-delay-ms` is ignored.
+
 #### Middleware order
 
 Every `POST /predict` request passes through the following layers in order:
@@ -158,7 +234,7 @@ All error responses — including `400` and `413` — are returned as JSON `{"er
 | `401 Unauthorized` | Missing `Authorization` header, scheme other than `Bearer`, or invalid token. Includes `WWW-Authenticate: Bearer` and a generic error message. |
 | `413 Payload Too Large` | Request body exceeds `--max-body-bytes` (default 10 MiB). |
 | `500 Internal Server Error` | Predictor runtime error, or predictor returned non-JSON bytes (`PredictInput::Bytes`; the detail `"non-JSON prediction"` goes to the `warn` log only). The client always receives `{"error":"prediction failed"}`; the request body is never echoed. |
-| `503 Service Unavailable` | Concurrency limit (`--max-concurrency`, default 64) reached. |
+| `503 Service Unavailable` | Concurrency limit (`--max-concurrency`, default 64) reached, or initial package not yet loaded (`{"error":"package not loaded"}` <!-- md:since 0.2.0 -->). |
 | `504 Gateway Timeout` | Request exceeded `--timeout` (default 30 s). |
 
 ## Security and hardening
@@ -175,7 +251,7 @@ Pass `--auth-token-secret <NAME>` to require `Authorization: Bearer <token>` on 
   the raw `Secret`), comparing incoming tokens in constant time via `blake3::Hash` equality.
 - Missing header, non-`Bearer` scheme, and wrong token all return `401 Unauthorized` with
   `WWW-Authenticate: Bearer` and the same generic error message.
-- `GET /health` remains unauthenticated for liveness/readiness probes.
+- `GET /health` and `GET /ready` remain unauthenticated for liveness and readiness probes.
 - The server binds to `127.0.0.1` by default. **Whenever you bind to `0.0.0.0` or another
   non-loopback address, enable `--auth-token-secret`** and terminate TLS at a reverse proxy.
 
@@ -190,8 +266,8 @@ every hot-swap. See [SPEC §4.1 Trust model](../SPEC.md#41-trust-model) and
 ### Request logging (metadata only)
 
 Each `POST /predict` request emits a single structured `tracing::info!` event containing metadata only:
-`method`, `path`, `status`, `latency_ms`, `req_bytes`, and `resp_bytes`. `GET /health` and unknown
-routes are not logged.
+`method`, `path`, `status`, `latency_ms`, `req_bytes`, and `resp_bytes`. `GET /health`,
+`GET /ready`, and unknown routes are not logged.
 
 - Request and response bodies are **never** logged.
 - `4xx` responses log only metadata (error details from JSON parsing or `apply_json` are not logged
@@ -240,7 +316,8 @@ kill -HUP <pid>
   `mallops-std` for load and trust failures) and the server continues serving the previous package without interruption.
 - **Schema change warning:** if the new package has a different `io_schema`, the swap completes and
   logs a `tracing` `warn` (`mallops-std`).
-- **Health update:** `GET /health` immediately reports the new `package` id and `flavor`.
+- **Health and readiness update:** `GET /health` and `GET /ready` immediately report the new
+  `package` id and `flavor` (`GET /ready` stays `200 OK` throughout the swap).
 
 ### Operational notes for `SIGHUP`
 
@@ -260,7 +337,14 @@ kill -HUP <pid>
 - **Non-preemptive timeout for synchronous predictors:** `SmartcorePredictor` evaluates in-process
   within a single poll, so `tokio::time::timeout` cannot preempt it mid-computation. If a large
   batch exceeds `--timeout`, the `504` is sent only after the computation finishes, and CPU-heavy
-  batches can occupy a Tokio worker thread. Bound batch size with `--max-body-bytes`.
+  batches can occupy a Tokio worker thread. Bound batch size with `--max-body-bytes` (per request)
+  and `--max-batch-size` (when dynamic batching is enabled).
+- **Single in-flight prediction with dynamic batching:** when `--max-batch-size > 1`, the batcher
+  dispatches `predict_batch` sequentially (at most one prediction task in flight at a time, with
+  the queue bounded by `--max-concurrency`).
+- **Queue wait counts toward `--timeout`:** with dynamic batching enabled, time spent waiting in
+  the batch queue counts against each request's `--timeout` budget. Setting `--max-batch-delay-ms`
+  greater than or equal to `--timeout` is rejected at startup (`Error::Config`).
 - **Serialized external worker:** `ExternalPythonPredictor` serializes requests through an async
   mutex. Request timeouts work asynchronously on I/O, but timing out drops the request and kills
   the Python worker process, which restarts automatically on the next request.
@@ -290,12 +374,21 @@ server.run(listener, shutdown_signal).await?;
 
 - **`ServeOptions`** (`#[non_exhaustive]`, `Default`): holds `host` (`"127.0.0.1"`), `port`
   (`8080`), `max_body_bytes` (10 MiB), `timeout` (30 s), `max_concurrency` (`64`),
-  `trust_unsafe_flavors` (`false`), and `auth_token: Option<Secret>` (`None`; an empty token fails
-  with `Error::Config`). `host` and `port` are configuration values for callers/CLI; binding the
-  `TcpListener` is the caller's responsibility.
-- **`Server::load(store, id, predictors, opts)`:** verifies and materializes the package into a
-  server-owned temporary directory via `Package::load`, enforces `predictors.get(flavor,
-  opts.trust_unsafe_flavors)`, and loads the optional `FittedTransform` and `LoadedPredictor`.
+  `max_batch_size` <!-- md:since 0.2.0 --> (`1`, disabled; `0` fails with `Error::Config`),
+  `max_batch_delay` <!-- md:since 0.2.0 --> (`5 ms`; used only when `max_batch_size > 1`;
+  `max_batch_delay >= timeout` fails with `Error::Config`), `trust_unsafe_flavors` (`false`), and
+  `auth_token: Option<Secret>` (`None`; an empty token fails with `Error::Config`). `host` and
+  `port` are configuration values for callers/CLI; binding the `TcpListener` is the caller's
+  responsibility.
+- **`Server::new(opts)`** <!-- md:since 0.2.0 -->: validates `opts` and constructs a `Server` with
+  no package loaded yet. Bind a `TcpListener`, start `server.run(...)` (serving `GET /health` with
+  `null` package/flavor and `GET /ready` with `503 {"status":"loading"}`), and perform the initial
+  load via `handle.swap(...)`.
+- **`Server::load(store, id, predictors, opts)`:** convenience constructor equivalent to
+  `Server::new(opts)` followed by an initial `handle.swap(store, id, predictors)` — verifies and
+  materializes the package into a server-owned temporary directory via `Package::load`, enforces
+  `predictors.get(flavor, opts.trust_unsafe_flavors)`, and loads the optional `FittedTransform` and
+  `LoadedPredictor`.
 - **`Server::handle(&self) -> ServeHandle`:** returns a cheaply `Clone`able handle for hot-swaps.
 - **`Server::run(self, listener, shutdown)`:** serves HTTP/1.1 on `listener` until `shutdown`
   resolves, drains in-flight requests, and drops the active state (predictor + temporary directory).

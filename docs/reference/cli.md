@@ -157,7 +157,7 @@ Re-running without changes hits the cache for every node (`0 executed, 8 cached`
 
 ## `mallops serve`
 
-Serves a packaged model over HTTP (`GET /health`, `POST /predict`) outside the batch DAG.
+Serves a packaged model over HTTP (`GET /health`, `GET /ready` <!-- md:since 0.2.0 -->, `POST /predict`) outside the batch DAG.
 
 ```bash
 mallops serve [PACKAGE_ID] [OPTIONS]
@@ -165,7 +165,7 @@ mallops serve [PACKAGE_ID] [OPTIONS]
 
 - **Precedence:** CLI flags > `serve:` in `mallops.yaml` > defaults. Requires a persistent store (`store.kind: local`, or `object` on a cloud URL) and logs at `INFO` by default.
 - **Signals:** `Ctrl-C` / `SIGTERM` shuts down gracefully; on Unix, `SIGHUP` reloads `runs/latest.json` (ignored when an explicit `PACKAGE_ID` was given).
-- See the [`mallops serve` reference](serve.md) for all flags, defaults, endpoints, bearer auth, `SIGHUP` hot-swap behavior, and reverse-proxy guidance.
+- See the [`mallops serve` reference](serve.md) for all flags, defaults, endpoints, dynamic batching, bearer auth, `SIGHUP` hot-swap behavior, and reverse-proxy guidance.
 
 ---
 

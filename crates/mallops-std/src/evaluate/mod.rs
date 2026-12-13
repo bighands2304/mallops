@@ -298,24 +298,24 @@ impl Col<'_> {
     }
 }
 
-enum Truth {
+pub(crate) enum Truth {
     Classification(Vec<Label>),
     Regression(Vec<f64>),
     Clustering(Vec<Label>),
 }
 
-struct TestSet {
-    rows: Vec<Value>,
-    truth: Truth,
+pub(crate) struct TestSet {
+    pub(crate) rows: Vec<Value>,
+    pub(crate) truth: Truth,
 }
 
-fn resolve_target(cfg: &Config, manifest: &Manifest) -> Result<String, Error> {
+pub(crate) fn resolve_target(target: Option<&str>, manifest: &Manifest) -> Result<String, Error> {
     let meta = manifest
         .metadata
         .get("target")
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty());
-    match (cfg.target.as_deref(), meta) {
+    match (target, meta) {
         (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
             "with.target `{c}` differs from the test set's metadata target `{m}`"
         ))),
@@ -326,7 +326,7 @@ fn resolve_target(cfg: &Config, manifest: &Manifest) -> Result<String, Error> {
     }
 }
 
-fn load_test_set(
+pub(crate) fn load_test_set(
     task: Task,
     path: &std::path::Path,
     model: &Manifest,
@@ -348,7 +348,11 @@ fn load_test_set(
     Ok(TestSet { rows, truth })
 }
 
-fn score(truth: &Truth, positive: Option<&Label>, pred: &Predictions) -> Result<Metrics, Error> {
+pub(crate) fn score(
+    truth: &Truth,
+    positive: Option<&Label>,
+    pred: &Predictions,
+) -> Result<Metrics, Error> {
     match truth {
         Truth::Classification(y_true) => {
             let y_pred = pred
@@ -427,7 +431,9 @@ impl Block for Evaluate {
                     .label
                     .clone()
                     .ok_or_else(|| Error::Config("`label` is required for clustering".into()))?,
-                Task::Classification | Task::Regression => resolve_target(&cfg, test.manifest())?,
+                Task::Classification | Task::Regression => {
+                    resolve_target(cfg.target.as_deref(), test.manifest())?
+                }
             };
 
             // The pipeline is trusted at run time (ADR-0007 D7): code-executing flavors allowed.

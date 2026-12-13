@@ -7,6 +7,7 @@ core/noop                    1.0.0    custom      in?:blob                      
 std/evaluate.classification  0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/evaluate.clustering      0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/evaluate.regression      0.1.0    evaluate    model:model,test:features                           metrics:metrics
+std/explain.permutation      0.1.0    evaluate    model:model,test:features                           explanation:metrics
 std/external                 0.1.0    custom      -                                                   -
 std/ingest.csv               0.2.0    ingest      -                                                   dataset:dataset
 std/ingest.parquet           0.2.0    ingest      -                                                   dataset:dataset

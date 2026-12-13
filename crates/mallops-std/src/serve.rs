@@ -7,14 +7,25 @@
 //! the model. [`Server::run`] serves until the shutdown future resolves.
 //!
 //! Endpoints:
-//! - `GET /health` → `200 {"status":"ok","package":ID,"flavor":F}`; no auth, timeout or
-//!   concurrency limit, so a liveness probe never gets `503` from a busy server.
+//! - `GET /health` → `200 {"status":"ok","package":ID,"flavor":F}` (`package` and `flavor` are
+//!   `null` until the first package is loaded); no auth, timeout or concurrency limit, so a
+//!   liveness probe never gets `503` from a busy server.
+//! - `GET /ready` → `503 {"status":"loading"}` until the first package is loaded, then
+//!   `200 {"status":"ready","package":ID,"flavor":F}` (also during a hot swap); same exemptions
+//!   as `/health`.
 //! - `POST /predict`: a JSON object is one row and returns one object; an array of objects is a
 //!   batch and returns an array in the same order. With a transform the rows go through
 //!   [`FittedTransform::apply_json`] and the model's `io_schema.input` columns are sent to the
 //!   predictor. Errors are `{"error": msg}`: `400` bad JSON or transform input, `401` missing or
 //!   wrong `Authorization: Bearer` token, `413` body over [`ServeOptions::max_body_bytes`], `503`
-//!   concurrency limit reached, `504` timeout, `500` predictor failure (generic message).
+//!   concurrency limit reached or no package loaded yet, `504` timeout, `500` predictor failure
+//!   (generic message).
+//!
+//! Dynamic batching ([`ServeOptions::max_batch_size`] > 1): `/predict` rows are queued and one
+//! task calls the predictor once per batch (flushed at `max_batch_size` rows or
+//! `max_batch_delay` after the first queued request); each caller gets back its own rows. If a
+//! multi-request batch fails, its requests are retried one by one so a bad request does not fail
+//! the others.
 //!
 //! Request logs (`tracing` INFO) carry only method, path, status, latency and byte sizes, never
 //! bodies; the predictor error of a `500` is logged at WARN and may quote the worker's stderr.
@@ -38,14 +49,15 @@ use axum::routing::{get, post};
 use mallops_core::Manifest;
 use mallops_core::{ArtifactId, ArtifactStore, Error, Secret};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, Semaphore, mpsc, oneshot};
+use tokio::time::Instant as TokioInstant;
 
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
 use crate::Package;
 use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry};
 
-/// Options of [`Server::load`].
+/// Options of [`Server::new`] and [`Server::load`].
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ServeOptions {
@@ -63,6 +75,13 @@ pub struct ServeOptions {
     pub trust_unsafe_flavors: bool,
     /// Bearer token required by `/predict`; `None` disables auth.
     pub auth_token: Option<Secret>,
+    /// Dynamic batching: most rows sent to the predictor in one call. `1` (default) disables it;
+    /// `0` is rejected.
+    pub max_batch_size: usize,
+    /// Dynamic batching: longest a request waits in the queue for more rows, counted from the
+    /// first one (default 5 ms). Used only when `max_batch_size > 1`, where it must be below
+    /// [`ServeOptions::timeout`].
+    pub max_batch_delay: Duration,
 }
 
 impl Default for ServeOptions {
@@ -75,6 +94,8 @@ impl Default for ServeOptions {
             max_concurrency: 64,
             trust_unsafe_flavors: false,
             auth_token: None,
+            max_batch_size: 1,
+            max_batch_delay: Duration::from_millis(5),
         }
     }
 }
@@ -147,12 +168,29 @@ impl LoadedState {
     }
 }
 
+/// A queued `/predict` request: rows already transformed for `state`.
+struct Entry {
+    state: Arc<LoadedState>,
+    inputs: Vec<PredictInput>,
+    reply: oneshot::Sender<Result<Vec<PredictInput>, Error>>,
+}
+
+/// Batching parameters and the queue's receiver, taken by [`Server::run`].
+struct Batching {
+    rx: mpsc::Receiver<Entry>,
+    max_rows: usize,
+    max_delay: Duration,
+}
+
 /// State shared by the server and its [`ServeHandle`]s.
 struct Shared {
-    current: RwLock<Arc<LoadedState>>,
+    /// `None` until the first package is loaded.
+    current: RwLock<Option<Arc<LoadedState>>>,
     /// Serializes swaps (and the id comparison).
     swapping: Mutex<()>,
     trust: bool,
+    /// Queue of the batching task; `None` when batching is off.
+    queue: Option<mpsc::Sender<Entry>>,
 }
 
 /// Swaps the served package while the server runs (cheap to clone).
@@ -160,20 +198,19 @@ struct Shared {
 pub struct ServeHandle(Arc<Shared>);
 
 impl ServeHandle {
-    fn current(&self) -> Arc<LoadedState> {
+    fn current(&self) -> Option<Arc<LoadedState>> {
         // Clone and release: the lock is never held across an await.
-        Arc::clone(
-            &self
-                .0
-                .current
-                .read()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        self.0
+            .current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Loads package `id` with the server's trust policy and swaps it in atomically; requests in
     /// flight finish on the old package. Returns `false` (and does nothing) if `id` is already
-    /// served. Swaps are serialized.
+    /// served. Swaps are serialized. On a server created with [`Server::new`] the first swap is
+    /// the initial load.
     ///
     /// # Errors
     ///
@@ -187,15 +224,29 @@ impl ServeHandle {
     ) -> Result<bool, Error> {
         let _serial = self.0.swapping.lock().await;
         let old = self.current();
-        if old.id == *id {
+        if old.as_ref().is_some_and(|o| o.id == *id) {
             return Ok(false);
         }
         let new = match LoadedState::load(store, id, predictors, self.0.trust).await {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(package = %id, error = %e, "swap failed, still serving {}", old.id);
+                match &old {
+                    Some(o) => {
+                        tracing::warn!(package = %id, error = %e, "swap failed, still serving {}", o.id);
+                    }
+                    None => tracing::warn!(package = %id, error = %e, "initial load failed"),
+                }
                 return Err(e);
             }
+        };
+        let Some(old) = old else {
+            *self
+                .0
+                .current
+                .write()
+                .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(new));
+            tracing::info!(package = %id, "package loaded");
+            return Ok(true);
         };
         if new.io_schema != old.io_schema {
             tracing::warn!(old = %old.id, new = %id, "the new package has a different io_schema");
@@ -204,7 +255,7 @@ impl ServeHandle {
             .0
             .current
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(new);
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(new));
         tracing::info!(old = %old.id, new = %id, "package swapped");
         // ponytail: the last Arc removes the old package dir synchronously on this thread
         // (large models = a short stall); move it to spawn_blocking if that matters.
@@ -225,23 +276,38 @@ pub struct Server {
     handle: ServeHandle,
     guard: Arc<Guard>,
     max_body_bytes: usize,
+    batching: Option<Batching>,
 }
 
 impl Server {
     /// Loads package `id` from `store` into a temporary directory owned by the server, gates its
-    /// flavor, and loads its transform and model.
+    /// flavor, and loads its transform and model: [`Server::new`] plus the first
+    /// [`ServeHandle::swap`].
     ///
     /// # Errors
     ///
     /// [`Error::Config`] if `id` is not a package, the flavor has no predictor or needs trust,
-    /// the auth token is empty, `max_concurrency` is 0, or the package has a transform without
-    /// the `preprocess-tabular` feature; any other [`Error`] of the load.
+    /// the package has a transform without the `preprocess-tabular` feature, or the options are
+    /// invalid (see [`Server::new`]); any other [`Error`] of the load.
     pub async fn load(
         store: &dyn ArtifactStore,
         id: &ArtifactId,
         predictors: &PredictorRegistry,
         opts: ServeOptions,
     ) -> Result<Self, Error> {
+        let server = Self::new(opts)?;
+        server.handle.swap(store, id, predictors).await?;
+        Ok(server)
+    }
+
+    /// A server with no package yet: `/ready` and `/predict` answer `503` until the first
+    /// [`ServeHandle::swap`] succeeds.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if the auth token is empty, `max_concurrency` or `max_batch_size` is 0,
+    /// or `max_batch_size > 1` with `max_batch_delay >= timeout`.
+    pub fn new(opts: ServeOptions) -> Result<Self, Error> {
         let token = match &opts.auth_token {
             Some(t) if t.expose().trim().is_empty() => {
                 return Err(Error::Config("the auth token is empty".into()));
@@ -252,12 +318,33 @@ impl Server {
         if opts.max_concurrency == 0 {
             return Err(Error::Config("max_concurrency must be at least 1".into()));
         }
-        let state = LoadedState::load(store, id, predictors, opts.trust_unsafe_flavors).await?;
+        if opts.max_batch_size == 0 {
+            return Err(Error::Config("max_batch_size must be at least 1".into()));
+        }
+        let batching = opts.max_batch_size > 1;
+        if batching && opts.max_batch_delay >= opts.timeout {
+            return Err(Error::Config(
+                "max_batch_delay must be below the request timeout".into(),
+            ));
+        }
+        // The queue holds at most one entry per permit: the semaphore is the backpressure.
+        let (queue, batching) = if batching {
+            let (tx, rx) = mpsc::channel(opts.max_concurrency);
+            let b = Batching {
+                rx,
+                max_rows: opts.max_batch_size,
+                max_delay: opts.max_batch_delay,
+            };
+            (Some(tx), Some(b))
+        } else {
+            (None, None)
+        };
         Ok(Self {
             handle: ServeHandle(Arc::new(Shared {
-                current: RwLock::new(Arc::new(state)),
+                current: RwLock::new(None),
                 swapping: Mutex::new(()),
                 trust: opts.trust_unsafe_flavors,
+                queue,
             })),
             guard: Arc::new(Guard {
                 timeout: opts.timeout,
@@ -265,6 +352,7 @@ impl Server {
                 token,
             }),
             max_body_bytes: opts.max_body_bytes,
+            batching,
         })
     }
 
@@ -285,11 +373,16 @@ impl Server {
         listener: tokio::net::TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), Error> {
+        if let Some(b) = self.batching {
+            // The task owns only the receiver: it ends when the last sender (in `Shared`) drops.
+            tokio::spawn(batch_loop(b.rx, b.max_rows, b.max_delay));
+        }
         let predict = post(predict)
             .layer(DefaultBodyLimit::max(self.max_body_bytes))
             .layer(from_fn_with_state(self.guard, guard));
         let app = Router::new()
             .route("/health", get(health))
+            .route("/ready", get(ready))
             .route("/predict", predict)
             .with_state(self.handle);
         axum::serve(listener, app)
@@ -369,7 +462,21 @@ fn authorized(headers: &HeaderMap, want: &blake3::Hash) -> bool {
 
 async fn health(State(h): State<ServeHandle>) -> Response {
     let s = h.current();
-    axum::Json(json!({ "status": "ok", "package": s.id, "flavor": s.flavor })).into_response()
+    let package = s.as_ref().map(|s| s.id);
+    let flavor = s.as_ref().map(|s| s.flavor.as_str());
+    axum::Json(json!({ "status": "ok", "package": package, "flavor": flavor })).into_response()
+}
+
+async fn ready(State(h): State<ServeHandle>) -> Response {
+    match h.current() {
+        Some(s) => axum::Json(json!({ "status": "ready", "package": s.id, "flavor": s.flavor }))
+            .into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({ "status": "loading" })),
+        )
+            .into_response(),
+    }
 }
 
 async fn predict(State(h): State<ServeHandle>, body: Result<Bytes, BytesRejection>) -> Response {
@@ -386,6 +493,12 @@ async fn predict(State(h): State<ServeHandle>, body: Result<Bytes, BytesRejectio
 }
 
 async fn answer(h: &ServeHandle, body: &[u8]) -> Result<Value, Fail> {
+    let state = h.current().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "package not loaded".to_owned(),
+        )
+    })?;
     // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
     // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
     let value: Value = serde_json::from_slice(body)
@@ -401,17 +514,26 @@ async fn answer(h: &ServeHandle, body: &[u8]) -> Result<Value, Fail> {
     if rows.is_empty() {
         return Ok(json!([]));
     }
-    let state = h.current();
     let inputs = state.inputs(rows)?;
-    let n = inputs.len();
-    let outputs = state.loaded.predict_batch(inputs).await.map_err(internal)?;
-    if outputs.len() != n {
-        return Err(internal(Error::Runtime(format!(
-            "predictor returned {} outputs for {n} rows",
-            outputs.len()
-        ))));
+    let outputs = match &h.0.queue {
+        None => predict_rows(&state, inputs).await,
+        Some(queue) => {
+            let (reply, rx) = oneshot::channel();
+            let entry = Entry {
+                state,
+                inputs,
+                reply,
+            };
+            match queue.send(entry).await {
+                Ok(()) => rx
+                    .await
+                    .unwrap_or_else(|_| Err(Error::Runtime("batcher stopped".into()))),
+                Err(_) => Err(Error::Runtime("batcher stopped".into())),
+            }
+        }
     }
-    let mut values = Vec::with_capacity(n);
+    .map_err(internal)?;
+    let mut values = Vec::with_capacity(outputs.len());
     for o in outputs {
         let PredictInput::Json(v) = o else {
             return Err(internal(Error::Runtime("non-JSON prediction".into())));
@@ -425,11 +547,97 @@ async fn answer(h: &ServeHandle, body: &[u8]) -> Result<Value, Fail> {
     })
 }
 
+/// One predictor call; checks that it returns one output per input.
+async fn predict_rows(
+    state: &LoadedState,
+    inputs: Vec<PredictInput>,
+) -> Result<Vec<PredictInput>, Error> {
+    let n = inputs.len();
+    let outputs = state.loaded.predict_batch(inputs).await?;
+    if outputs.len() != n {
+        return Err(Error::Runtime(format!(
+            "predictor returned {} outputs for {n} rows",
+            outputs.len()
+        )));
+    }
+    Ok(outputs)
+}
+
+/// The batching task: groups queued entries of the same state up to `max_rows` rows or
+/// `max_delay` after the first, and runs one predictor call at a time. Ends when the queue
+/// closes. No axum types: reusable by other front ends.
+async fn batch_loop(mut rx: mpsc::Receiver<Entry>, max_rows: usize, max_delay: Duration) {
+    let mut carry: Option<Entry> = None;
+    loop {
+        let first = match carry.take() {
+            Some(e) => e,
+            None => match rx.recv().await {
+                Some(e) => e,
+                None => return,
+            },
+        };
+        // The caller already gave up (timeout): skip the work.
+        if first.reply.is_closed() {
+            continue;
+        }
+        let mut rows = first.inputs.len();
+        let mut batch = vec![first];
+        let deadline = TokioInstant::now() + max_delay;
+        while rows < max_rows {
+            let Ok(Some(e)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
+                break;
+            };
+            if e.reply.is_closed() {
+                continue;
+            }
+            // Rows of another state cannot share a call; an entry that does not fit opens the
+            // next batch (one larger than the max goes alone).
+            if !Arc::ptr_eq(&e.state, &batch[0].state) || rows + e.inputs.len() > max_rows {
+                carry = Some(e);
+                break;
+            }
+            rows += e.inputs.len();
+            batch.push(e);
+        }
+        flush(batch).await;
+    }
+}
+
+/// Runs `batch` (all entries share a state) and answers each caller with its own rows.
+async fn flush(mut batch: Vec<Entry>) {
+    if batch.len() == 1 {
+        let e = batch.remove(0);
+        let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
+        return;
+    }
+    let state = Arc::clone(&batch[0].state);
+    // ponytail: the rows are cloned to keep them for the one-by-one retry; avoid it if profiling
+    // shows the copy matters.
+    let all: Vec<PredictInput> = batch.iter().flat_map(|e| e.inputs.clone()).collect();
+    match predict_rows(&state, all).await {
+        Ok(mut outputs) => {
+            for e in batch {
+                let rest = outputs.split_off(e.inputs.len());
+                let _ = e.reply.send(Ok(std::mem::replace(&mut outputs, rest)));
+            }
+        }
+        Err(err) => {
+            // One bad request must not fail the others: retry them separately.
+            tracing::debug!(error = %err, requests = batch.len(), "batch failed, retrying one by one");
+            for e in batch {
+                if !e.reply.is_closed() {
+                    let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use mallops_core::{
         Artifact, ArtifactKind, Block, BlockOutcome, BoxFuture, CancelSource, Context, Inputs,
@@ -447,7 +655,7 @@ mod tests {
     const MOCK: &str = "mock";
     const UNSAFE: &str = "mock-unsafe";
 
-    struct Mock(&'static [&'static str], bool);
+    struct Mock(&'static [&'static str], bool, Arc<AtomicUsize>);
 
     impl Predictor for Mock {
         fn flavors(&self) -> &[&str] {
@@ -462,13 +670,17 @@ mod tests {
             dir: &'a Path,
         ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
             let file = dir.join("data");
-            Box::pin(async move { Ok(Box::new(MockLoaded(file)) as Box<dyn LoadedPredictor>) })
+            let calls = Arc::clone(&self.2);
+            Box::pin(
+                async move { Ok(Box::new(MockLoaded(file, calls)) as Box<dyn LoadedPredictor>) },
+            )
         }
     }
 
     /// Answers `{"answer": <model payload>}`, read from disk at predict time (after sleeping the
-    /// row's `sleep_ms`), so a removed package dir fails the request; `fail` makes it error.
-    struct MockLoaded(PathBuf);
+    /// row's `sleep_ms`), so a removed package dir fails the request; `fail` makes it error. A
+    /// row's `id` is echoed back; `predict_batch` calls are counted.
+    struct MockLoaded(PathBuf, Arc<AtomicUsize>);
 
     impl LoadedPredictor for MockLoaded {
         fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
@@ -484,13 +696,18 @@ mod tests {
                 }
                 let answer = std::fs::read_to_string(&self.0)
                     .map_err(|e| Error::Runtime(format!("{}: {e}", self.0.display())))?;
-                Ok(PredictInput::Json(json!({ "answer": answer })))
+                let mut out = json!({ "answer": answer });
+                if let Some(id) = row.get("id") {
+                    out["id"] = id.clone();
+                }
+                Ok(PredictInput::Json(out))
             })
         }
         fn predict_batch(
             &self,
             inputs: Vec<PredictInput>,
         ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 let mut out = Vec::new();
                 for i in inputs {
@@ -502,10 +719,18 @@ mod tests {
     }
 
     fn predictors() -> PredictorRegistry {
+        counting().0
+    }
+
+    /// A registry and the number of `predict_batch` calls of its predictors.
+    fn counting() -> (PredictorRegistry, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
         let mut r = PredictorRegistry::new();
-        r.register(Arc::new(Mock(&[MOCK], false))).unwrap();
-        r.register(Arc::new(Mock(&[UNSAFE], true))).unwrap();
-        r
+        r.register(Arc::new(Mock(&[MOCK], false, Arc::clone(&calls))))
+            .unwrap();
+        r.register(Arc::new(Mock(&[UNSAFE], true, Arc::clone(&calls))))
+            .unwrap();
+        (r, calls)
     }
 
     fn new_store() -> Arc<dyn ArtifactStore> {
@@ -654,7 +879,7 @@ mod tests {
     }
 
     fn pkg_dir(h: &ServeHandle) -> PathBuf {
-        h.current()._dir.path().to_path_buf()
+        h.current().unwrap()._dir.path().to_path_buf()
     }
 
     #[cfg(all(feature = "predict-smartcore", feature = "preprocess-tabular"))]
@@ -1038,5 +1263,194 @@ mod tests {
 
         assert_eq!(health(s.addr).await["package"], json!(a));
         assert_eq!(answer(s.addr, "{}").await, "A");
+    }
+
+    /// A predictor whose `load` waits for `gate`.
+    struct Gated(Arc<tokio::sync::Notify>);
+
+    impl Predictor for Gated {
+        fn flavors(&self) -> &[&str] {
+            &["mock-gated"]
+        }
+        fn executes_code(&self) -> bool {
+            false
+        }
+        fn load<'a>(
+            &'a self,
+            m: &'a Artifact,
+            dir: &'a Path,
+        ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
+            Box::pin(async move {
+                self.0.notified().await;
+                Mock(&[], false, Arc::default()).load(m, dir).await
+            })
+        }
+    }
+
+    async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
+        let (status, _, body) = call(addr, "GET", path, &[], "").await;
+        (status, serde_json::from_str(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn serve_http_ready_before_load() {
+        let store = new_store();
+        let id = mock_package(&store, "mock-gated", "G").await;
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let mut reg = PredictorRegistry::new();
+        reg.register(Arc::new(Gated(Arc::clone(&gate)))).unwrap();
+        let s = start(Server::new(ServeOptions::default()).unwrap()).await;
+
+        let handle = s.handle.clone();
+        let st = Arc::clone(&store);
+        let load = tokio::spawn(async move { handle.swap(st.as_ref(), &id, &reg).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!load.is_finished());
+
+        assert_eq!(
+            get(s.addr, "/ready").await,
+            (503, json!({"status": "loading"}))
+        );
+        let (status, v) = post(s.addr, &[], "{}").await;
+        assert_eq!((status, v), (503, json!({"error": "package not loaded"})));
+        assert_eq!(
+            get(s.addr, "/health").await,
+            (
+                200,
+                json!({"status": "ok", "package": null, "flavor": null})
+            )
+        );
+
+        gate.notify_one();
+        assert!(load.await.unwrap().unwrap());
+        let (status, v) = get(s.addr, "/ready").await;
+        assert_eq!(status, 200);
+        assert_eq!(v["status"], "ready");
+        assert_eq!(v["package"], json!(id));
+        assert_eq!(answer(s.addr, "{}").await, "G");
+    }
+
+    fn batching(size: usize, delay: Duration) -> ServeOptions {
+        ServeOptions {
+            max_batch_size: size,
+            max_batch_delay: delay,
+            ..ServeOptions::default()
+        }
+    }
+
+    async fn serve_with(
+        store: &Arc<dyn ArtifactStore>,
+        id: &ArtifactId,
+        reg: &PredictorRegistry,
+        opts: ServeOptions,
+    ) -> Running {
+        start(Server::load(store.as_ref(), id, reg, opts).await.unwrap()).await
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_options() {
+        let d = ServeOptions::default();
+        assert_eq!(
+            (d.max_batch_size, d.max_batch_delay),
+            (1, Duration::from_millis(5))
+        );
+        let err = |o| matches!(Server::new(o), Err(Error::Config(_)));
+        assert!(err(batching(0, Duration::from_millis(5))));
+        // the delay must stay below the timeout, but only matters when batching is on
+        assert!(err(batching(2, d.timeout)));
+        assert!(!err(batching(1, d.timeout)));
+        assert!(!err(batching(2, Duration::from_millis(5))));
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_one_call_own_rows() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, calls) = counting();
+        // flushes by size (4 rows), never by the 10 s delay
+        let s = serve_with(&store, &id, &reg, batching(4, Duration::from_secs(10))).await;
+
+        let bodies = [r#"{"id": 0}"#, r#"[{"id": 1}, {"id": 2}]"#, r#"{"id": 3}"#];
+        let tasks: Vec<_> = bodies
+            .iter()
+            .map(|b| {
+                let (addr, b) = (s.addr, (*b).to_owned());
+                tokio::spawn(async move { post(addr, &[], &b).await })
+            })
+            .collect();
+        let got: Vec<_> = futures_join(tasks).await;
+        assert_eq!(got[0], (200, json!({"answer": "A", "id": 0})));
+        assert_eq!(
+            got[1],
+            (
+                200,
+                json!([{"answer": "A", "id": 1}, {"answer": "A", "id": 2}])
+            )
+        );
+        assert_eq!(got[2], (200, json!({"answer": "A", "id": 3})));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // a request larger than the max goes alone; `[]` never reaches the predictor
+        let (status, v) = post(
+            s.addr,
+            &[],
+            r#"[{"id": 4}, {"id": 5}, {"id": 6}, {"id": 7}, {"id": 8}]"#,
+        )
+        .await;
+        assert_eq!((status, v.as_array().unwrap().len()), (200, 5));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(post(s.addr, &[], "[]").await, (200, json!([])));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    async fn futures_join<T>(tasks: Vec<JoinHandle<T>>) -> Vec<T> {
+        let mut out = Vec::new();
+        for t in tasks {
+            out.push(t.await.unwrap());
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_flushes_on_delay() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, calls) = counting();
+        let delay = Duration::from_millis(150);
+        let s = serve_with(&store, &id, &reg, batching(8, delay)).await;
+        let t = Instant::now();
+        assert_eq!(answer(s.addr, r#"{"id": 1}"#).await, "A");
+        assert!(t.elapsed() >= delay, "{:?}", t.elapsed());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_swap_splits_batch() {
+        let store = new_store();
+        let a = mock_package(&store, MOCK, "A").await;
+        let b = mock_package(&store, MOCK, "B").await;
+        let (reg, calls) = counting();
+        let s = serve_with(&store, &a, &reg, batching(2, Duration::from_millis(500))).await;
+
+        let addr = s.addr;
+        let first = tokio::spawn(async move { answer(addr, "{}").await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(s.handle.swap(store.as_ref(), &b, &reg).await.unwrap());
+        let second = answer(s.addr, "{}").await;
+        assert_eq!((first.await.unwrap().as_str(), second.as_str()), ("A", "B"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_bad_row_isolated() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, _) = counting();
+        let s = serve_with(&store, &id, &reg, batching(2, Duration::from_secs(10))).await;
+        let addr = s.addr;
+        let good = tokio::spawn(async move { post(addr, &[], r#"{"id": 1}"#).await });
+        let bad = post(s.addr, &[], r#"{"fail": true}"#).await;
+        assert_eq!(good.await.unwrap(), (200, json!({"answer": "A", "id": 1})));
+        assert_eq!(bad, (500, json!({"error": "prediction failed"})));
     }
 }

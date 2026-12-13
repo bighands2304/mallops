@@ -94,8 +94,14 @@ fn models_register_promote_show_and_rollback() {
 
     // Explicit package not produced by the latest run: no run recorded.
     ok(&wd, &["models", "register", "other", "--package", &pkg1]);
+    // `--run` wins over the latest run.
+    ok(&wd, &["models", "register", "other", "--run", &run1]);
     let show = ok(&wd, &["models", "show", "other"]);
     assert!(show.contains("version 1: stage none, run -, "), "{show}");
+    assert!(
+        show.contains(&format!("version 2: stage none, run {run1}, ")),
+        "{show}"
+    );
     assert!(show.contains("production: none"), "{show}");
 }
 
@@ -111,6 +117,18 @@ fn models_errors() {
     };
     assert!(err(&["models", "show", "nope"]).contains("model `nope` not found"));
     assert!(err(&["models", "register", "churn"]).contains("no successful run"));
+    assert!(
+        err(&[
+            "models",
+            "register",
+            "churn",
+            "--package",
+            &"0".repeat(64),
+            "--run",
+            "bad"
+        ])
+        .contains("invalid run id `bad`")
+    );
     assert!(err(&["models", "promote", "churn", "1", "live"]).contains("invalid stage"));
     assert!(
         err(&["models", "register", "Bad", "--package", &"0".repeat(64)])
@@ -125,6 +143,33 @@ fn models_errors() {
     let out = run_cli(wd.path(), &["models", "list"]);
     assert!(
         stderr(&out).contains("the model registry needs a persistent store"),
+        "{}",
+        stderr(&out)
+    );
+
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &PIPELINE.replace(
+            "blocks:",
+            "store: { kind: object, path: \"memory://\" }\nblocks:",
+        ),
+    );
+    let out = run_cli(wd.path(), &["models", "list"]);
+    assert!(
+        stderr(&out).contains("the model registry needs a persistent store"),
+        "{}",
+        stderr(&out)
+    );
+
+    let wd = WorkDir::new();
+    let no_serve = PIPELINE.replace("serve: { package: package.package }\n", "");
+    assert_ne!(no_serve, PIPELINE);
+    wd.write("mallops.yaml", &no_serve);
+    std::fs::create_dir(wd.path().join(".mallops")).unwrap();
+    let out = run_cli(wd.path(), &["models", "register", "churn"]);
+    assert!(
+        stderr(&out).contains("no `serve:` section"),
         "{}",
         stderr(&out)
     );

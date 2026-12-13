@@ -7,10 +7,10 @@ use anyhow::Context as _;
 use clap::Subcommand;
 use mallops_core::config::PipelineConfig;
 use mallops_core::models::{self, Stage};
-use mallops_core::{ArtifactId, ArtifactStore, RelPath, RunId};
+use mallops_core::{ArtifactId, ArtifactKind, ArtifactStore, RelPath, RunId};
 
-use crate::run::{LATEST_PATH, base_dir, check_backends, open_existing_store};
-use crate::serve::latest_package;
+use crate::run::{LATEST_PATH, base_dir, check_backends, open_existing_store, require_persistent};
+use crate::serve::{latest_package, parse_latest};
 
 /// Subcommands of `mallops models`.
 #[derive(Subcommand)]
@@ -43,11 +43,7 @@ pub(crate) enum Cmd {
 pub(crate) fn models(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
     let cfg = PipelineConfig::from_yaml_file(file, &|n| std::env::var(n).ok())?;
     check_backends(&cfg)?;
-    if cfg.store.kind == "memory"
-        || (cfg.store.kind == "object" && cfg.store.path.starts_with("memory://"))
-    {
-        anyhow::bail!("the model registry needs a persistent store");
-    }
+    require_persistent(&cfg, "the model registry")?;
     let store = open_existing_store(base_dir(file), &cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
     rt.block_on(dispatch(&*store, &cfg, cmd))
@@ -56,7 +52,12 @@ pub(crate) fn models(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
 async fn dispatch(store: &dyn ArtifactStore, cfg: &PipelineConfig, cmd: Cmd) -> anyhow::Result<()> {
     match cmd {
         Cmd::Register { name, package, run } => {
-            let latest = store.get_meta(&RelPath::parse(LATEST_PATH)?).await?;
+            let latest = parse_latest(
+                store
+                    .get_meta(&RelPath::parse(LATEST_PATH)?)
+                    .await?
+                    .as_deref(),
+            )?;
             let package: ArtifactId = match package {
                 Some(s) => s
                     .parse()
@@ -65,12 +66,12 @@ async fn dispatch(store: &dyn ArtifactStore, cfg: &PipelineConfig, cmd: Cmd) -> 
                     let serve = cfg.serve.as_ref().context(
                         "no `serve:` section in the pipeline file (add one or pass --package)",
                     )?;
-                    latest_package(&cfg.name, &serve.package, latest.as_deref())?
+                    latest_package(&cfg.name, &serve.package, latest.as_ref())?
                 }
             };
             let run = match run {
                 Some(s) => Some(s.parse::<RunId>()?),
-                None => latest_run(latest.as_deref(), &package),
+                None => latest.as_ref().and_then(|doc| latest_run(doc, &package)),
             };
             let n = models::register(store, &name, &package, run).await?;
             println!("{name}: registered version {n} (package {package})");
@@ -94,10 +95,9 @@ async fn dispatch(store: &dyn ArtifactStore, cfg: &PipelineConfig, cmd: Cmd) -> 
     Ok(())
 }
 
-/// Run of `latest` (`runs/latest.json`) if `package` is among its outputs. After a cache hit this
+/// Run of `doc` (parsed `runs/latest.json`) if `package` is among its outputs. After a cache hit this
 /// is the latest run that reused the package, not the one that built it.
-fn latest_run(latest: Option<&[u8]>, package: &ArtifactId) -> Option<RunId> {
-    let doc: serde_json::Value = serde_json::from_slice(latest?).ok()?;
+fn latest_run(doc: &serde_json::Value, package: &ArtifactId) -> Option<RunId> {
     let hex = package.to_hex();
     let produced = doc["outputs"]
         .as_object()?
@@ -118,7 +118,7 @@ async fn show(store: &dyn ArtifactStore, name: &str) -> anyhow::Result<()> {
         None => println!("production: none"),
     }
     for v in &model.versions {
-        let stage = v.stage.map_or("none", |s| s.as_str());
+        let stage = v.stage.map_or_else(|| "none".to_owned(), |s| s.to_string());
         let run = v.run.map_or_else(|| "-".to_owned(), |r| r.to_string());
         println!(
             "version {}: stage {stage}, run {run}, registered {}",
@@ -140,7 +140,7 @@ async fn show(store: &dyn ArtifactStore, name: &str) -> anyhow::Result<()> {
 async fn inputs(
     store: &dyn ArtifactStore,
     package: &ArtifactId,
-) -> anyhow::Result<Vec<(ArtifactId, String)>> {
+) -> anyhow::Result<Vec<(ArtifactId, ArtifactKind)>> {
     let mut seen = BTreeSet::from([*package]);
     let mut queue = VecDeque::from([*package]);
     let mut out = Vec::new();
@@ -149,7 +149,7 @@ async fn inputs(
             continue;
         };
         if id != *package {
-            out.push((id, artifact.manifest().kind.to_string()));
+            out.push((id, artifact.manifest().kind));
         }
         for parent in &artifact.manifest().parents {
             if seen.insert(*parent) {
@@ -158,25 +158,4 @@ async fn inputs(
         }
     }
     Ok(out)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn latest_run_only_when_package_is_an_output() {
-        let id = ArtifactId::from_bytes([1; 32]);
-        let run = RunId::new();
-        let doc = format!(
-            r#"{{"run":"{run}","outputs":{{"p":{{"package":"{}"}}}}}}"#,
-            id.to_hex()
-        );
-        assert_eq!(latest_run(Some(doc.as_bytes()), &id), Some(run));
-        assert_eq!(
-            latest_run(Some(doc.as_bytes()), &ArtifactId::from_bytes([2; 32])),
-            None
-        );
-        assert_eq!(latest_run(None, &id), None);
-    }
 }

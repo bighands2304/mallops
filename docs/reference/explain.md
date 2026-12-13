@@ -90,7 +90,7 @@ Validation rules (`validate_config`):
   configured `metric` is not produced by the baseline — for example `roc_auc` when the predictor
   does not emit `probability`, when `y_true` has only one class, or in multiclass classification —
   the block fails with `Error::Config` **before** running any permutations.
-- **Per-feature permutations:** for each explained feature (in the model's feature column order)
+- **Per-feature permutations:** for each explained feature (in lexicographic order of the row keys, i.e. the model's input columns; the values do not depend on the order)
   and each repeat `0..n_repeats`:
   - A dedicated `SplitMix64` stream is seeded per feature from the first 8 bytes (little-endian
     `u64`) of `blake3(seed.to_le_bytes() || feature_name.as_bytes())`, so selecting a subset with
@@ -122,7 +122,7 @@ The `explanation` artifact payload is a single file, `metrics.json`, containing 
 mapping `"baseline"`, `"<feature>.importance_mean"`, and `"<feature>.importance_std"` to finite
 `f64` values with keys sorted lexicographically. Because it uses the same flat `kind: metrics`
 layout as [`std/evaluate`](evaluate.md), lineage sinks such as [`MlflowSink`](lineage.md#mlflow)
-log the baseline and every feature's importance automatically:
+log the baseline and every feature's importance automatically (MlflowSink drops keys it cannot log, such as those containing `=`, which one-hot columns `<col>=<cat>` produce):
 
 ```json
 {
@@ -148,6 +148,7 @@ Output manifest fields:
   - `seed`: configured base seed
   - `target`: resolved target column name
   - `rows`: number of evaluated test rows
+  - `positive`: the positive class used (binary classification only; the explicit `with.positive` or the one inferred at baseline)
   - `ranking`: array of explained feature names sorted by `importance_mean` descending, with ties
     broken lexicographically by feature name
   - No timestamps, run IDs, or block-written `parents` (the runtime injects `parents` on commit).
@@ -164,10 +165,10 @@ Output manifest fields:
 
 | Situation | Error |
 |---|---|
-| Unknown field, unknown or clustering `metric`, `positive` with a regression metric, `n_repeats` outside `1..=100`, empty or duplicate `features`, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
+| Unknown field, unknown or clustering `metric`, empty `target`, non-scalar `positive` (not an integer, boolean or string), `positive` with a regression metric, `n_repeats` outside `1..=100`, empty or duplicate `features`, a name in `with.features` that is not an input column of the model, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
 | Missing predictor for model `flavor` (including when no `predict-*` feature is enabled) | `Error::Config` |
 | Configured `metric` not produced on the baseline (e.g. `roc_auc` without probabilities, single-class `y_true`, or multiclass) | `Error::Config` |
-| Missing `flavor` in model manifest, missing `target`, `with.target` differing from `metadata["target"]`, missing target/feature column, or a name in `with.features` not in the model's features | `Error::Runtime` |
+| Missing `flavor` in model manifest, missing `target`, `with.target` differing from `metadata["target"]`, missing target/feature column, or a permuted run whose metric or importance cannot be computed (the message names the feature) | `Error::Runtime` |
 | Unsupported Arrow column type, `0` rows, invalid target/prediction values, `positive` on multiclass, single class without `with.positive`, or non-finite computed metric | `Error::Runtime` |
 | Cancellation via `ctx.cancel()` | `Error::Cancelled` |
 

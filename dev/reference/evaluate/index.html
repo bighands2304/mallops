@@ -16,7 +16,7 @@
         <link rel="prev" href="../external/">
       
       
-        <link rel="next" href="../package/">
+        <link rel="next" href="../explain/">
       
       
         
@@ -1265,6 +1265,42 @@
   
   
     <li class="md-nav__item">
+      <a href="../explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/explain.permutation
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../package/" class="md-nav__link">
         
   
@@ -1743,7 +1779,9 @@
 optional <code>evaluate</code> Cargo feature of <code>mallops-std</code> (<code>evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]</code>,
 not in <code>default</code>, no new crate dependency; enabled in <code>mallops-cli</code> together with <code>predict-smartcore</code>
 and <code>predict-external</code>).
-See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>.</p>
+See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-1 / FR-EVL-2</a>. For model-agnostic feature
+importance on the same <code>model</code> and <code>test</code> inputs, see
+<a href="../explain/"><code>std/explain.permutation</code></a>.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">eval</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/evaluate.classification</span>
@@ -2146,13 +2184,13 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
         
         
           
-          <a href="../package/" class="md-footer__link md-footer__link--next" aria-label="Next: std/package">
+          <a href="../explain/" class="md-footer__link md-footer__link--next" aria-label="Next: std/explain.permutation">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                std/package
+                std/explain.permutation
               </div>
             </div>
             <div class="md-footer__button md-icon">

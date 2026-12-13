@@ -78,31 +78,7 @@ impl OpenLineageSink {
         if timeout_secs == 0 {
             return Err(bad("`timeout_secs` must be greater than 0"));
         }
-        let url = Url::parse(url).map_err(|_| bad("`url` is not a valid URL"))?;
-        if !matches!(url.scheme(), "http" | "https") {
-            return Err(bad("`url` must be an http(s) URL"));
-        }
-        if !url.username().is_empty()
-            || url.password().is_some()
-            || url.query().is_some()
-            || url.fragment().is_some()
-        {
-            return Err(bad("`url` must not contain userinfo, query or fragment"));
-        }
-        let Some(host) = url.host_str() else {
-            return Err(bad("`url` has no host"));
-        };
-        let loopback = host.eq_ignore_ascii_case("localhost")
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback());
-        if has_token && url.scheme() == "http" && !loopback {
-            return Err(bad(
-                "`api_key_secret` needs an https `url` (or http on a loopback host)",
-            ));
-        }
-        Ok(url)
+        crate::check_http_url(url, "url", has_token, "api_key_secret")
     }
 
     /// Builds a sink for the pipeline `pipeline`, sending `api_key` as `Authorization: Bearer`.

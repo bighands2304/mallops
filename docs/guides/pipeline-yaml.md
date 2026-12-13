@@ -49,7 +49,7 @@ Set `lineage: off` to disable lineage emission, or provide a list of sink entrie
 
 | Field | Type | Default | Required | Description |
 |---|---|---|:---:|---|
-| `sink` | `string` | — | Yes | Sink name. The CLI supports `json`, `sqlite` <!-- md:since 0.2.0 --> and `openlineage` <!-- md:since 0.2.0 -->; see [Lineage sinks](../reference/lineage.md). |
+| `sink` | `string` | — | Yes | Sink name. The CLI supports `json`, `sqlite` <!-- md:since 0.2.0 -->, `openlineage` <!-- md:since 0.2.0 --> and `mlflow` <!-- md:since 0.2.0 -->; see [Lineage sinks](../reference/lineage.md). |
 | `with` | `any` (JSON value) | `null` | No | Sink-specific configuration. String values support `${env:NAME}` interpolation and `${secret:NAME}` validation. |
 
 ```yaml
@@ -75,6 +75,17 @@ lineage:
       url: http://localhost:5000/api/v1/lineage
       namespace: mallops          # default
       api_key_secret: MARQUEZ_KEY # optional, Bearer; https or loopback http only
+      timeout_secs: 5             # default
+
+# JSON file plus an MLflow tracking server (a run per pipeline run, nested run per node)
+# Every node's `with:` is sent as MLflow params: credentials only as ${secret:NAME}
+lineage:
+  - sink: json
+  - sink: mlflow
+    with:
+      tracking_uri: http://localhost:5000
+      experiment: churn           # default: pipeline name; absolute path on Databricks
+      token_secret: MLFLOW_TOKEN  # optional, Bearer; https or loopback http only
       timeout_secs: 5             # default
 ```
 
@@ -249,7 +260,7 @@ serve: { package: package.package }
 | Validate | Missing required input | `error: blocks.pkg.in.model: required input is not connected` | Wire the required port under `in:`. |
 | Validate | Port kind/format/flavor mismatch | ``error: blocks.pkg.in.model: kind mismatch: `raw.dataset` produces kind `dataset`, formats ["parquet"], flavors [], input `model` accepts kind `model`, formats [], flavors []`` | Connect an output matching the input's `kind`, `formats`, and `flavors`. |
 | Validate | Dependency cycle | ``error: blocks.c: dependency cycle between nodes `c`, `d` `` | Break the cycle so `blocks:` is a DAG. |
-| Backends | Unsupported store or lineage sink | ``error: unsupported store kind `s3` (supported: `local`, `memory`, `object`)`` | Use `local`/`memory`/`object` for `store.kind` and `json`, `sqlite`, `openlineage` or `off` for `lineage` ([details](../reference/lineage.md)). |
+| Backends | Unsupported store or lineage sink | ``error: unsupported store kind `s3` (supported: `local`, `memory`, `object`)`` | Use `local`/`memory`/`object` for `store.kind` and `json`, `sqlite`, `openlineage`, `mlflow` or `off` for `lineage` ([details](../reference/lineage.md)). |
 
 ## See also
 

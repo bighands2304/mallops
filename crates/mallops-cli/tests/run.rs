@@ -602,3 +602,42 @@ fn validate_openlineage_does_not_need_the_secret() {
     let out = run_with_key(&wd, &["validate"], None);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
 }
+
+fn mlflow_pipeline() -> String {
+    // Nothing listens on port 9: delivery fails, which must never matter.
+    "version: 1\nname: ml\nlineage:\n  - sink: mlflow\n    with:\n      tracking_uri: http://127.0.0.1:9\n      token_secret: OL_KEY\n      timeout_secs: 1\nblocks:\n  only:\n    use: core/noop\n".to_owned()
+}
+
+#[test]
+fn run_mlflow_missing_secret_is_startup_error() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &mlflow_pipeline());
+    let out = run_with_key(&wd, &["run"], None);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("lineage sink mlflow:"), "{err}");
+    assert!(err.contains("MALLOPS_SECRET_OL_KEY"), "{err}");
+    assert!(
+        !stdout(&out).contains("only"),
+        "a node ran: {}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn run_mlflow_with_secret_runs_even_when_server_is_down() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &mlflow_pipeline());
+    let out = run_with_key(&wd, &["run"], Some(OL_TOKEN));
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!all.contains(OL_TOKEN), "{all}");
+}
+
+#[test]
+fn validate_mlflow_does_not_need_the_secret() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &mlflow_pipeline());
+    let out = run_with_key(&wd, &["validate"], None);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+}

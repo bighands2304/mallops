@@ -23,6 +23,8 @@ mod lineage;
 // label helpers are unused.
 #[cfg_attr(not(feature = "evaluate"), allow(dead_code))]
 mod metrics;
+#[cfg(feature = "lineage-mlflow")]
+mod mlflow;
 #[cfg(feature = "lineage-openlineage")]
 mod openlineage;
 #[cfg(feature = "package")]
@@ -54,6 +56,8 @@ mod validate;
 
 #[cfg(feature = "lineage-sqlite")]
 pub use lineage::SqliteSink;
+#[cfg(feature = "lineage-mlflow")]
+pub use mlflow::MlflowSink;
 #[cfg(feature = "lineage-openlineage")]
 pub use openlineage::OpenLineageSink;
 #[cfg(feature = "package")]
@@ -65,13 +69,55 @@ pub use store::ObjectArtifactStore;
 
 use mallops_core::{BlockRegistry, Error};
 
-#[cfg(any(feature = "_store-cloud", feature = "lineage-openlineage"))]
+#[cfg(any(
+    feature = "_store-cloud",
+    feature = "lineage-openlineage",
+    feature = "lineage-mlflow"
+))]
 pub(crate) fn install_tls() {
     // Fails only when a process-wide provider is already installed, which is then used as is.
     // ponytail: rustls deprecates the ring provider (no post-quantum key exchange); ring is the
     // chosen provider (no aws-lc / C toolchain), move to aws-lc-rs if PQ TLS becomes a requirement.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();
+}
+
+/// Validates an `http(s)` endpoint option of an HTTP lineage sink: no userinfo, query or
+/// fragment, and `has_token` (a credential will be sent) needs `https` or a loopback host.
+/// `url_key` / `token_key` name the options in the messages, which never repeat the URL.
+#[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
+pub(crate) fn check_http_url(
+    url: &str,
+    url_key: &str,
+    has_token: bool,
+    token_key: &str,
+) -> Result<reqwest::Url, Error> {
+    let bad = |m: &str| Error::Config(format!("`{url_key}` {m}"));
+    let url = reqwest::Url::parse(url).map_err(|_| bad("is not a valid URL"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(bad("must be an http(s) URL"));
+    }
+    if !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(bad("must not contain userinfo, query or fragment"));
+    }
+    let Some(host) = url.host_str() else {
+        return Err(bad("has no host"));
+    };
+    let loopback = host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_matches(['[', ']'])
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback());
+    if has_token && url.scheme() == "http" && !loopback {
+        return Err(Error::Config(format!(
+            "`{token_key}` needs an https `{url_key}` (or http on a loopback host)"
+        )));
+    }
+    Ok(url)
 }
 
 /// Whether any string (key or value) in `value` contains `${secret:`; JSON never escapes `$`,

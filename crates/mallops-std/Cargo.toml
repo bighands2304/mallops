@@ -40,6 +40,8 @@ serve-http = ["package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing",
 lineage-sqlite = ["dep:rusqlite"]
 # OpenLineage HTTP sink (`openlineage` module, #110); rustls + ring through `install_tls`.
 lineage-openlineage = ["dep:reqwest", "dep:rustls", "dep:tracing", "tokio/time"]
+# MLflow tracking sink (`mlflow` module, #111); REST 2.0 over rustls + ring through `install_tls`.
+lineage-mlflow = ["dep:reqwest", "dep:rustls", "dep:tracing", "dep:tempfile", "tokio/time"]
 # Remote artifact store on object_store (`store` module); alone it has only the in-memory backend.
 store-object = ["dep:object_store"]
 # One cloud backend each; credentials only from the environment / provider chain.

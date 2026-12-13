@@ -239,7 +239,7 @@ are **failed checks** (handled by the `on_fail` gate), not `Error::Runtime`.
 ## Known limitations
 
 - **In-memory dataset:** the entire input Parquet file is loaded into memory. Streaming /
-  out-of-core validation is planned for v0.2
+  out-of-core validation is planned for v0.3
   ([SPEC NFR-8](../SPEC.md#4-non-functional-requirements)).
 - **No statistical drift detection in v0.1:** comparing distributions across datasets (PSI, KS
   test) is planned for v0.3 ([SPEC FR-MON-3](../SPEC.md#311-monitoring-and-logging)).

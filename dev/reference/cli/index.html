@@ -842,6 +842,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops models
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-store-verify" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -892,6 +903,42 @@
     
   </span>
   
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops models
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
   
 
       </a>
@@ -1677,6 +1724,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-models" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops models
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-store-verify" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1762,7 +1820,7 @@
 </table>
 <div class="admonition note">
 <p class="admonition-title">Relative paths</p>
-<p>For commands that read a store or run blocks (<code>run</code>, <code>serve</code>, <code>store verify</code>), relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block <code>with:</code> configs resolve against the directory containing <code>--file</code>, not the caller's working directory.</p>
+<p>For commands that read a store or run blocks (<code>run</code>, <code>serve</code>, <code>models</code>, <code>store verify</code>), relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block <code>with:</code> configs resolve against the directory containing <code>--file</code>, not the caller's working directory.</p>
 </div>
 <h2 id="subcommands-overview">Subcommands overview<a class="headerlink" href="#subcommands-overview" title="Permanent link">&para;</a></h2>
 <table>
@@ -1803,6 +1861,13 @@
 <td style="text-align: center;">Flavor-dependent</td>
 <td style="text-align: center;">No</td>
 <td>Serve a packaged model over HTTP (see <a href="../serve/"><code>mallops serve</code></a>).</td>
+</tr>
+<tr>
+<td><a href="#mallops-models"><code>models</code></a></td>
+<td style="text-align: center;">Yes</td>
+<td style="text-align: center;">No</td>
+<td style="text-align: center;">Yes (registry only)</td>
+<td>Model registry: register, list, show, promote (see <a href="../models/"><code>mallops models</code></a>).</td>
 </tr>
 <tr>
 <td><a href="#mallops-graph"><code>graph</code></a></td>
@@ -2049,6 +2114,10 @@ std/validate.tabular         0.1.0    preprocess  data:dataset                  
 <p><a href="../external/"><code>std/external</code></a> shows <code>-</code> for <code>INPUTS</code> and <code>OUTPUTS</code> because its ports are resolved from each node's <code>with.inputs</code> and <code>with.outputs</code> at validation time.</p>
 </div>
 <hr />
+<h2 id="mallops-models"><code>mallops models</code><a class="headerlink" href="#mallops-models" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p>Model registry on the artifact store: <code>register</code>, <code>list</code>, <code>show</code>, <code>promote</code> (needs a persistent store, never runs blocks).
+Usage, output, stages and errors: <a href="../models/"><code>mallops models</code></a>.</p>
 <h2 id="mallops-store-verify"><code>mallops store verify</code><a class="headerlink" href="#mallops-store-verify" title="Permanent link">&para;</a></h2>
 <p>Recomputes the canonical BLAKE3 <code>ArtifactId</code> from the stored manifest and payload files of an artifact and verifies that it matches <code>&lt;ID&gt;</code>.</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>store<span class="w"> </span>verify<span class="w"> </span><span class="o">[</span>-f<span class="w"> </span>&lt;FILE&gt;<span class="o">]</span><span class="w"> </span>&lt;ID&gt;
@@ -2081,6 +2150,7 @@ mallops<span class="w"> </span>store<span class="w"> </span>verify<span class="w
 <h2 id="see-also">See also<a class="headerlink" href="#see-also" title="Permanent link">&para;</a></h2>
 <ul>
 <li><a href="../../guides/pipeline-yaml/">Pipeline YAML guide</a> — every field in <code>mallops.yaml</code></li>
+<li><a href="../models/"><code>mallops models</code> reference</a> — model registry, stages, rollback</li>
 <li><a href="../serve/"><code>mallops serve</code> reference</a> — HTTP serving endpoints, auth, and <code>SIGHUP</code> hot-swaps</li>
 <li><a href="../../guides/getting-started/">Getting started</a> — end-to-end churn walkthrough</li>
 <li><a href="../../security/">Security and trust model</a> — trust boundaries and <code>--trust-unsafe-flavors</code></li>

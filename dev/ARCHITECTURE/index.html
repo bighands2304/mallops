@@ -686,6 +686,42 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops models
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/store/" class="md-nav__link">
         
   
@@ -1816,7 +1852,7 @@
 <li>Core implementations: <code>LocalStore</code> (filesystem, default, <code>./.mallops</code>, resolved by the CLI relative to the directory of <code>mallops.yaml</code>) and <code>MemoryStore</code> (ephemeral; tests and throwaway runs).</li>
 <li>Remote: <code>ObjectArtifactStore</code> in <code>mallops-std</code> (module <code>store</code>, ADR-0006) over the <code>object_store</code> crate: S3, GCS, Azure and an in-memory backend, one feature per backend (<code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>; HTTPS via rustls with the <code>ring</code> provider, no aws-lc or OpenSSL). It has the same layout as <code>LocalStore</code> under a key prefix. <code>put</code> is idempotent on an existing id: payload files are uploaded first and <code>manifest.json</code> last, and the manifest is the commit. <code>fetch</code> and <code>verify</code> download and recompute the <code>ArtifactId</code>, so a tampered object is <code>StoreError::Corrupted</code>. Credentials come only from the environment / provider chain, URLs with user info are rejected. The conformance suite (<code>mallops_core::store::conformance::check_store</code>) and the payload helpers are public in <code>mallops-core</code>, so any backend can run the same tests. Anything else is a plugin.</li>
 <li>What depends on it: data hand-off between nodes and processes, caching (<code>cache/&lt;key&gt;.json</code>), resume via cached re-runs, <code>JsonSink</code> (<code>runs/&lt;run-id&gt;/lineage.json</code>), latest run pointer (<code>runs/latest.json</code>), and model registry (v0.2).</li>
-<li>Layout (<code>LocalStore</code>; <code>ObjectArtifactStore</code> uses the same keys under its prefix, with <code>artifacts/&lt;hash&gt;/payload/…</code> and <code>artifacts/&lt;hash&gt;/manifest.json</code>): <code>artifacts/&lt;hash&gt;/…</code>, <code>meta/cache/&lt;key&gt;.json</code>, <code>meta/runs/&lt;run-id&gt;/lineage.json</code>, <code>meta/runs/latest.json</code>, <code>meta/registry/&lt;model&gt;/&lt;version&gt;.json</code> (v0.2), <code>.tmp/</code> (staging, <code>LocalStore</code> only: <code>ObjectArtifactStore</code> has no staging area, its <code>manifest.json</code> written last is the commit).</li>
+<li>Layout (<code>LocalStore</code>; <code>ObjectArtifactStore</code> uses the same keys under its prefix, with <code>artifacts/&lt;hash&gt;/payload/…</code> and <code>artifacts/&lt;hash&gt;/manifest.json</code>): <code>artifacts/&lt;hash&gt;/…</code>, <code>meta/cache/&lt;key&gt;.json</code>, <code>meta/runs/&lt;run-id&gt;/lineage.json</code>, <code>meta/runs/latest.json</code>, <code>meta/registry/&lt;model&gt;/&lt;n&gt;.json</code> (immutable version: <code>{"v":1,"package","run","registered_at"}</code>) and <code>meta/registry/&lt;model&gt;/stages/&lt;ulid&gt;.json</code> (append-only stage transition <code>{"v":1,"version","stage"}</code>, state = replay in ULID order, malformed entries are <code>StoreError::Backend</code>; v0.2, <a href="../adr/0011-model-registry/">ADR-0011</a>), <code>.tmp/</code> (staging, <code>LocalStore</code> only: <code>ObjectArtifactStore</code> has no staging area, its <code>manifest.json</code> written last is the commit). The registry is a garbage-collection root through the <code>package</code> field of each version (<code>#130</code>).</li>
 <li>Latest run pointer (<code>runs/latest.json</code>): written by <code>mallops run</code> via <code>put_meta</code> only when every node is <code>Succeeded</code>, as <code>{"v":1,"pipeline":"&lt;name&gt;","run":"&lt;run-id&gt;","outputs":{"&lt;node&gt;":{"&lt;port&gt;":"&lt;artifact-id&gt;"}}}</code> (deterministic <code>BTreeMap</code> key ordering). Runs with <code>Skipped</code> nodes leave any previous <code>runs/latest.json</code> untouched, print <code>latest.json not updated: &lt;S&gt; skipped</code>, and exit <code>0</code>; failed runs leave it untouched and exit <code>1</code>.</li>
 <li>Cache key (<code>cache_key</code>, domain-separated BLAKE3): block id, <code>BlockSpec.version</code>, <code>config_hash</code> (canonical JSON of <code>with:</code>, secrets stay as literal <code>${secret:NAME}</code> so rotating a value does not invalidate), <code>seed</code>, the sorted <code>(port, input artifact id)</code> pairs, and <code>extra_hash</code> of <code>CachePolicy::Deterministic</code>. Node id and <code>use:</code> are not part of it. Entry: <code>cache/&lt;key-hex&gt;.json</code> = <code>{"v":1,"outputs":{"&lt;port&gt;":"&lt;artifact-id&gt;"}}</code>, stored through <code>put_meta</code>.</li>
 </ul>

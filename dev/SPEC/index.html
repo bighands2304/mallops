@@ -686,6 +686,42 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops models
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/store/" class="md-nav__link">
         
   
@@ -1832,15 +1868,15 @@
 </ul>
 <h3 id="38-model-versioning">3.8 Model versioning<a class="headerlink" href="#38-model-versioning" title="Permanent link">&para;</a></h3>
 <ul>
-<li>FR-VER-1: model registry backed by the artifact store: name → versions → stages (<code>staging</code>, <code>production</code>, <code>archived</code>) — v0.2.</li>
-<li>FR-VER-2: every version links to the run lineage that produced it (data hashes, code version, config).</li>
+<li>FR-VER-1: model registry backed by the artifact store: name → versions → stages (<code>staging</code>, <code>production</code>, <code>archived</code>), <code>mallops models</code> and <code>mallops_core::models</code> — v0.2 (<a href="../reference/models/"><code>mallops models</code></a>, <a href="../adr/0011-model-registry/">ADR-0011</a>).</li>
+<li>FR-VER-2: every version links to the run lineage that produced it (data hashes, code version, config): the version records its <code>package</code> id and <code>run</code> id (<code>--run</code>, else the latest run if it produced the package), and <code>mallops models show</code> lists the transitive <code>parents</code> of the package (datasets, transforms, models) read from the manifests.</li>
 </ul>
 <h3 id="39-deploy">3.9 Deploy<a class="headerlink" href="#39-deploy" title="Permanent link">&para;</a></h3>
 <ul>
 <li>FR-DEP-1: deploy targets as blocks: local process, Docker, Kubernetes manifest, SSH host, edge fleet — v0.2+.</li>
 <li>FR-DEP-2: strategies: replace, canary, shadow — v0.3.</li>
 <li>FR-DEP-4: remote execution of pipeline nodes (remote runners, Kubernetes jobs) — v0.3.</li>
-<li>FR-DEP-3: rollback to a previous registry version in one command.</li>
+<li>FR-DEP-3: rollback to a previous registry version in one command: <code>mallops models promote &lt;name&gt; &lt;version&gt; production</code> (the current <code>production</code> version becomes <code>archived</code>) — v0.2.</li>
 </ul>
 <h3 id="310-model-serving">3.10 Model serving<a class="headerlink" href="#310-model-serving" title="Permanent link">&para;</a></h3>
 <ul>
@@ -2041,6 +2077,10 @@
 <tr>
 <td><code>mallops store verify &lt;ID&gt;</code></td>
 <td>Parses <code>&lt;ID&gt;</code> as an <code>ArtifactId</code>, checks backends, opens the configured store (for <code>kind: local</code>, fails with <code>store not found: &lt;path&gt;</code> without creating it if absent), and calls <code>ArtifactStore::verify</code>. Prints <code>ok: &lt;id&gt;</code> on stdout on success; exits <code>1</code> on invalid id, missing store/artifact, or corruption/tampering.</td>
+</tr>
+<tr>
+<td><code>mallops models register &lt;NAME&gt; [--package ID] [--run RUN]</code> / <code>list</code> / <code>show &lt;NAME&gt;</code> / <code>promote &lt;NAME&gt; &lt;VERSION&gt; &lt;STAGE&gt;</code></td>
+<td>Model registry on the artifact store (v0.2; requires a persistent store, <code>memory</code> is rejected). See <a href="../reference/models/"><code>mallops models</code></a>.</td>
 </tr>
 <tr>
 <td><code>mallops serve [PACKAGE_ID] [--host HOST] [--port PORT] [--trust-unsafe-flavors] [--max-body-bytes N] [--timeout SECS] [--max-concurrency N] [--auth-token-secret NAME]</code></td>

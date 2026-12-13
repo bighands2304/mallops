@@ -11,17 +11,19 @@
 
 ### D1 — Public `mallops_core::models` module, no trait change
 
-Free functions over `&dyn ArtifactStore` (`register`, `promote`, `load`, `list`; `Model::resolve(selector)` for `#128`). The registry is built only on `put_meta` / `get_meta` / `list_meta`, adds no dependency, and is not a block (ADR-0006). No ML type appears in the signatures (ADR-0004).
+Free functions over `&dyn ArtifactStore` (`register`, `promote`, `load`, `list`; `Model::resolve(selector)` for `#128`). The registry is built only on `put_meta` / `get_meta` / `list_meta` (plus `get` to check that a registered id is a `package` and to read manifest `parents`), adds no dependency, and is not a block (ADR-0006). No ML type appears in the signatures (ADR-0004).
 
 ### D2 — Layout: immutable versions, append-only stage transitions
 
-- `registry/<model>/<n>.json` = `{"v":1,"package":"<artifact-id>","run":"<run-id>"|null,"registered_at":"<rfc3339>"}`. `n` = max numeric stem + 1 (numeric, never bytewise: `10.json` sorts before `2.json`). A version is never rewritten: `register` fails with `concurrent register of model … version <n>, retry` if the key already exists. `register` only accepts an artifact of kind `package` already in the store.
-- `registry/<model>/stages/<ulid>.json` = `{"v":1,"version":<n>,"stage":"<stage>"}`. The ULID is `max(Ulid::new(), last.increment())`, so it is monotonic even within one millisecond or with clock skew; the transition time is the ULID timestamp. The current state is the replay of the transitions in ULID order.
-- Model names match `[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?` (lowercase only: no case-folding collisions on APFS) and the key must also pass `RelPath::parse`.
+File formats are in the [`mallops models` reference](../reference/models.md#storage-format).
+
+- One immutable file per version, `registry/<model>/<n>.json`, with `package`, `run` and registration time. `n` = max canonical numeric stem + 1 (numeric, never bytewise: `10.json` sorts before `2.json`). A version is never rewritten: `register` fails if the key already exists. `register` only accepts a `package` artifact already in the store.
+- One append-only file per stage transition, `registry/<model>/stages/<ulid>.json`, with `version` and `stage`. The ULID is `max(Ulid::new(), last.increment())`, so it is monotonic even within one millisecond or with clock skew; the transition time is the ULID timestamp. The current state is the replay of the transitions in ULID order.
+- Model names are lowercase only (no case-folding collisions on APFS), checked by a fixed pattern and by `RelPath::parse` on the key. A transition to an unknown version makes the model unreadable (malformed) rather than silently changing the production.
 
 ### D3 — Stages
 
-`staging | production | archived`; a new version has no stage (`none`). Several versions may be `staging`; only one may be `production`: promoting another version to `production` archives the previous one in the replay. Rollback is `promote <name> <version> production`. Unknown model or version in `promote` is `Error::Config`; missing lookups are `Ok(None)`. `Model::resolve` takes a number (that version) or a stage (the version most recently moved to that stage and still in it). Malformed registry files (bad JSON, unknown `v`) are `StoreError::Backend`.
+`staging | production | archived`; a new version has no stage (`none`). Several versions may be `staging`; only one may be `production`: promoting another version to `production` archives the previous one in the replay. Rollback is `promote <name> <version> production`. Unknown version in `promote` is `Error::Config`; missing lookups are `Ok(None)`. `Model::resolve` takes a number (that version) or a stage (the version most recently moved to that stage, implicit archiving included, and still in it). Malformed registry files are `StoreError::Backend`.
 
 ### D4 — Lineage link
 

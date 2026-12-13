@@ -26,8 +26,8 @@ mallops models [-f <FILE>] promote <NAME> <VERSION> <STAGE>
 
 | Command | Behavior |
 |---|---|
-| `register <NAME>` | Adds the next version (`max + 1`, starting at `1`) pointing to a package. `--package` defaults to the `serve.package` output of the latest run (`runs/latest.json`, the same resolution as [`mallops serve`](serve.md)). The id must be an artifact of kind `package` already in the store. A new version has no stage. Prints `<NAME>: registered version <N> (package <ID>)`. |
-| `list` | One registered model name per line, sorted. |
+| `register <NAME>` | Adds the next version (`max + 1`, starting at `1`) pointing to a package. `--package` defaults to the `serve.package` output of the latest run (`runs/latest.json`, the same resolution as [`mallops serve`](serve.md)). The id must be a `package` artifact already in the store. A new version has no stage. Prints `<NAME>: registered version <N> (package <ID>)`. |
+| `list` | One model name per line, sorted; only models with at least one version. |
 | `show <NAME>` | Versions (ascending), the current stage of each, the lineage of each version, and the stage history (see below). |
 | `promote <NAME> <VERSION> <STAGE>` | Moves a version to `staging`, `production` or `archived`. Prints `<NAME>: version <VERSION> -> <STAGE>`. |
 
@@ -65,25 +65,25 @@ mallops models promote churn 1 production   # rollback: v1 live again, v2 archiv
 
 ```text
 model: churn
-production: 2 (package 3ed95526…)
+production: 2 (package 9c04e1a7…)
 version 1: stage archived, run 01M9QDA6H7A2MW78K7D17GR03W, registered 2026-12-13T09:56:29.475Z
   package 3ed95526…
   input 67dd2110… (model)
   input b6f4b86f… (transform)
   input 279af455… (features)
   input 3a19f17f… (dataset)
-version 2: stage production, run 01ARZ3NDEKTSV4RRFFQ69G5FAV, registered 2026-12-13T09:56:29.486Z
-  package 3ed95526…
+version 2: stage production, run 01M9QDC2K8V0Q3JXT1F6Y4ZB7N, registered 2026-12-13T09:58:02.113Z
+  package 9c04e1a7…
   …
 history:
   2026-12-13T09:56:29.496Z version 1 -> production
-  2026-12-13T09:56:29.505Z version 2 -> production
+  2026-12-13T09:58:10.427Z version 2 -> production
 ```
 
 (ids shortened here; `show` prints them in full). The second line is stable for scripts:
 `production: <N> (package <ID>)`, or `production: none` when no version is in production. Each version
 lists its stage (`none` if never promoted), `run` (`-` when unknown), registration time, `package` id
-and **inputs**; `history` lists the transitions, oldest first, with the time taken from the ULID.
+and **inputs**; `history` lists the transitions, oldest first, with the time taken from the ULID (the implicit archiving of the previous production is not listed).
 
 - **run**: `--run` when given (validated as a run id); otherwise the run of `runs/latest.json` if the
   package is among its outputs; otherwise `-`. After a cache hit this is the most recent run that
@@ -95,19 +95,13 @@ and **inputs**; `history` lists the transitions, oldest first, with the time tak
 
 ## Errors
 
+All errors exit `1` with a message on stderr; the registry-specific ones are:
+
 | Message (after `error: `) | Cause |
 |---|---|
 | `` config error: invalid model name `<NAME>` (…) `` | Name does not match the rule above. |
-| `config error: package <ID> not found in the store` | `register --package` with an id not in the store. |
-| `config error: artifact <ID> is a <kind>, not a package` | `register --package` with an artifact that is not a `package`. |
-| `` no `serve:` section in the pipeline file (add one or pass --package) `` | `register` without `--package` and no `serve:` section. |
-| `` no successful run: run `mallops run` first `` | `register` without `--package` and no `runs/latest.json` for this pipeline. |
-| `` invalid run id `<RUN>`: … `` | `--run` is not a ULID. |
-| `` config error: concurrent register of model `<NAME>` version <N>, retry `` | The version key appeared between listing and writing. |
-| `` config error: model `<NAME>` not found `` / `` model `<NAME>` not found `` | `promote` / `show` on a model with no versions. |
-| `` config error: model `<NAME>` has no version <N> `` | `promote` of an unknown version. |
-| `` config error: invalid stage `<STAGE>` (expected staging, production or archived) `` | `promote` with another stage. |
-| `` artifact store error: store backend error: malformed registry entry `<KEY>`: … `` | A registry file is not valid JSON, misses a field, has an unknown `v` or a bad run id. |
+| `` config error: concurrent register of model `<NAME>` version <N>, retry `` | The version key appeared between listing and writing (see Limits). |
+| `` artifact store error: store backend error: malformed registry entry `<KEY>`: … `` | A registry file is not valid JSON, misses a field, has an unknown `v` or run id, or a transition names an unknown version. |
 
 ## Storage format
 
@@ -135,7 +129,8 @@ The registry holds a reference to each `package` id; those packages are roots fo
 `mallops_core::models` exposes `register`, `promote`, `load` and `list` as functions over
 `&dyn ArtifactStore`. `load` returns a `Model` (versions ascending with their current `Stage`, history
 oldest first) with `Model::production()` and `Model::resolve(selector)`: a number selects that
-version; a stage name selects the version most recently moved to that stage that is still there;
-anything else is `Error::Config`. Missing lookups (`load`, `resolve`) return `Ok(None)`; invalid
-input, a missing or non-`package` artifact in `register`, and an unknown model or version in `promote`
+version; a stage name selects the version most recently moved to that stage (implicit archiving included)
+that is still there; anything else is `Error::Config`. Missing lookups (`load`, `resolve`) return
+`Ok(None)`; invalid input, a missing or non-`package` artifact in `register`, and an unknown version in
+`promote`
 are `Error::Config`; malformed registry files are `StoreError::Backend`.

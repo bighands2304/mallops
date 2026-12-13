@@ -18,7 +18,7 @@ Global flags are accepted either before or after the subcommand.
 | `-V`, `--version` | — | Print the `mallops` version (top-level only). |
 
 !!! note "Relative paths"
-    For commands that read a store or run blocks (`run`, `serve`, `store verify`), relative paths in `store.path`, `lineage[*].with.path` and block `with:` configs resolve against the directory containing `--file`, not the caller's working directory.
+    For commands that read a store or run blocks (`run`, `serve`, `models`, `store verify`), relative paths in `store.path`, `lineage[*].with.path` and block `with:` configs resolve against the directory containing `--file`, not the caller's working directory.
 
 ## Subcommands overview
 
@@ -260,18 +260,8 @@ std/validate.tabular         0.1.0    preprocess  data:dataset                  
 
 <!-- md:since 0.2.0 -->
 
-Model registry on the artifact store: `register`, `list`, `show`, `promote`. Never runs blocks. Full reference, formats and stage semantics: [`mallops models`](models.md).
-
-```bash
-mallops models [-f <FILE>] register <NAME> [--package <ID>] [--run <RUN>]
-mallops models [-f <FILE>] list
-mallops models [-f <FILE>] show <NAME>
-mallops models [-f <FILE>] promote <NAME> <VERSION> <STAGE>
-```
-
-- Opens the store configured in `--file` without creating it; `memory` stores are rejected (`the model registry needs a persistent store`).
-- `register` takes a `package` artifact already in the store (default: the `serve.package` output of the latest run) and prints `<NAME>: registered version <N> (package <ID>)`; `promote` prints `<NAME>: version <VERSION> -> <STAGE>`; `list` prints one name per line; `show` prints `production: <N> (package <ID>)` (or `production: none`) on its second line.
-- Exits `0` on success, `1` on any error.
+Model registry on the artifact store: `register`, `list`, `show`, `promote` (needs a persistent store, never runs blocks).
+Usage, output, stages and errors: [`mallops models`](models.md).
 
 ## `mallops store verify`
 

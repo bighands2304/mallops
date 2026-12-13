@@ -1800,7 +1800,7 @@
 <h3 id="32-data-storage">3.2 Data storage<a class="headerlink" href="#32-data-storage" title="Permanent link">&para;</a></h3>
 <p>Two distinct concerns, deliberately kept apart (<a href="../adr/0006-store-and-lineage-contracts/">ADR-0006</a>):</p>
 <p><strong>a) Data storage blocks</strong> — persisting <em>user data</em> to external systems is an ordinary, optional stage.
-- FR-STO-1: blocks that write datasets/features to object stores, data lakes (Delta, Iceberg), databases and feature stores — v0.2+; <code>std/storage.mqtt</code> publishes artifacts to MQTT topics — v0.3 (<a href="../adr/0009-mqtt-blocks-and-serve-transport/">ADR-0009</a>).</p>
+- FR-STO-1: blocks that write datasets/features to object stores, data lakes (Delta, Iceberg), databases and feature stores — v0.3; <code>std/storage.mqtt</code> publishes artifacts to MQTT topics — v0.3 (<a href="../adr/0009-mqtt-blocks-and-serve-transport/">ADR-0009</a>).</p>
 <p><strong>b) Artifact store</strong> — the internal mechanism through which blocks hand artifacts to each other. Not a block: it sits on every edge of the DAG.
 - FR-STO-2: the core defines the immutable <code>ArtifactStore</code> contract (plus an auxiliary metadata API for cache entries, run lineage records, and future registry entries) and ships two minimal implementations: <code>local</code> (filesystem, default) and <code>memory</code> (ephemeral, for tests and throwaway runs) — v0.1 (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>).
 - FR-STO-3: remote backends (S3, GCS, Azure, …) are optional (<code>mallops-std</code> features or plugins) — v0.2. <code>ObjectArtifactStore</code> in <code>mallops-std</code> (features <code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>; <code>mallops-cli</code> feature <code>store-remote</code>, on by default) implements it on <code>object_store</code>: <code>store: { kind: object, path: "s3://bucket/prefix" }</code> (also <code>gs://</code>, <code>az://</code>). Credentials come only from the environment / provider chain; URLs with user info are rejected. See <a href="../reference/store/">Artifact stores</a>.
@@ -1834,7 +1834,7 @@
 <li>Ports: required input <code>data</code> (<code>kind: dataset</code>, <code>format: parquet</code>); outputs <code>data</code> (<code>kind: dataset</code>, <code>format: parquet</code>, same payload and manifest as the input, with a new <code>ArtifactId</code> because the runtime sets <code>parents</code> to the input per <a href="../adr/0007-core-contracts-revision/">ADR-0007 D3</a>) and <code>report</code> (<code>kind: metrics</code>, <code>format: json</code>, <code>report.json</code>).</li>
 <li><code>with:</code> config (<code>deny_unknown_fields</code>, <code>${secret:</code> rejected): optional <code>schema</code> (list of <code>{ name, type }</code> in <code>bool | int64 | float64 | string | date32 | timestamp</code>), <code>allow_extra_columns</code> (default <code>true</code>), optional <code>min_rows</code>, optional per-column <code>checks</code> (<code>max_null_fraction</code>, <code>min</code>, <code>max</code>, <code>allowed</code>, <code>unique</code>; <code>min</code>/<code>max</code> take numbers for numeric columns or RFC 3339 strings for <code>timestamp</code> columns), and <code>on_fail: fail | skip</code> (default <code>fail</code>, unlike FR-EVL-2's <code>skip</code>). Incoherent configs (<code>min &gt; max</code>, mixed numeric/timestamp <code>min</code>/<code>max</code>, <code>max_null_fraction</code> outside <code>[0, 1]</code>, non-finite numeric or unparseable timestamp bounds, a column without an active check, empty or non-<code>string</code>/<code>int64</code>/<code>bool</code> <code>allowed</code>, <code>allow_extra_columns: false</code> without <code>schema</code>) fail with <code>Error::Config</code>.</li>
 <li>Evaluation &amp; report: all checks are evaluated and every data problem (missing column, wrong type, <code>min</code>/<code>max</code> on non-numeric or non-timestamp column, <code>allowed</code> on <code>float64</code>) is recorded as a failed check rather than a runtime error. Nulls count only toward <code>max_null_fraction</code> (<code>0</code> rows ⇒ null fraction <code>0</code>; all-null columns pass <code>min</code>/<code>max</code>); <code>NaN</code> always fails <code>min</code>/<code>max</code>; <code>allowed</code> applies only to <code>string</code>/<code>int64</code>/<code>bool</code>; <code>unique</code> applies to <code>string</code>/<code>int64</code>/<code>float64</code>/<code>bool</code>/<code>date32</code>/<code>timestamp</code>. <code>report.json</code> is <code>{"v":1,"passed":…,"checks":[{"check", "column"?, "passed", "observed", "expected"}]}</code> in fixed deterministic order (<code>schema</code>, <code>min_rows</code>, columns alphabetically), serializing <code>NaN</code>/<code>±inf</code> as strings <code>"NaN"</code>/<code>"inf"</code>/<code>"-inf"</code>, <code>timestamp</code> extrema and <code>unique</code> examples as RFC 3339 UTC strings, and reporting <code>allowed</code>/<code>unique</code> violations as count + up to 5 sorted distinct examples (<code>unique</code> count = occurrences beyond the first). The <code>report</code> manifest carries <code>metadata.passed</code>.</li>
-<li>Gate &amp; caching: <code>CachePolicy::Deterministic { extra_hash: None }</code>. On failure, <code>on_fail: fail</code> returns <code>Error::Validation</code> with one item per failed check, per offending column for <code>schema</code>, never carrying data values (report paths <code>schema.&lt;col&gt;</code>, <code>min_rows</code>, <code>checks.&lt;col&gt;.&lt;check&gt;</code>, not YAML paths); <code>on_fail: skip</code> returns <code>BlockOutcome::Skipped</code> (reason <code>validation failed: &lt;paths&gt;</code>; downstream nodes with required inputs are skipped, <code>report</code> reaches only optional inputs, <code>mallops run</code> leaves <code>runs/latest.json</code> unchanged and exits <code>0</code>). Statistical drift detection is deferred to v0.3 (<code>FR-MON-3</code>), and streaming/out-of-core validation to v0.2 (<code>NFR-8</code>).</li>
+<li>Gate &amp; caching: <code>CachePolicy::Deterministic { extra_hash: None }</code>. On failure, <code>on_fail: fail</code> returns <code>Error::Validation</code> with one item per failed check, per offending column for <code>schema</code>, never carrying data values (report paths <code>schema.&lt;col&gt;</code>, <code>min_rows</code>, <code>checks.&lt;col&gt;.&lt;check&gt;</code>, not YAML paths); <code>on_fail: skip</code> returns <code>BlockOutcome::Skipped</code> (reason <code>validation failed: &lt;paths&gt;</code>; downstream nodes with required inputs are skipped, <code>report</code> reaches only optional inputs, <code>mallops run</code> leaves <code>runs/latest.json</code> unchanged and exits <code>0</code>). Statistical drift detection is deferred to v0.3 (<code>FR-MON-3</code>), and streaming/out-of-core validation to v0.3 (<code>NFR-8</code>).</li>
 <li>FR-PRE-5: <strong>dataset join</strong>: combine two tabular datasets on key columns, so multi-source pipelines (readings + weather per site and timestamp + device metadata per device id) need no <code>std/external</code> script — in v0.2, <code>mallops-std</code> provides <code>std/join</code> (feature <code>join</code>, not in <code>default</code>, no new dependency, enabled in <code>mallops-cli</code>; <code>Stage::Preprocess</code>, version <code>0.1.0</code>; see <a href="../reference/join/"><code>std/join</code></a>):</li>
 <li>Ports: required inputs <code>left</code> and <code>right</code> (<code>kind: dataset</code>, <code>format: parquet</code>); output <code>data</code> (<code>kind: dataset</code>, <code>format: parquet</code>).</li>
 <li><code>with:</code> config (<code>deny_unknown_fields</code>, <code>${secret:</code> rejected): required non-empty <code>on</code> (column names present in both inputs, or <code>{ left, right }</code> pairs, mixable; duplicates rejected), <code>how: inner | left</code> (default <code>inner</code>), <code>suffix</code> for non-key <code>right</code> columns clashing with <code>left</code> (default <code>_right</code>; <code>null</code>/<code>""</code> means none and a clash is then <code>Error::Config</code>), optional <code>validate: one_to_one | many_to_one</code>. A malformed or missing <code>on</code> and unknown keys fail with <code>Error::Config</code> in <code>mallops validate</code>.</li>
@@ -1850,7 +1850,7 @@
 </ul>
 <h3 id="35-model-engineering">3.5 Model engineering<a class="headerlink" href="#35-model-engineering" title="Permanent link">&para;</a></h3>
 <ul>
-<li>FR-ENG-1: hyperparameter search (grid, random; Bayesian as plugin) as a block that fans out training sub-runs — v0.2 (v0.1: in-block grid search with k-fold CV in <code>std/train.smartcore</code> via <code>with.search</code>, #54; the generic fan-out block stays v0.2).</li>
+<li>FR-ENG-1: hyperparameter search (grid, random; Bayesian as plugin) as a block that fans out training sub-runs — v0.3 (v0.1: in-block grid search with k-fold CV in <code>std/train.smartcore</code> via <code>with.search</code>, #54; the generic fan-out block stays v0.3).</li>
 <li>FR-ENG-2: post-training transforms as blocks: quantization, pruning, format conversion (e.g. torch → onnx) — delegated to the relevant tool.</li>
 </ul>
 <h3 id="36-model-evaluation">3.6 Model evaluation<a class="headerlink" href="#36-model-evaluation" title="Permanent link">&para;</a></h3>
@@ -1863,7 +1863,7 @@
 <h3 id="37-model-packaging">3.7 Model packaging<a class="headerlink" href="#37-model-packaging" title="Permanent link">&para;</a></h3>
 <ul>
 <li>FR-PKG-1: package = self-contained <code>format: dir</code> artifact bundling a <code>model</code>, an optional fitted <code>transform</code>, optional <code>metrics</code>, and a deterministic <code>package.json</code> (<code>schema_version: 1</code>, <code>flavor</code>, composed <code>io_schema</code>, and embedded source IDs/manifests) with a <code>Package::load</code> helper — v0.1 (<code>std/package</code>, feature <code>package</code>, not in <code>default</code>; see <a href="../reference/package/"><code>std/package</code></a>). Recording environment/runtime <code>requirements</code> is deferred to a later release.</li>
-<li>FR-PKG-2: optional OCI image output for serving — v0.2.</li>
+<li>FR-PKG-2: optional OCI image output for serving — v0.3.</li>
 <li>FR-PKG-3: artifact signing (Sigstore/cosign or ed25519) — v0.3.</li>
 </ul>
 <h3 id="38-model-versioning">3.8 Model versioning<a class="headerlink" href="#38-model-versioning" title="Permanent link">&para;</a></h3>
@@ -1954,7 +1954,7 @@
 </tr>
 <tr>
 <td>NFR-8 Data scale</td>
-<td>In v0.1 the tabular std blocks load a whole dataset in memory (Arrow); streaming / out-of-core processing in chunked Arrow batches comes in v0.2, and larger-than-memory data can always go through <code>std/external</code> (Polars, DuckDB, Spark).</td>
+<td>In v0.1 the tabular std blocks load a whole dataset in memory (Arrow); streaming / out-of-core processing in chunked Arrow batches comes in v0.3, and larger-than-memory data can always go through <code>std/external</code> (Polars, DuckDB, Spark).</td>
 </tr>
 </tbody>
 </table>
@@ -2146,7 +2146,7 @@
 <tr>
 <td><code>package</code></td>
 <td><code>dir</code>, <code>oci</code></td>
-<td>self-contained <code>format: dir</code> bundle (<code>payload/package.json</code>, <code>model/</code>, optional <code>transform/</code> and <code>metrics/</code>) carrying <code>flavor</code> and composed <code>io_schema</code> (<a href="../reference/package/"><code>std/package</code></a>); <code>oci</code> in v0.2</td>
+<td>self-contained <code>format: dir</code> bundle (<code>payload/package.json</code>, <code>model/</code>, optional <code>transform/</code> and <code>metrics/</code>) carrying <code>flavor</code> and composed <code>io_schema</code> (<a href="../reference/package/"><code>std/package</code></a>); <code>oci</code> in v0.3</td>
 </tr>
 <tr>
 <td><code>blob</code></td>
@@ -2194,11 +2194,11 @@
 </tr>
 <tr>
 <td>v0.2</td>
-<td>remote store backends, SQLite/OpenLineage/MLflow lineage sinks, data storage blocks, model registry &amp; versioning, hyperparameter search block (fan-out; v0.1 has in-block grid search in train smartcore), deploy local/docker, gRPC serving, OCI packaging, WASM and gRPC plugin runtimes, experiment tracking, explainability, streaming / out-of-core std blocks</td>
+<td>remote store backends, SQLite/OpenLineage/MLflow lineage sinks, model registry &amp; versioning, deploy local/docker, gRPC serving, experiment tracking, explainability</td>
 </tr>
 <tr>
 <td>v0.3</td>
-<td>monitoring (Prometheus/OTel), drift detection, retrain triggers, DL training (burn/candle), signing, canary/shadow deploy, MQTT ingest/publish blocks and MQTT serving transport, remote execution of nodes</td>
+<td>monitoring (Prometheus/OTel), drift detection, retrain triggers, DL training (burn/candle), signing, canary/shadow deploy, MQTT ingest/publish blocks and MQTT serving transport, remote execution of nodes, data storage blocks, hyperparameter search block (fan-out; v0.1 has in-block grid search in train smartcore), OCI packaging, WASM and gRPC plugin runtimes, plugin distribution (<a href="../adr/0012-plugin-distribution/">ADR-0012</a>), streaming / out-of-core std blocks</td>
 </tr>
 <tr>
 <td>v0.4</td>
@@ -2212,8 +2212,7 @@
 </table>
 <h2 id="8-open-questions">8. Open questions<a class="headerlink" href="#8-open-questions" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Plugin discovery/distribution: crates.io-style index vs. OCI registry for WASM/gRPC plugins.</li>
-<li>Python SDK for writing external blocks (thin package implementing the protocol) — likely v0.2.</li>
+<li>Python SDK for writing external blocks (thin package implementing the protocol) — v0.2 (#121).</li>
 <li>Which lineage sink becomes the recommended default for querying (SQLite vs. OpenLineage backend) once registries need search.</li>
 </ul>
 

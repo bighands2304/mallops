@@ -1780,7 +1780,7 @@
 <tr>
 <td>WASM</td>
 <td>portable, untrusted, light compute</td>
-<td>strong (sandboxed, post-v0.1)</td>
+<td>strong (sandboxed, v0.3)</td>
 <td>low</td>
 </tr>
 <tr>
@@ -1791,6 +1791,7 @@
 </tr>
 </tbody>
 </table>
+<p>Distribution (<a href="../adr/0012-plugin-distribution/">ADR-0012</a>): WASM plugins are fetched from an OCI registry and pinned by digest; gRPC plugins ship as a container or a user installation.</p>
 <ul>
 <li><strong>Explicit registry in v0.1</strong>: <code>BlockRegistry</code> is an explicit, instance-local map populated via <code>registry.register(...)</code>. <code>mallops-cli</code> registers the built-in <code>core/noop</code> block and calls <code>mallops_std::register_std(&amp;mut registry)</code> (returning <code>Result&lt;(), Error&gt;</code> so duplicate block ids fail with <code>Error::Validation</code>). This supersedes compile-time <code>inventory</code> registration from <a href="../adr/0003-plugins-wasm-and-grpc/">ADR-0003</a> for v0.1 to avoid linker stripping and global test state (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>). Blocks are keyed by their <code>spec().id</code>, parsed as a <code>BlockRef</code> (grammar in SPEC §5); registering an id twice returns <code>Error::Validation</code> and keeps the original, and <code>list()</code> returns specs sorted by id.</li>
 <li><strong>External CLI contract</strong> (<code>std/external</code>, details in <a href="../reference/external/">reference</a>): mallops materializes read-only inputs into the node workdir (the child's cwd), writes <code>inputs.json</code> and <code>config.json</code> (both <code>protocol_version: 1</code>; <code>config.json</code> never contains secrets) and runs <code>command</code> as <code>argv</code> (never <code>sh -c</code>) with a cleared environment (<code>env_clear</code> + allowlist: <code>PATH</code>, <code>SYSTEMROOT</code> on Windows, <code>MALLOPS_PIPELINE_DIR</code>, the names in <code>env</code>, and <code>secrets</code> as env vars only), in its own process group killed on timeout or cancel (on Windows only the direct child is killed, grandchildren may survive). The command writes <code>outputs.json</code>; mallops validates every path with <code>RelPath</code>, rejects symlinks and accepts only regular files or directories before the runtime commits the outputs. The command is trusted, not sandboxed (ADR-0007 D7). The gRPC variant adds long-lived workers and streaming. See <a href="../adr/0003-plugins-wasm-and-grpc/">ADR-0003</a>.</li>

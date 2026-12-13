@@ -1931,8 +1931,8 @@
 <p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-http</code></span></p>
 <p>HTTP/JSON inference server that serves a self-contained <code>package</code> artifact produced by <code>mallops run</code>
 (<a href="../package/"><code>std/package</code></a>). Serving runs as a native process (<code>mallops</code> binary) outside the batch
-DAG; container packaging (<code>FR-PKG-2</code>) and Docker/Kubernetes deploy targets (<code>FR-DEP-1</code>) are deferred
-to v0.2. Flavors backed by <a href="../predictor/#externalpythonpredictor"><code>ExternalPythonPredictor</code></a>
+DAG; Docker/Kubernetes deploy targets (<code>FR-DEP-1</code>) are deferred to v0.2 and container packaging
+(<code>FR-PKG-2</code>) to v0.3. Flavors backed by <a href="../predictor/#externalpythonpredictor"><code>ExternalPythonPredictor</code></a>
 (<code>sklearn-pickle</code>) spawn a local Python worker subprocess, not a container.</p>
 <p>In <code>mallops-std</code>, the HTTP server lives in <code>mallops_std::serve</code> behind the optional <code>serve-http</code>
 Cargo feature (not in <code>default</code>; enabled in <code>mallops-cli</code>).
@@ -2227,7 +2227,7 @@ mallops<span class="w"> </span>run
   Envoy) for TLS termination, connection limits, and protection against slow clients. When binding
   to <code>0.0.0.0</code>, always configure <code>--auth-token-secret</code>.</li>
 <li><strong>No Docker/OCI in v0.1:</strong> <code>mallops serve</code> runs as a native process. OCI image packaging
-  (<code>FR-PKG-2</code>) and Docker/Kubernetes deploy blocks (<code>FR-DEP-1</code>) are planned for v0.2.</li>
+  (<code>FR-PKG-2</code>) is planned for v0.3 and Docker/Kubernetes deploy blocks (<code>FR-DEP-1</code>) for v0.2.</li>
 </ul>
 <h2 id="rust-api-mallops_stdserve">Rust API (<code>mallops_std::serve</code>)<a class="headerlink" href="#rust-api-mallops_stdserve" title="Permanent link">&para;</a></h2>
 <p>Enabled by the <code>serve-http</code> Cargo feature of <code>mallops-std</code>:</p>

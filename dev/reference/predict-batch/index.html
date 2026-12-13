@@ -1809,7 +1809,7 @@ if a downstream <a href="../validate/"><code>std/validate.tabular</code></a> blo
 <ul>
 <li><strong>In-memory dataset (v0.1):</strong> the entire input <code>data</code> Parquet file is loaded into memory,
   transformed in a single <code>RecordBatch</code>, and sent in one <code>predict_batch</code> call. Streaming / chunked
-  out-of-core batch inference is planned for v0.2
+  out-of-core batch inference is planned for v0.3
   (<a href="../../SPEC/#4-non-functional-requirements">SPEC NFR-8</a>).</li>
 <li><strong>Shared standard <code>PredictorRegistry</code> in v0.1:</strong> <code>register_std</code> builds a single
   <code>PredictorRegistry</code> with <code>register_std_predictors</code> and shares it across <code>std/evaluate.*</code> and

@@ -16,6 +16,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::time::SystemTime;
 
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
@@ -40,21 +41,13 @@ pub enum Stage {
     Archived,
 }
 
-impl Stage {
-    /// Lowercase name (`staging`, `production`, `archived`).
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
+impl fmt::Display for Stage {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
             Self::Staging => "staging",
             Self::Production => "production",
             Self::Archived => "archived",
-        }
-    }
-}
-
-impl fmt::Display for Stage {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+        })
     }
 }
 
@@ -87,6 +80,8 @@ pub struct Version {
     pub registered_at: String,
     /// Current stage after replaying the transitions; `None` if never promoted.
     pub stage: Option<Stage>,
+    /// Replay step of the last stage change, implicit archiving included.
+    changed: usize,
 }
 
 /// One stage transition, as recorded by [`promote`].
@@ -109,7 +104,8 @@ pub struct Model {
     pub name: String,
     /// Versions, ascending by number.
     pub versions: Vec<Version>,
-    /// Stage transitions, oldest first.
+    /// Stage transitions, oldest first. Implicit archiving by a promotion to production is not
+    /// listed; it is reflected in [`Version::stage`].
     pub history: Vec<Transition>,
 }
 
@@ -123,7 +119,8 @@ impl Model {
     }
 
     /// Resolves `selector`: a number selects that version, otherwise a stage selects the version
-    /// most recently moved to it that is still there. `Ok(None)` when nothing matches.
+    /// most recently moved to it (implicit archiving included) that is still there. `Ok(None)`
+    /// when nothing matches.
     ///
     /// # Errors
     ///
@@ -134,15 +131,10 @@ impl Model {
         }
         let stage: Stage = selector.parse()?;
         Ok(self
-            .history
+            .versions
             .iter()
-            .rev()
-            .filter(|t| t.stage == stage)
-            .find_map(|t| {
-                self.versions
-                    .iter()
-                    .find(|v| v.number == t.version && v.stage == Some(stage))
-            }))
+            .filter(|v| v.stage == Some(stage))
+            .max_by_key(|v| v.changed))
     }
 }
 
@@ -192,16 +184,40 @@ fn malformed(key: &RelPath, err: impl fmt::Display) -> Error {
     )))
 }
 
-/// Version number of `key` if it is `<dir>/<n>.json`.
+/// Parses a registry document, checking its `v`.
+fn decode<T: DeserializeOwned>(key: &RelPath, bytes: &[u8]) -> Result<T, Error> {
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| malformed(key, e))?;
+    if value["v"] != DOC_VERSION {
+        return Err(malformed(key, format!("unsupported v {}", value["v"])));
+    }
+    serde_json::from_value(value).map_err(|e| malformed(key, e))
+}
+
+async fn put_doc(
+    store: &dyn ArtifactStore,
+    key: &RelPath,
+    doc: &impl Serialize,
+) -> Result<(), Error> {
+    let bytes = serde_json::to_vec(doc)
+        .map_err(|e| Error::Runtime(format!("cannot serialize registry entry: {e}")))?;
+    store.put_meta(key, &bytes).await
+}
+
+/// Part of `key` below `dir`.
+fn rest<'a>(dir: &RelPath, key: &'a RelPath) -> Option<&'a str> {
+    key.as_str().strip_prefix(dir.as_str())?.strip_prefix('/')
+}
+
+/// Version number of `key` if it is `<dir>/<n>.json` with `n >= 1` written canonically.
 fn version_of(dir: &RelPath, key: &RelPath) -> Option<u64> {
-    let rest = key.as_str().strip_prefix(dir.as_str())?.strip_prefix('/')?;
-    rest.strip_suffix(".json")?.parse().ok()
+    let stem = rest(dir, key)?.strip_suffix(".json")?;
+    let n: u64 = stem.parse().ok()?;
+    (n >= 1 && stem == n.to_string()).then_some(n)
 }
 
 /// Transition ULID of `key` if it is `<dir>/stages/<ulid>.json`.
 fn transition_of(dir: &RelPath, key: &RelPath) -> Option<Ulid> {
-    let rest = key.as_str().strip_prefix(dir.as_str())?.strip_prefix('/')?;
-    let stem = rest
+    let stem = rest(dir, key)?
         .strip_prefix(STAGES)?
         .strip_prefix('/')?
         .strip_suffix(".json")?;
@@ -221,8 +237,8 @@ fn rfc3339(time: SystemTime) -> Result<String, Error> {
 ///
 /// # Errors
 ///
-/// [`Error::Config`] if `name` is invalid, `package` is missing from the store or is not a
-/// `package` artifact, or the version number was taken concurrently (retry); store errors.
+/// [`Error::Config`] if `name` is invalid, `package` is not a `package` artifact in the store, or
+/// the version number was taken concurrently (retry); store errors.
 pub async fn register(
     store: &dyn ArtifactStore,
     name: &str,
@@ -230,27 +246,17 @@ pub async fn register(
     run: Option<RunId>,
 ) -> Result<u64, Error> {
     let dir = model_dir(name)?;
-    match store.get(package).await? {
-        Some(a) if a.manifest().kind == ArtifactKind::Package => {}
-        Some(a) => {
-            return Err(Error::Config(format!(
-                "artifact {package} is a {}, not a package",
-                a.manifest().kind
-            )));
-        }
-        None => {
-            return Err(Error::Config(format!(
-                "package {package} not found in the store"
-            )));
-        }
+    if store.get(package).await?.map(|a| a.manifest().kind) != Some(ArtifactKind::Package) {
+        return Err(Error::Config(format!(
+            "{package} is not a package in the store"
+        )));
     }
     let keys = store.list_meta(&dir).await?;
     let next = keys
         .iter()
         .filter_map(|k| version_of(&dir, k))
         .max()
-        .map_or(Some(1), |n| n.checked_add(1))
-        .ok_or_else(|| Error::Config(format!("model `{name}` has too many versions")))?;
+        .map_or(1, |n| n.saturating_add(1));
     let key = child(&dir, &format!("{next}.json"))?;
     // ponytail: check-then-put narrows, but does not close, the race between two registers;
     // a metadata compare-and-swap (#120) closes it.
@@ -265,9 +271,7 @@ pub async fn register(
         run: run.map(|r| r.to_string()),
         registered_at: rfc3339(SystemTime::now())?,
     };
-    let bytes = serde_json::to_vec(&doc)
-        .map_err(|e| Error::Runtime(format!("cannot serialize registry entry: {e}")))?;
-    store.put_meta(&key, &bytes).await?;
+    put_doc(store, &key, &doc).await?;
     Ok(next)
 }
 
@@ -276,7 +280,7 @@ pub async fn register(
 ///
 /// # Errors
 ///
-/// [`Error::Config`] if `name` is invalid or the model or version does not exist; store errors.
+/// [`Error::Config`] if `name` is invalid or the version does not exist; store errors.
 pub async fn promote(
     store: &dyn ArtifactStore,
     name: &str,
@@ -285,19 +289,16 @@ pub async fn promote(
 ) -> Result<(), Error> {
     let dir = model_dir(name)?;
     let keys = store.list_meta(&dir).await?;
-    let mut versions = keys.iter().filter_map(|k| version_of(&dir, k)).peekable();
-    if versions.peek().is_none() {
-        return Err(Error::Config(format!("model `{name}` not found")));
-    }
-    if !versions.any(|n| n == version) {
+    if !keys.iter().any(|k| version_of(&dir, k) == Some(version)) {
         return Err(Error::Config(format!(
             "model `{name}` has no version {version}"
         )));
     }
     // Monotonic even within one millisecond or behind a skewed clock: never below the last key.
-    let last = keys.iter().filter_map(|k| transition_of(&dir, k)).max();
-    let id = match last.and_then(|u| u.increment()) {
-        Some(next) => Ulid::new().max(next),
+    let id = match keys.iter().filter_map(|k| transition_of(&dir, k)).max() {
+        Some(last) => Ulid::new().max(last.increment().ok_or_else(|| {
+            Error::Config(format!("model `{name}` has no stage transition id left"))
+        })?),
         None => Ulid::new(),
     };
     let key = child(&dir, &format!("{STAGES}/{id}.json"))?;
@@ -306,17 +307,15 @@ pub async fn promote(
         version,
         stage,
     };
-    let bytes = serde_json::to_vec(&doc)
-        .map_err(|e| Error::Runtime(format!("cannot serialize registry entry: {e}")))?;
-    store.put_meta(&key, &bytes).await
+    put_doc(store, &key, &doc).await
 }
 
 /// Loads model `name`, or `Ok(None)` if it has no versions.
 ///
 /// # Errors
 ///
-/// [`Error::Config`] if `name` is invalid; [`StoreError::Backend`] for malformed entries; store
-/// errors.
+/// [`Error::Config`] if `name` is invalid; [`StoreError::Backend`] for malformed entries
+/// (including a transition to an unknown version); store errors.
 pub async fn load(store: &dyn ArtifactStore, name: &str) -> Result<Option<Model>, Error> {
     let dir = model_dir(name)?;
     let mut versions = BTreeMap::new();
@@ -330,10 +329,7 @@ pub async fn load(store: &dyn ArtifactStore, name: &str) -> Result<Option<Model>
             continue; // deleted since listed
         };
         if let Some(n) = number {
-            let doc: VersionDoc = serde_json::from_slice(&bytes).map_err(|e| malformed(&key, e))?;
-            if doc.v != DOC_VERSION {
-                return Err(malformed(&key, format!("unsupported v {}", doc.v)));
-            }
+            let doc: VersionDoc = decode(&key, &bytes)?;
             let run = doc
                 .run
                 .map(|r| r.parse::<RunId>())
@@ -347,30 +343,28 @@ pub async fn load(store: &dyn ArtifactStore, name: &str) -> Result<Option<Model>
                     run,
                     registered_at: doc.registered_at,
                     stage: None,
+                    changed: 0,
                 },
             );
         } else if let Some(u) = ulid {
-            let doc: StageDoc = serde_json::from_slice(&bytes).map_err(|e| malformed(&key, e))?;
-            if doc.v != DOC_VERSION {
-                return Err(malformed(&key, format!("unsupported v {}", doc.v)));
-            }
-            transitions.insert(u, doc);
+            let doc: StageDoc = decode(&key, &bytes)?;
+            transitions.insert(u, (key, doc));
         }
     }
     if versions.is_empty() {
         return Ok(None);
     }
     let mut history = Vec::with_capacity(transitions.len());
-    for (u, t) in transitions {
-        if t.stage == Stage::Production {
-            for v in versions.values_mut() {
-                if v.stage == Some(Stage::Production) {
-                    v.stage = Some(Stage::Archived);
-                }
-            }
+    for (step, (u, (key, t))) in transitions.into_iter().enumerate() {
+        if !versions.contains_key(&t.version) {
+            return Err(malformed(&key, format!("unknown version {}", t.version)));
         }
-        if let Some(v) = versions.get_mut(&t.version) {
-            v.stage = Some(t.stage);
+        for v in versions.values_mut() {
+            if v.number == t.version {
+                (v.stage, v.changed) = (Some(t.stage), step);
+            } else if t.stage == Stage::Production && v.stage == Some(Stage::Production) {
+                (v.stage, v.changed) = (Some(Stage::Archived), step);
+            }
         }
         history.push(Transition {
             version: t.version,
@@ -385,7 +379,7 @@ pub async fn load(store: &dyn ArtifactStore, name: &str) -> Result<Option<Model>
     }))
 }
 
-/// Names of all registered models, sorted.
+/// Names of all registered models (valid names with at least one version), sorted.
 ///
 /// # Errors
 ///
@@ -396,15 +390,22 @@ pub async fn list(store: &dyn ArtifactStore) -> Result<Vec<String>, Error> {
         .list_meta(&root)
         .await?
         .iter()
-        .filter_map(|k| k.as_str().split('/').nth(1).map(str::to_owned))
+        .filter_map(|k| {
+            let name = k.as_str().split('/').nth(1)?;
+            let dir = model_dir(name).ok()?;
+            version_of(&dir, k).map(|_| name.to_owned())
+        })
         .collect();
     Ok(names.into_iter().collect())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::*;
-    use crate::{LocalStore, Manifest, MemoryStore, PayloadSource};
+    use crate::store::BoxFuture;
+    use crate::{Artifact, LocalStore, Manifest, MemoryStore, PayloadSource};
 
     async fn package(store: &dyn ArtifactStore, tag: &[u8]) -> ArtifactId {
         store
@@ -416,8 +417,21 @@ mod tests {
             .unwrap()
     }
 
+    fn key(s: &str) -> RelPath {
+        RelPath::parse(s).unwrap()
+    }
+
+    fn version_doc(package: &ArtifactId) -> String {
+        format!(r#"{{"v":1,"package":"{package}","run":null,"registered_at":"x"}}"#)
+    }
+
     fn stage_of(m: &Model, n: u64) -> Option<Stage> {
         m.versions.iter().find(|v| v.number == n).unwrap().stage
+    }
+
+    async fn resolved(store: &dyn ArtifactStore, selector: &str) -> Option<u64> {
+        let m = load(store, "m").await.unwrap().unwrap();
+        m.resolve(selector).unwrap().map(|v| v.number)
     }
 
     #[tokio::test]
@@ -435,6 +449,7 @@ mod tests {
         assert!(m.versions.iter().all(|v| v.stage.is_none()));
         assert!(m.production().is_none());
 
+        // Four promotes in (usually) the same millisecond keep their order.
         promote(&store, "churn", 1, Stage::Production)
             .await
             .unwrap();
@@ -445,13 +460,23 @@ mod tests {
         let m = load(&store, "churn").await.unwrap().unwrap();
         assert_eq!(m.production().unwrap().package, p2);
         assert_eq!(stage_of(&m, 1), Some(Stage::Archived));
-        assert_eq!(m.history.len(), 3);
+        assert_eq!(m.resolve("archived").unwrap().unwrap().number, 1);
 
         // Rollback is one promote.
         promote(&store, "churn", 1, Stage::Production)
             .await
             .unwrap();
         let m = load(&store, "churn").await.unwrap().unwrap();
+        let order: Vec<(u64, Stage)> = m.history.iter().map(|t| (t.version, t.stage)).collect();
+        assert_eq!(
+            order,
+            [
+                (1, Stage::Production),
+                (2, Stage::Staging),
+                (2, Stage::Production),
+                (1, Stage::Production)
+            ]
+        );
         assert_eq!(m.production().unwrap().number, 1);
         assert_eq!(stage_of(&m, 2), Some(Stage::Archived));
         assert_eq!(m.resolve("production").unwrap().unwrap().number, 1);
@@ -463,31 +488,125 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn three_promotes_without_sleep_keep_order() {
+    async fn resolve_stage_picks_the_last_moved_including_implicit_archive() {
         let store = MemoryStore::new();
         let p = package(&store, b"p").await;
         for _ in 0..3 {
             register(&store, "m", &p, None).await.unwrap();
         }
-        for n in [1, 2, 3] {
-            promote(&store, "m", n, Stage::Production).await.unwrap();
-        }
-        let m = load(&store, "m").await.unwrap().unwrap();
-        assert_eq!(m.production().unwrap().number, 3);
-        let order: Vec<u64> = m.history.iter().map(|t| t.version).collect();
-        assert_eq!(order, [1, 2, 3]);
+        promote(&store, "m", 1, Stage::Archived).await.unwrap();
+        promote(&store, "m", 2, Stage::Production).await.unwrap();
+        promote(&store, "m", 3, Stage::Production).await.unwrap();
+        assert_eq!(resolved(&store, "archived").await, Some(2));
+
+        promote(&store, "m", 2, Stage::Staging).await.unwrap();
+        promote(&store, "m", 1, Stage::Staging).await.unwrap();
+        assert_eq!(resolved(&store, "staging").await, Some(1));
+
+        // Demoting production leaves no production.
+        promote(&store, "m", 3, Stage::Staging).await.unwrap();
+        assert_eq!(resolved(&store, "staging").await, Some(3));
+        assert!(
+            load(&store, "m")
+                .await
+                .unwrap()
+                .unwrap()
+                .production()
+                .is_none()
+        );
     }
 
     #[tokio::test]
-    async fn eleven_registers_number_numerically() {
+    async fn promote_orders_after_a_transition_from_a_clock_ahead() {
         let store = MemoryStore::new();
         let p = package(&store, b"p").await;
-        for want in 1..=11 {
-            assert_eq!(register(&store, "m", &p, None).await.unwrap(), want);
-        }
+        register(&store, "m", &p, None).await.unwrap();
+        let ahead = SystemTime::now() + std::time::Duration::from_secs(3600);
+        let future = Ulid::from_datetime(ahead);
+        store
+            .put_meta(
+                &key(&format!("registry/m/stages/{future}.json")),
+                br#"{"v":1,"version":1,"stage":"staging"}"#,
+            )
+            .await
+            .unwrap();
+        promote(&store, "m", 1, Stage::Production).await.unwrap();
         let m = load(&store, "m").await.unwrap().unwrap();
-        let numbers: Vec<u64> = m.versions.iter().map(|v| v.number).collect();
-        assert_eq!(numbers, (1..=11).collect::<Vec<_>>());
+        assert_eq!(m.history.last().unwrap().stage, Stage::Production);
+        assert_eq!(m.production().unwrap().number, 1);
+    }
+
+    /// Store that creates `registry/m/1.json` right after listing, as a concurrent register would.
+    struct Racing(MemoryStore, ArtifactId);
+
+    impl ArtifactStore for Racing {
+        fn put<'a>(
+            &'a self,
+            manifest: Manifest,
+            payload: PayloadSource<'a>,
+        ) -> BoxFuture<'a, Result<ArtifactId, Error>> {
+            self.0.put(manifest, payload)
+        }
+        fn get<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<Option<Artifact>, Error>> {
+            self.0.get(id)
+        }
+        fn fetch<'a>(
+            &'a self,
+            id: &'a ArtifactId,
+            dest: &'a Path,
+        ) -> BoxFuture<'a, Result<PathBuf, Error>> {
+            self.0.fetch(id, dest)
+        }
+        fn verify<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<(), Error>> {
+            self.0.verify(id)
+        }
+        fn exists<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<bool, Error>> {
+            self.0.exists(id)
+        }
+        fn put_meta<'a>(
+            &'a self,
+            key: &'a RelPath,
+            data: &'a [u8],
+        ) -> BoxFuture<'a, Result<(), Error>> {
+            self.0.put_meta(key, data)
+        }
+        fn get_meta<'a>(
+            &'a self,
+            key: &'a RelPath,
+        ) -> BoxFuture<'a, Result<Option<Vec<u8>>, Error>> {
+            self.0.get_meta(key)
+        }
+        fn list_meta<'a>(
+            &'a self,
+            prefix: &'a RelPath,
+        ) -> BoxFuture<'a, Result<Vec<RelPath>, Error>> {
+            Box::pin(async move {
+                let keys = self.0.list_meta(prefix).await?;
+                let doc = version_doc(&self.1);
+                self.0
+                    .put_meta(&key("registry/m/1.json"), doc.as_bytes())
+                    .await?;
+                Ok(keys)
+            })
+        }
+        fn delete_meta<'a>(&'a self, key: &'a RelPath) -> BoxFuture<'a, Result<(), Error>> {
+            self.0.delete_meta(key)
+        }
+    }
+
+    #[tokio::test]
+    async fn register_refuses_a_version_written_concurrently() {
+        let inner = MemoryStore::new();
+        let (p, other) = (package(&inner, b"p").await, package(&inner, b"o").await);
+        let store = Racing(inner, other);
+        let err = register(&store, "m", &p, None).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Config(m) if m.contains("concurrent register")),
+            "{err}"
+        );
+        let m = load(&store.0, "m").await.unwrap().unwrap();
+        assert_eq!(m.versions.len(), 1);
+        assert_eq!(m.versions[0].package, other);
     }
 
     #[tokio::test]
@@ -495,9 +614,11 @@ mod tests {
         let store = MemoryStore::new();
         let p = package(&store, b"p").await;
         let other = package(&store, b"other").await;
-        let doc = format!(r#"{{"v":1,"package":"{other}","run":null,"registered_at":"x"}}"#);
-        let key = RelPath::parse("registry/m/1.json").unwrap();
-        store.put_meta(&key, doc.as_bytes()).await.unwrap();
+        let doc = version_doc(&other);
+        store
+            .put_meta(&key("registry/m/1.json"), doc.as_bytes())
+            .await
+            .unwrap();
         assert_eq!(register(&store, "m", &p, None).await.unwrap(), 2);
         let m = load(&store, "m").await.unwrap().unwrap();
         assert_eq!(m.versions[0].package, other);
@@ -544,19 +665,67 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_store_round_trip() {
+    async fn malformed_entries_are_backend_errors() {
+        let p = ArtifactId::from_bytes([1; 32]);
+        let good = version_doc(&p);
+        let cases = [
+            ("registry/m/1.json", "{not json".to_owned()),
+            ("registry/m/1.json", good.replace(r#""v":1"#, r#""v":2"#)),
+            ("registry/m/1.json", good.replace("null", r#""bad""#)),
+            (
+                "registry/m/stages/01ARZ3NDEKTSV4RRFFQ69G5FAV.json",
+                r#"{"v":1,"version":7,"stage":"production"}"#.to_owned(),
+            ),
+        ];
+        for (k, doc) in cases {
+            let store = MemoryStore::new();
+            if k.contains("stages") {
+                store
+                    .put_meta(&key("registry/m/1.json"), good.as_bytes())
+                    .await
+                    .unwrap();
+            }
+            store.put_meta(&key(k), doc.as_bytes()).await.unwrap();
+            let err = load(&store, "m").await.unwrap_err();
+            assert!(
+                matches!(&err, Error::Store(StoreError::Backend(m)) if m.contains("malformed")),
+                "{doc}: {err}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn list_skips_keys_that_are_not_versions() {
+        let store = MemoryStore::new();
+        let doc = version_doc(&ArtifactId::from_bytes([1; 32]));
+        for k in [
+            "registry/ok/1.json",
+            "registry/stray.json",
+            "registry/BAD/1.json",
+            "registry/zero/0.json",
+            "registry/lead/01.json",
+            "registry/only-stages/stages/01ARZ3NDEKTSV4RRFFQ69G5FAV.json",
+        ] {
+            store.put_meta(&key(k), doc.as_bytes()).await.unwrap();
+        }
+        assert_eq!(list(&store).await.unwrap(), vec!["ok".to_owned()]);
+    }
+
+    #[tokio::test]
+    async fn local_store_numbers_versions_numerically() {
         let dir = tempfile::tempdir().unwrap();
         let store = LocalStore::new(dir.path()).unwrap();
         let p = package(&store, b"p").await;
-        for _ in 0..10 {
-            register(&store, "m.v-1_x", &p, None).await.unwrap();
+        for want in 1..=11 {
+            assert_eq!(register(&store, "m.v-1_x", &p, None).await.unwrap(), want);
         }
-        promote(&store, "m.v-1_x", 10, Stage::Production)
+        promote(&store, "m.v-1_x", 11, Stage::Production)
             .await
             .unwrap();
         let m = load(&store, "m.v-1_x").await.unwrap().unwrap();
-        assert_eq!(m.versions.len(), 10);
-        assert_eq!(m.production().unwrap().number, 10);
+        let numbers: Vec<u64> = m.versions.iter().map(|v| v.number).collect();
+        assert_eq!(numbers, (1..=11).collect::<Vec<_>>());
+        assert_eq!(m.production().unwrap().number, 11);
         assert_eq!(list(&store).await.unwrap(), vec!["m.v-1_x".to_owned()]);
     }
 }

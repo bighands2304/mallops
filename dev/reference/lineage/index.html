@@ -910,6 +910,56 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#mlflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MLflow
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MLflow">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mapping_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-best-effort_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery: best effort
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#features-and-errors_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Features and errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1584,6 +1634,56 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#mlflow" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MLflow
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MLflow">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mapping_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Mapping
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-best-effort_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery: best effort
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#features-and-errors_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Features and errors
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1638,6 +1738,11 @@ to every configured sink.</p>
 <td><a href="#openlineage"><code>openlineage</code></a> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
 <td>An OpenLineage HTTP endpoint (e.g. Marquez)</td>
 <td>Best effort, one <code>POST</code> per event.</td>
+</tr>
+<tr>
+<td><a href="#mlflow"><code>mlflow</code></a> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
+<td>An MLflow tracking server</td>
+<td>Best effort; one run per pipeline run, nested run per node.</td>
 </tr>
 </tbody>
 </table>
@@ -1831,6 +1936,124 @@ include it.</p>
   (keys, <code>url</code>, <code>timeout_secs</code>, token over plain non-loopback <code>http</code>) without contacting the endpoint or resolving
   the secret.</li>
 <li>Secrets never appear in request bodies, errors, <code>Debug</code> output or logs (FR-LIN-4; checked by <code>lineage_anti_leak_*</code>).</li>
+</ul>
+<h2 id="mlflow">MLflow<a class="headerlink" href="#mlflow" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p>The <code>mlflow</code> sink records every pipeline run in an <a href="https://mlflow.org">MLflow</a> tracking server (REST API 2.0): a
+parent run for the pipeline and one nested run per node, with the node's <code>with:</code> as params and the numeric metrics
+it produced as metrics.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">lineage</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">json</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mlflow</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">tracking_uri</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http://localhost:5000</span>
+<span class="w">      </span><span class="nt">experiment</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span><span class="w">              </span><span class="c1"># optional, default: pipeline name</span>
+<span class="w">      </span><span class="nt">token_secret</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MLFLOW_TOKEN</span><span class="w">     </span><span class="c1"># optional</span>
+<span class="w">      </span><span class="nt">timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+</code></pre></div>
+<p><code>with</code> is mandatory (<code>tracking_uri</code> is required); unknown keys are rejected.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>tracking_uri</code></td>
+<td>— (required)</td>
+<td>Base URL of the tracking server, also with a path prefix (e.g. <code>https://host/mlflow</code>); mallops appends <code>api/2.0/mlflow/...</code>. <code>http</code> or <code>https</code>; no userinfo, query or fragment. May use <code>${env:NAME}</code>; <code>${secret:…}</code> is rejected. Redirects are not followed.</td>
+</tr>
+<tr>
+<td><code>experiment</code></td>
+<td>pipeline name</td>
+<td>Experiment name, created on first use. <code>${secret:…}</code> is rejected. On Databricks it must be an absolute workspace path (e.g. <code>/Users/me@example.com/churn</code>).</td>
+</tr>
+<tr>
+<td><code>token_secret</code></td>
+<td>none</td>
+<td>Name of a secret (resolved like every <code>${secret:…}</code>, through the environment) holding the <strong>bare</strong> token: the sink sends <code>Authorization: Bearer &lt;token&gt;</code> (marked sensitive). Allowed only with <code>https</code> or with <code>http</code> on a loopback host. Only Bearer is supported: there is no Basic auth.</td>
+</tr>
+<tr>
+<td><code>timeout_secs</code></td>
+<td><code>5</code></td>
+<td>Timeout of each request; must be greater than 0.</td>
+</tr>
+</tbody>
+</table>
+<div class="admonition warning">
+<p class="admonition-title">Credentials only in <code>${secret:…}</code></p>
+<p>The <code>with:</code> of every node is sent to MLflow as <strong>params</strong>. Never put a credential in a <code>with:</code> value unless it
+is written as <code>${secret:NAME}</code> (it stays symbolic and is never resolved into what is sent). An <code>${env:NAME}</code>
+value is interpolated and would be sent in clear.</p>
+</div>
+<h3 id="mapping_1">Mapping<a class="headerlink" href="#mapping_1" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>mallops event</th>
+<th>MLflow call</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>run_started</code></td>
+<td><code>runs/create</code> (parent)</td>
+<td><code>run_name</code> = pipeline; tags <code>mallops.run</code>, <code>mallops.pipeline_hash</code>, <code>mlflow.source.git.commit</code>.</td>
+</tr>
+<tr>
+<td><code>block_started</code></td>
+<td><code>runs/create</code> (nested) + <code>runs/log-batch</code></td>
+<td><code>run_name</code> = node; tags <code>mlflow.parentRunId</code>, <code>mallops.block</code>, <code>mallops.block_version</code>, <code>mallops.config_hash</code>, <code>mallops.seed</code>, <code>mallops.inputs</code> (artifact ids, comma separated); params = the node's <code>with:</code>.</td>
+</tr>
+<tr>
+<td><code>artifact_produced</code></td>
+<td>— (buffered)</td>
+<td>Only artifacts of <code>kind: metrics</code> are read: the top-level finite numbers of their <code>metrics.json</code> become metrics.</td>
+</tr>
+<tr>
+<td><code>block_finished</code></td>
+<td><code>runs/log-batch</code> + <code>runs/update</code></td>
+<td>Tag <code>mallops.outputs</code> (artifact ids, comma separated, truncated to 5000 characters) and the buffered metrics, in separate <code>log-batch</code> requests; status <code>FINISHED</code> (<code>succeeded</code> or <code>skipped</code>), <code>FAILED</code> (<code>failed</code>) or <code>KILLED</code> (<code>cancelled</code>), plus <code>end_time</code>. Nodes that never started are ignored.</td>
+</tr>
+<tr>
+<td><code>run_finished</code></td>
+<td><code>runs/log-batch</code> + <code>runs/update</code> (parent)</td>
+<td>Every node metric is also copied on the parent as <code>&lt;node&gt;.&lt;metric&gt;</code> (to compare runs in the experiment table); parent status as above.</td>
+</tr>
+</tbody>
+</table>
+<p>The experiment is resolved once per sink (<code>experiments/get-by-name</code>, then <code>create</code> if it does not exist). Timestamps
+are sent in milliseconds since the epoch.</p>
+<ul>
+<li><strong>Params</strong> are the node's <code>with:</code> flattened with dotted keys (<code>a.b</code>); string values are sent as they are (no quotes), anything else as JSON, truncated to 500
+  characters; keys that MLflow does not accept, and repeated keys (the first one wins), are dropped and counted
+  apart from failed deliveries (one warning at the end of the run); params are sent in batches of 100, metrics in
+  batches of 1000.</li>
+<li><strong>Limits</strong>: <code>mallops.inputs</code> and <code>mallops.outputs</code> are truncated to 5000 characters; <code>metrics.json</code> is read only up to 1 MiB; non-numeric
+  or non-finite values are skipped.</li>
+</ul>
+<h3 id="delivery-best-effort_1">Delivery: best effort<a class="headerlink" href="#delivery-best-effort_1" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>record</code> never waits for the network: requests are queued (bounded queue of 1024) to a sequential worker, with
+  no retry. A full queue or a failed request is a <code>tracing::warn!</code> (the first error is logged, the rest are counted;
+  never a body, URL or token). An event of a run whose MLflow run could not be created is skipped and counted.</li>
+<li>On <code>run_finished</code> the sink waits for the queue to drain, for at most twice <code>timeout_secs</code>. If it expires, the parent
+  run <strong>stays <code>RUNNING</code></strong> in MLflow and some events are lost; the mallops run is never failed.</li>
+<li>Events can also be lost on Ctrl-C or when the server is down or slow. Use the <code>json</code> or <code>sqlite</code> sink for a
+  complete local record. As for OpenLineage, do not reuse a sink on a second tokio runtime.</li>
+</ul>
+<h3 id="features-and-errors_1">Features and errors<a class="headerlink" href="#features-and-errors_1" title="Permanent link">&para;</a></h3>
+<p>In <code>mallops-std</code> the sink is <code>mallops_std::MlflowSink</code> (<code>MlflowSink::new(…)</code>), behind the <code>lineage-mlflow</code> Cargo
+feature (not in <code>default</code>; no new dependency: it reuses <code>reqwest</code> with <code>rustls</code>). <code>mallops-cli</code> enables it.</p>
+<ul>
+<li>A configuration or construction error is a startup error: <code>mallops run</code> prints <code>lineage sink mlflow: &lt;cause&gt;</code>,
+  exits <code>1</code> and runs no node. <code>mallops validate</code> checks the configuration (keys, <code>tracking_uri</code>, <code>timeout_secs</code>, token
+  over plain non-loopback <code>http</code>) without contacting the server or resolving the secret.</li>
+<li>Secrets never appear in request bodies, errors, <code>Debug</code> output or logs (FR-LIN-4).</li>
 </ul>
 
 

@@ -218,5 +218,5 @@ returns `BlockOutcome::Skipped { reason: "metrics gate failed" }`.
 - **No trust policy in `Package`:** see [Trust policy](#trust-policy).
 - **No environment requirements in v0.1:** recording runtime/Python dependency requirements in the
   package descriptor is deferred to a later release ([SPEC FR-PKG-1](../SPEC.md#37-model-packaging)).
-- **No OCI packaging or signing in v0.1:** OCI image output (`FR-PKG-2`, v0.2) and cryptographic
+- **No OCI packaging or signing in v0.1:** OCI image output (`FR-PKG-2`, v0.3) and cryptographic
   signing (`FR-PKG-3`, v0.3) are out of scope for v0.1.

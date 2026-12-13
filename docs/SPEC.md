@@ -65,7 +65,7 @@ Each stage below lists what the **standard library of blocks** (`mallops-std`) m
 Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-lineage-contracts.md)):
 
 **a) Data storage blocks** — persisting *user data* to external systems is an ordinary, optional stage.
-- FR-STO-1: blocks that write datasets/features to object stores, data lakes (Delta, Iceberg), databases and feature stores — v0.2+; `std/storage.mqtt` publishes artifacts to MQTT topics — v0.3 ([ADR-0009](adr/0009-mqtt-blocks-and-serve-transport.md)).
+- FR-STO-1: blocks that write datasets/features to object stores, data lakes (Delta, Iceberg), databases and feature stores — v0.3; `std/storage.mqtt` publishes artifacts to MQTT topics — v0.3 ([ADR-0009](adr/0009-mqtt-blocks-and-serve-transport.md)).
 
 **b) Artifact store** — the internal mechanism through which blocks hand artifacts to each other. Not a block: it sits on every edge of the DAG.
 - FR-STO-2: the core defines the immutable `ArtifactStore` contract (plus an auxiliary metadata API for cache entries, run lineage records, and future registry entries) and ships two minimal implementations: `local` (filesystem, default) and `memory` (ephemeral, for tests and throwaway runs) — v0.1 ([ADR-0007](adr/0007-core-contracts-revision.md)).
@@ -98,7 +98,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
   - Ports: required input `data` (`kind: dataset`, `format: parquet`); outputs `data` (`kind: dataset`, `format: parquet`, same payload and manifest as the input, with a new `ArtifactId` because the runtime sets `parents` to the input per [ADR-0007 D3](adr/0007-core-contracts-revision.md)) and `report` (`kind: metrics`, `format: json`, `report.json`).
   - `with:` config (`deny_unknown_fields`, `${secret:` rejected): optional `schema` (list of `{ name, type }` in `bool | int64 | float64 | string | date32 | timestamp`), `allow_extra_columns` (default `true`), optional `min_rows`, optional per-column `checks` (`max_null_fraction`, `min`, `max`, `allowed`, `unique`; `min`/`max` take numbers for numeric columns or RFC 3339 strings for `timestamp` columns), and `on_fail: fail | skip` (default `fail`, unlike FR-EVL-2's `skip`). Incoherent configs (`min > max`, mixed numeric/timestamp `min`/`max`, `max_null_fraction` outside `[0, 1]`, non-finite numeric or unparseable timestamp bounds, a column without an active check, empty or non-`string`/`int64`/`bool` `allowed`, `allow_extra_columns: false` without `schema`) fail with `Error::Config`.
   - Evaluation & report: all checks are evaluated and every data problem (missing column, wrong type, `min`/`max` on non-numeric or non-timestamp column, `allowed` on `float64`) is recorded as a failed check rather than a runtime error. Nulls count only toward `max_null_fraction` (`0` rows ⇒ null fraction `0`; all-null columns pass `min`/`max`); `NaN` always fails `min`/`max`; `allowed` applies only to `string`/`int64`/`bool`; `unique` applies to `string`/`int64`/`float64`/`bool`/`date32`/`timestamp`. `report.json` is `{"v":1,"passed":…,"checks":[{"check", "column"?, "passed", "observed", "expected"}]}` in fixed deterministic order (`schema`, `min_rows`, columns alphabetically), serializing `NaN`/`±inf` as strings `"NaN"`/`"inf"`/`"-inf"`, `timestamp` extrema and `unique` examples as RFC 3339 UTC strings, and reporting `allowed`/`unique` violations as count + up to 5 sorted distinct examples (`unique` count = occurrences beyond the first). The `report` manifest carries `metadata.passed`.
-  - Gate & caching: `CachePolicy::Deterministic { extra_hash: None }`. On failure, `on_fail: fail` returns `Error::Validation` with one item per failed check, per offending column for `schema`, never carrying data values (report paths `schema.<col>`, `min_rows`, `checks.<col>.<check>`, not YAML paths); `on_fail: skip` returns `BlockOutcome::Skipped` (reason `validation failed: <paths>`; downstream nodes with required inputs are skipped, `report` reaches only optional inputs, `mallops run` leaves `runs/latest.json` unchanged and exits `0`). Statistical drift detection is deferred to v0.3 (`FR-MON-3`), and streaming/out-of-core validation to v0.2 (`NFR-8`).
+  - Gate & caching: `CachePolicy::Deterministic { extra_hash: None }`. On failure, `on_fail: fail` returns `Error::Validation` with one item per failed check, per offending column for `schema`, never carrying data values (report paths `schema.<col>`, `min_rows`, `checks.<col>.<check>`, not YAML paths); `on_fail: skip` returns `BlockOutcome::Skipped` (reason `validation failed: <paths>`; downstream nodes with required inputs are skipped, `report` reaches only optional inputs, `mallops run` leaves `runs/latest.json` unchanged and exits `0`). Statistical drift detection is deferred to v0.3 (`FR-MON-3`), and streaming/out-of-core validation to v0.3 (`NFR-8`).
 - FR-PRE-5: **dataset join**: combine two tabular datasets on key columns, so multi-source pipelines (readings + weather per site and timestamp + device metadata per device id) need no `std/external` script — in v0.2, `mallops-std` provides `std/join` (feature `join`, not in `default`, no new dependency, enabled in `mallops-cli`; `Stage::Preprocess`, version `0.1.0`; see [`std/join`](reference/join.md)):
   - Ports: required inputs `left` and `right` (`kind: dataset`, `format: parquet`); output `data` (`kind: dataset`, `format: parquet`).
   - `with:` config (`deny_unknown_fields`, `${secret:` rejected): required non-empty `on` (column names present in both inputs, or `{ left, right }` pairs, mixable; duplicates rejected), `how: inner | left` (default `inner`), `suffix` for non-key `right` columns clashing with `left` (default `_right`; `null`/`""` means none and a clash is then `Error::Config`), optional `validate: one_to_one | many_to_one`. A malformed or missing `on` and unknown keys fail with `Error::Config` in `mallops validate`.
@@ -112,7 +112,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 - FR-TRN-4: hyperparameters, seed and environment recorded in the run lineage.
 
 ### 3.5 Model engineering
-- FR-ENG-1: hyperparameter search (grid, random; Bayesian as plugin) as a block that fans out training sub-runs — v0.2 (v0.1: in-block grid search with k-fold CV in `std/train.smartcore` via `with.search`, #54; the generic fan-out block stays v0.2).
+- FR-ENG-1: hyperparameter search (grid, random; Bayesian as plugin) as a block that fans out training sub-runs — v0.3 (v0.1: in-block grid search with k-fold CV in `std/train.smartcore` via `with.search`, #54; the generic fan-out block stays v0.3).
 - FR-ENG-2: post-training transforms as blocks: quantization, pruning, format conversion (e.g. torch → onnx) — delegated to the relevant tool.
 
 ### 3.6 Model evaluation
@@ -123,7 +123,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 
 ### 3.7 Model packaging
 - FR-PKG-1: package = self-contained `format: dir` artifact bundling a `model`, an optional fitted `transform`, optional `metrics`, and a deterministic `package.json` (`schema_version: 1`, `flavor`, composed `io_schema`, and embedded source IDs/manifests) with a `Package::load` helper — v0.1 (`std/package`, feature `package`, not in `default`; see [`std/package`](reference/package.md)). Recording environment/runtime `requirements` is deferred to a later release.
-- FR-PKG-2: optional OCI image output for serving — v0.2.
+- FR-PKG-2: optional OCI image output for serving — v0.3.
 - FR-PKG-3: artifact signing (Sigstore/cosign or ed25519) — v0.3.
 
 ### 3.8 Model versioning
@@ -179,7 +179,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 | NFR-5 Observability | Every run emits structured `tracing` logs (per-node `node` span, warnings on cache or lineage sink errors) and, unless `lineage: off` (`RuntimeConfig::lineage` empty), a lineage record (`runs/<run-id>/lineage.json` by default, rewritten incrementally per event; or rows in a SQLite database with the `sqlite` sink). |
 | NFR-6 Stability | Semantic versioning; public API of `mallops-core` frozen at 1.0 (`#[non_exhaustive]` on extensible public types). MSRV documented and tested in CI. |
 | NFR-7 Footprint | `mallops-core` compiles without any ML, cloud-SDK, `object_store`, database, or HTTP/gRPC dependency; dependencies are restricted to the explicit allowlist (`tokio`, `serde`, `serde_json`, `blake3`, `tracing`, `thiserror`, `ulid`, `tempfile`) plus feature-gated `yaml` (`yaml_serde`, default) and `schema` (`schemars`, optional) ([ADR-0007](adr/0007-core-contracts-revision.md)). |
-| NFR-8 Data scale | In v0.1 the tabular std blocks load a whole dataset in memory (Arrow); streaming / out-of-core processing in chunked Arrow batches comes in v0.2, and larger-than-memory data can always go through `std/external` (Polars, DuckDB, Spark). |
+| NFR-8 Data scale | In v0.1 the tabular std blocks load a whole dataset in memory (Arrow); streaming / out-of-core processing in chunked Arrow batches comes in v0.3, and larger-than-memory data can always go through `std/external` (Polars, DuckDB, Spark). |
 
 ### 4.1 Trust model
 
@@ -323,7 +323,7 @@ Per-run provenance (`run`, `node`) is **not** part of `manifest.json`; it is rec
 | `transform` | `json`, `bin`, `pickle`, any | fitted preprocessor (scaler, imputer, encoder…) reused by `package` and `serve`: `std/preprocess.tabular` emits `format: json` (`payload/transform.json` = `{"v":1,"target":…,"input":[…],"steps":[…]}`) with `io_schema: {"input": [{"name", "type"}], "output": [{"name", "type"}]}` |
 | `model` | `json`, `onnx`, `safetensors`, `torchscript`, `pickle`, `joblib`, `gguf`, `xgboost-json`, `savedmodel`, any | `flavor` selects the predictor: `std/train.smartcore` emits `format: json` (`payload/model.json`), `flavor: smartcore-logistic`, `smartcore-linear`, or a native `smartcore-<algorithm>` flavor ([ADR-0010](adr/0010-smartcore-model-format.md)), and `io_schema: {"input": [{"name", "type"}], "output": [{"name", "type"}]}` (same shape as `transform`; see [`std/train.smartcore`](reference/train-smartcore.md)) |
 | `metrics` | `json` | key → number map + optional plots |
-| `package` | `dir`, `oci` | self-contained `format: dir` bundle (`payload/package.json`, `model/`, optional `transform/` and `metrics/`) carrying `flavor` and composed `io_schema` ([`std/package`](reference/package.md)); `oci` in v0.2 |
+| `package` | `dir`, `oci` | self-contained `format: dir` bundle (`payload/package.json`, `model/`, optional `transform/` and `metrics/`) carrying `flavor` and composed `io_schema` ([`std/package`](reference/package.md)); `oci` in v0.3 |
 | `blob` | any | escape hatch |
 
 **Predictions convention (`std/predict.*`):** every `std/predict.*` block emits `kind: dataset` (`format: parquet`) with `metadata.role` (`"predictions"` for `std/predict.batch`, `"forecast"` for `std/predict.forecast`). There is no separate `predictions` `ArtifactKind`; consumers that require predictions or forecasts verify `metadata.role` at runtime (failing with `Error::Config` otherwise). A dedicated `ArtifactKind` will be evaluated via an ADR when needed (for example, drift monitoring in v0.3).
@@ -342,13 +342,12 @@ Inputs and outputs of blocks declare the accepted `kind` and optionally accepted
 | Version | Scope |
 |---|---|
 | **v0.1** | `mallops-core` (Block trait, canonical artifacts, immutable `ArtifactStore` + local/memory + auxiliary metadata, explicit `BlockRegistry`, lineage events + JSON sink, DAG runtime, YAML), CLI (`init`, `validate`, `run`, `graph`, `blocks list`, `store verify`, `serve`), `mallops-std` (`Predictor` contract, ingest csv/parquet, preprocess tabular, train smartcore, generic external block, data validation, evaluate classification/regression/clustering, package, batch inference, HTTP serving) |
-| v0.2 | remote store backends, SQLite/OpenLineage/MLflow lineage sinks, data storage blocks, model registry & versioning, hyperparameter search block (fan-out; v0.1 has in-block grid search in train smartcore), deploy local/docker, gRPC serving, OCI packaging, WASM and gRPC plugin runtimes, experiment tracking, explainability, streaming / out-of-core std blocks |
-| v0.3 | monitoring (Prometheus/OTel), drift detection, retrain triggers, DL training (burn/candle), signing, canary/shadow deploy, MQTT ingest/publish blocks and MQTT serving transport, remote execution of nodes |
+| v0.2 | remote store backends, SQLite/OpenLineage/MLflow lineage sinks, model registry & versioning, deploy local/docker, gRPC serving, experiment tracking, explainability |
+| v0.3 | monitoring (Prometheus/OTel), drift detection, retrain triggers, DL training (burn/candle), signing, canary/shadow deploy, MQTT ingest/publish blocks and MQTT serving transport, remote execution of nodes, data storage blocks, hyperparameter search block (fan-out; v0.1 has in-block grid search in train smartcore), OCI packaging, WASM and gRPC plugin runtimes, plugin distribution ([ADR-0012](adr/0012-plugin-distribution.md)), streaming / out-of-core std blocks |
 | v0.4 | `mallops-edge` (edge build profiles), on-device online learning, federated learning, fleet deploy, distributed monitoring |
 | v1.0 | stable public API, plugin protocol v1 frozen |
 
 ## 8. Open questions
 
-- Plugin discovery/distribution: crates.io-style index vs. OCI registry for WASM/gRPC plugins.
-- Python SDK for writing external blocks (thin package implementing the protocol) — likely v0.2.
+- Python SDK for writing external blocks (thin package implementing the protocol) — v0.2 (#121).
 - Which lineage sink becomes the recommended default for querying (SQLite vs. OpenLineage backend) once registries need search.

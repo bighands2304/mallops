@@ -269,7 +269,7 @@ kill -HUP <pid>
   Envoy) for TLS termination, connection limits, and protection against slow clients. When binding
   to `0.0.0.0`, always configure `--auth-token-secret`.
 - **No Docker/OCI in v0.1:** `mallops serve` runs as a native process. OCI image packaging
-  (`FR-PKG-2`) and Docker/Kubernetes deploy blocks (`FR-DEP-1`) are planned for v0.2.
+  (`FR-PKG-2`) is planned for v0.3 and Docker/Kubernetes deploy blocks (`FR-DEP-1`) for v0.2.
 
 ## Rust API (`mallops_std::serve`)
 

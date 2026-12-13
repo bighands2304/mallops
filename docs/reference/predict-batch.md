@@ -180,7 +180,7 @@ Output manifest fields:
 
 - **In-memory dataset (v0.1):** the entire input `data` Parquet file is loaded into memory,
   transformed in a single `RecordBatch`, and sent in one `predict_batch` call. Streaming / chunked
-  out-of-core batch inference is planned for v0.2
+  out-of-core batch inference is planned for v0.3
   ([SPEC NFR-8](../SPEC.md#4-non-functional-requirements)).
 - **Shared standard `PredictorRegistry` in v0.1:** `register_std` builds a single
   `PredictorRegistry` with `register_std_predictors` and shares it across `std/evaluate.*` and

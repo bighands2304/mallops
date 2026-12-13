@@ -268,8 +268,10 @@ flowchart TB
 | Kind | Use when | Isolation | Overhead |
 |---|---|---|---|
 | Native | Rust, performance critical | none (trusted) | zero |
-| WASM | portable, untrusted, light compute | strong (sandboxed, post-v0.1) | low |
+| WASM | portable, untrusted, light compute | strong (sandboxed, v0.3) | low |
 | External | other languages, GPUs, heavy frameworks | process/container (trusted, not a sandbox) | process spawn + IPC |
+
+Distribution ([ADR-0012](adr/0012-plugin-distribution.md)): WASM plugins are fetched from an OCI registry and pinned by digest; gRPC plugins ship as a container or a user installation.
 
 - **Explicit registry in v0.1**: `BlockRegistry` is an explicit, instance-local map populated via `registry.register(...)`. `mallops-cli` registers the built-in `core/noop` block and calls `mallops_std::register_std(&mut registry)` (returning `Result<(), Error>` so duplicate block ids fail with `Error::Validation`). This supersedes compile-time `inventory` registration from [ADR-0003](adr/0003-plugins-wasm-and-grpc.md) for v0.1 to avoid linker stripping and global test state ([ADR-0007](adr/0007-core-contracts-revision.md)). Blocks are keyed by their `spec().id`, parsed as a `BlockRef` (grammar in SPEC §5); registering an id twice returns `Error::Validation` and keeps the original, and `list()` returns specs sorted by id.
 - **External CLI contract** (`std/external`, details in [reference](reference/external.md)): mallops materializes read-only inputs into the node workdir (the child's cwd), writes `inputs.json` and `config.json` (both `protocol_version: 1`; `config.json` never contains secrets) and runs `command` as `argv` (never `sh -c`) with a cleared environment (`env_clear` + allowlist: `PATH`, `SYSTEMROOT` on Windows, `MALLOPS_PIPELINE_DIR`, the names in `env`, and `secrets` as env vars only), in its own process group killed on timeout or cancel (on Windows only the direct child is killed, grandchildren may survive). The command writes `outputs.json`; mallops validates every path with `RelPath`, rejects symlinks and accepts only regular files or directories before the runtime commits the outputs. The command is trusted, not sandboxed (ADR-0007 D7). The gRPC variant adds long-lived workers and streaming. See [ADR-0003](adr/0003-plugins-wasm-and-grpc.md).

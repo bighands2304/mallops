@@ -1,6 +1,6 @@
 # 0012 — Plugin distribution via OCI registries
 
-- Status: Proposed · 2026-12-13
+- Status: Accepted · 2026-12-13
 - Refines: [0003](0003-plugins-wasm-and-grpc.md)
 - Related: [0007](0007-core-contracts-revision.md) D2, D7 (trust model), D8; [0006](0006-store-and-lineage-contracts.md); `FR-PKG-3` (signing), `FR-EDG-2` (offline edge), `FR-EDG-5` (fleet deploy) in the [SPEC](../SPEC.md)
 

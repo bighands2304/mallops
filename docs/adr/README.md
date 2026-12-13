@@ -15,4 +15,4 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0009](0009-mqtt-blocks-and-serve-transport.md) | MQTT blocks and MQTT serving transport | Accepted |
 | [0010](0010-smartcore-model-format.md) | Smartcore model format | Accepted |
 | [0011](0011-model-registry.md) | Model registry on the artifact store | Accepted |
-| [0012](0012-plugin-distribution.md) | Plugin distribution via OCI registries | Proposed |
+| [0012](0012-plugin-distribution.md) | Plugin distribution via OCI registries | Accepted |

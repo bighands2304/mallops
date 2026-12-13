@@ -90,6 +90,7 @@ nav:
           - std/train.smartcore: reference/train-smartcore.md
           - std/external: reference/external.md
           - std/evaluate: reference/evaluate.md
+          - std/explain.permutation: reference/explain.md
           - std/package: reference/package.md
           - std/predict.batch: reference/predict-batch.md
           - std/predict.forecast: reference/predict-forecast.md

@@ -6,7 +6,9 @@ Model evaluation and quality-gate blocks for classification, regression, and clu
 optional `evaluate` Cargo feature of `mallops-std` (`evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]`,
 not in `default`, no new crate dependency; enabled in `mallops-cli` together with `predict-smartcore`
 and `predict-external`).
-See [SPEC FR-EVL-1 / FR-EVL-2](../SPEC.md#36-model-evaluation).
+See [SPEC FR-EVL-1 / FR-EVL-2](../SPEC.md#36-model-evaluation). For model-agnostic feature
+importance on the same `model` and `test` inputs, see
+[`std/explain.permutation`](explain.md).
 
 ```yaml
 blocks:

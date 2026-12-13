@@ -102,7 +102,7 @@ fn resolve(
 }
 
 /// Reads output `reference` of `latest` (`runs/latest.json`) if it belongs to pipeline `name`.
-fn latest_package(
+pub(crate) fn latest_package(
     name: &str,
     reference: &str,
     latest: Option<&[u8]>,

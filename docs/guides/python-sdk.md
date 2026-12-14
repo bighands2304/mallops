@@ -45,9 +45,10 @@ import mallops.external as m
 
 
 @m.block
-def main(ctx: m.Context):
+def main(ctx: m.Context) -> dict[str, m.Output]:
+    """Writes `rows` rows of x, y = 2x as out/data/data.csv."""
     n = int(ctx.params.get("rows", 5))
-    out = ctx.out("data")                      # out/data, already created
+    out = ctx.out("data")  # out/data, already created
     (out / "data.csv").write_text(
         "x,y\n" + "".join(f"{i},{2 * i}\n" for i in range(n)), encoding="utf-8"
     )
@@ -65,6 +66,7 @@ current directory, runs your function, and writes `outputs.json` when it returns
 
 Everything below comes from `import mallops.external as m`. The top-level `mallops` namespace
 is kept empty on purpose (reserved for future engine bindings).
+The package ships type hints (`py.typed`), so mypy, pyright or ty check your blocks.
 
 | Name | Meaning |
 |---|---|

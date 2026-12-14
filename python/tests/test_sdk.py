@@ -40,9 +40,7 @@ class BlockTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         wd = Path(tmp.name)
         files = {
-            "inputs.json": json.dumps(
-                {"protocol_version": inputs_version, "inputs": inputs or {}}
-            ),
+            "inputs.json": json.dumps({"protocol_version": inputs_version, "inputs": inputs or {}}),
             "config.json": json.dumps(
                 {
                     "protocol_version": config_version,
@@ -57,7 +55,12 @@ class BlockTests(unittest.TestCase):
             (wd / name).write_text(text, encoding="utf-8")
         env = {**os.environ, "PYTHONPATH": SRC}
         proc = subprocess.run(
-            [sys.executable, "block.py"], cwd=wd, env=env, capture_output=True, text=True
+            [sys.executable, "block.py"],
+            check=False,
+            cwd=wd,
+            env=env,
+            capture_output=True,
+            text=True,
         )
         return proc, wd
 
@@ -138,6 +141,7 @@ class BlockTests(unittest.TestCase):
 class TableTests(unittest.TestCase):
     @unittest.skipUnless(pa, "pyarrow not installed")
     def test_write_then_read_table(self):
+        assert pa is not None
         table = pa.table({"a": [1, 2, 3]})
         with tempfile.TemporaryDirectory() as tmp:
             out = mx.write_table(table, Path(tmp) / "data", kind="features")

@@ -9,7 +9,8 @@ import mallops.external as m
 
 
 @m.block
-def main(ctx: m.Context):
+def main(ctx: m.Context) -> dict[str, m.Output]:
+    """Writes the row count and the mean of y as out/metrics/metrics.json."""
     with open(ctx.inputs["data"].path / "data.csv", encoding="utf-8", newline="") as f:
         ys = [float(r["y"]) for r in csv.DictReader(f)]
     if not ys:

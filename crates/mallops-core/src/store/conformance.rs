@@ -6,6 +6,7 @@
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use super::{ArtifactStore, PayloadSource, StoreError};
 use crate::{ArtifactKind, Error, Manifest, RelPath};
@@ -407,7 +408,141 @@ async fn meta_round_trip<S: ArtifactStore>(store: &S) {
     assert!(store.get_meta(&lineage).await.unwrap().is_some());
 }
 
+async fn list_and_delete<S: ArtifactStore + 'static>(store: S) {
+    assert!(store.list().await.unwrap().is_empty());
+
+    let a = store
+        .put(
+            manifest(),
+            files(&[("a.bin", b"aaa"), ("sub/b.bin", b"bbb")]),
+        )
+        .await
+        .unwrap();
+    let b = store
+        .put(manifest(), PayloadSource::Bytes(b"other"))
+        .await
+        .unwrap();
+    let meta = rel("cache/x.json");
+    store.put_meta(&meta, b"m").await.unwrap();
+
+    let listed = store.list().await.unwrap();
+    let mut expected = [a, b];
+    expected.sort();
+    assert_eq!(
+        listed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        expected
+    );
+    // A tolerance: coarse mtimes and a remote store's own clock.
+    let now = SystemTime::now();
+    let slack = Duration::from_secs(5);
+    for (id, t) in &listed {
+        assert!(
+            *t <= now + slack && *t + slack >= now,
+            "write time of {id} too far from now: {t:?} vs {now:?}"
+        );
+    }
+
+    store.delete(&a).await.unwrap();
+    assert!(!store.exists(&a).await.unwrap());
+    assert!(store.get(&a).await.unwrap().is_none());
+    let tmp = tempfile::tempdir().unwrap();
+    let err = store.fetch(&a, &tmp.path().join("out")).await.unwrap_err();
+    assert!(
+        matches!(err, Error::Store(StoreError::NotFound(f)) if f == a),
+        "{err:?}"
+    );
+    let err = store.verify(&a).await.unwrap_err();
+    assert!(
+        matches!(err, Error::Store(StoreError::NotFound(f)) if f == a),
+        "{err:?}"
+    );
+    assert_eq!(
+        store
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        [b]
+    );
+    assert_eq!(store.get_meta(&meta).await.unwrap().unwrap(), b"m");
+    store.verify(&b).await.unwrap();
+
+    // Idempotent, also for an id that never existed.
+    store.delete(&a).await.unwrap();
+    store
+        .delete(&crate::ArtifactId::from_bytes([7u8; 32]))
+        .await
+        .unwrap();
+
+    // Nothing left behind: a re-put writes the artifact again in full.
+    let again = store
+        .put(
+            manifest(),
+            files(&[("a.bin", b"aaa"), ("sub/b.bin", b"bbb")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again, a);
+    store.verify(&a).await.unwrap();
+
+    // Two racing deletes of one id both succeed.
+    let store = Arc::new(store);
+    let tasks: Vec<_> = (0..2)
+        .map(|_| {
+            let store = Arc::clone(&store);
+            tokio::spawn(async move { store.delete(&a).await })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap().unwrap();
+    }
+    assert!(!store.exists(&a).await.unwrap());
+}
+
+async fn put_meta_if_absent_is_create_only<S: ArtifactStore + 'static>(store: S) {
+    let key = rel("registry/m/versions/1.json");
+    assert!(store.put_meta_if_absent(&key, b"first").await.unwrap());
+    assert!(!store.put_meta_if_absent(&key, b"second").await.unwrap());
+    assert_eq!(store.get_meta(&key).await.unwrap().unwrap(), b"first");
+
+    for conflicting in [rel("registry/m"), rel("registry/m/versions/1.json/x")] {
+        let err = store
+            .put_meta_if_absent(&conflicting, b"c")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidPath(_)),
+            "expected InvalidPath for '{conflicting}', got {err:?}"
+        );
+    }
+
+    // Of concurrent writers on one key exactly one wins, and its bytes stay.
+    let store = Arc::new(store);
+    let race = rel("registry/m/versions/2.json");
+    let tasks: Vec<_> = (0..8u8)
+        .map(|i| {
+            let store = Arc::clone(&store);
+            let race = race.clone();
+            tokio::spawn(async move { (i, store.put_meta_if_absent(&race, &[i]).await) })
+        })
+        .collect();
+    let mut winners = Vec::new();
+    for t in tasks {
+        let (i, won) = t.await.unwrap();
+        if won.unwrap() {
+            winners.push(i);
+        }
+    }
+    assert_eq!(winners.len(), 1, "winners: {winners:?}");
+    assert_eq!(store.get_meta(&race).await.unwrap().unwrap(), [winners[0]]);
+}
+
 /// Runs every conformance check, each against a fresh store from `make()`.
+///
+/// The store must implement [`ArtifactStore::list`], [`ArtifactStore::delete`] and an atomic
+/// [`ArtifactStore::put_meta_if_absent`]: the defaults fail these checks.
 ///
 /// `make` returns `(store, guard)`; `guard` is kept alive while its store is in use (e.g. the
 /// `tempfile::TempDir` backing an on-disk store). Call from a `#[tokio::test]`.
@@ -439,4 +574,8 @@ where
     put_rejects_case_collisions(&store).await;
     let (store, _guard) = make();
     meta_round_trip(&store).await;
+    let (store, _guard) = make();
+    list_and_delete(store).await;
+    let (store, _guard) = make();
+    put_meta_if_absent_is_create_only(store).await;
 }

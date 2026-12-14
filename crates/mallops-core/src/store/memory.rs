@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
+use std::time::SystemTime;
 
 use super::payload::{self, PayloadEntry};
 use super::{ArtifactStore, BoxFuture, PayloadSource, StoreError};
@@ -16,7 +17,8 @@ type Files = BTreeMap<RelPath, Vec<u8>>;
 /// Nothing is persisted: all data is dropped with the store.
 #[derive(Debug, Default)]
 pub struct MemoryStore {
-    artifacts: RwLock<HashMap<ArtifactId, (Manifest, Files)>>,
+    /// Manifest, payload and insertion time (the write time reported by `list`).
+    artifacts: RwLock<HashMap<ArtifactId, (Manifest, Files, SystemTime)>>,
     meta: RwLock<BTreeMap<RelPath, Vec<u8>>>,
 }
 
@@ -88,6 +90,19 @@ fn is_segment_prefix(prefix: &str, path: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+/// [`Error::InvalidPath`] if `key` is a segment prefix of an existing key or the reverse.
+fn check_prefix(meta: &BTreeMap<RelPath, Vec<u8>>, key: &RelPath) -> Result<(), Error> {
+    if meta.keys().any(|existing| {
+        is_segment_prefix(key.as_str(), existing.as_str())
+            || is_segment_prefix(existing.as_str(), key.as_str())
+    }) {
+        return Err(Error::InvalidPath(format!(
+            "metadata key '{key}' conflicts with an existing key prefix"
+        )));
+    }
+    Ok(())
+}
+
 fn id_of(manifest: &Manifest, files: &Files) -> Result<ArtifactId, Error> {
     ArtifactId::compute_from_bytes(
         manifest,
@@ -107,7 +122,7 @@ impl ArtifactStore for MemoryStore {
             let id = id_of(&manifest, &files)?;
             write(&self.artifacts)
                 .entry(id)
-                .or_insert((manifest, files));
+                .or_insert((manifest, files, SystemTime::now()));
             Ok(id)
         })
     }
@@ -116,7 +131,7 @@ impl ArtifactStore for MemoryStore {
         Box::pin(async move {
             Ok(read(&self.artifacts)
                 .get(id)
-                .map(|(m, _)| Artifact::new(*id, m.clone())))
+                .map(|(m, ..)| Artifact::new(*id, m.clone())))
         })
     }
 
@@ -128,7 +143,7 @@ impl ArtifactStore for MemoryStore {
         Box::pin(async move {
             let files = read(&self.artifacts)
                 .get(id)
-                .map(|(_, f)| f.clone())
+                .map(|(_, f, _)| f.clone())
                 .ok_or(StoreError::NotFound(*id))?;
             let dest = dest.to_path_buf();
             blocking(move || {
@@ -147,7 +162,7 @@ impl ArtifactStore for MemoryStore {
     fn verify<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             let guard = read(&self.artifacts);
-            let (manifest, files) = guard.get(id).ok_or(StoreError::NotFound(*id))?;
+            let (manifest, files, _) = guard.get(id).ok_or(StoreError::NotFound(*id))?;
             match id_of(manifest, files) {
                 Ok(actual) if actual == *id => Ok(()),
                 Ok(actual) => Err(StoreError::Corrupted {
@@ -168,6 +183,24 @@ impl ArtifactStore for MemoryStore {
         Box::pin(async move { Ok(read(&self.artifacts).contains_key(id)) })
     }
 
+    fn list<'a>(&'a self) -> BoxFuture<'a, Result<Vec<(ArtifactId, SystemTime)>, Error>> {
+        Box::pin(async move {
+            let mut out: Vec<_> = read(&self.artifacts)
+                .iter()
+                .map(|(id, (.., time))| (*id, *time))
+                .collect();
+            out.sort_unstable_by_key(|(id, _)| *id);
+            Ok(out)
+        })
+    }
+
+    fn delete<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            write(&self.artifacts).remove(id);
+            Ok(())
+        })
+    }
+
     fn put_meta<'a>(
         &'a self,
         key: &'a RelPath,
@@ -175,16 +208,25 @@ impl ArtifactStore for MemoryStore {
     ) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             let mut meta = write(&self.meta);
-            if meta.keys().any(|existing| {
-                is_segment_prefix(key.as_str(), existing.as_str())
-                    || is_segment_prefix(existing.as_str(), key.as_str())
-            }) {
-                return Err(Error::InvalidPath(format!(
-                    "metadata key '{key}' conflicts with an existing key prefix"
-                )));
-            }
+            check_prefix(&meta, key)?;
             meta.insert(key.clone(), data.to_vec());
             Ok(())
+        })
+    }
+
+    fn put_meta_if_absent<'a>(
+        &'a self,
+        key: &'a RelPath,
+        data: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            let mut meta = write(&self.meta);
+            if meta.contains_key(key) {
+                return Ok(false);
+            }
+            check_prefix(&meta, key)?;
+            meta.insert(key.clone(), data.to_vec());
+            Ok(true)
         })
     }
 

@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::time::SystemTime;
 
 use thiserror::Error;
 
@@ -85,6 +86,12 @@ pub enum StoreError {
     /// A backend-specific or internal store error occurred.
     #[error("store backend error: {0}")]
     Backend(String),
+
+    /// The store does not implement the named operation (e.g. a third-party store that predates
+    /// [`ArtifactStore::list`] / [`ArtifactStore::delete`], or an object-store backend without
+    /// conditional writes).
+    #[error("store does not support {0}")]
+    Unsupported(&'static str),
 }
 
 /// Content-addressed, immutable artifact store and auxiliary metadata contract.
@@ -93,10 +100,11 @@ pub enum StoreError {
 ///
 /// Artifacts are addressed by their canonical [`ArtifactId`] (BLAKE3 v1 digest
 /// over the canonical [`Manifest`] and all payload files). Once stored, an
-/// artifact is immutable: repeated or concurrent [`put`](Self::put) calls for
-/// identical content deduplicate idempotently, and [`fetch`](Self::fetch) always
-/// materializes a copy into the caller-supplied destination rather than exposing
-/// a writable store-internal path.
+/// artifact is immutable: its bytes are never modified, and it can only be removed
+/// whole by [`delete`](Self::delete) (garbage collection, ADR-0013). Repeated or
+/// concurrent [`put`](Self::put) calls for identical content deduplicate
+/// idempotently, and [`fetch`](Self::fetch) always materializes a copy into the
+/// caller-supplied destination rather than exposing a writable store-internal path.
 ///
 /// # Auxiliary metadata
 ///
@@ -180,6 +188,33 @@ pub trait ArtifactStore: Send + Sync {
     ///   checks and [`get`](Self::get) to avoid `exists` + `get` TOCTOU races.
     fn exists<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<bool, Error>>;
 
+    /// Lists every committed artifact with its write time, sorted by [`ArtifactId`].
+    ///
+    /// # Contract
+    ///
+    /// - Only committed artifacts (those for which [`exists`](Self::exists) is true); metadata
+    ///   entries and interrupted writes are not listed.
+    /// - The time is when the artifact was first written. A deduplicated [`put`](Self::put)
+    ///   does not refresh it.
+    /// - The default returns [`StoreError::Unsupported`].
+    fn list<'a>(&'a self) -> BoxFuture<'a, Result<Vec<(ArtifactId, SystemTime)>, Error>> {
+        Box::pin(async { Err(StoreError::Unsupported("list").into()) })
+    }
+
+    /// Removes the whole artifact `id` (manifest and payload); its bytes are never mutated.
+    ///
+    /// # Contract
+    ///
+    /// - Idempotent: returns `Ok(())` if the artifact was removed or did not exist, also when
+    ///   two deletes of the same id race.
+    /// - [`exists`](Self::exists) turns false before any payload file goes.
+    /// - Not safe concurrently with a [`put`](Self::put) or [`fetch`](Self::fetch) of the same
+    ///   id (ADR-0013).
+    /// - The default returns [`StoreError::Unsupported`].
+    fn delete<'a>(&'a self, _id: &'a ArtifactId) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async { Err(StoreError::Unsupported("delete").into()) })
+    }
+
     /// Stores or atomically replaces auxiliary metadata bytes at `key`.
     ///
     /// # Contract
@@ -193,6 +228,30 @@ pub trait ArtifactStore: Send + Sync {
     ///   filesystem implementations must enforce the store root boundary.
     fn put_meta<'a>(&'a self, key: &'a RelPath, data: &'a [u8])
     -> BoxFuture<'a, Result<(), Error>>;
+
+    /// Writes metadata bytes at `key` only if no entry exists there (create-only).
+    ///
+    /// # Contract
+    ///
+    /// - Returns `Ok(true)` if `data` was written and `Ok(false)` if `key` already existed (its
+    ///   bytes are left unchanged).
+    /// - Atomic: of concurrent writers on one key exactly one gets `true`.
+    /// - Same prefix-conflict rule as [`put_meta`](Self::put_meta) ([`Error::InvalidPath`]).
+    /// - The default is a non-atomic [`get_meta`](Self::get_meta) + [`put_meta`](Self::put_meta),
+    ///   correct only with a single writer; stores override it.
+    fn put_meta_if_absent<'a>(
+        &'a self,
+        key: &'a RelPath,
+        data: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            if self.get_meta(key).await?.is_some() {
+                return Ok(false);
+            }
+            self.put_meta(key, data).await?;
+            Ok(true)
+        })
+    }
 
     /// Retrieves auxiliary metadata bytes stored at `key`, or `Ok(None)` if absent.
     ///
@@ -271,9 +330,9 @@ mod tests {
 
         fn get_meta<'a>(
             &'a self,
-            _key: &'a RelPath,
+            key: &'a RelPath,
         ) -> BoxFuture<'a, Result<Option<Vec<u8>>, Error>> {
-            Box::pin(async { Ok(None) })
+            Box::pin(async move { Ok((key.as_str() == "taken").then(Vec::new)) })
         }
 
         fn list_meta<'a>(
@@ -314,6 +373,18 @@ mod tests {
         assert!(store.get_meta(&key).await.unwrap().is_none());
         assert!(store.list_meta(&prefix).await.unwrap().is_empty());
         store.delete_meta(&key).await.unwrap();
+
+        // Defaults: list/delete are unsupported; put_meta_if_absent falls back to get + put.
+        let err = store.list().await.unwrap_err();
+        assert!(matches!(err, Error::Store(StoreError::Unsupported("list"))));
+        let err = store.delete(&id).await.unwrap_err();
+        assert!(matches!(
+            err,
+            Error::Store(StoreError::Unsupported("delete"))
+        ));
+        assert!(store.put_meta_if_absent(&key, b"{}").await.unwrap());
+        let taken = RelPath::parse("taken").unwrap();
+        assert!(!store.put_meta_if_absent(&taken, b"{}").await.unwrap());
     }
 
     #[test]

@@ -102,6 +102,46 @@ mallops does not look inside payloads, but the `std` consumers expect convention
 them: `model.pkl` for a `sklearn-pickle` model, `data.parquet` for Parquet datasets and features,
 `metrics.json` for metrics.
 
+## Validating `params`
+
+`ctx.params` is the free-form `with.params` object of the node. The SDK does not validate it; to
+catch a missing or mistyped value before any work starts, parse it with a model of your own, for
+example with [pydantic](https://docs.pydantic.dev/) (install it in your environment, the SDK does
+not depend on it):
+
+```python
+from __future__ import annotations
+
+from typing import Optional
+
+from pydantic import BaseModel, ConfigDict
+
+import mallops.external as m
+
+
+class Params(BaseModel):
+    model_config = ConfigDict(extra="forbid")  # reject unknown keys (typos)
+
+    n_estimators: int = 100
+    max_depth: Optional[int] = None
+
+
+@m.block
+def main(ctx: m.Context) -> dict[str, m.Output]:
+    """Trains a model with validated parameters."""
+    p = Params.model_validate(ctx.params)  # ValidationError -> exit 1, error on stderr
+    out = ctx.out("model")
+    ...  # train with p.n_estimators, p.max_depth
+    return {"model": m.Output(out, kind="model", format="pickle")}
+
+
+if __name__ == "__main__":
+    main()
+```
+
+A validation error ends the block like any other exception: exit code 1, no `outputs.json`, and
+mallops reports the tail of stderr with the field that failed.
+
 ## Complete example: `make` → `stats`
 
 `mallops.yaml`:

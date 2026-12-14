@@ -2061,13 +2061,13 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
 <p>Re-running without changes hits the cache for every node (<code>0 executed, 8 cached</code>; see <a href="../../guides/getting-started/#run-and-observe-cache-hits">Getting started</a>). Pass <code>--no-cache</code> to force re-execution without reading or writing cache entries.</p>
 <hr />
 <h2 id="mallops-serve"><code>mallops serve</code><a class="headerlink" href="#mallops-serve" title="Permanent link">&para;</a></h2>
-<p>Serves a packaged model over HTTP (<code>GET /health</code>, <code>POST /predict</code>) outside the batch DAG.</p>
+<p>Serves a packaged model over HTTP (<code>GET /health</code>, <code>GET /ready</code> <span class="md-badge md-badge--new">New in v0.2.0</span>, <code>POST /predict</code>) outside the batch DAG.</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span><span class="o">[</span>PACKAGE_ID<span class="o">]</span><span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
 </code></pre></div>
 <ul>
 <li><strong>Precedence:</strong> CLI flags &gt; <code>serve:</code> in <code>mallops.yaml</code> &gt; defaults. Requires a persistent store (<code>store.kind: local</code>, or <code>object</code> on a cloud URL) and logs at <code>INFO</code> by default.</li>
 <li><strong>Signals:</strong> <code>Ctrl-C</code> / <code>SIGTERM</code> shuts down gracefully; on Unix, <code>SIGHUP</code> reloads <code>runs/latest.json</code> (ignored when an explicit <code>PACKAGE_ID</code> was given).</li>
-<li>See the <a href="../serve/"><code>mallops serve</code> reference</a> for all flags, defaults, endpoints, bearer auth, <code>SIGHUP</code> hot-swap behavior, and reverse-proxy guidance.</li>
+<li>See the <a href="../serve/"><code>mallops serve</code> reference</a> for all flags, defaults, endpoints, dynamic batching, bearer auth, <code>SIGHUP</code> hot-swap behavior, and reverse-proxy guidance.</li>
 </ul>
 <hr />
 <h2 id="mallops-graph"><code>mallops graph</code><a class="headerlink" href="#mallops-graph" title="Permanent link">&para;</a></h2>

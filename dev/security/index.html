@@ -1862,7 +1862,7 @@ Do <strong>not</strong> package or distribute <code>kNN</code> or <code>k-means<
 <ul>
 <li>Binds to <code>127.0.0.1:8080</code> by default.</li>
 <li>Enforces body-size, request-timeout, concurrency, bearer-auth, and unsafe-flavor gates.</li>
-<li>Leaves <code>GET /health</code> unauthenticated so liveness probes stay healthy under load.</li>
+<li>Leaves <code>GET /health</code> and <code>GET /ready</code> unauthenticated so liveness and readiness probes stay healthy under load.</li>
 <li>Never logs request/response bodies and never echoes internal <code>500</code> details to clients.</li>
 </ul>
 <div class="admonition warning">

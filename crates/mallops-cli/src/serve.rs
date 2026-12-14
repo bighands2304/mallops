@@ -126,7 +126,7 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, S
 /// Package id of `source`, read from the store now (`SIGHUP` calls it again).
 async fn package_of(source: &Source, store: &dyn ArtifactStore) -> anyhow::Result<ArtifactId> {
     match source {
-        Source::Explicit(id) => Ok(id.clone()),
+        Source::Explicit(id) => Ok(*id),
         Source::Latest {
             pipeline,
             reference,

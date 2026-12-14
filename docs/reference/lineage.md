@@ -5,7 +5,7 @@ since: 0.2.0
 # Lineage sinks
 
 The `lineage:` section of [`mallops.yaml`](../guides/pipeline-yaml.md) picks where the runtime writes its lineage
-events ([SPEC FR-LIN-1..4](../SPEC.md), [ARCHITECTURE §6.2](../ARCHITECTURE.md#62-lineage)). Blocks never touch
+events ([SPEC FR-LIN-1..5](../SPEC.md), [ARCHITECTURE §6.2](../ARCHITECTURE.md#62-lineage)). Blocks never touch
 lineage: the runtime emits `run_started`, `block_started`, `artifact_produced`, `block_finished` and `run_finished`
 to every configured sink.
 
@@ -81,7 +81,10 @@ SELECT event, body FROM events WHERE run = '<run-id>' ORDER BY id;
 ```
 
 The JSON functions (`json_extract`, …) are available in the bundled SQLite; the `sqlite3` shell works too.
-There is no read API in `mallops-std` yet.
+For read-only programmatic access, `mallops-std` (feature `lineage-sqlite`) exposes
+`read_events(path: &Path) -> Result<Vec<String>, mallops_core::Error>`, which opens the database in read-only mode
+(`SELECT body FROM events ORDER BY id`), never creates a missing file (`Error::Config("lineage db not found: …")`),
+and rejects any `PRAGMA user_version` other than `1`.
 
 ## Concurrency
 
@@ -243,3 +246,52 @@ feature (not in `default`; no new dependency: it reuses `reqwest` with `rustls`)
   exits `1` and runs no node. `mallops validate` checks the configuration (keys, `tracking_uri`, `timeout_secs`, token
   over plain non-loopback `http`) without contacting the server or resolving the secret.
 - Secrets never appear in request bodies, errors, `Debug` output or logs (FR-LIN-4).
+
+## Reading runs (`mallops runs`)
+<!-- md:since 0.2.0 -->
+
+[`mallops runs list` and `mallops runs compare`](cli.md#mallops-runs) read recorded runs from the local lineage
+sources configured in `mallops.yaml` (without resolving secrets) and require a persistent artifact store
+(`store.kind: memory` is rejected).
+
+### Source selection (`sqlite` vs `json`)
+
+1. **`sqlite` configured:** reads all event bodies from the SQLite database via read-only `read_events` (relative
+   `path` resolves against the directory of `mallops.yaml`). If the database file does not exist or its
+   `PRAGMA user_version` is not `1`, the command fails without creating or modifying any file.
+2. **Otherwise, `json` configured:** calls `list_meta("runs")` on the store and reads only `runs/<id>/lineage.json`
+   entries (ignoring `runs/latest.json` and `runs/<id>/config.json`).
+3. **Neither configured** (for example `lineage: off`, or only `openlineage`/`mlflow`): exits `1` with
+   ``mallops runs needs a `json` or `sqlite` lineage sink``.
+
+Both sources produce the same JSON event stream; `list` and `compare` parse them with one code path. A run missing a
+`run_started` event (such as a truncated file) is skipped with a `warning:` on stderr. Numeric metrics are read from
+top-level finite numbers in `metrics.json` of each `kind: metrics` artifact produced by the run, named
+`<node>.<metric>`.
+
+### Recorded config (`runs/<run-id>/config.json`)
+
+Right after `Runtime::run` returns (before summary printing or non-zero exit), `mallops run` writes
+`runs/<run-id>/config.json` through `put_meta` (on `LocalStore`: `meta/runs/<run-id>/config.json`) for every run
+status — succeeded, failed, cancelled, or skipped. Only a runtime error from `Runtime::run` itself (which yields no
+run ID) produces no file. Write failures log `warning:` on stderr and never fail the run.
+
+The file has the form:
+
+```json
+{"v": 1, "pipeline": "<name>", "blocks": { ... }}
+```
+
+`blocks` is the pipeline's `blocks:` map (`use`, `in`, `with`, `cache`, `seed`) serialized **as written in
+`mallops.yaml`**:
+
+- **`${env:…}` and `${secret:…}` stay literal.** Environment variable values and secrets are never saved to
+  `config.json` or printed by `mallops runs compare`.
+- **Changes via `${env:…}` are still detected.** Each `block_started` event in lineage records `config_hash`, computed
+  over the interpolated `with:` (with `${secret:…}` still literal). When two runs have identical raw `config.json` for
+  a node but different `config_hash` values, `mallops runs compare` reports
+  `<node>: config differs (values from ${env:…} are not recorded)` (and lists `<node>` in `env_changed` under
+  `--json`).
+- **Missing `config.json`:** if a run has no `config.json` (for example an older run or a warned write failure),
+  `list` prints `-` for `PIPELINE` and `compare` leaves the `config` diff empty with
+  `note: run <id> has no config.json` on stderr.

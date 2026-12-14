@@ -139,6 +139,10 @@ nothing else of the Python side: **the SDK itself and your installed dependencie
 After upgrading `mallops`, `pyarrow` or any other package, either add a lock file to `watch_files`
 or change a value in `params`. See [Cache](../reference/external.md#cache).
 
+!!! tip "One file per block"
+    Keep each block in its own script, as in the example. `watch_files` hashes whole files, so
+    with several blocks in one file, editing any of them reruns all of them.
+
 ## Cancellation and timeouts
 
 On cancellation or `timeout_secs`, mallops sends `SIGKILL` to the child's process group (on

@@ -267,6 +267,9 @@ impl Config {
                     "gate needs `min`, `max` and/or `baseline`".into(),
                 ));
             }
+            if let Some(name) = &g.baseline {
+                mallops_core::models::validate_name(name)?;
+            }
             if g.max_regression.is_some() && g.baseline.is_none() {
                 return Err(Error::Config(
                     "gate `max_regression` needs `baseline`".into(),
@@ -1387,6 +1390,7 @@ mod tests {
         assert!(!ok(
             json!({ "metric": "f1", "baseline": "m", "max_regression": -0.1 })
         ));
+        assert!(!ok(json!({ "metric": "f1", "baseline": "Bad Name" })));
         assert!(!ok(
             json!({ "metric": "f1", "baseline": "m", "max_regression": null, "bogus": 1 })
         ));

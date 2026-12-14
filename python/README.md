@@ -26,10 +26,12 @@ Tests: `python3 -m unittest discover -s python/tests`.
 
 ## Development
 
+Dev tools (ruff, ty) are in the `dev` dependency group, locked in `uv.lock`:
+
 ```sh
-pip install --no-deps --only-binary=:all: -r python/requirements-dev.txt
-python3 -m unittest discover -s python/tests
-ruff check --config python/pyproject.toml python examples/python-sdk
-ruff format --check --config python/pyproject.toml python examples/python-sdk
-ty check --project python python/src python/tests
+cd python
+python3 -m unittest discover -s tests
+uv run ruff check . ../examples/python-sdk
+uv run ruff format --check . ../examples/python-sdk
+uv run ty check src tests ../examples/python-sdk
 ```

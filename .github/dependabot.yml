@@ -32,7 +32,7 @@ updates:
     commit-message: { prefix: "chore" }
     groups:
       churn-example: { patterns: ["*"] }
-  - package-ecosystem: pip
+  - package-ecosystem: uv
     directory: /python
     target-branch: dev
     schedule: { interval: monthly }

@@ -254,3 +254,25 @@ fn register_skipped_node_and_memory_store() {
         stderr(&out)
     );
 }
+
+#[test]
+fn run_register_failure_keeps_latest_and_exits_1() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &format!("{PIPELINE}register: {{ model: churn }}\n"),
+    );
+    wd.write("d.csv", &csv(0.0));
+    // A malformed registry entry makes the register step fail after a successful run.
+    let dir = wd.path().join(".mallops/meta/registry/churn");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("1.json"), "{not json").unwrap();
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("run succeeded but register of model `churn` failed"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(wd.path().join(".mallops/meta/runs/latest.json").exists());
+}

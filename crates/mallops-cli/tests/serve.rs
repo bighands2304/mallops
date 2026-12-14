@@ -252,6 +252,19 @@ fn serve_registry_model_e2e() {
     assert!(fail("model:Bad Name@1").contains("invalid model name"));
 
     ok(&["models", "promote", "churn", "1", "production"]);
+    // A second, different package, registered as v2 but not promoted yet.
+    wd.write("d.csv", &format!("{}0.5,0.5,1\n", csv()));
+    ok(&["run"]);
+    let latest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(wd.path().join(".mallops/meta/runs/latest.json")).unwrap(),
+    )
+    .unwrap();
+    let pkg2 = latest["outputs"]["package"]["package"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(pkg, pkg2);
+    ok(&["models", "register", "churn", "--package", &pkg2]);
     let mut child = Command::new(env!("CARGO_BIN_EXE_mallops"))
         .current_dir(wd.path())
         .args(["serve", "model:churn@production", "--port", "0"])
@@ -280,6 +293,31 @@ fn serve_registry_model_e2e() {
             ),
         );
         assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
+
+        // Promoting v2 and sending SIGHUP re-resolves the reference: /health follows.
+        ok(&["models", "promote", "churn", "2", "production"]);
+        assert!(
+            Command::new("kill")
+                .args(["-HUP", &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let health = || {
+            common::http(
+                addr,
+                "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+            )
+        };
+        let mut swapped = false;
+        for _ in 0..50 {
+            if health().contains(&pkg2) {
+                swapped = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(swapped, "GET /health never reported the promoted package");
     });
     let _ = Command::new("kill").arg(child.id().to_string()).status();
     let _ = child.wait();

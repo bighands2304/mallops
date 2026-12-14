@@ -164,10 +164,11 @@ async fn list(store: &dyn ArtifactStore, mut all: Vec<Run>, as_json: bool) -> an
     // ponytail: metrics are read per run and per artifact on every list (O(run x metrics
     // artifacts)); upgrade = cache them in config.json or a SQLite column.
     for run in &all {
-        let pipeline = config(store, &run.id)
-            .await?
-            .map(|c| (c["pipeline"].as_str().map(str::to_owned), c["env"].clone()));
-        let (pipeline, env) = pipeline.unwrap_or((None, Value::Null));
+        let c = config(store, &run.id).await?;
+        let pipeline = c
+            .as_ref()
+            .and_then(|c| c["pipeline"].as_str().map(str::to_owned));
+        let env = c.map_or(Value::Null, |c| c["env"].clone());
         rows.push((run, pipeline, env, metrics(store, run).await));
     }
     if as_json {
@@ -274,26 +275,25 @@ async fn compare(
 
     let mut cfg_diff: Vec<(String, Option<Value>, Option<Value>)> = Vec::new();
     let mut env_changed = Vec::new();
-    let mut env_diff: Vec<(String, Option<String>, Option<String>)> = Vec::new();
     // Only configs written with an `env` map can explain a changed hash by an env value.
     let envs = match (&ca, &cb) {
         (Some(x), Some(y)) => x["env"].as_object().zip(y["env"].as_object()),
         _ => None,
     };
-    if let Some((ea, eb)) = envs {
-        let val = |m: &serde_json::Map<String, Value>, k: &str| {
-            m.get(k)
-                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
-        };
-        env_diff = ea
-            .keys()
-            .chain(eb.keys())
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .map(|k| (k.clone(), val(ea, k), val(eb, k)))
-            .filter(|(_, x, y)| x != y)
-            .collect();
-    }
+    let env_diff: Vec<(String, Option<String>, Option<String>)> =
+        envs.map_or_else(Vec::new, |(ea, eb)| {
+            let val = |m: &serde_json::Map<String, Value>, k: &str| {
+                m.get(k)
+                    .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+            };
+            ea.keys()
+                .chain(eb.keys())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|k| (k.clone(), val(ea, k), val(eb, k)))
+                .filter(|(_, x, y)| x != y)
+                .collect()
+        });
     if let (Some(ca), Some(cb)) = (&ca, &cb) {
         let (la, lb) = (leaves(ca), leaves(cb));
         cfg_diff = la

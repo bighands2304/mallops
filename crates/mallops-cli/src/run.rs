@@ -471,8 +471,10 @@ fn used_env(raw: &PipelineConfig, read: BTreeMap<String, String>) -> BTreeMap<St
         .values()
         .for_each(|b| env_refs(&b.with, &mut names));
     read.into_iter()
-        .filter(|(k, _)| names.contains(k))
         .filter(|(k, _)| {
+            if !names.contains(k) {
+                return false;
+            }
             let secret = k.to_ascii_uppercase().starts_with("MALLOPS_SECRET_");
             if secret {
                 eprintln!("warning: ${{env:{k}}} is not recorded: use ${{secret:…}} for secrets");
@@ -600,7 +602,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn used_env_keeps_only_with_references_and_drops_secret_names() {
+    fn env_refs_scans_string_values_only_and_used_env_filters() {
         let yaml = "version: 1\nname: p\nstore: { path: \"${env:SP}\" }\nblocks:\n  n: { use: core/noop, with: { a: \"${env:A}\", b: \"${env:mallops_secret_x}\" } }\n";
         let raw = raw_config(yaml, "t").unwrap();
         let read = ["SP", "A", "B", "mallops_secret_x"]
@@ -608,10 +610,7 @@ mod tests {
             .into();
         let env = used_env(&raw, read);
         assert_eq!(env.keys().collect::<Vec<_>>(), ["A"]);
-    }
 
-    #[test]
-    fn env_refs_scans_string_values_only_and_used_env_filters() {
         let mut names = BTreeSet::new();
         env_refs(
             &serde_json::json!({

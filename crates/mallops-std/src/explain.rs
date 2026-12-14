@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::evaluate::{Task, TestSet, load_test_set, resolve_target, score};
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config};
-use crate::metrics::{CLASSIFICATION_METRICS, Label, REGRESSION_METRICS};
+use crate::metrics::{CLASSIFICATION_METRICS, LOWER_IS_BETTER, Label, REGRESSION_METRICS};
 use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry, parse_outputs};
 use crate::rng::SplitMix64;
 
@@ -32,8 +32,6 @@ const TEST: &str = "test";
 const EXPLANATION: &str = "explanation";
 const EXPLANATION_FILE: &str = "metrics.json";
 const MAX_REPEATS: usize = 100;
-/// Metrics where lower is better: importance = permuted - baseline.
-const LOWER_IS_BETTER: &[&str] = &["rmse", "mae"];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

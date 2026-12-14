@@ -95,7 +95,7 @@ Parses `--file`, expands `${env:NAME}` references, validates the DAG and every b
 mallops validate [-f <FILE>]
 ```
 
-- After YAML parsing and `${env:NAME}` interpolation succeed (which stop at the first syntax, schema, version, or missing-env error), reports **all** graph, port, config, and `serve.package` errors in one pass.
+- After YAML parsing and `${env:NAME}` interpolation succeed (which stop at the first syntax, schema, version, or missing-env error), reports **all** graph, port, config, `serve.package`, and `register` (`serve:` presence and `register.model` name) errors in one pass.
 - Rejects unsupported `store.kind` (supported: `local`, `memory`, `object`; `object` only in a build with the `store-remote` feature, the default) and unsupported `lineage` sinks (supported: `json`, `sqlite` <!-- md:changed 0.2.0 -->, `openlineage` <!-- md:changed 0.2.0 -->, `mlflow` <!-- md:changed 0.2.0 -->, or `lineage: off`). A `sqlite` sink on a `memory` or `object` store needs an explicit `path`; an `openlineage` sink needs `with.url`, and `api_key_secret` only over `https` or loopback `http`; an `mlflow` sink needs `with.tracking_uri`, and `token_secret` only over `https` or loopback `http`; see [Lineage sinks](lineage.md#openlineage) and [MLflow](lineage.md#mlflow). `run` resolves the secret and reports `lineage sink openlineage: <cause>` or `lineage sink mlflow: <cause>` at startup.
 - Never executes blocks, spawns subprocesses, or creates the store directory.
 
@@ -132,6 +132,7 @@ mallops run [-f <FILE>] [--jobs <JOBS>] [--no-cache]
 - **Output format:** prints one line per node in topological order (`<node> <status>[ (cached)] <ms>ms[: <detail>]`), followed by a run summary line with the ULID run ID and per-status counts.
 - **`runs/<run-id>/config.json`:** <!-- md:since 0.2.0 --> written in store metadata for every completed run (including failed, cancelled, and skipped runs; omitted only if `Runtime::run` itself returns an error and produces no run ID). Records `{"v":1,"pipeline":"<name>","blocks":{…},"env":{…}}`, where `blocks` is serialized as written in the YAML (`${env:…}` and `${secret:…}` stay literal) and `env` records the resolved string values of `${env:NAME}` variables referenced in block `with:` strings (always present on new runs, even `{}`; variables used only in `store.path`, `lineage[*].with`, or unused in `with:` are omitted; `${secret:…}` is never recorded, and `MALLOPS_SECRET_*` names are excluded with a `warning:` on stderr). Write errors log a `warning:` on stderr and never fail the run.
 - **`runs/latest.json`:** updated in store metadata only when every node succeeds and `0` nodes are skipped. If any node is skipped (for example, a failed quality gate with `on_fail: skip`), the CLI prints `latest.json not updated: <N> skipped` and exits `0`. If any node fails or is cancelled, `runs/latest.json` is not updated and the CLI exits `1`.
+- **Automatic model registration (`register:`):** <!-- md:since 0.2.0 --> when the pipeline defines a top-level [`register: { model: <name> }`](../guides/pipeline-yaml.md#register) section, `mallops run` checks that the store is persistent before executing any block (`error: register: needs a persistent store` on `memory` or `memory://`). After a completely successful run (same condition as `runs/latest.json`), it registers the `serve.package` output under `<name>` with the run ID (printing `<name>: registered version <N>`). Registration is idempotent: if any existing version already holds that package ID, it prints `<name>: package already version <N>, not registered` and does not create a duplicate version. New versions are never auto-promoted (use [`mallops models promote`](models.md)). If registration fails after the run succeeded, the CLI exits `1` with ``error: run succeeded but register of model `<name>` failed``.
 
 ### Example
 
@@ -162,11 +163,12 @@ Re-running without changes hits the cache for every node (`0 executed, 8 cached`
 Serves a packaged model over HTTP (`GET /health`, `GET /ready` <!-- md:since 0.2.0 -->, `POST /predict`) outside the batch DAG.
 
 ```bash
-mallops serve [PACKAGE_ID] [OPTIONS]
+mallops serve [PACKAGE_ID | model:<name>@<version|stage>] [OPTIONS]
 ```
 
+- **Package source:** without a positional argument, resolves `serve.package` from `runs/latest.json`; with `model:<name>@<version|stage>` <!-- md:since 0.2.0 --> (`stage` = `staging | production | archived`), resolves from the [model registry](models.md) without requiring `serve:` or `runs/latest.json` (`model:<name>` without `@` is an error); with an explicit `PACKAGE_ID`, loads that artifact directly.
 - **Precedence:** CLI flags > `serve:` in `mallops.yaml` > defaults. Requires a persistent store (`store.kind: local`, or `object` on a cloud URL) and logs at `INFO` by default.
-- **Signals:** `Ctrl-C` / `SIGTERM` shuts down gracefully; on Unix, `SIGHUP` reloads `runs/latest.json` (ignored when an explicit `PACKAGE_ID` was given).
+- **Signals:** `Ctrl-C` / `SIGTERM` shuts down gracefully; on Unix, `SIGHUP` reloads `runs/latest.json` or re-resolves `model:<name>@<version|stage>` (ignored when an explicit `PACKAGE_ID` was given).
 - See the [`mallops serve` reference](serve.md) for all flags, defaults, endpoints, dynamic batching, bearer auth, `SIGHUP` hot-swap behavior, and reverse-proxy guidance.
 
 ---
@@ -263,7 +265,7 @@ std/validate.tabular         0.1.0    preprocess  data:dataset                  
 
 <!-- md:since 0.2.0 -->
 
-Model registry on the artifact store: `register`, `list`, `show`, `promote` (needs a persistent store, never runs blocks).
+Model registry on the artifact store: `register`, `list`, `show`, `promote` (needs a persistent store, never runs blocks). Pipelines can also register automatically after a successful `mallops run` via top-level `register: { model: <name> }`, and `mallops serve` accepts `model:<name>@<version|stage>`.
 Usage, output, stages and errors: [`mallops models`](models.md).
 
 ---

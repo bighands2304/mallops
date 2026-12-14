@@ -14,8 +14,8 @@
 use std::sync::Arc;
 
 use mallops_core::{
-    ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, Context, DraftPayload, Error, Inputs,
-    Manifest, OutputDraft, OutputDrafts, Port, Stage,
+    ArtifactId, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context,
+    Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage, models,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -23,7 +23,8 @@ use serde_json::{Value, json};
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
 use crate::metrics::{
-    self, CLASSIFICATION_METRICS, CLUSTERING_METRICS, Label, Metrics, REGRESSION_METRICS,
+    self, CLASSIFICATION_METRICS, CLUSTERING_METRICS, LOWER_IS_BETTER, Label, Metrics,
+    REGRESSION_METRICS,
 };
 use crate::predictor::{PredictInput, Predictions, PredictorRegistry, parse_outputs};
 use crate::rows::{Col, feature_names, rows};
@@ -83,33 +84,113 @@ struct Gate {
     min: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<f64>,
+    /// Registry model whose production version the candidate must not regress against.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    baseline: Option<String>,
+    /// Absolute tolerance of the baseline comparison (default 0).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    max_regression: Option<f64>,
     #[serde(default)]
     on_fail: OnFail,
 }
 
+/// The production version a candidate is compared with: its number and metric value.
+type Prod = (u64, f64);
+
 impl Gate {
-    /// `Ok(())` when `value` is inside `[min, max]`; the failure reason otherwise. Written so a
-    /// NaN fails the gate instead of slipping through.
-    fn check(&self, value: f64) -> Result<(), String> {
-        let passed = self.min.is_none_or(|m| value >= m) && self.max.is_none_or(|m| value <= m);
+    /// Whether a lower value of the gate metric is better.
+    fn lower_is_better(&self) -> bool {
+        LOWER_IS_BETTER.contains(&self.metric.as_str())
+    }
+
+    /// `Ok(())` when `value` is inside `[min, max]` and no worse than `prod` (within the
+    /// tolerance); the failure reason otherwise. Written so a NaN fails the gate instead of
+    /// slipping through.
+    fn check(&self, value: f64, prod: Option<Prod>) -> Result<(), String> {
+        let tol = self.max_regression.unwrap_or(0.0);
+        let regressed = prod.filter(|&(_, p)| {
+            let ok = if self.lower_is_better() {
+                value <= p + tol
+            } else {
+                value >= p - tol
+            };
+            !ok
+        });
+        let passed = !value.is_nan()
+            && self.min.is_none_or(|m| value >= m)
+            && self.max.is_none_or(|m| value <= m)
+            && regressed.is_none();
         if passed {
             return Ok(());
         }
-        let bound = match (self.min, self.max) {
-            (Some(m), _) if value < m => format!("< min {m}"),
-            (_, Some(m)) if value > m => format!("> max {m}"),
+        let bound = match (self.min, self.max, regressed) {
+            (Some(m), _, _) if value < m => format!("< min {m}"),
+            (_, Some(m), _) if value > m => format!("> max {m}"),
+            (_, _, Some((n, p))) => format!(
+                "regressed vs production version {n} of `{}` ({p}, tolerance {tol})",
+                self.baseline.as_deref().unwrap_or_default()
+            ),
             _ => "out of range".to_owned(),
         };
         Err(format!("gate failed: {} = {value} {bound}", self.metric))
     }
 
-    /// The `gate` manifest metadata: the gate itself plus its verdict.
+    /// The `gate` manifest metadata: the gate itself plus its verdict. The production version and
+    /// value stay out of it (only in the skip/fail reason), so a promote that does not change the
+    /// verdict does not change the metrics id, hence the package id.
     fn to_json(&self, passed: bool) -> Result<Value, Error> {
         let mut g = serde_json::to_value(self)
             .map_err(|e| Error::Runtime(format!("failed to serialize gate: {e}")))?;
         g["passed"] = json!(passed);
         Ok(g)
     }
+}
+
+/// Production version of `name` as `(number, package)`, or `None` without one. Read-only.
+async fn production(ctx: &Context, name: &str) -> Result<Option<(u64, ArtifactId)>, Error> {
+    let model = models::load(ctx.store().as_ref(), name).await?;
+    Ok(model
+        .as_ref()
+        .and_then(models::Model::production)
+        .map(|v| (v.number, v.package)))
+}
+
+/// `metric` of the production version of `name`, read from the `metrics` parent of its package.
+async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Option<Prod>, Error> {
+    let Some((number, package)) = production(ctx, name).await? else {
+        return Ok(None);
+    };
+    let missing = || {
+        Error::Runtime(format!(
+            "production version {number} of `{name}` has no metrics/{metric}; promote a version packaged with metrics or remove `baseline`"
+        ))
+    };
+    let store = ctx.store();
+    let pkg = store.get(&package).await?.ok_or_else(missing)?;
+    let mut id = None;
+    for parent in &pkg.manifest().parents {
+        // First parent that is a metrics artifact.
+        if let Some(a) = store.get(parent).await?
+            && a.manifest().kind == ArtifactKind::Metrics
+        {
+            id = Some(a.id());
+            break;
+        }
+    }
+    let id = id.ok_or_else(missing)?;
+    let dir = store.fetch(&id, &ctx.workdir().join("baseline")).await?;
+    let file = dir.join(METRICS_FILE);
+    let bytes = std::fs::read(&file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => missing(),
+        _ => Error::Runtime(format!("{}: {e}", file.display())),
+    })?;
+    let doc: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| Error::Runtime(format!("{}: {e}", file.display())))?;
+    let value = doc
+        .get(metric)
+        .and_then(Value::as_f64)
+        .ok_or_else(missing)?;
+    Ok(Some((number, value)))
 }
 
 #[derive(Debug, Deserialize)]
@@ -185,8 +266,23 @@ impl Config {
                     task.metrics().join(", ")
                 )));
             }
-            if g.min.is_none() && g.max.is_none() {
-                return Err(Error::Config("gate needs `min` and/or `max`".into()));
+            if g.min.is_none() && g.max.is_none() && g.baseline.is_none() {
+                return Err(Error::Config(
+                    "gate needs `min`, `max` and/or `baseline`".into(),
+                ));
+            }
+            if let Some(name) = &g.baseline {
+                mallops_core::models::validate_name(name)?;
+            }
+            if g.max_regression.is_some() && g.baseline.is_none() {
+                return Err(Error::Config(
+                    "gate `max_regression` needs `baseline`".into(),
+                ));
+            }
+            if g.max_regression.is_some_and(|t| !t.is_finite() || t < 0.0) {
+                return Err(Error::Config(
+                    "gate `max_regression` must be finite and >= 0".into(),
+                ));
             }
             if g.min.into_iter().chain(g.max).any(|v| !v.is_finite()) {
                 return Err(Error::Config("gate bounds must be finite".into()));
@@ -409,6 +505,25 @@ impl Block for Evaluate {
         Config::parse(self.task, config).map(|_| ())
     }
 
+    // ponytail: the registry is read here and again in `run` (the block is stateless, there is no
+    // channel between the two); a promote in between lets the cache key and the verdict disagree
+    // for that one run. Same window as the ingest source TOCTOU (ARCHITECTURE).
+    fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
+        Box::pin(async move {
+            let cfg = Config::parse(self.task, ctx.config())?;
+            let Some(name) = cfg.gate.and_then(|g| g.baseline) else {
+                return Ok(CachePolicy::default());
+            };
+            let key = match production(ctx, &name).await? {
+                Some((n, pkg)) => format!("baseline\0{name}\0{n}\0{pkg}"),
+                None => format!("baseline\0{name}\0none"),
+            };
+            Ok(CachePolicy::Deterministic {
+                extra_hash: Some(Digest::hash(key.as_bytes())),
+            })
+        })
+    }
+
     fn run<'a>(
         &'a self,
         ctx: &'a Context,
@@ -472,7 +587,11 @@ impl Block for Evaluate {
                             g.metric
                         ))
                     })?;
-                    Some((g, g.check(v)))
+                    let prod = match &g.baseline {
+                        Some(name) => baseline_value(ctx, name, &g.metric).await?,
+                        None => None,
+                    };
+                    Some((g, g.check(v, prod)))
                 }
             };
 
@@ -886,6 +1005,10 @@ mod tests {
             json!({ "gate": { "metric": "f1", "min": 0.1, "on_fail": "nope" } })
         ));
         assert!(ok(
+            &b,
+            json!({ "gate": { "metric": "f1", "baseline": "m" } })
+        ));
+        assert!(ok(
             &r,
             json!({ "gate": { "metric": "rmse", "max": 2, "on_fail": "fail" } })
         ));
@@ -913,20 +1036,26 @@ mod tests {
             metric: "f1".into(),
             min,
             max,
+            baseline: None,
+            max_regression: None,
             on_fail: OnFail::Skip,
         };
         // bounds are inclusive
-        assert!(gate(Some(0.5), None).check(0.5).is_ok());
-        assert!(gate(Some(0.5), None).check(0.49).is_err());
-        assert!(gate(None, Some(0.5)).check(0.5).is_ok());
-        assert!(gate(None, Some(0.5)).check(0.51).is_err());
+        assert!(gate(Some(0.5), None).check(0.5, None).is_ok());
+        assert!(gate(Some(0.5), None).check(0.49, None).is_err());
+        assert!(gate(None, Some(0.5)).check(0.5, None).is_ok());
+        assert!(gate(None, Some(0.5)).check(0.51, None).is_err());
         let range = gate(Some(0.2), Some(0.8));
-        assert!(range.check(0.2).is_ok() && range.check(0.5).is_ok() && range.check(0.8).is_ok());
-        assert!(range.check(0.19).is_err() && range.check(0.81).is_err());
+        assert!(
+            range.check(0.2, None).is_ok()
+                && range.check(0.5, None).is_ok()
+                && range.check(0.8, None).is_ok()
+        );
+        assert!(range.check(0.19, None).is_err() && range.check(0.81, None).is_err());
         // NaN fails closed
-        assert!(gate(Some(0.5), None).check(f64::NAN).is_err());
-        assert!(gate(None, Some(0.5)).check(f64::NAN).is_err());
-        assert!(range.check(f64::NAN).is_err());
+        assert!(gate(Some(0.5), None).check(f64::NAN, None).is_err());
+        assert!(gate(None, Some(0.5)).check(f64::NAN, None).is_err());
+        assert!(range.check(f64::NAN, None).is_err());
     }
 
     #[tokio::test]
@@ -1068,6 +1197,12 @@ mod tests {
     }
 
     async fn gate_run(gate: Value) -> (mallops_core::RunSummary, Arc<MemoryStore>) {
+        let store = Arc::new(MemoryStore::new());
+        let s = gate_run_in(&store, gate).await;
+        (s, store)
+    }
+
+    async fn gate_run_in(store: &Arc<MemoryStore>, gate: Value) -> mallops_core::RunSummary {
         let mut reg = BlockRegistry::new();
         let src = |id: &'static str, kind, fmt: Option<&'static str>, batch| {
             let mut port = Port::new("out", kind);
@@ -1106,12 +1241,10 @@ mod tests {
         b.block("down", "t/down".parse().unwrap())
             .input("metrics", "eval.metrics");
         let p = b.build(&reg).unwrap();
-        let store = Arc::new(MemoryStore::new());
         let rt = Runtime::new(RuntimeConfig::new(
-            Arc::clone(&store) as Arc<dyn ArtifactStore>
+            Arc::clone(store) as Arc<dyn ArtifactStore>
         ));
-        let s = rt.run(&p).await.unwrap();
-        (s, store)
+        rt.run(&p).await.unwrap()
     }
 
     async fn lineage_status(
@@ -1169,6 +1302,216 @@ mod tests {
         assert!(s.nodes["eval"].outputs.is_empty());
         assert_eq!(s.nodes["down"].status, Status::Cancelled);
         assert_eq!(lineage_status(&s, &store, "eval").await, "failed");
+    }
+
+    // ---- Baseline gate (FR-EVL-2) ----
+
+    /// Registers a package of model `m` whose `metrics` parent holds `metrics` (none: a package
+    /// without metrics), promotes it to production and returns its version.
+    async fn register_prod(store: &Arc<MemoryStore>, tag: &str, metrics: Option<Value>) -> u64 {
+        let mut pm = Manifest::new(ArtifactKind::Package, "dir");
+        if let Some(m) = metrics {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(METRICS_FILE);
+            std::fs::write(&path, m.to_string()).unwrap();
+            let mid = store
+                .put(
+                    Manifest::new(ArtifactKind::Metrics, "json"),
+                    PayloadSource::File(&path),
+                )
+                .await
+                .unwrap();
+            pm = pm.with_parents([mid]);
+        }
+        let pid = store
+            .put(pm, PayloadSource::Bytes(tag.as_bytes()))
+            .await
+            .unwrap();
+        let n = models::register(store.as_ref(), "m", &pid, None)
+            .await
+            .unwrap();
+        models::promote(store.as_ref(), "m", n, models::Stage::Production)
+            .await
+            .unwrap();
+        n
+    }
+
+    fn baseline(extra: Value) -> Value {
+        let mut g = json!({ "metric": "f1", "baseline": "m" });
+        for (k, v) in extra.as_object().unwrap() {
+            g[k] = v.clone();
+        }
+        g
+    }
+
+    #[test]
+    fn baseline_gate_check_direction_tolerance_nan() {
+        let g = |metric: &str, tol: Option<f64>| Gate {
+            metric: metric.into(),
+            min: None,
+            max: None,
+            baseline: Some("m".into()),
+            max_regression: tol,
+            on_fail: OnFail::Skip,
+        };
+        // higher is better
+        assert!(g("f1", None).check(0.8, Some((1, 0.8))).is_ok()); // tie
+        assert!(g("f1", None).check(0.9, Some((1, 0.8))).is_ok());
+        let e = g("f1", None).check(0.7, Some((3, 0.8))).unwrap_err();
+        assert!(e.contains("production version 3 of `m`"), "{e}");
+        assert!(g("f1", Some(0.25)).check(0.7, Some((1, 0.8))).is_ok());
+        // lower is better
+        assert!(g("rmse", None).check(1.0, Some((1, 1.0))).is_ok());
+        assert!(g("rmse", None).check(0.5, Some((1, 1.0))).is_ok());
+        assert!(g("rmse", None).check(1.5, Some((1, 1.0))).is_err());
+        assert!(g("mae", Some(0.5)).check(1.5, Some((1, 1.0))).is_ok());
+        assert!(g("mae", Some(0.25)).check(1.5, Some((1, 1.0))).is_err());
+        // no production passes; NaN never does
+        assert!(g("f1", None).check(0.1, None).is_ok());
+        assert!(g("f1", None).check(f64::NAN, None).is_err());
+        assert!(g("f1", None).check(f64::NAN, Some((1, 0.8))).is_err());
+        // min/max stay combinable
+        let mut both = g("f1", None);
+        both.min = Some(0.95);
+        assert!(
+            both.check(0.9, Some((1, 0.8)))
+                .unwrap_err()
+                .contains("< min")
+        );
+    }
+
+    #[test]
+    fn baseline_gate_validation_and_cache_policy_default() {
+        let b = Evaluate::classification(registry(false));
+        let ok = |v: Value| b.validate_config(&json!({ "gate": v })).is_ok();
+        assert!(ok(json!({ "metric": "f1", "baseline": "m" })));
+        assert!(ok(
+            json!({ "metric": "f1", "baseline": "m", "max_regression": 0.1, "min": 0.5 })
+        ));
+        assert!(!ok(
+            json!({ "metric": "f1", "min": 0.5, "max_regression": 0.1 })
+        ));
+        assert!(!ok(
+            json!({ "metric": "f1", "baseline": "m", "max_regression": -0.1 })
+        ));
+        assert!(!ok(json!({ "metric": "f1", "baseline": "Bad Name" })));
+        assert!(!ok(
+            json!({ "metric": "f1", "baseline": "m", "max_regression": null, "bogus": 1 })
+        ));
+    }
+
+    #[tokio::test]
+    async fn baseline_absent_keeps_default_cache_policy() {
+        let store = Arc::new(MemoryStore::new());
+        let b = Evaluate::classification(registry(false));
+        for cfg in [json!({}), json!({ "gate": { "metric": "f1", "min": 0.5 } })] {
+            let wd = tempfile::tempdir().unwrap();
+            let (c, _x) = ctx(&store, wd.path().to_path_buf(), cfg);
+            assert_eq!(b.cache_policy(&c).await.unwrap(), CachePolicy::default());
+        }
+        // no gate field changes: ids of existing metrics stay as they were
+        let g = Gate {
+            metric: "f1".into(),
+            min: Some(0.5),
+            max: None,
+            baseline: None,
+            max_regression: None,
+            on_fail: OnFail::Skip,
+        };
+        assert_eq!(
+            g.to_json(true).unwrap(),
+            json!({ "metric": "f1", "min": 0.5, "on_fail": "skip", "passed": true })
+        );
+    }
+
+    #[tokio::test]
+    async fn baseline_gate_verdicts_in_runtime() {
+        let store = Arc::new(MemoryStore::new());
+        // no production yet: passes
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Succeeded);
+
+        // production f1 = 0.9 > candidate 0.8: skipped, reason names the version
+        register_prod(&store, "a", Some(json!({ "f1": 0.9 }))).await;
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Skipped);
+        let r = s.nodes["eval"].reason.clone().unwrap();
+        assert!(r.contains("production version 1 of `m`"), "{r}");
+        // tolerance lets it through; on_fail: fail fails the node
+        let s = gate_run_in(&store, baseline(json!({ "max_regression": 0.25 }))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Succeeded);
+        let s = gate_run_in(&store, baseline(json!({ "on_fail": "fail" }))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Failed);
+
+        // tie passes
+        register_prod(&store, "b", Some(json!({ "f1": 0.8 }))).await;
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Succeeded);
+
+        // production without metrics, or without this metric: runtime error
+        register_prod(&store, "c", None).await;
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Failed);
+        let e = format!("{:?}", s.nodes["eval"].error);
+        assert!(
+            e.contains("production version 3 of `m` has no metrics/f1"),
+            "{e}"
+        );
+        register_prod(&store, "d", Some(json!({ "rmse": 1.0 }))).await;
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Failed);
+
+        // a metrics parent without metrics.json gets the same guided error, not an OS one
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        std::fs::write(&path, "{}").unwrap();
+        let mid = store
+            .put(
+                Manifest::new(ArtifactKind::Metrics, "json"),
+                PayloadSource::File(&path),
+            )
+            .await
+            .unwrap();
+        let pid = store
+            .put(
+                Manifest::new(ArtifactKind::Package, "dir").with_parents([mid]),
+                PayloadSource::Bytes(b"e"),
+            )
+            .await
+            .unwrap();
+        let n = models::register(store.as_ref(), "m", &pid, None)
+            .await
+            .unwrap();
+        models::promote(store.as_ref(), "m", n, models::Stage::Production)
+            .await
+            .unwrap();
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        let e = format!("{:?}", s.nodes["eval"].error);
+        assert!(
+            e.contains(&format!("production version {n} of `m` has no metrics/f1")),
+            "{e}"
+        );
+    }
+
+    #[tokio::test]
+    async fn baseline_gate_cache_follows_production_not_verdict() {
+        let store = Arc::new(MemoryStore::new());
+        let g = baseline(json!({}));
+        let s1 = gate_run_in(&store, g.clone()).await;
+        assert!(!s1.nodes["eval"].cached);
+        let id = s1.nodes["eval"].outputs["metrics"];
+        let s2 = gate_run_in(&store, g.clone()).await;
+        assert!(s2.nodes["eval"].cached);
+
+        // promoting another version reruns evaluate; the verdict is unchanged, so is the id
+        register_prod(&store, "a", Some(json!({ "f1": 0.5 }))).await;
+        let s3 = gate_run_in(&store, g.clone()).await;
+        assert!(!s3.nodes["eval"].cached);
+        assert_eq!(s3.nodes["eval"].outputs["metrics"], id);
+        register_prod(&store, "b", Some(json!({ "f1": 0.6 }))).await;
+        let s4 = gate_run_in(&store, g).await;
+        assert!(!s4.nodes["eval"].cached);
+        assert_eq!(s4.nodes["eval"].outputs["metrics"], id);
     }
 
     #[tokio::test]

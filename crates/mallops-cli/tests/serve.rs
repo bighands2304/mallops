@@ -211,3 +211,117 @@ fn serve_onnx_without_trust_flag() {
         std::panic::resume_unwind(e);
     }
 }
+
+/// `mallops serve model:<name>@<sel>` (issue #128): run, register, promote, serve, predict.
+#[cfg(unix)]
+#[test]
+fn serve_registry_model_e2e() {
+    use std::io::{BufRead as _, BufReader};
+    use std::process::{Command, Stdio};
+
+    // `serve:` is not needed: the model comes from the registry.
+    let pipeline = PIPELINE.replace("serve: { package: package.package, port: 0 }\n", "");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv());
+    wd.write("mallops.yaml", &pipeline);
+    let ok = |args: &[&str]| {
+        let out = run_cli(wd.path(), args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    };
+    let fail = |r: &str| {
+        let out = run_cli(wd.path(), &["serve", r]);
+        assert_eq!(out.status.code(), Some(1), "{r}");
+        stderr(&out)
+    };
+    // Registered with an explicit package below, so `serve:` is still absent.
+    ok(&["run"]);
+    let latest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(wd.path().join(".mallops/meta/runs/latest.json"))
+            .unwrap_or_else(|_| panic!("no latest.json")),
+    )
+    .unwrap();
+    let pkg = latest["outputs"]["package"]["package"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    ok(&["models", "register", "churn", "--package", &pkg]);
+
+    assert!(fail("model:churn@production").contains("no version or stage `production`"));
+    assert!(fail("model:nope@1").contains("model `nope` not found"));
+    assert!(fail("model:churn").contains("model:<name>@"));
+    assert!(fail("model:Bad Name@1").contains("invalid model name"));
+
+    ok(&["models", "promote", "churn", "1", "production"]);
+    // A second, different package, registered as v2 but not promoted yet.
+    wd.write("d.csv", &format!("{}0.5,0.5,1\n", csv()));
+    ok(&["run"]);
+    let latest: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(wd.path().join(".mallops/meta/runs/latest.json")).unwrap(),
+    )
+    .unwrap();
+    let pkg2 = latest["outputs"]["package"]["package"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(pkg, pkg2);
+    ok(&["models", "register", "churn", "--package", &pkg2]);
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mallops"))
+        .current_dir(wd.path())
+        .args(["serve", "model:churn@production", "--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let result = std::panic::catch_unwind(|| {
+        let (served, addr) = line
+            .trim()
+            .strip_prefix("serving ")
+            .and_then(|r| r.split_once(" on http://"))
+            .unwrap_or_else(|| panic!("stdout: {line:?}"));
+        assert_eq!(served, pkg);
+        let body = r#"{"x1":2.5,"x2":0.3}"#;
+        let res = common::http(
+            addr,
+            &format!(
+                "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
+
+        // Promoting v2 and sending SIGHUP re-resolves the reference: /health follows.
+        ok(&["models", "promote", "churn", "2", "production"]);
+        assert!(
+            Command::new("kill")
+                .args(["-HUP", &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success()
+        );
+        let health = || {
+            common::http(
+                addr,
+                "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+            )
+        };
+        let mut swapped = false;
+        for _ in 0..50 {
+            if health().contains(&pkg2) {
+                swapped = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(swapped, "GET /health never reported the promoted package");
+    });
+    let _ = Command::new("kill").arg(child.id().to_string()).status();
+    let _ = child.wait();
+    if let Err(e) = result {
+        std::panic::resume_unwind(e);
+    }
+}

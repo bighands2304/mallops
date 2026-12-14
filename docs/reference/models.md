@@ -61,6 +61,38 @@ mallops models promote churn 2 production   # v2 live, previous production archi
 mallops models promote churn 1 production   # rollback: v1 live again, v2 archived
 ```
 
+## Automatic registration (`register:` in `mallops.yaml`)
+
+Instead of running `mallops models register` by hand after every run, add a top-level `register:`
+section alongside `serve:` in [`mallops.yaml`](../guides/pipeline-yaml.md#register):
+
+```yaml
+serve:
+  package: package.package
+register:
+  model: churn
+```
+
+- Requires `serve:` (validated by `mallops validate`, along with `register.model`) and a persistent
+  store (checked by `mallops run` before running the DAG).
+- After a completely successful `mallops run` (same condition as `runs/latest.json`: every node
+  `Succeeded`, `0` skipped), registers the `serve.package` artifact under `register.model` with the
+  run ID.
+- **Idempotent:** if any existing version of `register.model` already holds that exact package ID,
+  no new version is created (`<model>: package already version <N>, not registered`).
+- **No auto-promote:** new versions start with stage `none`; promote explicitly with
+  `mallops models promote`.
+
+## Serving and evaluating from the registry
+
+- **Serving (`mallops serve`):** pass `model:<name>@<version|stage>` (e.g.
+  `mallops serve model:churn@production` or `model:churn@2`) to resolve the package from the
+  registry. On Unix, `kill -HUP <pid>` re-resolves the selector, so `mallops models promote` +
+  `SIGHUP` performs a zero-downtime rollout or rollback. See [`mallops serve`](serve.md).
+- **Regression gate (`std/evaluate.*`):** set `gate.baseline: <model>` (and optional
+  `max_regression`) to compare candidate metrics against the current `production` version of a
+  registered model. See [`std/evaluate`](evaluate.md#quality-gate-semantics).
+
 ## `show` output
 
 ```text
@@ -122,7 +154,9 @@ The registry holds a reference to each `package` id; those packages are roots fo
   same model can still overwrite each other. A compare-and-swap in the store arrives with
   [`#120`](https://github.com/bighands2304/mallops/issues/120). Stage promotions are append-only and
   safe to run concurrently, though concurrent promotions to `production` resolve by ULID order.
-- Stage changes do not redeploy anything: a running [`mallops serve`](serve.md) is not affected.
+- Stage changes do not redeploy automatically: a running [`mallops serve`](serve.md) started with
+  `model:<name>@<stage>` switches to the newly promoted version only after receiving `SIGHUP` on
+  Unix (or after a restart).
 
 ## Library API
 

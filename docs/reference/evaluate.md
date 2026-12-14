@@ -63,7 +63,7 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 | `target` | non-empty string | none | **Classification and regression only.** Target column name. Falls back to `metadata["target"]` of the `test` input artifact if omitted; if absent in both, or if both are set and differ, the run fails. Rejected on `std/evaluate.clustering`. |
 | `label` | non-empty string | required (clustering) | **Clustering only.** Ground-truth label column name in `test` against which predicted cluster IDs are evaluated. Required on `std/evaluate.clustering`; rejected on classification and regression. |
 | `positive` | JSON scalar (`int64`, `bool`, or `string`) | none | **Classification only.** Explicit positive class label for binary classification. Rejected on `std/evaluate.regression`, `std/evaluate.clustering`, and multiclass (`> 2` classes) classification. |
-| `gate` | object | none | Optional quality gate: `{ metric, min?, max?, on_fail? }`. |
+| `gate` | object | none | Optional quality gate: `{ metric, min?, max?, baseline?, max_regression?, on_fail? }`. |
 
 ### `gate` fields
 
@@ -72,14 +72,18 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 | `metric` | string | required | Must be a metric of the block's task (`accuracy`, `precision`, `recall`, `f1`, `roc_auc` for classification; `rmse`, `mae`, `r2` for regression; `homogeneity`, `completeness`, `v_measure` for clustering). |
 | `min` | `f64` | none | Finite inclusive lower bound (`value >= min`). |
 | `max` | `f64` | none | Finite inclusive upper bound (`value <= max`). |
+| `baseline` <!-- md:since 0.2.0 --> | string | none | Registry model name (validated with the [model name rule](models.md#names)) whose current `production` version the candidate must not regress against. Combinable with `min` / `max`. |
+| `max_regression` <!-- md:since 0.2.0 --> | `f64` | `0.0` (when `baseline` is set) | Finite absolute tolerance (`>= 0`) for the `baseline` comparison. Rejected if `baseline` is not set. |
 | `on_fail` | `skip` \| `fail` | `skip` | Action when the gate check fails. |
 
 Validation rules (`validate_config`):
 
 - A gate `metric` not belonging to the block's task is rejected.
-- `gate` must specify at least one of `min` or `max`. Specifying both is allowed (closed interval
-  `[min, max]`, endpoints inclusive) as long as `min <= max`.
+- `gate` must specify at least one of `min`, `max`, or `baseline` (`gate needs \`min\`, \`max\` and/or \`baseline\``). Specifying `min` and `max` together is allowed (closed interval
+  `[min, max]`, endpoints inclusive) as long as `min <= max`, and both remain combinable with `baseline`.
 - Non-finite `min` or `max` values (`NaN`, `±inf`) are rejected.
+- When `baseline` is set, its value is validated as a [model registry name](models.md#names) at parse/validate time.
+- `max_regression` requires `baseline` (`gate \`max_regression\` needs \`baseline\``) and must be finite and `>= 0` (`gate \`max_regression\` must be finite and >= 0`).
 - Setting `positive` on `std/evaluate.regression` or `std/evaluate.clustering` is rejected.
 - Setting `label` on classification/regression, or omitting `label` / setting `target` on
   `std/evaluate.clustering`, is rejected.
@@ -218,7 +222,7 @@ Output manifest fields:
   - `label`: ground-truth label column name (clustering)
   - `rows`: number of evaluated rows
   - `positive`: positive class label (present only for binary classification)
-  - `gate`: present only when `with.gate` is configured (`{ "metric", "min"?, "max"?, "on_fail", "passed" }`)
+  - `gate`: present only when `with.gate` is configured (`{ "metric", "min"?, "max"?, "baseline"?, "max_regression"?, "on_fail", "passed" }`). The production version number and metric value are **not** included here (they appear only in the skip/fail reason), so promoting a model that does not change the verdict does not change the `metrics` `ArtifactId` (or downstream `package` `ArtifactId`).
   - No timestamps, run IDs, or block-written `parents` (the runtime injects `parents` on commit).
 
 ## Quality gate semantics
@@ -228,8 +232,12 @@ When `with.gate` is configured:
 - If the gate's `metric` was not computed at runtime (for example `roc_auc` in multiclass
   classification or when the predictor does not emit probabilities), the block returns
   `Error::Config` regardless of `on_fail`.
-- The gate passes iff `min.is_none_or(|m| v >= m) && max.is_none_or(|m| v <= m)` (inclusive
-  endpoints; non-finite metrics fail before the gate check).
+- The gate passes iff `value` is not `NaN`, satisfies `min` (`value >= min`) and `max` (`value <= max`) when configured (inclusive endpoints; non-finite metrics also fail before the gate check), and — when `baseline` is configured — does not regress against the current `production` version of that model beyond `max_regression` (default `0.0`):
+  - **Baseline comparison** <!-- md:since 0.2.0 -->:
+    - Looks up the `production` version of `baseline` in the [model registry](models.md). If the model does not exist or has no `production` version, the baseline check **passes** (any `min`/`max` bounds are still enforced).
+    - If a `production` version exists, reads `gate.metric` from the `metrics` parent artifact packaged with that production version (`metrics.json`). If the production package is missing, has no packaged `metrics` artifact, or does not contain `gate.metric`, the block fails with `Error::Runtime` (`production version <N> of \`<name>\` has no metrics/<metric>; promote a version packaged with metrics or remove \`baseline\``).
+    - **Direction:** `rmse` and `mae` are lower-is-better (`value <= prod + max_regression`); all other metrics (`accuracy`, `precision`, `recall`, `f1`, `roc_auc`, `r2`, `homogeneity`, `completeness`, `v_measure`) are higher-is-better (`value >= prod - max_regression`). Ties pass; `NaN` fails.
+    - On baseline failure, the reason is `gate failed: <metric> = <value> regressed vs production version <N> of \`<name>\` (<prod>, tolerance <tol>)`.
 - **Passed:** returns `BlockOutcome::Produced` with `metrics`.
 - **Failed with `on_fail: skip` (default):**
   - Returns `BlockOutcome::Skipped { reason, outputs }` (e.g. `"gate failed: f1 = 0.75 < min 0.8"`).
@@ -251,19 +259,25 @@ When `with.gate` is configured:
 
 ## Cache
 
-`CachePolicy::Deterministic { extra_hash: None }`.
+<!-- md:changed 0.2.0 -->
 
-- Same inputs, config, node `seed:`, and block version hit the cache when the previous run
-  `Succeeded`. `Skipped` and `Failed` runs are never cached.
+- **Without `gate.baseline`:** `CachePolicy::Deterministic { extra_hash: None }`.
+- **With `gate.baseline`:** `CachePolicy::Deterministic { extra_hash: Some(...) }`, hashing the
+  current `production` version number and package ID of `baseline` (or `none` when no production
+  version exists). Promoting a different version to `production` changes `extra_hash` and
+  invalidates the cache so `std/evaluate.*` re-runs against the new production baseline.
+- Same inputs, config, node `seed:`, block version, and `extra_hash` hit the cache when the
+  previous run `Succeeded`. `Skipped` and `Failed` runs are never cached.
 - Changing metric computation semantics requires bumping `BlockSpec.version`.
 
 ## Errors
 
 | Situation | Error |
 |---|---|
-| Unknown field, invalid gate `metric` for task, neither `min` nor `max` set, `min > max`, non-finite `min`/`max`, `positive` on regression/clustering, `label` on classification/regression, missing `label` or set `target` on clustering, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
+| Unknown field, invalid gate `metric` for task, none of `min`/`max`/`baseline` set, `min > max`, non-finite `min`/`max`, invalid `baseline` model name, `max_regression` without `baseline`, negative or non-finite `max_regression`, `positive` on regression/clustering, `label` on classification/regression, missing `label` or set `target` on clustering, `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
 | Missing predictor for model `flavor` (including when no `predict-*` feature is enabled) | `Error::Config` |
 | Gate `metric` not available at runtime (e.g. `roc_auc` omitted) | `Error::Config` |
+| Production version of `gate.baseline` has no packaged `metrics` artifact or lacks `gate.metric` | `Error::Runtime` |
 | Missing `flavor` in model manifest, missing `target`, `with.target` differing from `metadata["target"]`, or missing target/label/feature column | `Error::Runtime` |
 | Unsupported Arrow column type, `0` rows, invalid target/label value (`Float64`/null in classification or clustering, null/non-finite in regression) | `Error::Runtime` |
 | `outputs.len() != rows`, non-object predictor output, missing `prediction`, non-integer `prediction` in clustering, type mismatch in labels/`positive`, `positive` set on multiclass, single class without `with.positive` | `Error::Runtime` |
@@ -280,8 +294,10 @@ When `with.gate` is configured:
   inputs, and after `predict_batch`, but does not interrupt an in-flight `predict_batch` call. For
   [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor), in-flight calls are already
   bounded by the worker's per-request timeout (default 30 s).
-- **No production-model comparison in v0.1:** comparing metrics against the current production model
-  in a registry is planned for v0.2 ([SPEC §3.6](../SPEC.md#36-model-evaluation)).
+- **Baseline metric comes from the production version's own test set:** <!-- md:since 0.2.0 -->
+  `gate.baseline` reads the metric recorded in the `metrics` artifact packaged with the production
+  version — it does **not** re-evaluate the production model on the current run's `test` split.
+  Use `max_regression` to absorb expected variance when the test set changes between runs.
 - **Shared standard `PredictorRegistry` in v0.1:** `register_std` builds a single
   `PredictorRegistry` with `register_std_predictors` and shares it across the evaluate blocks;
   injecting custom predictors from library code is out of scope for v0.1.

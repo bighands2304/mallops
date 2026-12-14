@@ -26,7 +26,7 @@ serve: { package: package.package }
 `serve:` is a **top-level section outside `blocks:`** ([ADR-0007 D5](../adr/0007-core-contracts-revision.md#d5-serve-outside-the-batch-dag)). A long-running HTTP server cannot be a node in a finite batch DAG:
 
 - `mallops run` executes the batch DAG, commits content-addressed artifacts, and updates the store metadata key `runs/latest.json` (`.mallops/<store>/runs/latest.json`) only when every node succeeds.
-- `mallops serve` reads `serve.package` from the store's `runs/latest.json` (or accepts an explicit `PACKAGE_ID`) and serves HTTP inference until `Ctrl-C` or `SIGTERM`. On Unix, `kill -HUP <pid>` reloads `runs/latest.json` and hot-swaps the active package without dropping in-flight requests — unless an explicit `PACKAGE_ID` was passed on the CLI, in which case `SIGHUP` is ignored (see [`mallops serve` reference](../reference/serve.md#operational-notes-for-sighup)).
+- `mallops serve` reads `serve.package` from the store's `runs/latest.json` (or accepts a model registry reference `model:<name>@<version|stage>` or an explicit `PACKAGE_ID`) and serves HTTP inference until `Ctrl-C` or `SIGTERM`. On Unix, `kill -HUP <pid>` reloads `runs/latest.json` (or re-resolves `model:<name>@<version|stage>`) and hot-swaps the active package without dropping in-flight requests — unless an explicit `PACKAGE_ID` was passed on the CLI, in which case `SIGHUP` is ignored (see [`mallops serve` reference](../reference/serve.md#operational-notes-for-sighup)).
 
 There is no `std/serve` block, and a custom block with `Stage::Serve` is rejected by `mallops validate`.
 

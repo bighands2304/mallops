@@ -234,6 +234,16 @@ pub struct ServeConfig {
     pub port: u16,
 }
 
+/// Registration of the `serve.package` package in the model registry after a successful run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RegisterConfig {
+    /// Registry model name the package is registered under.
+    pub model: String,
+}
+
 /// Typed `mallops.yaml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -256,6 +266,9 @@ pub struct PipelineConfig {
     /// Optional serving section.
     #[serde(default)]
     pub serve: Option<ServeConfig>,
+    /// Optional post-run registration of the served package (needs `serve:`).
+    #[serde(default)]
+    pub register: Option<RegisterConfig>,
 }
 
 #[cfg(feature = "yaml")]

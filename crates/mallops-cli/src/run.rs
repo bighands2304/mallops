@@ -518,6 +518,9 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
     .validate(&crate::registry()?)?;
     let cfg = pipeline.config();
     check_backends(cfg)?;
+    if cfg.register.is_some() {
+        require_persistent(cfg, "register:")?;
+    }
 
     // Relative paths in block configs (e.g. `std/ingest.csv` `path`) resolve like `store.path`:
     // against the directory of `mallops.yaml`.
@@ -579,6 +582,48 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
     let bytes = latest_json(&cfg.name, &summary)?;
     rt.block_on(store.put_meta(&latest_key, &bytes))
         .context("all nodes succeeded but runs/latest.json could not be written")?;
+
+    if let (Some(reg), Some(serve)) = (&cfg.register, &cfg.serve) {
+        rt.block_on(register_package(
+            &*store,
+            &reg.model,
+            &serve.package,
+            &summary,
+        ))
+        .with_context(|| format!("run succeeded but register of model `{}` failed", reg.model))?;
+    }
+    Ok(())
+}
+
+/// Registers the `<node>.<port>` package of `summary` as a new version of `model`, unless any
+/// existing version already holds that package.
+async fn register_package(
+    store: &dyn mallops_core::ArtifactStore,
+    model: &str,
+    package_ref: &str,
+    summary: &RunSummary,
+) -> anyhow::Result<()> {
+    let (node, port) = package_ref
+        .split_once('.')
+        .context("invalid serve.package reference")?;
+    let pkg = summary
+        .nodes
+        .get(node)
+        .and_then(|n| n.outputs.get(port))
+        .with_context(|| format!("run has no output `{package_ref}`"))?;
+    let existing = mallops_core::models::load(store, model).await?;
+    if let Some(v) = existing
+        .as_ref()
+        .and_then(|m| m.versions.iter().find(|v| v.package == *pkg))
+    {
+        println!(
+            "{model}: package already version {}, not registered",
+            v.number
+        );
+        return Ok(());
+    }
+    let n = mallops_core::models::register(store, model, pkg, Some(summary.run_id)).await?;
+    println!("{model}: registered version {n}");
     Ok(())
 }
 

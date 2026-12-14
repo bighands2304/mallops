@@ -23,7 +23,8 @@ use serde_json::{Value, json};
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
 use crate::metrics::{
-    self, CLASSIFICATION_METRICS, CLUSTERING_METRICS, Label, Metrics, REGRESSION_METRICS,
+    self, CLASSIFICATION_METRICS, CLUSTERING_METRICS, LOWER_IS_BETTER, Label, Metrics,
+    REGRESSION_METRICS,
 };
 use crate::predictor::{PredictInput, Predictions, PredictorRegistry, parse_outputs};
 use crate::rows::{Col, feature_names, rows};
@@ -99,7 +100,7 @@ type Prod = (u64, f64);
 impl Gate {
     /// Whether a lower value of the gate metric is better.
     fn lower_is_better(&self) -> bool {
-        matches!(self.metric.as_str(), "rmse" | "mae")
+        LOWER_IS_BETTER.contains(&self.metric.as_str())
     }
 
     /// `Ok(())` when `value` is inside `[min, max]` and no worse than `prod` (within the
@@ -166,20 +167,23 @@ async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Optio
     };
     let store = ctx.store();
     let pkg = store.get(&package).await?.ok_or_else(missing)?;
-    let mut found = None;
+    let mut id = None;
     for parent in &pkg.manifest().parents {
+        // First parent that is a metrics artifact.
         if let Some(a) = store.get(parent).await?
             && a.manifest().kind == ArtifactKind::Metrics
         {
-            found = Some(a.id());
+            id = Some(a.id());
             break;
         }
     }
-    let id = found.ok_or_else(missing)?;
+    let id = id.ok_or_else(missing)?;
     let dir = store.fetch(&id, &ctx.workdir().join("baseline")).await?;
     let file = dir.join(METRICS_FILE);
-    let bytes =
-        std::fs::read(&file).map_err(|e| Error::Runtime(format!("{}: {e}", file.display())))?;
+    let bytes = std::fs::read(&file).map_err(|e| match e.kind() {
+        std::io::ErrorKind::NotFound => missing(),
+        _ => Error::Runtime(format!("{}: {e}", file.display())),
+    })?;
     let doc: Value = serde_json::from_slice(&bytes)
         .map_err(|e| Error::Runtime(format!("{}: {e}", file.display())))?;
     let value = doc
@@ -1456,6 +1460,37 @@ mod tests {
         register_prod(&store, "d", Some(json!({ "rmse": 1.0 }))).await;
         let s = gate_run_in(&store, baseline(json!({}))).await;
         assert_eq!(s.nodes["eval"].status, Status::Failed);
+
+        // a metrics parent without metrics.json gets the same guided error, not an OS one
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("report.json");
+        std::fs::write(&path, "{}").unwrap();
+        let mid = store
+            .put(
+                Manifest::new(ArtifactKind::Metrics, "json"),
+                PayloadSource::File(&path),
+            )
+            .await
+            .unwrap();
+        let pid = store
+            .put(
+                Manifest::new(ArtifactKind::Package, "dir").with_parents([mid]),
+                PayloadSource::Bytes(b"e"),
+            )
+            .await
+            .unwrap();
+        let n = models::register(store.as_ref(), "m", &pid, None)
+            .await
+            .unwrap();
+        models::promote(store.as_ref(), "m", n, models::Stage::Production)
+            .await
+            .unwrap();
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        let e = format!("{:?}", s.nodes["eval"].error);
+        assert!(
+            e.contains(&format!("production version {n} of `m` has no metrics/f1")),
+            "{e}"
+        );
     }
 
     #[tokio::test]

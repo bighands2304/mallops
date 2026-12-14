@@ -18,6 +18,8 @@ pub(crate) const CLASSIFICATION_METRICS: &[&str] =
     &["accuracy", "precision", "recall", "f1", "roc_auc"];
 /// Metrics of a regression task.
 pub(crate) const REGRESSION_METRICS: &[&str] = &["rmse", "mae", "r2"];
+/// Metrics where a lower value is better (errors, not scores).
+pub(crate) const LOWER_IS_BETTER: &[&str] = &["rmse", "mae"];
 /// Metrics of a clustering task, in the order they are documented.
 pub(crate) const CLUSTERING_METRICS: &[&str] = &["homogeneity", "completeness", "v_measure"];
 

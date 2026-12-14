@@ -27,8 +27,9 @@ Tests: `python3 -m unittest discover -s python/tests`.
 ## Development
 
 ```sh
+pip install --no-deps --only-binary=:all: -r python/requirements-dev.txt
 python3 -m unittest discover -s python/tests
-uvx ruff check --config python/pyproject.toml python examples/python-sdk
-uvx ruff format --check --config python/pyproject.toml python examples/python-sdk
-uvx ty check --project python python/src python/tests
+ruff check --config python/pyproject.toml python examples/python-sdk
+ruff format --check --config python/pyproject.toml python examples/python-sdk
+ty check --project python python/src python/tests
 ```

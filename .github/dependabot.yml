@@ -32,3 +32,11 @@ updates:
     commit-message: { prefix: "chore" }
     groups:
       churn-example: { patterns: ["*"] }
+  - package-ecosystem: pip
+    directory: /python
+    target-branch: dev
+    schedule: { interval: monthly }
+    cooldown: { default-days: 7 }
+    commit-message: { prefix: "chore" }
+    groups:
+      python-sdk: { patterns: ["*"] }

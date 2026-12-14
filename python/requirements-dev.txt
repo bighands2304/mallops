@@ -1,0 +1,4 @@
+# Lint and type-check tools for the Python SDK (not runtime dependencies), used by CI.
+# Install with: pip install --no-deps --only-binary=:all: -r python/requirements-dev.txt
+ruff==0.17.7
+ty==1.4.0

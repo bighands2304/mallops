@@ -286,7 +286,7 @@ jobs:
         run: python -m unittest discover -s python/tests -v
       - name: python SDK lint and type check
         run: |
-          pip install --no-deps --only-binary=:all: ruff==0.17.7 ty==1.4.0
+          pip install --no-deps --only-binary=:all: -r python/requirements-dev.txt
           ruff check --config python/pyproject.toml python examples/python-sdk
           ruff format --check --config python/pyproject.toml python examples/python-sdk
           ty check --project python --python "$(command -v python)" python/src python/tests examples/python-sdk

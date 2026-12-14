@@ -209,4 +209,55 @@ mod tests {
         assert!(err.contains("lineage db not found"), "{err}");
         assert!(!missing.exists());
     }
+
+    #[test]
+    fn read_events_rejects_other_schema_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("l.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=2")
+            .unwrap();
+        let err = read_events(&db).unwrap_err().to_string();
+        assert!(err.contains("schema v2"), "{err}");
+        // A database that was never initialized (version 0) is not one of ours either.
+        let blank = dir.path().join("blank.db");
+        Connection::open(&blank).unwrap();
+        assert!(read_events(&blank).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_events_opens_the_database_read_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("l.db");
+        drop(SqliteSink::open(&db).unwrap());
+        let conn = Connection::open(&db).unwrap();
+        conn.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO events(run, event, body) VALUES ('r', 'run_started', '{}')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let set = |dir_mode, file_mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(dir_mode))
+                .unwrap();
+            std::fs::set_permissions(&db, std::fs::Permissions::from_mode(file_mode)).unwrap();
+        };
+        set(0o555, 0o444);
+        let before = std::fs::read(&db).unwrap();
+        let res = read_events(&db);
+        set(0o755, 0o644);
+        assert_eq!(res.unwrap(), ["{}"]);
+        assert_eq!(std::fs::read(&db).unwrap(), before);
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["l.db"], "no -wal/-shm/-journal created");
+    }
 }

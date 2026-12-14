@@ -166,15 +166,16 @@ async fn list(store: &dyn ArtifactStore, mut all: Vec<Run>, as_json: bool) -> an
     for run in &all {
         let pipeline = config(store, &run.id)
             .await?
-            .and_then(|c| c["pipeline"].as_str().map(str::to_owned));
-        rows.push((run, pipeline, metrics(store, run).await));
+            .map(|c| (c["pipeline"].as_str().map(str::to_owned), c["env"].clone()));
+        let (pipeline, env) = pipeline.unwrap_or((None, Value::Null));
+        rows.push((run, pipeline, env, metrics(store, run).await));
     }
     if as_json {
         let doc: Vec<Value> = rows
             .iter()
-            .map(|(r, p, m)| {
+            .map(|(r, p, e, m)| {
                 json!({"run": r.id, "started_at": r.started_at, "status": r.status,
-                       "pipeline": p, "metrics": m})
+                       "pipeline": p, "env": e, "metrics": m})
             })
             .collect();
         println!("{}", serde_json::to_string_pretty(&doc)?);
@@ -182,7 +183,7 @@ async fn list(store: &dyn ArtifactStore, mut all: Vec<Run>, as_json: bool) -> an
     }
     let cells: Vec<[String; 5]> = rows
         .iter()
-        .map(|(r, p, m)| {
+        .map(|(r, p, _, m)| {
             let ms = m
                 .iter()
                 .map(|(k, v)| format!("{k}={v}"))
@@ -273,6 +274,26 @@ async fn compare(
 
     let mut cfg_diff: Vec<(String, Option<Value>, Option<Value>)> = Vec::new();
     let mut env_changed = Vec::new();
+    let mut env_diff: Vec<(String, Option<String>, Option<String>)> = Vec::new();
+    // Only configs written with an `env` map can explain a changed hash by an env value.
+    let envs = match (&ca, &cb) {
+        (Some(x), Some(y)) => x["env"].as_object().zip(y["env"].as_object()),
+        _ => None,
+    };
+    if let Some((ea, eb)) = envs {
+        let val = |m: &serde_json::Map<String, Value>, k: &str| {
+            m.get(k)
+                .map(|v| v.as_str().map_or_else(|| v.to_string(), str::to_owned))
+        };
+        env_diff = ea
+            .keys()
+            .chain(eb.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .map(|k| (k.clone(), val(ea, k), val(eb, k)))
+            .filter(|(_, x, y)| x != y)
+            .collect();
+    }
     if let (Some(ca), Some(cb)) = (&ca, &cb) {
         let (la, lb) = (leaves(ca), leaves(cb));
         cfg_diff = la
@@ -283,17 +304,19 @@ async fn compare(
             .filter(|k| la.get(*k) != lb.get(*k))
             .map(|k| (k.clone(), la.get(k).cloned(), lb.get(k).cloned()))
             .collect();
-        env_changed = ra
-            .hashes
-            .iter()
-            .filter(|(node, ha)| {
-                let touched = cfg_diff
-                    .iter()
-                    .any(|(k, ..)| k.split('.').next() == Some(node.as_str()));
-                !touched && rb.hashes.get(*node).is_some_and(|hb| hb != *ha)
-            })
-            .map(|(node, _)| node.clone())
-            .collect();
+        if envs.is_none() {
+            env_changed = ra
+                .hashes
+                .iter()
+                .filter(|(node, ha)| {
+                    let touched = cfg_diff
+                        .iter()
+                        .any(|(k, ..)| k.split('.').next() == Some(node.as_str()));
+                    !touched && rb.hashes.get(*node).is_some_and(|hb| hb != *ha)
+                })
+                .map(|(node, _)| node.clone())
+                .collect();
+        }
     }
 
     let empty = BTreeSet::new();
@@ -327,6 +350,7 @@ async fn compare(
         let doc = json!({
             "a": a, "b": b,
             "config": cfg_diff.iter().map(|(k, x, y)| json!({"key": k, "a": x, "b": y})).collect::<Vec<_>>(),
+            "env": env_diff.iter().map(|(k, x, y)| json!({"name": k, "a": x, "b": y})).collect::<Vec<_>>(),
             "env_changed": env_changed,
             "artifacts": arts.iter().map(|(n, x, y)| json!({"node": n, "a": x, "b": y})).collect::<Vec<_>>(),
             "metrics": mets.iter().map(|(n, x, y)| json!({"name": n, "a": x, "b": y, "delta": delta(*x, *y)})).collect::<Vec<_>>(),
@@ -341,6 +365,11 @@ async fn compare(
     }
     for node in &env_changed {
         println!("  {node}: config differs (values from ${{env:…}} are not recorded)");
+    }
+    println!("env:");
+    for (k, x, y) in &env_diff {
+        let s = |v: &Option<String>| v.clone().unwrap_or_else(|| "<absent>".into());
+        println!("  {k}: {} -> {}", s(x), s(y));
     }
     println!("artifacts:");
     for (node, x, y) in &arts {

@@ -160,30 +160,132 @@ fn compare_shows_hyperparameter_diff_and_metric_delta_for_both_sinks() {
 }
 
 #[test]
-fn env_values_and_secrets_never_reach_config_or_compare() {
+fn env_values_are_recorded_and_secrets_never_reach_config_or_compare() {
     let wd = workdir();
     let yaml = pipeline("json", "0.0", "");
     let (a, _) = run(&wd, &yaml, &[("P", "p-one"), ("TOK", SECRET)]);
     let (b, _) = run(&wd, &yaml, &[("P", "p-two"), ("TOK", SECRET)]);
-    for id in [&a, &b] {
+    for (id, p) in [(&a, "p-one"), (&b, "p-two")] {
         let cfg = config_json(&wd, id);
         assert!(
             cfg.contains("${env:P}") && cfg.contains("${secret:TOK}"),
             "{cfg}"
         );
-        assert!(
-            !cfg.contains("p-one") && !cfg.contains("p-two") && !cfg.contains(SECRET),
-            "{cfg}"
-        );
+        let v: Value = serde_json::from_str(&cfg).unwrap();
+        assert_eq!(v["env"], serde_json::json!({"P": p}), "{cfg}");
+        assert!(!cfg.contains(SECRET), "{cfg}");
     }
     let out = run_cli(wd.path(), &["runs", "compare", &a, &b]);
     let text = stdout(&out);
-    assert!(text.contains("tok: config differs"), "{text}");
-    assert!(!text.contains("p-two") && !text.contains(SECRET), "{text}");
+    assert!(text.contains("env:\n  P: p-one -> p-two"), "{text}");
+    assert!(
+        !text.contains("config differs") && !text.contains(SECRET),
+        "{text}"
+    );
     let json = stdout(&run_cli(wd.path(), &["runs", "compare", &a, &b, "--json"]));
     let v: Value = serde_json::from_str(&json).unwrap();
-    assert_eq!(v["env_changed"][0], "tok");
-    assert!(!json.contains(SECRET));
+    assert_eq!(
+        v["env"][0],
+        serde_json::json!({"name": "P", "a": "p-one", "b": "p-two"})
+    );
+    assert!(v["env_changed"].as_array().unwrap().is_empty());
+    let list = stdout(&run_cli(wd.path(), &["runs", "list", "--json"]));
+    assert!(list.contains("p-one") && !list.contains(SECRET), "{list}");
+    let v: Value = serde_json::from_str(&list).unwrap();
+    assert_eq!(v[0]["env"]["P"], "p-two");
+}
+
+#[test]
+fn env_in_with_changes_data_and_shows_in_compare_for_both_sinks() {
+    for sink in ["json", "sqlite"] {
+        let wd = workdir();
+        let csv = fs::read_to_string(wd.path().join("data/customers.csv")).unwrap();
+        wd.write(
+            "data/small.csv",
+            &csv.lines().take(120).collect::<Vec<_>>().join("\n"),
+        );
+        let yaml =
+            pipeline(sink, "0.0", "").replace("data/customers.csv", "\"data/${env:DATA}.csv\"");
+        let (a, out) = run(&wd, &yaml, &[("DATA", "customers"), ("UNUSED", "u")]);
+        assert_eq!(out.status.code(), Some(0), "{sink}: {}", stderr(&out));
+        let (b, _) = run(&wd, &yaml, &[("DATA", "small"), ("UNUSED", "u")]);
+        let text = stdout(&run_cli(wd.path(), &["runs", "compare", &a, &b]));
+        assert!(
+            text.contains("env:\n  DATA: customers -> small"),
+            "{sink}: {text}"
+        );
+        assert!(
+            text.lines()
+                .any(|l| l.contains("eval.") && l.contains("->") && l.contains("(")),
+            "{sink}: {text}"
+        );
+        let json = stdout(&run_cli(wd.path(), &["runs", "compare", &a, &b, "--json"]));
+        let v: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(
+            v["env"][0],
+            serde_json::json!({"name": "DATA", "a": "customers", "b": "small"})
+        );
+        assert!(v["env_changed"].as_array().unwrap().is_empty());
+        let cfg: Value = serde_json::from_str(&config_json(&wd, &a)).unwrap();
+        assert!(cfg["env"].as_object().unwrap().contains_key("P"), "{cfg}");
+        assert!(
+            !cfg["env"].as_object().unwrap().contains_key("UNUSED"),
+            "{cfg}"
+        );
+    }
+}
+
+#[test]
+fn only_with_env_is_recorded_and_secret_named_env_is_dropped() {
+    let wd = workdir();
+    // `SP` is only used in `store.path`, `MALLOPS_SECRET_TOK` is a secret named as env.
+    let yaml = pipeline("json", "0.0", ", leak: \"${env:MALLOPS_SECRET_TOK}\"")
+        .replace("path: .mallops", "path: \"${env:SP}\"");
+    wd.write("mallops.yaml", &yaml);
+    let out = std::process::Command::new(common::BIN)
+        .current_dir(wd.path())
+        .envs([
+            ("P", "x"),
+            ("TOK", "x"),
+            ("SP", ".mallops"),
+            ("MALLOPS_SECRET_TOK", SECRET),
+        ])
+        .arg("run")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("${secret:"), "{}", stderr(&out));
+    let id = stdout(&out)
+        .lines()
+        .find_map(|l| l.strip_prefix("run "))
+        .and_then(|l| l.split(':').next())
+        .unwrap()
+        .to_owned();
+    let cfg = config_json(&wd, &id);
+    let v: Value = serde_json::from_str(&cfg).unwrap();
+    assert_eq!(v["env"], serde_json::json!({"P": "x"}), "{cfg}");
+    assert!(!cfg.contains(SECRET), "{cfg}");
+}
+
+#[test]
+fn old_config_json_without_env_falls_back_to_config_differs() {
+    let wd = workdir();
+    let yaml = pipeline("json", "0.0", "");
+    let (a, _) = run(&wd, &yaml, &[("P", "p-one")]);
+    let (b, _) = run(&wd, &yaml, &[("P", "p-two")]);
+    for id in [&a, &b] {
+        let path = wd
+            .path()
+            .join(format!(".mallops/meta/runs/{id}/config.json"));
+        let mut v: Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        v.as_object_mut().unwrap().remove("env");
+        fs::write(&path, v.to_string()).unwrap();
+    }
+    let text = stdout(&run_cli(wd.path(), &["runs", "compare", &a, &b]));
+    assert!(text.contains("tok: config differs"), "{text}");
+    let list = stdout(&run_cli(wd.path(), &["runs", "list", "--json"]));
+    let v: Value = serde_json::from_str(&list).unwrap();
+    assert!(v[0]["env"].is_null());
 }
 
 #[test]
@@ -403,7 +505,7 @@ fn mlflow_mock() -> (String, Seen) {
 }
 
 #[test]
-fn mlflow_receives_raw_params_never_env_or_secret_values() {
+fn mlflow_receives_env_run_params_and_raw_node_params_never_secrets() {
     let wd = workdir();
     let (uri, seen) = mlflow_mock();
     let sentinel = "sentinel-env-value-9f3";
@@ -438,10 +540,14 @@ blocks:
             .any(|b| b.contains("${env:P}") && b.contains("${secret:TOK}")),
         "literal references expected in {batches:?}"
     );
+    // Node params stay literal; the env value travels only in a run-level batch.
+    let with_sentinel: Vec<&&str> = batches.iter().filter(|b| b.contains(sentinel)).collect();
+    assert_eq!(with_sentinel.len(), 1, "{batches:?}");
+    assert!(
+        with_sentinel[0].contains("\"env.P\"") && !with_sentinel[0].contains("${env:P}"),
+        "{with_sentinel:?}"
+    );
     for (path, body) in reqs.iter() {
-        assert!(
-            !body.contains(sentinel) && !body.contains(SECRET),
-            "{path}: {body}"
-        );
+        assert!(!body.contains(SECRET), "{path}: {body}");
     }
 }

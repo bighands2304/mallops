@@ -98,7 +98,8 @@ impl MlflowSink {
     /// Builds a sink for the pipeline `pipeline` logging into `experiment`.
     ///
     /// `params` maps a node id to its `with:` (sent as MLflow params; the CLI passes it as written in
-    /// the YAML, so `${env:…}` and `${secret:…}` stay literal); `store` is read for the `metrics` artifacts; `token` is sent as
+    /// the YAML, so `${env:…}` and `${secret:…}` stay literal; see
+    /// [`with_run_params`](Self::with_run_params) for run-level params); `store` is read for the `metrics` artifacts; `token` is sent as
     /// `Authorization: Bearer`.
     ///
     /// # Errors
@@ -138,6 +139,7 @@ impl MlflowSink {
             experiment: experiment.to_owned(),
             pipeline: pipeline.to_owned(),
             params: params.into_iter().collect(),
+            run_params: Vec::new(),
             experiment_id: None,
             runs: HashMap::new(),
             failed: 0,
@@ -148,6 +150,16 @@ impl MlflowSink {
             timeout,
             tx: OnceLock::new(),
         })
+    }
+
+    /// Sets params logged on the parent run of every pipeline run (one `log-batch` right after
+    /// the run is created). Keys MLflow rejects are dropped and counted like node params.
+    #[must_use]
+    pub fn with_run_params(mut self, params: impl IntoIterator<Item = (String, String)>) -> Self {
+        if let Some(w) = self.worker.get_mut().ok().and_then(Option::as_mut) {
+            w.run_params = params.into_iter().collect();
+        }
+        self
     }
 
     fn sender(&self) -> &mpsc::Sender<Msg> {
@@ -228,6 +240,8 @@ struct Worker {
     params: BTreeMap<String, Value>,
     /// Resolved once per sink.
     experiment_id: Option<String>,
+    /// Logged once on every parent run.
+    run_params: Vec<(String, String)>,
     /// Emptied on `RunFinished`.
     runs: HashMap<RunId, RunState>,
     /// Failed deliveries since the last drain.
@@ -297,6 +311,15 @@ impl Worker {
                         nodes: BTreeMap::new(),
                     },
                 );
+                let (params, dropped) = keep_valid(
+                    self.run_params.clone(),
+                    |key, value| json!({"key": key, "value": truncate(value, MAX_PARAM_VALUE)}),
+                );
+                self.dropped += dropped;
+                let parent = self.run_state(run)?.parent.clone();
+                for chunk in params.chunks(MAX_PARAMS_PER_BATCH) {
+                    self.log_batch(&parent, chunk, &[], &[]).await?;
+                }
                 Ok(())
             }
             LineageEvent::BlockStarted {

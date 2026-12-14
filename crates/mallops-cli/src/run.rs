@@ -1,6 +1,7 @@
 //! `run` (with `runs/latest.json`) and `store verify` (task 10.2).
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -274,8 +275,8 @@ pub(crate) fn open_existing_store(
     open_store(base, cfg)
 }
 
-/// Node id to `with:` as written in the YAML (`${env:…}` and `${secret:…}` literal), the params
-/// sent to MLflow: no environment value leaves the machine.
+/// Node id to `with:` as written in the YAML (`${env:…}` and `${secret:…}` literal), the node
+/// params sent to MLflow. The `${env:…}` values used in `with:` travel separately, as run params.
 fn raw_params(raw: &PipelineConfig) -> Vec<(String, serde_json::Value)> {
     raw.blocks
         .iter()
@@ -286,6 +287,7 @@ fn raw_params(raw: &PipelineConfig) -> Vec<(String, serde_json::Value)> {
 fn build_lineage(
     cfg: &PipelineConfig,
     raw: &PipelineConfig,
+    env: &BTreeMap<String, String>,
     store: &Arc<dyn ArtifactStore>,
 ) -> anyhow::Result<Vec<Arc<dyn LineageSink>>> {
     parse_lineage_sinks(cfg)?
@@ -331,7 +333,12 @@ fn build_lineage(
                             timeout_secs,
                         )
                     })
-                    .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
+                    .map(|sink| {
+                        let sink = sink.with_run_params(
+                            env.iter().map(|(k, v)| (format!("env.{k}"), v.clone())),
+                        );
+                        Arc::new(sink) as Arc<dyn LineageSink>
+                    })
                     .map_err(|e| anyhow::anyhow!("lineage sink mlflow: {e}"))
             }
         })
@@ -437,14 +444,53 @@ fn raw_config(src: &str, origin: &str) -> anyhow::Result<PipelineConfig> {
     })?)
 }
 
+/// Collects every `${env:NAME}` named in the string values of `v` (never in object keys).
+fn env_refs(v: &serde_json::Value, out: &mut BTreeSet<String>) {
+    match v {
+        serde_json::Value::String(s) => {
+            let mut rest = s.as_str();
+            while let Some(i) = rest.find("${env:") {
+                rest = &rest[i + 6..];
+                if let Some(end) = rest.find('}') {
+                    out.insert(rest[..end].to_string());
+                    rest = &rest[end..];
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| env_refs(x, out)),
+        serde_json::Value::Object(o) => o.values().for_each(|x| env_refs(x, out)),
+        _ => {}
+    }
+}
+
+/// The `${env:…}` values the run read and the `with:` of a block uses, by name. `${env:…}` values
+/// are non-secret by contract; names with the secret prefix are dropped with a warning.
+fn used_env(raw: &PipelineConfig, read: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut names = BTreeSet::new();
+    raw.blocks
+        .values()
+        .for_each(|b| env_refs(&b.with, &mut names));
+    read.into_iter()
+        .filter(|(k, _)| names.contains(k))
+        .filter(|(k, _)| {
+            let secret = k.starts_with("MALLOPS_SECRET_");
+            if secret {
+                eprintln!("warning: ${{env:{k}}} is not recorded: use ${{secret:…}} for secrets");
+            }
+            !secret
+        })
+        .collect()
+}
+
 /// Writes `runs/<id>/config.json`: the blocks as written in the YAML (`${env:…}` and
-/// `${secret:…}` stay literal).
+/// `${secret:…}` stay literal) plus the `${env:…}` values the `with:` sections used.
 async fn write_config(
     store: &dyn ArtifactStore,
     raw: &PipelineConfig,
+    env: &BTreeMap<String, String>,
     summary: &RunSummary,
 ) -> anyhow::Result<()> {
-    let doc = serde_json::json!({"v": 1, "pipeline": raw.name, "blocks": raw.blocks});
+    let doc = serde_json::json!({"v": 1, "pipeline": raw.name, "blocks": raw.blocks, "env": env});
     let key = RelPath::parse(&format!("runs/{}/config.json", summary.run_id))?;
     store.put_meta(&key, &serde_json::to_vec(&doc)?).await?;
     Ok(())
@@ -454,13 +500,20 @@ async fn write_config(
 /// node succeeds.
 pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::Result<()> {
     // The file is read once: the validated config feeds the run, a second parse that leaves
-    // `${env:…}` unresolved feeds `config.json` and the MLflow params (no env value ever reaches
-    // the store or the tracking server).
+    // `${env:…}` unresolved feeds `config.json` and the MLflow params; only the `${env:…}` values
+    // used in `with:` (non-secret by contract) are recorded, never `${secret:…}`.
     let origin = file.display().to_string();
     let src = std::fs::read_to_string(file)
         .map_err(|e| mallops_core::Error::Config(format!("{origin}: {e}")))?;
-    let pipeline = PipelineConfig::from_yaml_str(&src, &origin, &|n| std::env::var(n).ok())?
-        .validate(&crate::registry()?)?;
+    let read = RefCell::new(BTreeMap::new());
+    let pipeline = PipelineConfig::from_yaml_str(&src, &origin, &|n| {
+        let v = std::env::var(n).ok();
+        if let Some(v) = &v {
+            read.borrow_mut().insert(n.to_string(), v.clone());
+        }
+        v
+    })?
+    .validate(&crate::registry()?)?;
     let cfg = pipeline.config();
     check_backends(cfg)?;
 
@@ -472,7 +525,8 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
     let base = Path::new(".");
     let store = open_store(base, cfg)?;
     let raw = raw_config(&src, &origin)?;
-    let lineage = build_lineage(cfg, &raw, &store)?;
+    let env = used_env(&raw, read.into_inner());
+    let lineage = build_lineage(cfg, &raw, &env, &store)?;
 
     let mut rt_cfg = RuntimeConfig::new(Arc::clone(&store));
     if let Some(max_jobs) = jobs {
@@ -496,7 +550,7 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;
 
     // Every status gets a config.json; a failed write never fails the run.
-    if let Err(e) = rt.block_on(write_config(&*store, &raw, &summary)) {
+    if let Err(e) = rt.block_on(write_config(&*store, &raw, &env, &summary)) {
         eprintln!(
             "warning: cannot write runs/{}/config.json: {e:#}",
             summary.run_id
@@ -698,7 +752,13 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let go = || {
             let mut c = RuntimeConfig::new(Arc::clone(&store));
-            c.lineage = build_lineage(pipeline.config(), pipeline.config(), &store).unwrap();
+            c.lineage = build_lineage(
+                pipeline.config(),
+                pipeline.config(),
+                &BTreeMap::new(),
+                &store,
+            )
+            .unwrap();
             rt.block_on(Runtime::new(c).run(&pipeline)).unwrap()
         };
         let first = go();

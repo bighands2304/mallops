@@ -52,6 +52,7 @@ mallops/
 │   ├── mallops-cli/    # `mallops` binary              (v0.1)
 │   ├── mallops-std/    # standard blocks, feature-gated (v0.1)
 │   └── mallops-edge/   # edge agent + FL aggregator     (v0.4)
+├── python/             # Python SDK for std/external (#121)
 ├── docs/
 └── examples/
 ```

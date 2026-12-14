@@ -121,35 +121,10 @@ blocks:
       watch_files: [stats.py]
 ```
 
-`make.py` is the block above. `stats.py`:
+`make.py` is the block above; `stats.py` is in
+[`examples/python-sdk/stats.py`](https://github.com/bighands2304/mallops/blob/dev/examples/python-sdk/stats.py).
 
-```python
-from __future__ import annotations
-
-import csv
-import json
-
-import mallops as m
-
-
-@m.block
-def main(ctx: m.Context):
-    with open(ctx.inputs["data"].path / "data.csv", encoding="utf-8", newline="") as f:
-        ys = [float(r["y"]) for r in csv.DictReader(f)]
-    if not ys:
-        raise m.Skip("empty dataset")
-    out = ctx.out("metrics")
-    (out / "metrics.json").write_text(
-        json.dumps({"rows": len(ys), "mean_y": sum(ys) / len(ys)}), encoding="utf-8"
-    )
-    return {"metrics": m.Output(out, kind="metrics", format="json")}
-
-
-if __name__ == "__main__":
-    main()
-```
-
-The complete, runnable version lives in
+The runnable pipeline lives in
 [`examples/python-sdk/`](https://github.com/bighands2304/mallops/tree/dev/examples/python-sdk) and is
 exercised by the Rust test matrix: it runs the pipeline, then runs it again and expects
 `0 executed, 2 cached`.

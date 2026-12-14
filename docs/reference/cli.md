@@ -130,7 +130,7 @@ mallops run [-f <FILE>] [--jobs <JOBS>] [--no-cache]
 - **Lineage & git commit:** runs `git rev-parse HEAD` (best effort) in the pipeline directory and records it in the `RunStarted` lineage event.
 - **Cancellation:** `Ctrl-C` (`SIGINT`) cancels the run cooperatively so blocks (such as [`std/external`](external.md)) can stop child processes cleanly.
 - **Output format:** prints one line per node in topological order (`<node> <status>[ (cached)] <ms>ms[: <detail>]`), followed by a run summary line with the ULID run ID and per-status counts.
-- **`runs/<run-id>/config.json`:** <!-- md:since 0.2.0 --> written in store metadata for every completed run (including failed, cancelled, and skipped runs; omitted only if `Runtime::run` itself returns an error and produces no run ID). Records `{"v":1,"pipeline":"<name>","blocks":{…}}` as written in the YAML (`${env:…}` and `${secret:…}` stay literal; no environment or secret values are saved). Write errors log a `warning:` on stderr and never fail the run.
+- **`runs/<run-id>/config.json`:** <!-- md:since 0.2.0 --> written in store metadata for every completed run (including failed, cancelled, and skipped runs; omitted only if `Runtime::run` itself returns an error and produces no run ID). Records `{"v":1,"pipeline":"<name>","blocks":{…},"env":{…}}`, where `blocks` is serialized as written in the YAML (`${env:…}` and `${secret:…}` stay literal) and `env` records the resolved string values of `${env:NAME}` variables referenced in block `with:` strings (always present on new runs, even `{}`; variables used only in `store.path`, `lineage[*].with`, or unused in `with:` are omitted; `${secret:…}` is never recorded, and `MALLOPS_SECRET_*` names are excluded with a `warning:` on stderr). Write errors log a `warning:` on stderr and never fail the run.
 - **`runs/latest.json`:** updated in store metadata only when every node succeeds and `0` nodes are skipped. If any node is skipped (for example, a failed quality gate with `on_fail: skip`), the CLI prints `latest.json not updated: <N> skipped` and exits `0`. If any node fails or is cancelled, `runs/latest.json` is not updated and the CLI exits `1`.
 
 ### Example
@@ -282,11 +282,11 @@ mallops runs [-f <FILE>] compare <A> <B> [--json]
 | Subcommand | Options | Description |
 |---|---|---|
 | `list` | `--json` | List recorded runs sorted by `started_at` descending (most recent first). |
-| `compare <A> <B>` | `--json` | Compare configuration, produced artifacts, and metrics between run `<A>` and run `<B>`. |
+| `compare <A> <B>` | `--json` | Compare configuration, recorded `${env:…}` values, produced artifacts, and metrics between run `<A>` and run `<B>`. |
 
 - **Metrics:** top-level finite numbers read from `metrics.json` of every `kind: metrics` artifact produced by a run, named `<node>.<metric>`.
 - **Truncated runs:** runs missing a `run_started` event are skipped with a `warning:` on stderr.
-- **Secrets and `${env:…}`:** `runs/<run-id>/config.json` stores the YAML as written (`${env:…}` and `${secret:…}` stay literal), so neither environment nor secret values are saved or printed. When a node's raw config matches between two runs but its `config_hash` in lineage differs (because an `${env:…}` value changed), `compare` flags the node without printing values. See [Lineage sinks — Reading runs](lineage.md#reading-runs-mallops-runs).
+- **Secrets and `${env:…}`:** `runs/<run-id>/config.json` keeps `blocks` as written (`${env:…}` and `${secret:…}` stay literal) and stores the resolved values of `${env:NAME}` references used in block `with:` strings in its top-level `env` map (excluding `MALLOPS_SECRET_*` names with a warning). Secret values (`${secret:…}`) are never saved or printed — do not put secrets in `${env:…}`. When comparing runs where at least one `config.json` is missing or predates the `env` field, `compare` falls back to flagging nodes whose `config_hash` differs without printing values. See [Lineage sinks — Reading runs](lineage.md#reading-runs-mallops-runs).
 
 ### `mallops runs list`
 
@@ -302,7 +302,7 @@ RUN                         STARTED                   STATUS     PIPELINE       
 01M9QDA6H7A2MW78K7D17GR03W  2026-12-14T10:12:29.475Z  succeeded  churn-smartcore  eval.accuracy=0.85 eval.f1=0.82
 ```
 
-With `--json`, prints an array of objects (`"pipeline"` is `null` when the run has no `config.json`):
+With `--json`, prints an array of objects (`"pipeline"` is `null` when the run has no `config.json`; `"env"` is the recorded `env` map, or `null` when `config.json` is missing or predates `env`):
 
 ```bash
 mallops runs list -f mallops.smartcore.yaml --json
@@ -315,6 +315,7 @@ mallops runs list -f mallops.smartcore.yaml --json
     "started_at": "2026-12-14T10:15:02.113Z",
     "status": "succeeded",
     "pipeline": "churn-smartcore",
+    "env": {},
     "metrics": {
       "eval.accuracy": 0.91,
       "eval.f1": 0.88
@@ -325,13 +326,14 @@ mallops runs list -f mallops.smartcore.yaml --json
 
 ### `mallops runs compare`
 
-Compares `<A>` (baseline) to `<B>` across three sections, always printed in this order as `config:`, `artifacts:` and `metrics:` headers with two-space-indented lines and no blank lines between them:
+Compares `<A>` (baseline) to `<B>` across four sections, always printed in this order as `config:`, `env:`, `artifacts:` and `metrics:` headers with two-space-indented lines and no blank lines between them:
 
-- **`config`**: differing paths as `<node>.<path>: <a> -> <b>` (for example `model.with.max_depth` or `model.seed`; added or removed keys show `<absent>`; empty mappings are not compared). Nodes with identical raw config but different lineage `config_hash` follow, as `<node>: config differs (values from ${env:…} are not recorded)`.
+- **`config`**: differing paths as `<node>.<path>: <a> -> <b>` (for example `model.with.max_depth` or `model.seed`; added or removed keys show `<absent>`; empty mappings are not compared). Only when at least one of the two runs is missing `config.json` or has an older `config.json` without `env`, nodes with identical raw config but different lineage `config_hash` follow as `<node>: config differs (values from ${env:…} are not recorded)`. When both runs record `env`, this fallback is not emitted (so an unexplained `config_hash` difference, such as a `block_version` change, is not flagged here).
+- **`env`**: differing `${env:NAME}` variables from `config.json`'s `env` map, as `<NAME>: <a> -> <b>` with unquoted values (`<absent>` when missing on one side). Computed only when both runs have `env` in `config.json`; otherwise the section is empty (the `env:` header is still printed).
 - **`artifacts`**: nodes (alphabetical) whose produced artifact ID sets differ, as `<node>: <ids a> -> <ids b>`; several IDs of a node are separated by `, ` and a node with no output in one run shows `<absent>`.
 - **`metrics`**: **every** metric of either run (not only the changed ones), as `<node>.<metric>: <a> -> <b> (<delta>)` with `delta = b - a` and an explicit sign: `(+0.06)`, `(-0.06)`, `(+0)` for an unchanged metric. A metric present in only one run shows `<absent>` and no delta.
 
-If either run ID is unknown, exits `1` with `run not found: <id>`. If a run has no `config.json`, the `config` section is empty and stderr prints `note: run <id> has no config.json`.
+If either run ID is unknown, exits `1` with `run not found: <id>`. If a run has no `config.json`, the `config` and `env` sections are empty and stderr prints `note: run <id> has no config.json`.
 
 ```bash
 mallops runs compare 01M9QDA6H7A2MW78K7D17GR03W 01M9QDC2K8V0Q3JXT1F6Y4ZB7N
@@ -340,7 +342,8 @@ mallops runs compare 01M9QDA6H7A2MW78K7D17GR03W 01M9QDC2K8V0Q3JXT1F6Y4ZB7N
 ```text
 config:
   model.with.max_depth: 4 -> 8
-  features: config differs (values from ${env:…} are not recorded)
+env:
+  DATA_SPLIT: 0.2 -> 0.3
 artifacts:
   eval: 3ed95526… -> b6f4b86f…
   model: 67dd2110… -> 9c04e1a7…
@@ -349,7 +352,7 @@ metrics:
   eval.f1: 0.82 -> 0.88 (+0.06)
 ```
 
-With `--json` (absent values in `config` or `metrics` are serialized as `null`; `artifacts` lists are empty when absent; an unchanged metric has `"delta": 0.0`):
+With `--json` (absent values in `config`, `env`, or `metrics` are serialized as `null`; `env` is `[]` when no variables differ or when either run lacks `env`; `env_changed` is `[]` when both runs record `env` and populated only in the legacy fallback; `artifacts` lists are empty when absent; an unchanged metric has `"delta": 0.0`):
 
 ```bash
 mallops runs compare 01M9QDA6H7A2MW78K7D17GR03W 01M9QDC2K8V0Q3JXT1F6Y4ZB7N --json
@@ -362,7 +365,10 @@ mallops runs compare 01M9QDA6H7A2MW78K7D17GR03W 01M9QDC2K8V0Q3JXT1F6Y4ZB7N --jso
   "config": [
     { "key": "model.with.max_depth", "a": 4, "b": 8 }
   ],
-  "env_changed": ["features"],
+  "env": [
+    { "name": "DATA_SPLIT", "a": "0.2", "b": "0.3" }
+  ],
+  "env_changed": [],
   "artifacts": [
     { "node": "eval", "a": ["3ed95526…"], "b": ["b6f4b86f…"] },
     { "node": "model", "a": ["67dd2110…"], "b": ["9c04e1a7…"] }

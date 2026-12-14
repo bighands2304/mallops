@@ -78,7 +78,7 @@ lineage:
       timeout_secs: 5             # default
 
 # JSON file plus an MLflow tracking server (a run per pipeline run, nested run per node)
-# Every node's `with:` is sent as MLflow params: credentials only as ${secret:NAME}
+# Block `with:` and recorded `${env:…}` values are sent as MLflow params: credentials only as ${secret:NAME}
 lineage:
   - sink: json
   - sink: mlflow
@@ -141,7 +141,7 @@ eval:
 
 | Syntax | Allowed locations | Valid `NAME` | When resolved | Where values go |
 |---|---|---|---|---|
-| `${env:NAME}` | `store.path`, `lineage[*].with`, `blocks.<node>.with` | `[A-Za-z0-9_]+` | At YAML load time | Substituted into config strings, cache keys, and `config.json`. |
+| `${env:NAME}` | `store.path`, `lineage[*].with`, `blocks.<node>.with` | `[A-Za-z0-9_]+` | At YAML load time | Substituted into config strings and cache keys; variables used in block `with:` strings are recorded in `runs/<id>/config.json` (`env` map), shown by `mallops runs`, and sent to MLflow as parent `env.<NAME>` params (excluding `MALLOPS_SECRET_*` with a warning). |
 | `${secret:NAME}` | `lineage[*].with`, `blocks.<node>.with` (in `store.path`, syntax-checked and kept literal) | `[A-Za-z0-9_]+` | On demand via `Context::secret(NAME)` | Never expanded at load time; kept literal in config, cache keys, and lineage. |
 
 - **Scope:** applies only to string values (recursively in objects/arrays) inside `store.path`, `lineage[*].with`, and `blocks.<node>.with`. Object keys, primitives, `name`, `use`, `in`, and `serve` are untouched.
@@ -150,7 +150,7 @@ eval:
 - **Secret isolation:** `${secret:NAME}` is syntax-checked at load time (`[A-Za-z0-9_]+`, closing `}` required) and left symbolic. At runtime, the CLI's `EnvSecretProvider` reads `MALLOPS_SECRET_<NAME>` into an opaque `Secret` (prints `***`, cannot be serialized) — see [Security: Secret handling](../security.md#secret-handling).
 
 !!! warning "Never pass secrets through `${env:NAME}`"
-    `${env:NAME}` values are expanded into `with:` at load time and can end up in `config.json` (`std/external`), cache keys, or logs. Always use `${secret:NAME}` (backed by `MALLOPS_SECRET_<NAME>`) for credentials and tokens.
+    `${env:NAME}` values used in block `with:` strings are recorded in `runs/<id>/config.json` (`env` map), shown by `mallops runs compare` and `mallops runs list --json`, and sent to MLflow as `env.<NAME>` params on the parent run (in addition to entering cache keys, `std/external` workdir `config.json`, or logs). Always use `${secret:NAME}` (backed by `MALLOPS_SECRET_<NAME>`) for credentials and tokens. Names prefixed with `MALLOPS_SECRET_` are excluded from the recorded `env` map with a `warning:` on stderr, but should still be referenced via `${secret:…}` instead.
 
 ---
 

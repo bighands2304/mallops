@@ -88,6 +88,9 @@ Runtime protections for secrets:
 - `std/external` rejects `${secret:...}` in `with:`; declare names under `secrets:` instead so values are injected via child env and redacted to `***` in captured logs.
 - `mallops serve --auth-token-secret <NAME>` hashes the token with BLAKE3 on startup, discards the raw `Secret`, and compares bearer tokens in constant time.
 
+!!! warning "Do not put secrets in `${env:…}`"
+    `${env:NAME}` values referenced in block `with:` strings are recorded in `runs/<run-id>/config.json` (in the `env` map), shown by `mallops runs compare` and `mallops runs list --json`, and sent to MLflow as `env.<NAME>` params on the parent run. Always use `${secret:NAME}` (backed by `MALLOPS_SECRET_<NAME>`) for credentials and tokens. As a safeguard, `${env:MALLOPS_SECRET_*}` names are excluded from the recorded `env` map with a `warning:` on stderr.
+
 ## Hardening `mallops serve`
 
 Built-in protections in `mallops serve` (see the [`mallops serve` reference](reference/serve.md) for all flags, defaults, middleware order, status codes, and timeout caveats):

@@ -203,16 +203,17 @@ lineage:
 
 !!! warning "Credentials only in `${secret:…}`"
 
-    The `with:` of every node is sent to MLflow as **params**, **as written in `mallops.yaml`**: `${env:NAME}` and
-    `${secret:NAME}` stay literal strings, so no environment value (and no secret) is ever sent. Still, never write a
-    credential as a plain value in `with:`. A change that comes only from an `${env:…}` value is visible through the
-    `mallops.config_hash` tag of the node's run.
+    The `with:` of every node is sent to MLflow as **params** on the nested run, **as written in `mallops.yaml`**
+    (`${env:NAME}` and `${secret:NAME}` stay literal), and the resolved `${env:NAME}` values referenced in block
+    `with:` strings are sent as `env.<NAME>` **params on the parent run**. Never put credentials or tokens in
+    `${env:…}` or as plain values in `with:` — always use `${secret:…}` (names starting with `MALLOPS_SECRET_` are
+    also excluded from `env` with a warning).
 
 ### Mapping
 
 | mallops event | MLflow call | Content |
 | --- | --- | --- |
-| `run_started` | `runs/create` (parent) | `run_name` = pipeline; tags `mallops.run`, `mallops.pipeline_hash`, `mlflow.source.git.commit`. |
+| `run_started` | `runs/create` (parent) + `runs/log-batch` | `run_name` = pipeline; tags `mallops.run`, `mallops.pipeline_hash`, `mlflow.source.git.commit`; params `env.<NAME>` for each `${env:NAME}` recorded from block `with:` strings (configured via `MlflowSink::with_run_params`, in batches of 100). |
 | `block_started` | `runs/create` (nested) + `runs/log-batch` | `run_name` = node; tags `mlflow.parentRunId`, `mallops.block`, `mallops.block_version`, `mallops.config_hash`, `mallops.seed`, `mallops.inputs` (artifact ids, comma separated); params = the node's `with:` as written in the YAML (`${env:…}` / `${secret:…}` literal); `mallops.config_hash` is the hash of the interpolated `with:`, so it changes when an `${env:…}` value does. |
 | `artifact_produced` | — (buffered) | Only artifacts of `kind: metrics` are read: the top-level finite numbers of their `metrics.json` become metrics. |
 | `block_finished` | `runs/log-batch` + `runs/update` | Tag `mallops.outputs` (artifact ids, comma separated, truncated to 5000 characters) and the buffered metrics, in separate `log-batch` requests; status `FINISHED` (`succeeded` or `skipped`), `FAILED` (`failed`) or `KILLED` (`cancelled`), plus `end_time`. Nodes that never started are ignored. |
@@ -221,7 +222,7 @@ lineage:
 The experiment is resolved once per sink (`experiments/get-by-name`, then `create` if it does not exist). Timestamps
 are sent in milliseconds since the epoch.
 
-- **Params** are the node's `with:` flattened with dotted keys (`a.b`); string values are sent as they are (no quotes), anything else as JSON, truncated to 500
+- **Params**: nested node runs receive the node's `with:` flattened with dotted keys (`a.b`), and the parent run receives any run-level params configured via `MlflowSink::with_run_params` (in `mallops run`, `env.<NAME>` for recorded `${env:NAME}` values from block `with:` strings). Both follow the same rules: string values are sent as they are (no quotes), anything else as JSON, truncated to 500
   characters; keys that MLflow does not accept, and repeated keys (the first one wins), are dropped and counted
   apart from failed deliveries (one warning at the end of the run); params are sent in batches of 100, metrics in
   batches of 1000.
@@ -240,7 +241,7 @@ are sent in milliseconds since the epoch.
 
 ### Features and errors
 
-In `mallops-std` the sink is `mallops_std::MlflowSink` (`MlflowSink::new(…)`), behind the `lineage-mlflow` Cargo
+In `mallops-std` the sink is `mallops_std::MlflowSink` (`MlflowSink::new(…)`, plus `MlflowSink::with_run_params(…)` for parent run params), behind the `lineage-mlflow` Cargo
 feature (not in `default`; no new dependency: it reuses `reqwest` with `rustls`). `mallops-cli` enables it.
 
 - A configuration or construction error is a startup error: `mallops run` prints `lineage sink mlflow: <cause>`,
@@ -280,19 +281,26 @@ run ID) produces no file. Write failures log `warning:` on stderr and never fail
 The file has the form:
 
 ```json
-{"v": 1, "pipeline": "<name>", "blocks": { ... }}
+{"v": 1, "pipeline": "<name>", "blocks": { ... }, "env": { ... }}
 ```
 
 `blocks` is the pipeline's `blocks:` map (`use`, `in`, `with`, `cache`, `seed`) serialized **as written in
-`mallops.yaml`**:
+`mallops.yaml`** (`${env:…}` and `${secret:…}` stay literal).
 
-- **`${env:…}` and `${secret:…}` stay literal.** Environment variable values and secrets are never saved to
-  `config.json` or printed by `mallops runs compare`.
-- **Changes via `${env:…}` are still detected.** Each `block_started` event in lineage records `config_hash`, computed
-  over the interpolated `with:` (with `${secret:…}` still literal). When two runs have identical raw `config.json` for
-  a node but different `config_hash` values, `mallops runs compare` reports
-  `<node>: config differs (values from ${env:…} are not recorded)` (and lists `<node>` in `env_changed` under
-  `--json`).
+- **`env` records `${env:NAME}` values used in block `with:` strings.** It is a sorted map of `(NAME, value)` for every
+  `${env:NAME}` referenced in string values (recursively in objects and arrays, never object keys) of
+  `blocks.<node>.with`, captured from the same environment lookup used during YAML load. Variables used only in
+  `store.path` or `lineage[*].with`, or exported in the environment without being referenced in `with:`, are omitted.
+  `env` is always present on new runs (even `{}`); its absence identifies an older `config.json`.
+- **Secrets are never recorded.** `${secret:…}` is never an env reference and never enters `config.json`, `mallops runs`,
+  or MLflow. Names prefixed with `MALLOPS_SECRET_` are also excluded from `env` with a `warning:` on stderr suggesting
+  `${secret:…}`. Never put secrets in `${env:…}`.
+- **Comparing runs (`mallops runs compare`):** when both runs have `env` in `config.json`, `compare` shows differing
+  variables under `env:` (`<NAME>: <a> -> <b>`, unquoted, `<absent>` if missing on one side; `"env"` in `--json`) and
+  leaves `env_changed` empty (an unexplained `config_hash` difference, such as a `block_version` change, is not flagged
+  in `env_changed`). Only when both runs have a `config.json` and at least one is older and lacks `env` does
+  `compare` leave `env:` empty (`"env": []`) and fall back to comparing each node's `block_started.config_hash`
+  (`<node>: config differs (values from ${env:…} are not recorded)`, listed in `env_changed` under `--json`).
 - **Missing `config.json`:** if a run has no `config.json` (for example an older run or a warned write failure),
-  `list` prints `-` for `PIPELINE` and `compare` leaves the `config` diff empty with
-  `note: run <id> has no config.json` on stderr.
+  `list` prints `-` for `PIPELINE` (`"pipeline": null` and `"env": null` in `--json`) and `compare` leaves the `config`,
+  `env` and `env_changed` diffs empty with `note: run <id> has no config.json` on stderr.

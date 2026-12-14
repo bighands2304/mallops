@@ -1,7 +1,7 @@
 # mallops (Python SDK)
 
 Pure-Python helper for the mallops `std/external` CLI contract v1
-([reference](../docs/reference/external.md)): a block is a decorated function.
+: a block is a decorated function.
 
 ```python
 import mallops as m
@@ -17,10 +17,7 @@ if __name__ == "__main__":
     main()
 ```
 
-- `ctx.params`, `ctx.flavor`, `ctx.run_id`, `ctx.inputs["port"]` (`id`, `path`, `manifest`).
-- `m.read_table(input)` / `m.write_table(table, dir, kind="dataset")`: need `pyarrow` (optional).
-- An exception exits with code 1 and a traceback; `outputs.json` is written only on return.
-- Cancellation is a SIGKILL of the process group: it cannot be intercepted.
-- File names matter to mallops consumers (`model.pkl`, `data.parquet`, `metrics.json`).
+API, caching and cancellation: see the [Python SDK guide](https://bighands2304.github.io/mallops/latest/guides/python-sdk/).
+Contract: [`std/external` reference](https://bighands2304.github.io/mallops/latest/reference/external/).
 
 Tests: `python3 -m unittest discover -s python/tests`.

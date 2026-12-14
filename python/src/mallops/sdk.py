@@ -12,17 +12,13 @@ import functools
 import json
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Optional, Union
 
 PROTOCOL_VERSION = 1
 
 
 class Skip(Exception):
-    """Raise from a block to report ``status: skipped`` with a reason."""
-
-    def __init__(self, reason: str = "") -> None:
-        super().__init__(reason)
-        self.reason = reason
+    """Raise from a block to report ``status: skipped``; the argument is the reason."""
 
 
 @dataclass
@@ -38,7 +34,7 @@ class Input:
 class Output:
     """An output artifact; ``path`` is a file or directory under the workdir."""
 
-    path: Path
+    path: Union[str, Path]
     kind: str
     format: str
     flavor: Optional[str] = None
@@ -76,10 +72,11 @@ class Context:
 
 def _load(name: str) -> Dict[str, Any]:
     data = json.loads(Path(name).read_text(encoding="utf-8"))
-    if data.get("protocol_version") != PROTOCOL_VERSION:
+    version = data.get("protocol_version")
+    # `type is int`: in Python True == 1.
+    if type(version) is not int or version != PROTOCOL_VERSION:
         raise RuntimeError(
-            f"{name}: protocol_version must be {PROTOCOL_VERSION}, "
-            f"got {data.get('protocol_version')!r}"
+            f"{name}: protocol_version must be {PROTOCOL_VERSION}, got {version!r}"
         )
     return data
 
@@ -112,7 +109,9 @@ def block(fn: Callable[[Context], Optional[Dict[str, Output]]]) -> Callable[[], 
         try:
             outputs = fn(ctx) or {}
         except Skip as s:
-            doc.update(status="skipped", skip_reason=s.reason)
+            doc["status"] = "skipped"
+            if s.args and s.args[0]:
+                doc["skip_reason"] = str(s.args[0])
         else:
             doc.update(
                 status="produced",
@@ -125,8 +124,7 @@ def block(fn: Callable[[Context], Optional[Dict[str, Output]]]) -> Callable[[], 
 
 def read_table(inp: Input) -> Any:
     """Reads the input's Parquet payload directory as a ``pyarrow.Table``."""
-    pq = _pyarrow_parquet()
-    return pq.read_table(str(inp.path))
+    return _pyarrow_parquet().read_table(inp.path)
 
 
 def write_table(table: Any, directory: Path, kind: str = "dataset") -> Output:
@@ -134,7 +132,7 @@ def write_table(table: Any, directory: Path, kind: str = "dataset") -> Output:
     pq = _pyarrow_parquet()
     directory = Path(directory)
     directory.mkdir(parents=True, exist_ok=True)
-    pq.write_table(table, str(directory / "data.parquet"))
+    pq.write_table(table, directory / "data.parquet")
     return Output(directory, kind=kind, format="parquet")
 
 

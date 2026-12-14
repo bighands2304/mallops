@@ -60,4 +60,10 @@ backend supports it.
 - A single `put_meta` is atomic (last write wins), but the `ArtifactStore` rule that a metadata key cannot be a
   prefix of another (`a` vs `a/b`) is checked before writing, so it can race with a concurrent writer of a
   conflicting key; run one pipeline per store prefix at a time.
-- No garbage collection of old artifacts yet.
+- No garbage collection of old artifacts yet. The store can already list and delete artifacts
+  ([ADR-0013](../adr/0013-store-delete-list-and-cas.md)), with these limits for the coming `mallops gc`:
+  deleting is not safe while a run writes to the same store, and on `object` a delete racing a `put` of the same
+  artifact can leave it committed but incomplete (reported as corrupted until deleted again).
+- Leftovers of interrupted writes or deletes are not artifacts and are never listed: payload objects without a
+  manifest on `object`, `.tmp/stage-*` and `.tmp/del-*` on `local` (read-only directories, so a plain `rm -rf` may
+  fail).

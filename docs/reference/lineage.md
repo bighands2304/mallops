@@ -203,16 +203,17 @@ lineage:
 
 !!! warning "Credentials only in `${secret:…}`"
 
-    The `with:` of every node is sent to MLflow as **params**. Never put a credential in a `with:` value unless it
-    is written as `${secret:NAME}` (it stays symbolic and is never resolved into what is sent). An `${env:NAME}`
-    value is interpolated and would be sent in clear.
+    The `with:` of every node is sent to MLflow as **params**, **as written in `mallops.yaml`**: `${env:NAME}` and
+    `${secret:NAME}` stay literal strings, so no environment value (and no secret) is ever sent. Still, never write a
+    credential as a plain value in `with:`. A change that comes only from an `${env:…}` value is visible through the
+    `mallops.config_hash` tag of the node's run.
 
 ### Mapping
 
 | mallops event | MLflow call | Content |
 | --- | --- | --- |
 | `run_started` | `runs/create` (parent) | `run_name` = pipeline; tags `mallops.run`, `mallops.pipeline_hash`, `mlflow.source.git.commit`. |
-| `block_started` | `runs/create` (nested) + `runs/log-batch` | `run_name` = node; tags `mlflow.parentRunId`, `mallops.block`, `mallops.block_version`, `mallops.config_hash`, `mallops.seed`, `mallops.inputs` (artifact ids, comma separated); params = the node's `with:`. |
+| `block_started` | `runs/create` (nested) + `runs/log-batch` | `run_name` = node; tags `mlflow.parentRunId`, `mallops.block`, `mallops.block_version`, `mallops.config_hash`, `mallops.seed`, `mallops.inputs` (artifact ids, comma separated); params = the node's `with:` as written in the YAML (`${env:…}` / `${secret:…}` literal); `mallops.config_hash` is the hash of the interpolated `with:`, so it changes when an `${env:…}` value does. |
 | `artifact_produced` | — (buffered) | Only artifacts of `kind: metrics` are read: the top-level finite numbers of their `metrics.json` become metrics. |
 | `block_finished` | `runs/log-batch` + `runs/update` | Tag `mallops.outputs` (artifact ids, comma separated, truncated to 5000 characters) and the buffered metrics, in separate `log-batch` requests; status `FINISHED` (`succeeded` or `skipped`), `FAILED` (`failed`) or `KILLED` (`cancelled`), plus `end_time`. Nodes that never started are ignored. |
 | `run_finished` | `runs/log-batch` + `runs/update` (parent) | Every node metric is also copied on the parent as `<node>.<metric>` (to compare runs in the experiment table); parent status as above. |

@@ -272,7 +272,7 @@ Usage, output, stages and errors: [`mallops models`](models.md).
 
 <!-- md:since 0.2.0 -->
 
-Inspects and compares recorded pipeline runs without executing blocks. Reads lineage events from the `sqlite` or `json` sink configured in `--file` (preferring `sqlite` when both are present, without resolving secrets) and opens the configured store without creating it. Requires a persistent store (`store.kind: memory` is rejected) and at least one `json` or `sqlite` lineage sink; otherwise exits `1` with ``mallops runs needs a `json` or `sqlite` lineage sink``.
+Inspects and compares recorded pipeline runs without executing blocks. Reads lineage events from the `sqlite` or `json` sink configured in `--file` (preferring `sqlite` when both are present, without resolving secrets) and opens the configured store without creating it. Only the `json` and `sqlite` sinks are looked at (remote sinks are neither validated nor built, so an unset `${env:…}` in an `openlineage` or `mlflow` sink never breaks `runs`; unset variables elsewhere stay literal). A `memory` store (or `object` on `memory://`) exits `1` with `runs needs a persistent store`; a pipeline with neither a `json` nor a `sqlite` lineage sink exits `1` with ``mallops runs needs a `json` or `sqlite` lineage sink``.
 
 ```bash
 mallops runs [-f <FILE>] list [--json]
@@ -290,7 +290,7 @@ mallops runs [-f <FILE>] compare <A> <B> [--json]
 
 ### `mallops runs list`
 
-Text output prints a table with columns `RUN`, `STARTED`, `STATUS`, `PIPELINE`, and `METRICS` (`STATUS` comes from `run_finished`, or `running` if absent; `PIPELINE` comes from `runs/<id>/config.json`, or `-` if absent; `METRICS` are sorted `k=v` pairs):
+Text output prints a table with columns `RUN`, `STARTED`, `STATUS`, `PIPELINE`, and `METRICS` (`STATUS` comes from `run_finished`, or `running` if absent; `PIPELINE` comes from `runs/<id>/config.json`, or `-` if absent; `METRICS` are sorted `k=v` pairs, or `-` when the run has none, for example a failed run):
 
 ```bash
 mallops runs list -f mallops.smartcore.yaml
@@ -302,7 +302,7 @@ RUN                         STARTED                   STATUS     PIPELINE       
 01M9QDA6H7A2MW78K7D17GR03W  2026-12-14T10:12:29.475Z  succeeded  churn-smartcore  eval.accuracy=0.85 eval.f1=0.82
 ```
 
-With `--json`, prints an array of objects:
+With `--json`, prints an array of objects (`"pipeline"` is `null` when the run has no `config.json`):
 
 ```bash
 mallops runs list -f mallops.smartcore.yaml --json
@@ -325,11 +325,11 @@ mallops runs list -f mallops.smartcore.yaml --json
 
 ### `mallops runs compare`
 
-Compares `<A>` (baseline) to `<B>` across three sections:
+Compares `<A>` (baseline) to `<B>` across three sections, always printed in this order as `config:`, `artifacts:` and `metrics:` headers with two-space-indented lines and no blank lines between them:
 
-- **`config`**: differing paths as `<node>.<path>: <a> -> <b>` (for example `model.with.max_depth` or `model.seed`; added or removed keys show `<absent>`). Nodes with identical raw config but different lineage `config_hash` show `<node>: config differs (values from ${env:…} are not recorded)`.
-- **`artifacts`**: nodes whose produced artifact ID sets differ (`<node>: <ids a> -> <ids b>`).
-- **`metrics`**: `<node>.<metric>: <a> -> <b> (+<delta>)`, where `delta = b - a`.
+- **`config`**: differing paths as `<node>.<path>: <a> -> <b>` (for example `model.with.max_depth` or `model.seed`; added or removed keys show `<absent>`; empty mappings are not compared). Nodes with identical raw config but different lineage `config_hash` follow, as `<node>: config differs (values from ${env:…} are not recorded)`.
+- **`artifacts`**: nodes (alphabetical) whose produced artifact ID sets differ, as `<node>: <ids a> -> <ids b>`; several IDs of a node are separated by `, ` and a node with no output in one run shows `<absent>`.
+- **`metrics`**: **every** metric of either run (not only the changed ones), as `<node>.<metric>: <a> -> <b> (<delta>)` with `delta = b - a` and an explicit sign: `(+0.06)`, `(-0.06)`, `(+0)` for an unchanged metric. A metric present in only one run shows `<absent>` and no delta.
 
 If either run ID is unknown, exits `1` with `run not found: <id>`. If a run has no `config.json`, the `config` section is empty and stderr prints `note: run <id> has no config.json`.
 
@@ -338,20 +338,18 @@ mallops runs compare 01M9QDA6H7A2MW78K7D17GR03W 01M9QDC2K8V0Q3JXT1F6Y4ZB7N
 ```
 
 ```text
-config
+config:
   model.with.max_depth: 4 -> 8
   features: config differs (values from ${env:…} are not recorded)
-
-artifacts
-  model: 67dd2110… -> 9c04e1a7…
+artifacts:
   eval: 3ed95526… -> b6f4b86f…
-
-metrics
+  model: 67dd2110… -> 9c04e1a7…
+metrics:
   eval.accuracy: 0.85 -> 0.91 (+0.06)
   eval.f1: 0.82 -> 0.88 (+0.06)
 ```
 
-With `--json` (absent values in `config` or `metrics` are serialized as `null`):
+With `--json` (absent values in `config` or `metrics` are serialized as `null`; `artifacts` lists are empty when absent; an unchanged metric has `"delta": 0.0`):
 
 ```bash
 mallops runs compare 01M9QDA6H7A2MW78K7D17GR03W 01M9QDC2K8V0Q3JXT1F6Y4ZB7N --json
@@ -366,8 +364,8 @@ mallops runs compare 01M9QDA6H7A2MW78K7D17GR03W 01M9QDC2K8V0Q3JXT1F6Y4ZB7N --jso
   ],
   "env_changed": ["features"],
   "artifacts": [
-    { "node": "model", "a": ["67dd2110…"], "b": ["9c04e1a7…"] },
-    { "node": "eval", "a": ["3ed95526…"], "b": ["b6f4b86f…"] }
+    { "node": "eval", "a": ["3ed95526…"], "b": ["b6f4b86f…"] },
+    { "node": "model", "a": ["67dd2110…"], "b": ["9c04e1a7…"] }
   ],
   "metrics": [
     { "name": "eval.accuracy", "a": 0.85, "b": 0.91, "delta": 0.06 },

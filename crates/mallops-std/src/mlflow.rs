@@ -97,8 +97,8 @@ impl MlflowSink {
 
     /// Builds a sink for the pipeline `pipeline` logging into `experiment`.
     ///
-    /// `params` maps a node id to its `with:` (sent as MLflow params, so credentials belong in
-    /// `${secret:…}`); `store` is read for the `metrics` artifacts; `token` is sent as
+    /// `params` maps a node id to its `with:` (sent as MLflow params; the CLI passes it as written in
+    /// the YAML, so `${env:…}` and `${secret:…}` stay literal); `store` is read for the `metrics` artifacts; `token` is sent as
     /// `Authorization: Bearer`.
     ///
     /// # Errors

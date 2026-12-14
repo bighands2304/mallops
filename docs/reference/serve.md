@@ -16,7 +16,7 @@ and the [Predictor contract](predictor.md).
 ## CLI usage and configuration
 
 ```bash
-mallops serve [PACKAGE_ID] \
+mallops serve [PACKAGE_ID | model:<name>@<version|stage>] \
   [--host <HOST>] \
   [--port <PORT>] \
   [--trust-unsafe-flavors] \
@@ -61,14 +61,22 @@ serve:
 
 ### Package resolution and store requirement
 
-- **Without `PACKAGE_ID`:** requires a `serve:` section in `mallops.yaml` and a `runs/latest.json`
-  record in the store whose `pipeline` matches `name` in `mallops.yaml`. The server resolves
-  `serve.package` (`<block>.<port>`) from `latest.json`'s `outputs`. If no matching successful run
-  exists, startup fails with:
+- **Without a positional argument:** requires a `serve:` section in `mallops.yaml` and a
+  `runs/latest.json` record in the store whose `pipeline` matches `name` in `mallops.yaml`. The
+  server resolves `serve.package` (`<block>.<port>`) from `latest.json`'s `outputs`. If no matching
+  successful run exists, startup fails with:
   ```text
   error: no successful run: run `mallops run` first
   ```
-- **With explicit `PACKAGE_ID`:** loads that `ArtifactId` directly from the store configured in
+- **With `model:<name>@<version|stage>`:** <!-- md:since 0.2.0 --> resolves the package from the
+  [model registry](models.md) in the configured store, where `<selector>` is either a version number
+  (e.g. `model:churn@2`) or a stage (`staging`, `production`, or `archived`, e.g.
+  `model:churn@production`). Does not require a `serve:` section or `runs/latest.json` (`serve.host`
+  and `serve.port` still apply if present). Omitting `@<version|stage>` (e.g. `model:churn`) fails
+  with `invalid model reference \`model:churn\`: expected model:<name>@<version|stage>`; a missing
+  model or unresolved version/stage fails with `model \`<name>\` not found` or
+  `model \`<name>\` has no version or stage \`<selector>\``.
+- **With an explicit `PACKAGE_ID`:** loads that `ArtifactId` directly from the store configured in
   `mallops.yaml`. `mallops.yaml` is still required to locate and open the store.
 - **Persistent store required:** `mallops serve` requires a persistent store (`store.kind: local`,
   or `object` on an `s3://`, `gs://` or `az://` URL). Configuring `store.kind: memory` (or `object` on `memory://`) fails with:
@@ -286,10 +294,20 @@ accepted package.
 On **Unix**, sending `SIGHUP` (`kill -HUP <pid>`) reloads the server without dropping traffic:
 
 ```bash
-# 1. Retrain and promote a new package (updates runs/latest.json only if all nodes succeed)
+# 1. Retrain and produce a new package (updates runs/latest.json only if all nodes succeed)
 mallops run
 
-# 2. Hot-swap the running server to the newly promoted package
+# 2. Hot-swap the running server to the latest package
+kill -HUP <pid>
+```
+
+<!-- md:since 0.2.0 --> When started with a registry reference such as `mallops serve model:churn@production`,
+`SIGHUP` re-resolves the selector against the [model registry](models.md). Promoting a new version
+or rolling back to an older one takes effect with zero downtime and no restart:
+
+```bash
+# Rollout v2 (or rollback to v1) without restarting the server
+mallops models promote churn 2 production
 kill -HUP <pid>
 ```
 
@@ -298,8 +316,9 @@ kill -HUP <pid>
 - **Early signal installation:** the CLI installs the `SIGHUP` handler before
   `Server::new` and the initial load, so a signal arriving during startup never terminates the process.
 - **Metadata-only reload:** on `SIGHUP`, the CLI re-reads `runs/latest.json` from the store using
-  the same `pipeline` name and `serve.package` reference configured at startup (`mallops.yaml` is
-  not re-read) and calls `ServeHandle::swap`.
+  the same `pipeline` name and `serve.package` reference configured at startup — or re-resolves
+  `model:<name>@<version|stage>` from the model registry — (`mallops.yaml` is not re-read) and
+  calls `ServeHandle::swap`.
 - **No-op on unchanged id:** if the resolved `ArtifactId` matches the active package, `swap`
   returns `Ok(false)` without reloading.
 - **Build before swap:** the new state (`Package::load` into a fresh temporary directory, the
@@ -311,9 +330,10 @@ kill -HUP <pid>
 - **Serialized swaps:** reloads are serialized through an async mutex so rapid `SIGHUP` signals do
   not load multiple packages concurrently.
 - **Failure keeps the old package:** if `latest.json` is unreadable, its `pipeline` does not match,
-  or loading the new package fails (including trust gate rejection), a warning is emitted (a
-  `warning: ...` line on stderr from the CLI for `latest.json` problems, a `tracing` `warn` from
-  `mallops-std` for load and trust failures) and the server continues serving the previous package without interruption.
+  the registry selector no longer resolves (e.g. the stage was vacated), or loading the new package
+  fails (including trust gate rejection), a warning is emitted (a `warning: SIGHUP reload failed: ...`
+  line on stderr from the CLI for resolution problems, a `tracing` `warn` from `mallops-std` for
+  load and trust failures) and the server continues serving the previous package without interruption.
 - **Schema change warning:** if the new package has a different `io_schema`, the swap completes and
   logs a `tracing` `warn` (`mallops-std`).
 - **Health and readiness update:** `GET /health` and `GET /ready` immediately report the new

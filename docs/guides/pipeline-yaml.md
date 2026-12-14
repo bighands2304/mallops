@@ -1,6 +1,6 @@
 # Pipeline YAML (`mallops.yaml`)
 
-A `mallops.yaml` file declares a finite batch DAG (`blocks:`), where artifacts and lineage are stored (`store:`, `lineage:`), and optionally which packaged output [`mallops serve`](../reference/serve.md) exposes over HTTP (`serve:`).
+A `mallops.yaml` file declares a finite batch DAG (`blocks:`), where artifacts and lineage are stored (`store:`, `lineage:`), optionally which packaged output [`mallops serve`](../reference/serve.md) exposes over HTTP (`serve:`), and optionally which [model registry](../reference/models.md) entry `mallops run` registers that package under (`register:`).
 
 In marshmallow terms, the YAML file is the skewer: it decides which blocks go on and how they connect (each block's `in:` sets the order, not its place in the file). 🍡
 
@@ -16,6 +16,7 @@ Every configuration struct uses strict parsing (`deny_unknown_fields`): unknown 
 | `lineage` | [`LineageConfig`](#lineage) | `[{ sink: json }]` | No | `off`, or a list of lineage sinks. |
 | `blocks` | `map<string, BlockConfig>` | — | Yes | Batch DAG nodes keyed by node ID. Duplicate keys are rejected. |
 | `serve` | [`ServeConfig`](#serve) | omitted | No | Optional HTTP serving settings read by `mallops serve` (outside the DAG). |
+| `register` <!-- md:since 0.2.0 --> | [`RegisterConfig`](#register) | omitted | No | Optional post-run model registration read by `mallops run` (requires `serve:`). |
 
 Minimal valid pipeline:
 
@@ -144,7 +145,7 @@ eval:
 | `${env:NAME}` | `store.path`, `lineage[*].with`, `blocks.<node>.with` | `[A-Za-z0-9_]+` | At YAML load time | Substituted into config strings and cache keys; variables used in block `with:` strings are recorded in `runs/<id>/config.json` (`env` map), shown by `mallops runs`, and sent to MLflow as parent `env.<NAME>` params (excluding `MALLOPS_SECRET_*` with a warning). |
 | `${secret:NAME}` | `lineage[*].with`, `blocks.<node>.with` (in `store.path`, syntax-checked and kept literal) | `[A-Za-z0-9_]+` | On demand via `Context::secret(NAME)` | Never expanded at load time; kept literal in config, cache keys, and lineage. |
 
-- **Scope:** applies only to string values (recursively in objects/arrays) inside `store.path`, `lineage[*].with`, and `blocks.<node>.with`. Object keys, primitives, `name`, `use`, `in`, and `serve` are untouched.
+- **Scope:** applies only to string values (recursively in objects/arrays) inside `store.path`, `lineage[*].with`, and `blocks.<node>.with`. Object keys, primitives, `name`, `use`, `in`, `serve`, and `register` are untouched.
 - **Missing env vars & no re-scanning:** an unset `${env:NAME}` fails loading immediately; expanded text is never re-parsed for nested `${env:...}` or `${secret:...}` tokens.
 - **Other `${...}` syntax:** expressions without `env:` or `secret:` (such as `${HOME}` or `${USER:-root}`) stay literal.
 - **Secret isolation:** `${secret:NAME}` is syntax-checked at load time (`[A-Za-z0-9_]+`, closing `}` required) and left symbolic. At runtime, the CLI's `EnvSecretProvider` reads `MALLOPS_SECRET_<NAME>` into an opaque `Secret` (prints `***`, cannot be serialized) — see [Security: Secret handling](../security.md#secret-handling).
@@ -159,8 +160,33 @@ eval:
 Optional top-level section read by [`mallops serve`](../reference/serve.md#precedence-and-defaults) — it sits **outside `blocks:`** ([ADR-0007 D5](../adr/0007-core-contracts-revision.md#d5-serve-outside-the-batch-dag)), since online HTTP serving is not a finite batch step.
 
 - Fields: `package` (required `<node>.<output>` referencing a `package` output port), `host` (default `"127.0.0.1"`), and `port` (default `8080`; `0` = OS-assigned). CLI flags override `serve:`.
-- `mallops run` never starts a server; it updates `runs/latest.json` when every node succeeds with zero skips, and `mallops serve` resolves `serve.package` from there (or from an explicit `PACKAGE_ID`).
+- `mallops run` never starts a server; it updates `runs/latest.json` when every node succeeds with zero skips, and `mallops serve` resolves `serve.package` from there (or from a registry reference `model:<name>@<version|stage>` or an explicit `PACKAGE_ID`).
 - Placing `serve:` under `blocks:` fails schema parsing, and `Stage::Serve` blocks inside `blocks:` are rejected by `mallops validate`.
+
+---
+
+## `register`
+
+<!-- md:since 0.2.0 -->
+
+Optional top-level section that registers the `serve.package` artifact in the [model registry](../reference/models.md) at the end of a successful `mallops run`.
+
+```yaml
+serve:
+  package: package.package
+register:
+  model: churn
+```
+
+| Field | Type | Default | Required | Description |
+|---|---|---|:---:|---|
+| `model` | `string` | — | Yes | Registry model name (validated by `mallops validate` with the [model name rule](../reference/models.md#names)). Does not support `${env:NAME}`. |
+
+- **Requires `serve:` and a persistent store:** `mallops validate` rejects `register:` without `serve:` (`register: needs a \`serve:\` section (its package is the one registered)`), and `mallops run` rejects `store.kind: memory` (or `object` on `memory://`) before running any block (`error: register: needs a persistent store`).
+- **Same success condition as `runs/latest.json`:** registration runs only when every node finishes `Succeeded` with `0` skipped nodes. If a quality gate skips packaging or any node fails, nothing is registered.
+- **Idempotent:** if any existing version of `register.model` already holds the same `package` `ArtifactId`, no new version is added (`<model>: package already version <N>, not registered`).
+- **No auto-promote:** registered versions have no stage; promote explicitly with `mallops models promote <model> <version> production`.
+- **Failure:** if registration fails after the run succeeded, `mallops run` exits `1` with ``error: run succeeded but register of model `<model>` failed``.
 
 ---
 
@@ -249,7 +275,7 @@ serve: { package: package.package }
 `mallops validate` runs in two phases:
 
 1. **Parse & interpolate:** YAML parsing, `version` check, and `${env:NAME}` expansion — stops at the first error.
-2. **Validate & check backends:** single-pass DAG, port, config, and `serve.package` validation (prints **every** error at once), followed by store/lineage backend checks.
+2. **Validate & check backends:** single-pass DAG, port, config, `serve.package`, and `register` validation (prints **every** error at once), followed by store/lineage backend checks.
 
 | Phase | Problem | Literal diagnostic | Fix |
 |---|---|---|---|

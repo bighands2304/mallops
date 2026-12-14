@@ -49,6 +49,8 @@
       
     
     
+      <link rel="stylesheet" href="../assets/_mkdocstrings.css">
+    
       <link rel="stylesheet" href="../stylesheets/extra.css">
     
     <script>__md_scope=new URL("..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
@@ -507,6 +509,42 @@
     
   </span>
   
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../guides/python-sdk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python SDK
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
   
 
       </a>
@@ -1269,6 +1307,42 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../reference/python-sdk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python SDK (mallops.external)
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1881,7 +1955,7 @@
 <ul>
 <li>FR-TRN-1: native Rust training (<code>smartcore</code> for classic ML) — v0.1. The block is <code>std/train.smartcore</code> (version <code>0.2.0</code>, feature <code>train-smartcore</code>, not in <code>default</code>): binary and multiclass logistic regression, linear/ridge/lasso/elastic net, decision trees, random forests, extra trees, xgboost, kNN, Gaussian and Bernoulli Naive Bayes, k-means clustering, and <code>with.search</code> grid search with k-fold cross-validation; see <a href="../reference/train-smartcore/"><code>std/train.smartcore</code></a> and <a href="../adr/0010-smartcore-model-format/">ADR-0010</a> (SVC/SVR, Multinomial/Categorical NB, DBSCAN, agglomerative, and LDA are out of scope; PCA/SVD is deferred to <code>#65</code>).</li>
 <li>FR-TRN-2: deep learning via burn/candle — v0.3.</li>
-<li>FR-TRN-3: <strong>external trainer</strong>: run any command/container (Python, R, Julia…) that reads input artifacts and writes outputs into a mallops-managed workspace directory — v0.1. This is how PyTorch, TensorFlow, scikit-learn, XGBoost are supported without Rust bindings. In v0.1 this is provided by the generic <a href="../reference/external/"><code>std/external</code></a> block (CLI contract v1).</li>
+<li>FR-TRN-3: <strong>external trainer</strong>: run any command/container (Python, R, Julia…) that reads input artifacts and writes outputs into a mallops-managed workspace directory — v0.1. This is how PyTorch, TensorFlow, scikit-learn, XGBoost are supported without Rust bindings. In v0.1 this is provided by the generic <a href="../reference/external/"><code>std/external</code></a> block (CLI contract v1). In v0.2 a thin Python SDK (<code>mallops</code> package implementing contract v1, see the <a href="../guides/python-sdk/">guide</a>, #121) lets a block be a decorated function; PyPI publication is tracked in #141.</li>
 <li>FR-TRN-4: hyperparameters, seed and environment recorded in the run lineage.</li>
 </ul>
 <h3 id="35-model-engineering">3.5 Model engineering<a class="headerlink" href="#35-model-engineering" title="Permanent link">&para;</a></h3>
@@ -2251,7 +2325,6 @@
 </table>
 <h2 id="8-open-questions">8. Open questions<a class="headerlink" href="#8-open-questions" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Python SDK for writing external blocks (thin package implementing the protocol) — v0.2 (#121).</li>
 <li>Which lineage sink becomes the recommended default for querying (SQLite vs. OpenLineage backend) once registries need search.</li>
 </ul>
 

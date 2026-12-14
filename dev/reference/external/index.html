@@ -53,6 +53,8 @@
       
     
     
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
       <link rel="stylesheet" href="../../stylesheets/extra.css">
     
     <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
@@ -511,6 +513,42 @@
     
   </span>
   
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/python-sdk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python SDK
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
   
 
       </a>
@@ -1484,6 +1522,42 @@
 
               
             
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../python-sdk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python SDK (mallops.external)
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
           </ul>
         </nav>
       
@@ -1822,7 +1896,9 @@ in-process serving without <code>--trust-unsafe-flavors</code>, or <code>sklearn
 </code></pre></div>
 <p>Runnable trainers are <code>examples/onnx/train.py</code> (scikit-learn + <code>skl2onnx</code>, <code>flavor: onnx</code>, wired in
 <code>examples/onnx/mallops.yaml</code>) and <code>examples/churn/train.py</code> (scikit-learn, <code>flavor: sklearn-pickle</code>,
-wired in <code>examples/churn/mallops.yaml</code>), both run in CI by the <code>examples-python</code> job.</p>
+wired in <code>examples/churn/mallops.yaml</code>), both run in CI by the <code>examples-python</code> job.
+<code>examples/python-sdk/</code> (stdlib only, two chained blocks written with the
+<a href="../../guides/python-sdk/">Python SDK</a>) runs in the <code>test</code> matrix.</p>
 <h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
 <p>Unknown fields are rejected.</p>
 <table>

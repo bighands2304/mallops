@@ -368,6 +368,16 @@ type Node<'a> = (&'a str, &'a str, Vec<(String, String)>, Value);
 /// Runs the pipeline `pipe` of `nodes` (`(node, block, in: wiring, with)`) through a real
 /// runtime with the sink attached; the sink gets the `with:` of every node as params.
 async fn run_pipeline(uri: &str, blocks: Vec<Arc<dyn Block>>, nodes: Vec<Node<'_>>) -> Ran {
+    run_pipeline_with(uri, blocks, nodes, vec![]).await
+}
+
+/// Like [`run_pipeline`], with `run_params` set on the sink.
+async fn run_pipeline_with(
+    uri: &str,
+    blocks: Vec<Arc<dyn Block>>,
+    nodes: Vec<Node<'_>>,
+    run_params: Vec<(String, String)>,
+) -> Ran {
     let mut reg = BlockRegistry::new();
     for b in blocks {
         reg.register(b).unwrap();
@@ -386,7 +396,8 @@ async fn run_pipeline(uri: &str, blocks: Vec<Arc<dyn Block>>, nodes: Vec<Node<'_
         .iter()
         .map(|(node, _, _, with)| ((*node).to_owned(), with.clone()))
         .collect();
-    let sink = Arc::new(sink_with(uri, None, 5, params, Arc::clone(&store)));
+    let sink =
+        Arc::new(sink_with(uri, None, 5, params, Arc::clone(&store)).with_run_params(run_params));
     let events = Arc::new(Recorder::default());
     let mut cfg = RuntimeConfig::new(store);
     cfg.lineage = vec![events.clone(), sink.clone()];
@@ -630,6 +641,49 @@ async fn lineage_mlflow_does_not_follow_redirects() {
     );
     let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
     assert!(logged.contains("HTTP 302"), "{logged}");
+}
+
+#[tokio::test]
+async fn lineage_mlflow_logs_run_params_on_the_parent_run() {
+    let m = mock(Mode::Normal).await;
+    let params = vec![
+        ("env.A".to_owned(), "1".to_owned()),
+        ("bad:key".into(), "2".into()),
+    ];
+    run_pipeline_with(
+        &m.uri,
+        vec![metrics_block("t/train", br#"{"acc":1}"#.to_vec())],
+        vec![("train", "t/train", vec![], json!({"lr": 1}))],
+        params,
+    )
+    .await;
+    let parent = entities(&m, "r1", "params");
+    assert_eq!(parent.len(), 1, "{parent:?}"); // `bad:key` is dropped
+    assert_eq!(value(&parent, "env.A"), Some(json!("1")));
+    let nested = entities(&m, "r2", "params");
+    assert!(value(&nested, "env.A").is_none(), "{nested:?}");
+}
+
+#[tokio::test]
+async fn lineage_mlflow_failed_run_params_batch_keeps_the_run_state() {
+    let m = mock(Mode::FailBatch).await;
+    run_pipeline_with(
+        &m.uri,
+        vec![metrics_block("t/train", br#"{"acc":1}"#.to_vec())],
+        vec![("train", "t/train", vec![], json!({"lr": 1}))],
+        vec![("env.A".to_owned(), "1".to_owned())],
+    )
+    .await;
+    let calls = m.calls();
+    // The nested run is still created under the parent, and the parent is still finished.
+    let creates: Vec<_> = calls.iter().filter(|c| c.1 == "runs/create").collect();
+    assert_eq!(creates.len(), 2, "{calls:?}");
+    assert_eq!(creates[1].2["run_name"], "train");
+    let last = calls.last().unwrap();
+    assert_eq!(
+        (last.1.as_str(), &last.2["run_id"]),
+        ("runs/update", &json!("r1"))
+    );
 }
 
 #[tokio::test]

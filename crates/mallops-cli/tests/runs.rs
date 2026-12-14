@@ -164,7 +164,12 @@ fn env_values_are_recorded_and_secrets_never_reach_config_or_compare() {
     let wd = workdir();
     let yaml = pipeline("json", "0.0", "");
     let (a, _) = run(&wd, &yaml, &[("P", "p-one"), ("TOK", SECRET)]);
-    let (b, _) = run(&wd, &yaml, &[("P", "p-two"), ("TOK", SECRET)]);
+    let yaml_b = pipeline("json", "0.0", ", q: \"${env:Q}\"");
+    let (b, _) = run(
+        &wd,
+        &yaml_b,
+        &[("P", "p-two"), ("TOK", SECRET), ("Q", "q-val")],
+    );
     for (id, p) in [(&a, "p-one"), (&b, "p-two")] {
         let cfg = config_json(&wd, id);
         assert!(
@@ -172,12 +177,13 @@ fn env_values_are_recorded_and_secrets_never_reach_config_or_compare() {
             "{cfg}"
         );
         let v: Value = serde_json::from_str(&cfg).unwrap();
-        assert_eq!(v["env"], serde_json::json!({"P": p}), "{cfg}");
+        assert_eq!(v["env"]["P"], p, "{cfg}");
         assert!(!cfg.contains(SECRET), "{cfg}");
     }
     let out = run_cli(wd.path(), &["runs", "compare", &a, &b]);
     let text = stdout(&out);
     assert!(text.contains("env:\n  P: p-one -> p-two"), "{text}");
+    assert!(text.contains("  Q: <absent> -> q-val"), "{text}");
     assert!(
         !text.contains("config differs") && !text.contains(SECRET),
         "{text}"
@@ -265,6 +271,42 @@ fn only_with_env_is_recorded_and_secret_named_env_is_dropped() {
     let v: Value = serde_json::from_str(&cfg).unwrap();
     assert_eq!(v["env"], serde_json::json!({"P": "x"}), "{cfg}");
     assert!(!cfg.contains(SECRET), "{cfg}");
+    // A second run, then every reader: the secret value is nowhere.
+    let out = std::process::Command::new(common::BIN)
+        .current_dir(wd.path())
+        .envs([
+            ("P", "y"),
+            ("TOK", "x"),
+            ("SP", ".mallops"),
+            ("MALLOPS_SECRET_TOK", SECRET),
+        ])
+        .arg("run")
+        .output()
+        .unwrap();
+    let id2 = stdout(&out)
+        .lines()
+        .find_map(|l| l.strip_prefix("run "))
+        .and_then(|l| l.split(':').next())
+        .unwrap()
+        .to_owned();
+    let read = |args: &[&str]| {
+        let out = std::process::Command::new(common::BIN)
+            .current_dir(wd.path())
+            .env("SP", ".mallops")
+            .args(args)
+            .output()
+            .unwrap();
+        format!("{}{}", stdout(&out), stderr(&out))
+    };
+    let texts = [
+        read(&["runs", "compare", &id, &id2]),
+        read(&["runs", "compare", &id, &id2, "--json"]),
+        read(&["runs", "list", "--json"]),
+    ];
+    assert!(texts[0].contains("P: x -> y"), "{}", texts[0]);
+    for t in &texts {
+        assert!(!t.contains(SECRET), "{t}");
+    }
 }
 
 #[test]
@@ -517,7 +559,7 @@ name: mlflow-raw
 store: {{ path: .mallops }}
 lineage: [{{ sink: mlflow, with: {{ tracking_uri: "{uri}" }} }}]
 blocks:
-  tok: {{ use: core/noop, with: {{ token: "${{secret:TOK}}", note: "${{env:P}}" }} }}
+  tok: {{ use: core/noop, with: {{ token: "${{secret:TOK}}", note: "${{env:P}}", leak: "${{env:MALLOPS_SECRET_TOK}}" }} }}
 "#
         ),
     );
@@ -547,6 +589,20 @@ blocks:
         with_sentinel[0].contains("\"env.P\"") && !with_sentinel[0].contains("${env:P}"),
         "{with_sentinel:?}"
     );
+    // The env batch targets the parent run (named after the pipeline), not the nested run.
+    let creates: Vec<Value> = reqs
+        .iter()
+        .filter(|(p, _)| p.contains("runs/create"))
+        .map(|(_, b)| serde_json::from_str(b).unwrap())
+        .collect();
+    let parent = creates
+        .iter()
+        .position(|c| c["run_name"] == "mlflow-raw")
+        .unwrap();
+    let nested = creates.iter().position(|c| c["run_name"] == "tok").unwrap();
+    let env_batch: Value = serde_json::from_str(with_sentinel[0]).unwrap();
+    assert_eq!(env_batch["run_id"], format!("r{parent}"));
+    assert_ne!(env_batch["run_id"], format!("r{nested}"));
     for (path, body) in reqs.iter() {
         assert!(!body.contains(SECRET), "{path}: {body}");
     }

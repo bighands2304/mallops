@@ -473,7 +473,7 @@ fn used_env(raw: &PipelineConfig, read: BTreeMap<String, String>) -> BTreeMap<St
     read.into_iter()
         .filter(|(k, _)| names.contains(k))
         .filter(|(k, _)| {
-            let secret = k.starts_with("MALLOPS_SECRET_");
+            let secret = k.to_ascii_uppercase().starts_with("MALLOPS_SECRET_");
             if secret {
                 eprintln!("warning: ${{env:{k}}} is not recorded: use ${{secret:…}} for secrets");
             }
@@ -598,6 +598,33 @@ pub(crate) fn verify(file: &Path, id: &str) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn used_env_keeps_only_with_references_and_drops_secret_names() {
+        let yaml = "version: 1\nname: p\nstore: { path: \"${env:SP}\" }\nblocks:\n  n: { use: core/noop, with: { a: \"${env:A}\", b: \"${env:mallops_secret_x}\" } }\n";
+        let raw = raw_config(yaml, "t").unwrap();
+        let read = ["SP", "A", "B", "mallops_secret_x"]
+            .map(|k| (k.to_owned(), "v".to_owned()))
+            .into();
+        let env = used_env(&raw, read);
+        assert_eq!(env.keys().collect::<Vec<_>>(), ["A"]);
+    }
+
+    #[test]
+    fn env_refs_scans_string_values_only_and_used_env_filters() {
+        let mut names = BTreeSet::new();
+        env_refs(
+            &serde_json::json!({
+                "${env:KEY}": "x",
+                "list": ["a ${env:IN_ARRAY}", 1],
+                "two": "${env:A}-${env:B}",
+                "secret": "${secret:TOK}",
+            }),
+            &mut names,
+        );
+        let names: Vec<_> = names.into_iter().collect();
+        assert_eq!(names, ["A", "B", "IN_ARRAY"]);
+    }
 
     fn parse_cfg(yaml: &str) -> PipelineConfig {
         PipelineConfig::from_yaml_str(yaml, "test.yaml", &|_| None).unwrap()

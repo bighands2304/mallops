@@ -152,8 +152,8 @@ impl MlflowSink {
         })
     }
 
-    /// Sets params logged on the parent run of every pipeline run (one `log-batch` right after
-    /// the run is created). Keys MLflow rejects are dropped and counted like node params.
+    /// Sets params logged on the parent run of every pipeline run (`log-batch` calls of up to 100
+    /// params right after the run is created). Keys MLflow rejects are dropped and counted like node params.
     #[must_use]
     pub fn with_run_params(mut self, params: impl IntoIterator<Item = (String, String)>) -> Self {
         if let Some(w) = self.worker.get_mut().ok().and_then(Option::as_mut) {
@@ -307,7 +307,7 @@ impl Worker {
                 self.runs.insert(
                     run,
                     RunState {
-                        parent,
+                        parent: parent.clone(),
                         nodes: BTreeMap::new(),
                     },
                 );
@@ -316,7 +316,6 @@ impl Worker {
                     |key, value| json!({"key": key, "value": truncate(value, MAX_PARAM_VALUE)}),
                 );
                 self.dropped += dropped;
-                let parent = self.run_state(run)?.parent.clone();
                 for chunk in params.chunks(MAX_PARAMS_PER_BATCH) {
                     self.log_batch(&parent, chunk, &[], &[]).await?;
                 }

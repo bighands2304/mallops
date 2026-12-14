@@ -23,21 +23,18 @@ mallops = ["py.typed"]
 
 [tool.ruff]
 line-length = 100
-target-version = "py39"
 
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "UP", "B", "D", "ANN", "PL", "RUF"]
-# Dict/Optional/Union kept: Python 3.9 evaluates dataclass annotations at runtime in some tools.
-ignore = ["UP006", "UP007", "UP035", "UP045"]
+# Optional/Union kept: `X | None` breaks typing.get_type_hints() on Python 3.9.
+# ANN401: Any is used for pyarrow objects (optional dependency).
+ignore = ["UP007", "UP045", "ANN401"]
 
 [tool.ruff.lint.pydocstyle]
 convention = "google"
 
 [tool.ruff.lint.per-file-ignores]
 "**/tests/**" = ["D", "ANN", "PLR2004"]
-
-[tool.ty.environment]
-python-version = "3.9"
 
 [tool.ty.analysis]
 # Optional dependency, only for read_table/write_table.

@@ -22,8 +22,6 @@ if __name__ == "__main__":
 API, caching and cancellation: see the [Python SDK guide](https://bighands2304.github.io/mallops/latest/guides/python-sdk/).
 Contract: [`std/external` reference](https://bighands2304.github.io/mallops/latest/reference/external/).
 
-Tests: `python3 -m unittest discover -s python/tests`.
-
 ## Development
 
 Dev tools (ruff, ty) are in the `dev` dependency group, locked in `uv.lock`:

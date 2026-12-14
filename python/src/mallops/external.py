@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import functools
 import json
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Mapping, Optional, Union
+from typing import Any, Callable, Optional, Union
 
 PROTOCOL_VERSION = 1
 """Version of the CLI contract implemented by this module."""
@@ -24,9 +25,6 @@ class Skip(Exception):
     """Raised by a block to report ``status: skipped`` instead of outputs.
 
     The first argument, if any, is written as ``skip_reason``.
-
-    Example:
-        >>> raise Skip("empty dataset")  # doctest: +SKIP
     """
 
 
@@ -42,7 +40,7 @@ class Input:
 
     id: str
     path: Path
-    manifest: Dict[str, Any]
+    manifest: dict[str, Any]
 
 
 @dataclass
@@ -63,9 +61,9 @@ class Output:
     format: str
     flavor: Optional[str] = None
     io_schema: Optional[Any] = None
-    metadata: Optional[Dict[str, Any]] = None
+    metadata: Optional[dict[str, Any]] = None
 
-    def to_json(self) -> Dict[str, Any]:
+    def to_json(self) -> dict[str, Any]:
         """Returns the ``outputs.json`` entry for this output.
 
         Returns:
@@ -94,10 +92,10 @@ class Context:
         inputs: Input artifacts by port name.
     """
 
-    params: Dict[str, Any]
+    params: dict[str, Any]
     flavor: Optional[str]
     run_id: str
-    inputs: Dict[str, Input] = field(default_factory=dict)
+    inputs: dict[str, Input] = field(default_factory=dict)
 
     def out(self, port: str) -> Path:
         """Creates the output directory of a port.
@@ -113,11 +111,7 @@ class Context:
         return d
 
 
-BlockFn = Callable[[Context], Optional[Mapping[str, Output]]]
-"""Signature of a block function: outputs by port name, or ``None`` for none."""
-
-
-def _load(name: str) -> Dict[str, Any]:
+def _load(name: str) -> dict[str, Any]:
     data = json.loads(Path(name).read_text(encoding="utf-8"))
     version = data.get("protocol_version")
     # `type is int`: in Python True == 1.
@@ -138,7 +132,7 @@ def _context() -> Context:
     )
 
 
-def block(fn: BlockFn) -> Callable[[], None]:
+def block(fn: Callable[[Context], Optional[Mapping[str, Output]]]) -> Callable[[], None]:
     """Turns a block function into the command's entry point.
 
     Calling the returned function reads the contract files, runs ``fn`` and writes
@@ -165,7 +159,7 @@ def block(fn: BlockFn) -> Callable[[], None]:
     @functools.wraps(fn)
     def main() -> None:
         ctx = _context()
-        doc: Dict[str, Any] = {"protocol_version": PROTOCOL_VERSION}
+        doc: dict[str, Any] = {"protocol_version": PROTOCOL_VERSION}
         try:
             outputs = fn(ctx) or {}
         except Skip as s:
@@ -180,7 +174,7 @@ def block(fn: BlockFn) -> Callable[[], None]:
     return main
 
 
-def read_table(inp: Input) -> Any:  # noqa: ANN401 - pyarrow.Table, optional dependency
+def read_table(inp: Input) -> Any:
     """Reads an input's Parquet payload.
 
     Args:
@@ -195,7 +189,7 @@ def read_table(inp: Input) -> Any:  # noqa: ANN401 - pyarrow.Table, optional dep
     return _pyarrow_parquet().read_table(inp.path)
 
 
-def write_table(table: Any, directory: Union[str, Path], kind: str = "dataset") -> Output:  # noqa: ANN401
+def write_table(table: Any, directory: Union[str, Path], kind: str = "dataset") -> Output:
     """Writes a table as ``<directory>/data.parquet``.
 
     Args:
@@ -216,7 +210,7 @@ def write_table(table: Any, directory: Union[str, Path], kind: str = "dataset") 
     return Output(directory, kind=kind, format="parquet")
 
 
-def _pyarrow_parquet() -> Any:  # noqa: ANN401 - module object of an optional dependency
+def _pyarrow_parquet() -> Any:
     try:
         import pyarrow.parquet as pq  # noqa: PLC0415 - lazy: pyarrow is optional
     except ImportError as e:

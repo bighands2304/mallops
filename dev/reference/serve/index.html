@@ -2093,7 +2093,7 @@ Cargo feature (not in <code>default</code>; enabled in <code>mallops-cli</code>)
 See <a href="../../SPEC/#310-model-serving">SPEC FR-SRV-1</a>, <a href="../../ARCHITECTURE/#7-serving">ARCHITECTURE §7</a>,
 and the <a href="../predictor/">Predictor contract</a>.</p>
 <h2 id="cli-usage-and-configuration">CLI usage and configuration<a class="headerlink" href="#cli-usage-and-configuration" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span><span class="o">[</span>PACKAGE_ID<span class="o">]</span><span class="w"> </span><span class="se">\</span>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span><span class="o">[</span>PACKAGE_ID<span class="w"> </span><span class="p">|</span><span class="w"> </span>model:&lt;name&gt;@&lt;version<span class="p">|</span>stage&gt;<span class="o">]</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="o">[</span>--host<span class="w"> </span>&lt;HOST&gt;<span class="o">]</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="o">[</span>--port<span class="w"> </span>&lt;PORT&gt;<span class="o">]</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="o">[</span>--trust-unsafe-flavors<span class="o">]</span><span class="w"> </span><span class="se">\</span>
@@ -2184,13 +2184,20 @@ Unlike other subcommands (which default to <code>WARN</code>), <code>mallops ser
 </table>
 <h3 id="package-resolution-and-store-requirement">Package resolution and store requirement<a class="headerlink" href="#package-resolution-and-store-requirement" title="Permanent link">&para;</a></h3>
 <ul>
-<li><strong>Without <code>PACKAGE_ID</code>:</strong> requires a <code>serve:</code> section in <code>mallops.yaml</code> and a <code>runs/latest.json</code>
-  record in the store whose <code>pipeline</code> matches <code>name</code> in <code>mallops.yaml</code>. The server resolves
-  <code>serve.package</code> (<code>&lt;block&gt;.&lt;port&gt;</code>) from <code>latest.json</code>'s <code>outputs</code>. If no matching successful run
-  exists, startup fails with:
+<li><strong>Without a positional argument:</strong> requires a <code>serve:</code> section in <code>mallops.yaml</code> and a
+  <code>runs/latest.json</code> record in the store whose <code>pipeline</code> matches <code>name</code> in <code>mallops.yaml</code>. The
+  server resolves <code>serve.package</code> (<code>&lt;block&gt;.&lt;port&gt;</code>) from <code>latest.json</code>'s <code>outputs</code>. If no matching
+  successful run exists, startup fails with:
   <div class="highlight"><pre><span></span><code>error: no successful run: run `mallops run` first
 </code></pre></div></li>
-<li><strong>With explicit <code>PACKAGE_ID</code>:</strong> loads that <code>ArtifactId</code> directly from the store configured in
+<li><strong>With <code>model:&lt;name&gt;@&lt;version|stage&gt;</code>:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> resolves the package from the
+  <a href="../models/">model registry</a> in the configured store, where <code>&lt;selector&gt;</code> is either a version number
+  (e.g. <code>model:churn@2</code>) or a stage (<code>staging</code>, <code>production</code>, or <code>archived</code>, e.g.
+  <code>model:churn@production</code>). Does not require a <code>serve:</code> section or <code>runs/latest.json</code> (<code>serve.host</code>
+  and <code>serve.port</code> still apply if present). Omitting <code>@&lt;version|stage&gt;</code> (e.g. <code>model:churn</code>) fails
+  with <code>invalid model reference \</code>model:churn`: expected model:<name>@<version|stage><code>; a missing
+  model or unresolved version/stage fails with</code>model `<name>` not found<code>or</code>model `<name>` has no version or stage `<selector>``.</li>
+<li><strong>With an explicit <code>PACKAGE_ID</code>:</strong> loads that <code>ArtifactId</code> directly from the store configured in
   <code>mallops.yaml</code>. <code>mallops.yaml</code> is still required to locate and open the store.</li>
 <li><strong>Persistent store required:</strong> <code>mallops serve</code> requires a persistent store (<code>store.kind: local</code>,
   or <code>object</code> on an <code>s3://</code>, <code>gs://</code> or <code>az://</code> URL). Configuring <code>store.kind: memory</code> (or <code>object</code> on <code>memory://</code>) fails with:
@@ -2396,10 +2403,17 @@ every hot-swap. See <a href="../../SPEC/#41-trust-model">SPEC §4.1 Trust model<
 quality gate skips <code>std/package</code> or any node fails, <code>runs/latest.json</code> stays on the previous
 accepted package.</p>
 <p>On <strong>Unix</strong>, sending <code>SIGHUP</code> (<code>kill -HUP &lt;pid&gt;</code>) reloads the server without dropping traffic:</p>
-<div class="highlight"><pre><span></span><code><span class="c1"># 1. Retrain and promote a new package (updates runs/latest.json only if all nodes succeed)</span>
+<div class="highlight"><pre><span></span><code><span class="c1"># 1. Retrain and produce a new package (updates runs/latest.json only if all nodes succeed)</span>
 mallops<span class="w"> </span>run
 
-<span class="c1"># 2. Hot-swap the running server to the newly promoted package</span>
+<span class="c1"># 2. Hot-swap the running server to the latest package</span>
+<span class="nb">kill</span><span class="w"> </span>-HUP<span class="w"> </span>&lt;pid&gt;
+</code></pre></div>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span> When started with a registry reference such as <code>mallops serve model:churn@production</code>,
+<code>SIGHUP</code> re-resolves the selector against the <a href="../models/">model registry</a>. Promoting a new version
+or rolling back to an older one takes effect with zero downtime and no restart:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># Rollout v2 (or rollback to v1) without restarting the server</span>
+mallops<span class="w"> </span>models<span class="w"> </span>promote<span class="w"> </span>churn<span class="w"> </span><span class="m">2</span><span class="w"> </span>production
 <span class="nb">kill</span><span class="w"> </span>-HUP<span class="w"> </span>&lt;pid&gt;
 </code></pre></div>
 <h3 id="continuity-guarantees">Continuity guarantees<a class="headerlink" href="#continuity-guarantees" title="Permanent link">&para;</a></h3>
@@ -2407,8 +2421,9 @@ mallops<span class="w"> </span>run
 <li><strong>Early signal installation:</strong> the CLI installs the <code>SIGHUP</code> handler before
   <code>Server::new</code> and the initial load, so a signal arriving during startup never terminates the process.</li>
 <li><strong>Metadata-only reload:</strong> on <code>SIGHUP</code>, the CLI re-reads <code>runs/latest.json</code> from the store using
-  the same <code>pipeline</code> name and <code>serve.package</code> reference configured at startup (<code>mallops.yaml</code> is
-  not re-read) and calls <code>ServeHandle::swap</code>.</li>
+  the same <code>pipeline</code> name and <code>serve.package</code> reference configured at startup — or re-resolves
+  <code>model:&lt;name&gt;@&lt;version|stage&gt;</code> from the model registry — (<code>mallops.yaml</code> is not re-read) and
+  calls <code>ServeHandle::swap</code>.</li>
 <li><strong>No-op on unchanged id:</strong> if the resolved <code>ArtifactId</code> matches the active package, <code>swap</code>
   returns <code>Ok(false)</code> without reloading.</li>
 <li><strong>Build before swap:</strong> the new state (<code>Package::load</code> into a fresh temporary directory, the
@@ -2420,9 +2435,10 @@ mallops<span class="w"> </span>run
 <li><strong>Serialized swaps:</strong> reloads are serialized through an async mutex so rapid <code>SIGHUP</code> signals do
   not load multiple packages concurrently.</li>
 <li><strong>Failure keeps the old package:</strong> if <code>latest.json</code> is unreadable, its <code>pipeline</code> does not match,
-  or loading the new package fails (including trust gate rejection), a warning is emitted (a
-  <code>warning: ...</code> line on stderr from the CLI for <code>latest.json</code> problems, a <code>tracing</code> <code>warn</code> from
-  <code>mallops-std</code> for load and trust failures) and the server continues serving the previous package without interruption.</li>
+  the registry selector no longer resolves (e.g. the stage was vacated), or loading the new package
+  fails (including trust gate rejection), a warning is emitted (a <code>warning: SIGHUP reload failed: ...</code>
+  line on stderr from the CLI for resolution problems, a <code>tracing</code> <code>warn</code> from <code>mallops-std</code> for
+  load and trust failures) and the server continues serving the previous package without interruption.</li>
 <li><strong>Schema change warning:</strong> if the new package has a different <code>io_schema</code>, the swap completes and
   logs a <code>tracing</code> <code>warn</code> (<code>mallops-std</code>).</li>
 <li><strong>Health and readiness update:</strong> <code>GET /health</code> and <code>GET /ready</code> immediately report the new

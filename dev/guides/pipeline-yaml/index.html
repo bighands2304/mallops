@@ -611,6 +611,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#register" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        register
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#annotated-example-exampleschurnmallopsyaml" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1771,6 +1782,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#register" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        register
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#annotated-example-exampleschurnmallopsyaml" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1846,7 +1868,7 @@
 
 
 <h1 id="pipeline-yaml-mallopsyaml">Pipeline YAML (<code>mallops.yaml</code>)<a class="headerlink" href="#pipeline-yaml-mallopsyaml" title="Permanent link">&para;</a></h1>
-<p>A <code>mallops.yaml</code> file declares a finite batch DAG (<code>blocks:</code>), where artifacts and lineage are stored (<code>store:</code>, <code>lineage:</code>), and optionally which packaged output <a href="../../reference/serve/"><code>mallops serve</code></a> exposes over HTTP (<code>serve:</code>).</p>
+<p>A <code>mallops.yaml</code> file declares a finite batch DAG (<code>blocks:</code>), where artifacts and lineage are stored (<code>store:</code>, <code>lineage:</code>), optionally which packaged output <a href="../../reference/serve/"><code>mallops serve</code></a> exposes over HTTP (<code>serve:</code>), and optionally which <a href="../../reference/models/">model registry</a> entry <code>mallops run</code> registers that package under (<code>register:</code>).</p>
 <p>In marshmallow terms, the YAML file is the skewer: it decides which blocks go on and how they connect (each block's <code>in:</code> sets the order, not its place in the file). 🍡</p>
 <p>Every configuration struct uses strict parsing (<code>deny_unknown_fields</code>): unknown keys, duplicate node IDs in <code>blocks:</code>, and duplicate port names in <code>blocks.&lt;node&gt;.in:</code> are rejected with file, line, and column diagnostics. YAML alias bombs and excessive nesting depth are also rejected.</p>
 <h2 id="top-level-structure">Top-level structure<a class="headerlink" href="#top-level-structure" title="Permanent link">&para;</a></h2>
@@ -1902,6 +1924,13 @@
 <td>omitted</td>
 <td style="text-align: center;">No</td>
 <td>Optional HTTP serving settings read by <code>mallops serve</code> (outside the DAG).</td>
+</tr>
+<tr>
+<td><code>register</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
+<td><a href="#register"><code>RegisterConfig</code></a></td>
+<td>omitted</td>
+<td style="text-align: center;">No</td>
+<td>Optional post-run model registration read by <code>mallops run</code> (requires <code>serve:</code>).</td>
 </tr>
 </tbody>
 </table>
@@ -2120,7 +2149,7 @@
 </tbody>
 </table>
 <ul>
-<li><strong>Scope:</strong> applies only to string values (recursively in objects/arrays) inside <code>store.path</code>, <code>lineage[*].with</code>, and <code>blocks.&lt;node&gt;.with</code>. Object keys, primitives, <code>name</code>, <code>use</code>, <code>in</code>, and <code>serve</code> are untouched.</li>
+<li><strong>Scope:</strong> applies only to string values (recursively in objects/arrays) inside <code>store.path</code>, <code>lineage[*].with</code>, and <code>blocks.&lt;node&gt;.with</code>. Object keys, primitives, <code>name</code>, <code>use</code>, <code>in</code>, <code>serve</code>, and <code>register</code> are untouched.</li>
 <li><strong>Missing env vars &amp; no re-scanning:</strong> an unset <code>${env:NAME}</code> fails loading immediately; expanded text is never re-parsed for nested <code>${env:...}</code> or <code>${secret:...}</code> tokens.</li>
 <li><strong>Other <code>${...}</code> syntax:</strong> expressions without <code>env:</code> or <code>secret:</code> (such as <code>${HOME}</code> or <code>${USER:-root}</code>) stay literal.</li>
 <li><strong>Secret isolation:</strong> <code>${secret:NAME}</code> is syntax-checked at load time (<code>[A-Za-z0-9_]+</code>, closing <code>}</code> required) and left symbolic. At runtime, the CLI's <code>EnvSecretProvider</code> reads <code>MALLOPS_SECRET_&lt;NAME&gt;</code> into an opaque <code>Secret</code> (prints <code>***</code>, cannot be serialized) — see <a href="../../security/#secret-handling">Security: Secret handling</a>.</li>
@@ -2134,8 +2163,44 @@
 <p>Optional top-level section read by <a href="../../reference/serve/#precedence-and-defaults"><code>mallops serve</code></a> — it sits <strong>outside <code>blocks:</code></strong> (<a href="../../adr/0007-core-contracts-revision/#d5-serve-outside-the-batch-dag">ADR-0007 D5</a>), since online HTTP serving is not a finite batch step.</p>
 <ul>
 <li>Fields: <code>package</code> (required <code>&lt;node&gt;.&lt;output&gt;</code> referencing a <code>package</code> output port), <code>host</code> (default <code>"127.0.0.1"</code>), and <code>port</code> (default <code>8080</code>; <code>0</code> = OS-assigned). CLI flags override <code>serve:</code>.</li>
-<li><code>mallops run</code> never starts a server; it updates <code>runs/latest.json</code> when every node succeeds with zero skips, and <code>mallops serve</code> resolves <code>serve.package</code> from there (or from an explicit <code>PACKAGE_ID</code>).</li>
+<li><code>mallops run</code> never starts a server; it updates <code>runs/latest.json</code> when every node succeeds with zero skips, and <code>mallops serve</code> resolves <code>serve.package</code> from there (or from a registry reference <code>model:&lt;name&gt;@&lt;version|stage&gt;</code> or an explicit <code>PACKAGE_ID</code>).</li>
 <li>Placing <code>serve:</code> under <code>blocks:</code> fails schema parsing, and <code>Stage::Serve</code> blocks inside <code>blocks:</code> are rejected by <code>mallops validate</code>.</li>
+</ul>
+<hr />
+<h2 id="register"><code>register</code><a class="headerlink" href="#register" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p>Optional top-level section that registers the <code>serve.package</code> artifact in the <a href="../../reference/models/">model registry</a> at the end of a successful <code>mallops run</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">package</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">package.package</span>
+<span class="nt">register</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Type</th>
+<th>Default</th>
+<th style="text-align: center;">Required</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>model</code></td>
+<td><code>string</code></td>
+<td>—</td>
+<td style="text-align: center;">Yes</td>
+<td>Registry model name (validated by <code>mallops validate</code> with the <a href="../../reference/models/#names">model name rule</a>). Does not support <code>${env:NAME}</code>.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Requires <code>serve:</code> and a persistent store:</strong> <code>mallops validate</code> rejects <code>register:</code> without <code>serve:</code> (<code>register: needs a \</code>serve:` section (its package is the one registered)<code>), and</code>mallops run<code>rejects</code>store.kind: memory<code>(or</code>object<code>on</code>memory://<code>) before running any block (</code>error: register: needs a persistent store`).</li>
+<li><strong>Same success condition as <code>runs/latest.json</code>:</strong> registration runs only when every node finishes <code>Succeeded</code> with <code>0</code> skipped nodes. If a quality gate skips packaging or any node fails, nothing is registered.</li>
+<li><strong>Idempotent:</strong> if any existing version of <code>register.model</code> already holds the same <code>package</code> <code>ArtifactId</code>, no new version is added (<code>&lt;model&gt;: package already version &lt;N&gt;, not registered</code>).</li>
+<li><strong>No auto-promote:</strong> registered versions have no stage; promote explicitly with <code>mallops models promote &lt;model&gt; &lt;version&gt; production</code>.</li>
+<li><strong>Failure:</strong> if registration fails after the run succeeded, <code>mallops run</code> exits <code>1</code> with <code>error: run succeeded but register of model `&lt;model&gt;` failed</code>.</li>
 </ul>
 <hr />
 <h2 id="annotated-example-exampleschurnmallopsyaml">Annotated example: <code>examples/churn/mallops.yaml</code><a class="headerlink" href="#annotated-example-exampleschurnmallopsyaml" title="Permanent link">&para;</a></h2>
@@ -2264,7 +2329,7 @@
 <p><code>mallops validate</code> runs in two phases:</p>
 <ol>
 <li><strong>Parse &amp; interpolate:</strong> YAML parsing, <code>version</code> check, and <code>${env:NAME}</code> expansion — stops at the first error.</li>
-<li><strong>Validate &amp; check backends:</strong> single-pass DAG, port, config, and <code>serve.package</code> validation (prints <strong>every</strong> error at once), followed by store/lineage backend checks.</li>
+<li><strong>Validate &amp; check backends:</strong> single-pass DAG, port, config, <code>serve.package</code>, and <code>register</code> validation (prints <strong>every</strong> error at once), followed by store/lineage backend checks.</li>
 </ol>
 <table>
 <thead>

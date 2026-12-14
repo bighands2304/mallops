@@ -864,6 +864,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#automatic-registration-register-in-mallopsyaml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Automatic registration (register: in mallops.yaml)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#serving-and-evaluating-from-the-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Serving and evaluating from the registry
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#show-output" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1688,6 +1710,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#automatic-registration-register-in-mallopsyaml" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Automatic registration (register: in mallops.yaml)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#serving-and-evaluating-from-the-registry" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Serving and evaluating from the registry
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#show-output" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1850,6 +1894,35 @@ kept.</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>models<span class="w"> </span>promote<span class="w"> </span>churn<span class="w"> </span><span class="m">2</span><span class="w"> </span>production<span class="w">   </span><span class="c1"># v2 live, previous production archived</span>
 mallops<span class="w"> </span>models<span class="w"> </span>promote<span class="w"> </span>churn<span class="w"> </span><span class="m">1</span><span class="w"> </span>production<span class="w">   </span><span class="c1"># rollback: v1 live again, v2 archived</span>
 </code></pre></div>
+<h2 id="automatic-registration-register-in-mallopsyaml">Automatic registration (<code>register:</code> in <code>mallops.yaml</code>)<a class="headerlink" href="#automatic-registration-register-in-mallopsyaml" title="Permanent link">&para;</a></h2>
+<p>Instead of running <code>mallops models register</code> by hand after every run, add a top-level <code>register:</code>
+section alongside <code>serve:</code> in <a href="../../guides/pipeline-yaml/#register"><code>mallops.yaml</code></a>:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">package</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">package.package</span>
+<span class="nt">register</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
+</code></pre></div>
+<ul>
+<li>Requires <code>serve:</code> (validated by <code>mallops validate</code>, along with <code>register.model</code>) and a persistent
+  store (checked by <code>mallops run</code> before running the DAG).</li>
+<li>After a completely successful <code>mallops run</code> (same condition as <code>runs/latest.json</code>: every node
+  <code>Succeeded</code>, <code>0</code> skipped), registers the <code>serve.package</code> artifact under <code>register.model</code> with the
+  run ID.</li>
+<li><strong>Idempotent:</strong> if any existing version of <code>register.model</code> already holds that exact package ID,
+  no new version is created (<code>&lt;model&gt;: package already version &lt;N&gt;, not registered</code>).</li>
+<li><strong>No auto-promote:</strong> new versions start with stage <code>none</code>; promote explicitly with
+  <code>mallops models promote</code>.</li>
+</ul>
+<h2 id="serving-and-evaluating-from-the-registry">Serving and evaluating from the registry<a class="headerlink" href="#serving-and-evaluating-from-the-registry" title="Permanent link">&para;</a></h2>
+<ul>
+<li><strong>Serving (<code>mallops serve</code>):</strong> pass <code>model:&lt;name&gt;@&lt;version|stage&gt;</code> (e.g.
+  <code>mallops serve model:churn@production</code> or <code>model:churn@2</code>) to resolve the package from the
+  registry. On Unix, <code>kill -HUP &lt;pid&gt;</code> re-resolves the selector, so <code>mallops models promote</code> +
+  <code>SIGHUP</code> performs a zero-downtime rollout or rollback. See <a href="../serve/"><code>mallops serve</code></a>.</li>
+<li><strong>Regression gate (<code>std/evaluate.*</code>):</strong> set <code>gate.baseline: &lt;model&gt;</code> (and optional
+  <code>max_regression</code>) to compare candidate metrics against the current <code>production</code> version of a
+  registered model. See <a href="../evaluate/#quality-gate-semantics"><code>std/evaluate</code></a>.</li>
+</ul>
 <h2 id="show-output"><code>show</code> output<a class="headerlink" href="#show-output" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>model: churn
 production: 2 (package 9c04e1a7…)
@@ -1932,7 +2005,9 @@ and <strong>inputs</strong>; <code>history</code> lists the transitions, oldest 
   same model can still overwrite each other. A compare-and-swap in the store arrives with
   <a href="https://github.com/bighands2304/mallops/issues/120"><code>#120</code></a>. Stage promotions are append-only and
   safe to run concurrently, though concurrent promotions to <code>production</code> resolve by ULID order.</li>
-<li>Stage changes do not redeploy anything: a running <a href="../serve/"><code>mallops serve</code></a> is not affected.</li>
+<li>Stage changes do not redeploy automatically: a running <a href="../serve/"><code>mallops serve</code></a> started with
+  <code>model:&lt;name&gt;@&lt;stage&gt;</code> switches to the newly promoted version only after receiving <code>SIGHUP</code> on
+  Unix (or after a restart).</li>
 </ul>
 <h2 id="library-api">Library API<a class="headerlink" href="#library-api" title="Permanent link">&para;</a></h2>
 <p><code>mallops_core::models</code> exposes <code>register</code>, <code>promote</code>, <code>load</code> and <code>list</code> as functions over

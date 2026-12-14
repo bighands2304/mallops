@@ -1926,7 +1926,7 @@ importance on the same <code>model</code> and <code>test</code> inputs, see
 <td><code>gate</code></td>
 <td>object</td>
 <td>none</td>
-<td>Optional quality gate: <code>{ metric, min?, max?, on_fail? }</code>.</td>
+<td>Optional quality gate: <code>{ metric, min?, max?, baseline?, max_regression?, on_fail? }</code>.</td>
 </tr>
 </tbody>
 </table>
@@ -1960,6 +1960,18 @@ importance on the same <code>model</code> and <code>test</code> inputs, see
 <td>Finite inclusive upper bound (<code>value &lt;= max</code>).</td>
 </tr>
 <tr>
+<td><code>baseline</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
+<td>string</td>
+<td>none</td>
+<td>Registry model name (validated with the <a href="../models/#names">model name rule</a>) whose current <code>production</code> version the candidate must not regress against. Combinable with <code>min</code> / <code>max</code>.</td>
+</tr>
+<tr>
+<td><code>max_regression</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
+<td><code>f64</code></td>
+<td><code>0.0</code> (when <code>baseline</code> is set)</td>
+<td>Finite absolute tolerance (<code>&gt;= 0</code>) for the <code>baseline</code> comparison. Rejected if <code>baseline</code> is not set.</td>
+</tr>
+<tr>
 <td><code>on_fail</code></td>
 <td><code>skip</code> | <code>fail</code></td>
 <td><code>skip</code></td>
@@ -1970,9 +1982,10 @@ importance on the same <code>model</code> and <code>test</code> inputs, see
 <p>Validation rules (<code>validate_config</code>):</p>
 <ul>
 <li>A gate <code>metric</code> not belonging to the block's task is rejected.</li>
-<li><code>gate</code> must specify at least one of <code>min</code> or <code>max</code>. Specifying both is allowed (closed interval
-  <code>[min, max]</code>, endpoints inclusive) as long as <code>min &lt;= max</code>.</li>
+<li><code>gate</code> must specify at least one of <code>min</code>, <code>max</code>, or <code>baseline</code> (<code>gate needs \</code>min`, `max` and/or `baseline`<code>). Specifying</code>min<code>and</code>max<code>together is allowed (closed interval</code>[min, max]<code>, endpoints inclusive) as long as</code>min &lt;= max<code>, and both remain combinable with</code>baseline`.</li>
 <li>Non-finite <code>min</code> or <code>max</code> values (<code>NaN</code>, <code>±inf</code>) are rejected.</li>
+<li>When <code>baseline</code> is set, its value is validated as a <a href="../models/#names">model registry name</a> at parse/validate time.</li>
+<li><code>max_regression</code> requires <code>baseline</code> (<code>gate \</code>max_regression` needs `baseline`<code>) and must be finite and</code>&gt;= 0<code>(</code>gate `max_regression` must be finite and &gt;= 0`).</li>
 <li>Setting <code>positive</code> on <code>std/evaluate.regression</code> or <code>std/evaluate.clustering</code> is rejected.</li>
 <li>Setting <code>label</code> on classification/regression, or omitting <code>label</code> / setting <code>target</code> on
   <code>std/evaluate.clustering</code>, is rejected.</li>
@@ -2104,7 +2117,7 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
 <li><code>label</code>: ground-truth label column name (clustering)</li>
 <li><code>rows</code>: number of evaluated rows</li>
 <li><code>positive</code>: positive class label (present only for binary classification)</li>
-<li><code>gate</code>: present only when <code>with.gate</code> is configured (<code>{ "metric", "min"?, "max"?, "on_fail", "passed" }</code>)</li>
+<li><code>gate</code>: present only when <code>with.gate</code> is configured (<code>{ "metric", "min"?, "max"?, "baseline"?, "max_regression"?, "on_fail", "passed" }</code>). The production version number and metric value are <strong>not</strong> included here (they appear only in the skip/fail reason), so promoting a model that does not change the verdict does not change the <code>metrics</code> <code>ArtifactId</code> (or downstream <code>package</code> <code>ArtifactId</code>).</li>
 <li>No timestamps, run IDs, or block-written <code>parents</code> (the runtime injects <code>parents</code> on commit).</li>
 </ul>
 <h2 id="quality-gate-semantics">Quality gate semantics<a class="headerlink" href="#quality-gate-semantics" title="Permanent link">&para;</a></h2>
@@ -2113,8 +2126,14 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
 <li>If the gate's <code>metric</code> was not computed at runtime (for example <code>roc_auc</code> in multiclass
   classification or when the predictor does not emit probabilities), the block returns
   <code>Error::Config</code> regardless of <code>on_fail</code>.</li>
-<li>The gate passes iff <code>min.is_none_or(|m| v &gt;= m) &amp;&amp; max.is_none_or(|m| v &lt;= m)</code> (inclusive
-  endpoints; non-finite metrics fail before the gate check).</li>
+<li>The gate passes iff <code>value</code> is not <code>NaN</code>, satisfies <code>min</code> (<code>value &gt;= min</code>) and <code>max</code> (<code>value &lt;= max</code>) when configured (inclusive endpoints; non-finite metrics also fail before the gate check), and — when <code>baseline</code> is configured — does not regress against the current <code>production</code> version of that model beyond <code>max_regression</code> (default <code>0.0</code>):</li>
+<li><strong>Baseline comparison</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>:<ul>
+<li>Looks up the <code>production</code> version of <code>baseline</code> in the <a href="../models/">model registry</a>. If the model does not exist or has no <code>production</code> version, the baseline check <strong>passes</strong> (any <code>min</code>/<code>max</code> bounds are still enforced).</li>
+<li>If a <code>production</code> version exists, reads <code>gate.metric</code> from the <code>metrics</code> parent artifact packaged with that production version (<code>metrics.json</code>). If the production package is missing, has no packaged <code>metrics</code> artifact, or does not contain <code>gate.metric</code>, the block fails with <code>Error::Runtime</code> (<code>production version &lt;N&gt; of \</code><name>` has no metrics/<metric>; promote a version packaged with metrics or remove `baseline``).</li>
+<li><strong>Direction:</strong> <code>rmse</code> and <code>mae</code> are lower-is-better (<code>value &lt;= prod + max_regression</code>); all other metrics (<code>accuracy</code>, <code>precision</code>, <code>recall</code>, <code>f1</code>, <code>roc_auc</code>, <code>r2</code>, <code>homogeneity</code>, <code>completeness</code>, <code>v_measure</code>) are higher-is-better (<code>value &gt;= prod - max_regression</code>). Ties pass; <code>NaN</code> fails.</li>
+<li>On baseline failure, the reason is <code>gate failed: &lt;metric&gt; = &lt;value&gt; regressed vs production version &lt;N&gt; of \</code><name>` (<prod>, tolerance <tol>)`.</li>
+</ul>
+</li>
 <li><strong>Passed:</strong> returns <code>BlockOutcome::Produced</code> with <code>metrics</code>.</li>
 <li><strong>Failed with <code>on_fail: skip</code> (default):</strong></li>
 <li>Returns <code>BlockOutcome::Skipped { reason, outputs }</code> (e.g. <code>"gate failed: f1 = 0.75 &lt; min 0.8"</code>).
@@ -2135,10 +2154,15 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
     <code>runs/latest.json</code> unchanged, and <code>mallops run</code> exits <code>1</code>.</li>
 </ul>
 <h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
-<p><code>CachePolicy::Deterministic { extra_hash: None }</code>.</p>
+<p><span class="md-badge md-badge--changed">Changed in v0.2.0</span></p>
 <ul>
-<li>Same inputs, config, node <code>seed:</code>, and block version hit the cache when the previous run
-  <code>Succeeded</code>. <code>Skipped</code> and <code>Failed</code> runs are never cached.</li>
+<li><strong>Without <code>gate.baseline</code>:</strong> <code>CachePolicy::Deterministic { extra_hash: None }</code>.</li>
+<li><strong>With <code>gate.baseline</code>:</strong> <code>CachePolicy::Deterministic { extra_hash: Some(...) }</code>, hashing the
+  current <code>production</code> version number and package ID of <code>baseline</code> (or <code>none</code> when no production
+  version exists). Promoting a different version to <code>production</code> changes <code>extra_hash</code> and
+  invalidates the cache so <code>std/evaluate.*</code> re-runs against the new production baseline.</li>
+<li>Same inputs, config, node <code>seed:</code>, block version, and <code>extra_hash</code> hit the cache when the
+  previous run <code>Succeeded</code>. <code>Skipped</code> and <code>Failed</code> runs are never cached.</li>
 <li>Changing metric computation semantics requires bumping <code>BlockSpec.version</code>.</li>
 </ul>
 <h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
@@ -2151,7 +2175,7 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
 </thead>
 <tbody>
 <tr>
-<td>Unknown field, invalid gate <code>metric</code> for task, neither <code>min</code> nor <code>max</code> set, <code>min &gt; max</code>, non-finite <code>min</code>/<code>max</code>, <code>positive</code> on regression/clustering, <code>label</code> on classification/regression, missing <code>label</code> or set <code>target</code> on clustering, <code>${secret:</code> in config</td>
+<td>Unknown field, invalid gate <code>metric</code> for task, none of <code>min</code>/<code>max</code>/<code>baseline</code> set, <code>min &gt; max</code>, non-finite <code>min</code>/<code>max</code>, invalid <code>baseline</code> model name, <code>max_regression</code> without <code>baseline</code>, negative or non-finite <code>max_regression</code>, <code>positive</code> on regression/clustering, <code>label</code> on classification/regression, missing <code>label</code> or set <code>target</code> on clustering, <code>${secret:</code> in config</td>
 <td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated into <code>Error::Validation</code> under <code>blocks.&lt;id&gt;.with</code>)</td>
 </tr>
 <tr>
@@ -2161,6 +2185,10 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
 <tr>
 <td>Gate <code>metric</code> not available at runtime (e.g. <code>roc_auc</code> omitted)</td>
 <td><code>Error::Config</code></td>
+</tr>
+<tr>
+<td>Production version of <code>gate.baseline</code> has no packaged <code>metrics</code> artifact or lacks <code>gate.metric</code></td>
+<td><code>Error::Runtime</code></td>
 </tr>
 <tr>
 <td>Missing <code>flavor</code> in model manifest, missing <code>target</code>, <code>with.target</code> differing from <code>metadata["target"]</code>, or missing target/label/feature column</td>
@@ -2200,8 +2228,10 @@ computed metric names to finite <code>f64</code> values with keys sorted lexicog
   inputs, and after <code>predict_batch</code>, but does not interrupt an in-flight <code>predict_batch</code> call. For
   <a href="../predictor/#externalpythonpredictor"><code>ExternalPythonPredictor</code></a>, in-flight calls are already
   bounded by the worker's per-request timeout (default 30 s).</li>
-<li><strong>No production-model comparison in v0.1:</strong> comparing metrics against the current production model
-  in a registry is planned for v0.2 (<a href="../../SPEC/#36-model-evaluation">SPEC §3.6</a>).</li>
+<li><strong>Baseline metric comes from the production version's own test set:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>
+  <code>gate.baseline</code> reads the metric recorded in the <code>metrics</code> artifact packaged with the production
+  version — it does <strong>not</strong> re-evaluate the production model on the current run's <code>test</code> split.
+  Use <code>max_regression</code> to absorb expected variance when the test set changes between runs.</li>
 <li><strong>Shared standard <code>PredictorRegistry</code> in v0.1:</strong> <code>register_std</code> builds a single
   <code>PredictorRegistry</code> with <code>register_std_predictors</code> and shares it across the evaluate blocks;
   injecting custom predictors from library code is out of scope for v0.1.</li>

@@ -1931,6 +1931,10 @@ Do <strong>not</strong> package or distribute <code>kNN</code> or <code>k-means<
 <li><code>std/external</code> rejects <code>${secret:...}</code> in <code>with:</code>; declare names under <code>secrets:</code> instead so values are injected via child env and redacted to <code>***</code> in captured logs.</li>
 <li><code>mallops serve --auth-token-secret &lt;NAME&gt;</code> hashes the token with BLAKE3 on startup, discards the raw <code>Secret</code>, and compares bearer tokens in constant time.</li>
 </ul>
+<div class="admonition warning">
+<p class="admonition-title">Do not put secrets in <code>${env:…}</code></p>
+<p><code>${env:NAME}</code> values referenced in block <code>with:</code> strings are recorded in <code>runs/&lt;run-id&gt;/config.json</code> (in the <code>env</code> map), shown by <code>mallops runs compare</code> and <code>mallops runs list --json</code>, and sent to MLflow as <code>env.&lt;NAME&gt;</code> params on the parent run. Always use <code>${secret:NAME}</code> (backed by <code>MALLOPS_SECRET_&lt;NAME&gt;</code>) for credentials and tokens. As a safeguard, <code>${env:MALLOPS_SECRET_*}</code> names are excluded from the recorded <code>env</code> map with a <code>warning:</code> on stderr.</p>
+</div>
 <h2 id="hardening-mallops-serve">Hardening <code>mallops serve</code><a class="headerlink" href="#hardening-mallops-serve" title="Permanent link">&para;</a></h2>
 <p>Built-in protections in <code>mallops serve</code> (see the <a href="../reference/serve/"><code>mallops serve</code> reference</a> for all flags, defaults, middleware order, status codes, and timeout caveats):</p>
 <ul>

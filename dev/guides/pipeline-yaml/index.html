@@ -2001,7 +2001,7 @@
 <span class="w">      </span><span class="nt">timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span><span class="w">             </span><span class="c1"># default</span>
 
 <span class="c1"># JSON file plus an MLflow tracking server (a run per pipeline run, nested run per node)</span>
-<span class="c1"># Every node's `with:` is sent as MLflow params: credentials only as ${secret:NAME}</span>
+<span class="c1"># Block `with:` and recorded `${env:…}` values are sent as MLflow params: credentials only as ${secret:NAME}</span>
 <span class="nt">lineage</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">json</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">sink</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mlflow</span>
@@ -2108,7 +2108,7 @@
 <td><code>store.path</code>, <code>lineage[*].with</code>, <code>blocks.&lt;node&gt;.with</code></td>
 <td><code>[A-Za-z0-9_]+</code></td>
 <td>At YAML load time</td>
-<td>Substituted into config strings, cache keys, and <code>config.json</code>.</td>
+<td>Substituted into config strings and cache keys; variables used in block <code>with:</code> strings are recorded in <code>runs/&lt;id&gt;/config.json</code> (<code>env</code> map), shown by <code>mallops runs</code>, and sent to MLflow as parent <code>env.&lt;NAME&gt;</code> params (excluding <code>MALLOPS_SECRET_*</code> with a warning).</td>
 </tr>
 <tr>
 <td><code>${secret:NAME}</code></td>
@@ -2127,7 +2127,7 @@
 </ul>
 <div class="admonition warning">
 <p class="admonition-title">Never pass secrets through <code>${env:NAME}</code></p>
-<p><code>${env:NAME}</code> values are expanded into <code>with:</code> at load time and can end up in <code>config.json</code> (<code>std/external</code>), cache keys, or logs. Always use <code>${secret:NAME}</code> (backed by <code>MALLOPS_SECRET_&lt;NAME&gt;</code>) for credentials and tokens.</p>
+<p><code>${env:NAME}</code> values used in block <code>with:</code> strings are recorded in <code>runs/&lt;id&gt;/config.json</code> (<code>env</code> map), shown by <code>mallops runs compare</code> and <code>mallops runs list --json</code>, and sent to MLflow as <code>env.&lt;NAME&gt;</code> params on the parent run (in addition to entering cache keys, <code>std/external</code> workdir <code>config.json</code>, or logs). Always use <code>${secret:NAME}</code> (backed by <code>MALLOPS_SECRET_&lt;NAME&gt;</code>) for credentials and tokens. Names prefixed with <code>MALLOPS_SECRET_</code> are excluded from the recorded <code>env</code> map with a <code>warning:</code> on stderr, but should still be referenced via <code>${secret:…}</code> instead.</p>
 </div>
 <hr />
 <h2 id="serve"><code>serve</code><a class="headerlink" href="#serve" title="Permanent link">&para;</a></h2>

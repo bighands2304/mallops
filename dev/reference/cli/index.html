@@ -2201,7 +2201,7 @@ mallops<span class="w"> </span>validate<span class="w"> </span>-f<span class="w"
 <li><strong>Lineage &amp; git commit:</strong> runs <code>git rev-parse HEAD</code> (best effort) in the pipeline directory and records it in the <code>RunStarted</code> lineage event.</li>
 <li><strong>Cancellation:</strong> <code>Ctrl-C</code> (<code>SIGINT</code>) cancels the run cooperatively so blocks (such as <a href="../external/"><code>std/external</code></a>) can stop child processes cleanly.</li>
 <li><strong>Output format:</strong> prints one line per node in topological order (<code>&lt;node&gt; &lt;status&gt;[ (cached)] &lt;ms&gt;ms[: &lt;detail&gt;]</code>), followed by a run summary line with the ULID run ID and per-status counts.</li>
-<li><strong><code>runs/&lt;run-id&gt;/config.json</code>:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> written in store metadata for every completed run (including failed, cancelled, and skipped runs; omitted only if <code>Runtime::run</code> itself returns an error and produces no run ID). Records <code>{"v":1,"pipeline":"&lt;name&gt;","blocks":{…}}</code> as written in the YAML (<code>${env:…}</code> and <code>${secret:…}</code> stay literal; no environment or secret values are saved). Write errors log a <code>warning:</code> on stderr and never fail the run.</li>
+<li><strong><code>runs/&lt;run-id&gt;/config.json</code>:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> written in store metadata for every completed run (including failed, cancelled, and skipped runs; omitted only if <code>Runtime::run</code> itself returns an error and produces no run ID). Records <code>{"v":1,"pipeline":"&lt;name&gt;","blocks":{…},"env":{…}}</code>, where <code>blocks</code> is serialized as written in the YAML (<code>${env:…}</code> and <code>${secret:…}</code> stay literal) and <code>env</code> records the resolved string values of <code>${env:NAME}</code> variables referenced in block <code>with:</code> strings (always present on new runs, even <code>{}</code>; variables used only in <code>store.path</code>, <code>lineage[*].with</code>, or unused in <code>with:</code> are omitted; <code>${secret:…}</code> is never recorded, and <code>MALLOPS_SECRET_*</code> names are excluded with a <code>warning:</code> on stderr). Write errors log a <code>warning:</code> on stderr and never fail the run.</li>
 <li><strong><code>runs/latest.json</code>:</strong> updated in store metadata only when every node succeeds and <code>0</code> nodes are skipped. If any node is skipped (for example, a failed quality gate with <code>on_fail: skip</code>), the CLI prints <code>latest.json not updated: &lt;N&gt; skipped</code> and exits <code>0</code>. If any node fails or is cancelled, <code>runs/latest.json</code> is not updated and the CLI exits <code>1</code>.</li>
 </ul>
 <h3 id="example">Example<a class="headerlink" href="#example" title="Permanent link">&para;</a></h3>
@@ -2339,14 +2339,14 @@ mallops<span class="w"> </span>runs<span class="w"> </span><span class="o">[</sp
 <tr>
 <td><code>compare &lt;A&gt; &lt;B&gt;</code></td>
 <td><code>--json</code></td>
-<td>Compare configuration, produced artifacts, and metrics between run <code>&lt;A&gt;</code> and run <code>&lt;B&gt;</code>.</td>
+<td>Compare configuration, recorded <code>${env:…}</code> values, produced artifacts, and metrics between run <code>&lt;A&gt;</code> and run <code>&lt;B&gt;</code>.</td>
 </tr>
 </tbody>
 </table>
 <ul>
 <li><strong>Metrics:</strong> top-level finite numbers read from <code>metrics.json</code> of every <code>kind: metrics</code> artifact produced by a run, named <code>&lt;node&gt;.&lt;metric&gt;</code>.</li>
 <li><strong>Truncated runs:</strong> runs missing a <code>run_started</code> event are skipped with a <code>warning:</code> on stderr.</li>
-<li><strong>Secrets and <code>${env:…}</code>:</strong> <code>runs/&lt;run-id&gt;/config.json</code> stores the YAML as written (<code>${env:…}</code> and <code>${secret:…}</code> stay literal), so neither environment nor secret values are saved or printed. When a node's raw config matches between two runs but its <code>config_hash</code> in lineage differs (because an <code>${env:…}</code> value changed), <code>compare</code> flags the node without printing values. See <a href="../lineage/#reading-runs-mallops-runs">Lineage sinks — Reading runs</a>.</li>
+<li><strong>Secrets and <code>${env:…}</code>:</strong> <code>runs/&lt;run-id&gt;/config.json</code> keeps <code>blocks</code> as written (<code>${env:…}</code> and <code>${secret:…}</code> stay literal) and stores the resolved values of <code>${env:NAME}</code> references used in block <code>with:</code> strings in its top-level <code>env</code> map (excluding <code>MALLOPS_SECRET_*</code> names with a warning). Secret values (<code>${secret:…}</code>) are never saved or printed — do not put secrets in <code>${env:…}</code>. When comparing runs whose <code>config.json</code> both exist but at least one predates the <code>env</code> field, <code>compare</code> falls back to flagging nodes whose <code>config_hash</code> differs without printing values. See <a href="../lineage/#reading-runs-mallops-runs">Lineage sinks — Reading runs</a>.</li>
 </ul>
 <h3 id="mallops-runs-list"><code>mallops runs list</code><a class="headerlink" href="#mallops-runs-list" title="Permanent link">&para;</a></h3>
 <p>Text output prints a table with columns <code>RUN</code>, <code>STARTED</code>, <code>STATUS</code>, <code>PIPELINE</code>, and <code>METRICS</code> (<code>STATUS</code> comes from <code>run_finished</code>, or <code>running</code> if absent; <code>PIPELINE</code> comes from <code>runs/&lt;id&gt;/config.json</code>, or <code>-</code> if absent; <code>METRICS</code> are sorted <code>k=v</code> pairs, or <code>-</code> when the run has none, for example a failed run):</p>
@@ -2356,7 +2356,7 @@ mallops<span class="w"> </span>runs<span class="w"> </span><span class="o">[</sp
 01M9QDC2K8V0Q3JXT1F6Y4ZB7N  2026-12-14T10:15:02.113Z  succeeded  churn-smartcore  eval.accuracy=0.91 eval.f1=0.88
 01M9QDA6H7A2MW78K7D17GR03W  2026-12-14T10:12:29.475Z  succeeded  churn-smartcore  eval.accuracy=0.85 eval.f1=0.82
 </code></pre></div>
-<p>With <code>--json</code>, prints an array of objects (<code>"pipeline"</code> is <code>null</code> when the run has no <code>config.json</code>):</p>
+<p>With <code>--json</code>, prints an array of objects (<code>"pipeline"</code> is <code>null</code> when the run has no <code>config.json</code>; <code>"env"</code> is the recorded <code>env</code> map, or <code>null</code> when <code>config.json</code> is missing or predates <code>env</code>):</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>runs<span class="w"> </span>list<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml<span class="w"> </span>--json
 </code></pre></div>
 <div class="highlight"><pre><span></span><code><span class="p">[</span>
@@ -2365,6 +2365,7 @@ mallops<span class="w"> </span>runs<span class="w"> </span><span class="o">[</sp
 <span class="w">    </span><span class="nt">"started_at"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-12-14T10:15:02.113Z"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"succeeded"</span><span class="p">,</span>
 <span class="w">    </span><span class="nt">"pipeline"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn-smartcore"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"env"</span><span class="p">:</span><span class="w"> </span><span class="p">{},</span>
 <span class="w">    </span><span class="nt">"metrics"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"eval.accuracy"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.91</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"eval.f1"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.88</span>
@@ -2373,18 +2374,20 @@ mallops<span class="w"> </span>runs<span class="w"> </span><span class="o">[</sp
 <span class="p">]</span>
 </code></pre></div>
 <h3 id="mallops-runs-compare"><code>mallops runs compare</code><a class="headerlink" href="#mallops-runs-compare" title="Permanent link">&para;</a></h3>
-<p>Compares <code>&lt;A&gt;</code> (baseline) to <code>&lt;B&gt;</code> across three sections, always printed in this order as <code>config:</code>, <code>artifacts:</code> and <code>metrics:</code> headers with two-space-indented lines and no blank lines between them:</p>
+<p>Compares <code>&lt;A&gt;</code> (baseline) to <code>&lt;B&gt;</code> across four sections, always printed in this order as <code>config:</code>, <code>env:</code>, <code>artifacts:</code> and <code>metrics:</code> headers with two-space-indented lines and no blank lines between them:</p>
 <ul>
-<li><strong><code>config</code></strong>: differing paths as <code>&lt;node&gt;.&lt;path&gt;: &lt;a&gt; -&gt; &lt;b&gt;</code> (for example <code>model.with.max_depth</code> or <code>model.seed</code>; added or removed keys show <code>&lt;absent&gt;</code>; empty mappings are not compared). Nodes with identical raw config but different lineage <code>config_hash</code> follow, as <code>&lt;node&gt;: config differs (values from ${env:…} are not recorded)</code>.</li>
+<li><strong><code>config</code></strong>: differing paths as <code>&lt;node&gt;.&lt;path&gt;: &lt;a&gt; -&gt; &lt;b&gt;</code> (for example <code>model.with.max_depth</code> or <code>model.seed</code>; added or removed keys show <code>&lt;absent&gt;</code>; empty mappings are not compared). Only when both runs have a <code>config.json</code> and at least one is older and lacks <code>env</code>, nodes with identical raw config but different lineage <code>config_hash</code> follow as <code>&lt;node&gt;: config differs (values from ${env:…} are not recorded)</code>. When both runs record <code>env</code>, this fallback is not emitted (so an unexplained <code>config_hash</code> difference, such as a <code>block_version</code> change, is not flagged here).</li>
+<li><strong><code>env</code></strong>: differing <code>${env:NAME}</code> variables from <code>config.json</code>'s <code>env</code> map, as <code>&lt;NAME&gt;: &lt;a&gt; -&gt; &lt;b&gt;</code> with unquoted values (<code>&lt;absent&gt;</code> when missing on one side). Computed only when both runs have <code>env</code> in <code>config.json</code>; otherwise the section is empty (the <code>env:</code> header is still printed).</li>
 <li><strong><code>artifacts</code></strong>: nodes (alphabetical) whose produced artifact ID sets differ, as <code>&lt;node&gt;: &lt;ids a&gt; -&gt; &lt;ids b&gt;</code>; several IDs of a node are separated by <code>,</code> and a node with no output in one run shows <code>&lt;absent&gt;</code>.</li>
 <li><strong><code>metrics</code></strong>: <strong>every</strong> metric of either run (not only the changed ones), as <code>&lt;node&gt;.&lt;metric&gt;: &lt;a&gt; -&gt; &lt;b&gt; (&lt;delta&gt;)</code> with <code>delta = b - a</code> and an explicit sign: <code>(+0.06)</code>, <code>(-0.06)</code>, <code>(+0)</code> for an unchanged metric. A metric present in only one run shows <code>&lt;absent&gt;</code> and no delta.</li>
 </ul>
-<p>If either run ID is unknown, exits <code>1</code> with <code>run not found: &lt;id&gt;</code>. If a run has no <code>config.json</code>, the <code>config</code> section is empty and stderr prints <code>note: run &lt;id&gt; has no config.json</code>.</p>
+<p>If either run ID is unknown, exits <code>1</code> with <code>run not found: &lt;id&gt;</code>. If a run has no <code>config.json</code>, the <code>config</code> and <code>env</code> sections are empty and stderr prints <code>note: run &lt;id&gt; has no config.json</code>.</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>runs<span class="w"> </span>compare<span class="w"> </span>01M9QDA6H7A2MW78K7D17GR03W<span class="w"> </span>01M9QDC2K8V0Q3JXT1F6Y4ZB7N
 </code></pre></div>
 <div class="highlight"><pre><span></span><code>config:
   model.with.max_depth: 4 -&gt; 8
-  features: config differs (values from ${env:…} are not recorded)
+env:
+  DATA_SPLIT: 0.2 -&gt; 0.3
 artifacts:
   eval: 3ed95526… -&gt; b6f4b86f…
   model: 67dd2110… -&gt; 9c04e1a7…
@@ -2392,7 +2395,7 @@ metrics:
   eval.accuracy: 0.85 -&gt; 0.91 (+0.06)
   eval.f1: 0.82 -&gt; 0.88 (+0.06)
 </code></pre></div>
-<p>With <code>--json</code> (absent values in <code>config</code> or <code>metrics</code> are serialized as <code>null</code>; <code>artifacts</code> lists are empty when absent; an unchanged metric has <code>"delta": 0.0</code>):</p>
+<p>With <code>--json</code> (absent values in <code>config</code>, <code>env</code>, or <code>metrics</code> are serialized as <code>null</code>; <code>env</code> is <code>[]</code> when no variables differ or when either run lacks <code>env</code>; <code>env_changed</code> is <code>[]</code> when both runs record <code>env</code> and populated only in the legacy fallback; <code>artifacts</code> lists are empty when absent; an unchanged metric has <code>"delta": 0.0</code>):</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>runs<span class="w"> </span>compare<span class="w"> </span>01M9QDA6H7A2MW78K7D17GR03W<span class="w"> </span>01M9QDC2K8V0Q3JXT1F6Y4ZB7N<span class="w"> </span>--json
 </code></pre></div>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
@@ -2401,7 +2404,10 @@ metrics:
 <span class="w">  </span><span class="nt">"config"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model.with.max_depth"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="mi">8</span><span class="w"> </span><span class="p">}</span>
 <span class="w">  </span><span class="p">],</span>
-<span class="w">  </span><span class="nt">"env_changed"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"features"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"env"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"DATA_SPLIT"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0.2"</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="s2">"0.3"</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"env_changed"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
 <span class="w">  </span><span class="nt">"artifacts"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
 <span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"eval"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"3ed95526…"</span><span class="p">],</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"b6f4b86f…"</span><span class="p">]</span><span class="w"> </span><span class="p">},</span>
 <span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"67dd2110…"</span><span class="p">],</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"9c04e1a7…"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>

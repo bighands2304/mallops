@@ -2212,10 +2212,11 @@ it produced as metrics.</p>
 </table>
 <div class="admonition warning">
 <p class="admonition-title">Credentials only in <code>${secret:…}</code></p>
-<p>The <code>with:</code> of every node is sent to MLflow as <strong>params</strong>, <strong>as written in <code>mallops.yaml</code></strong>: <code>${env:NAME}</code> and
-<code>${secret:NAME}</code> stay literal strings, so no environment value (and no secret) is ever sent. Still, never write a
-credential as a plain value in <code>with:</code>. A change that comes only from an <code>${env:…}</code> value is visible through the
-<code>mallops.config_hash</code> tag of the node's run.</p>
+<p>The <code>with:</code> of every node is sent to MLflow as <strong>params</strong> on the nested run, <strong>as written in <code>mallops.yaml</code></strong>
+(<code>${env:NAME}</code> and <code>${secret:NAME}</code> stay literal), and the resolved <code>${env:NAME}</code> values referenced in block
+<code>with:</code> strings are sent as <code>env.&lt;NAME&gt;</code> <strong>params on the parent run</strong>. Never put credentials or tokens in
+<code>${env:…}</code> or as plain values in <code>with:</code> — always use <code>${secret:…}</code> (names starting with <code>MALLOPS_SECRET_</code> are
+also excluded from <code>env</code> with a warning).</p>
 </div>
 <h3 id="mapping_1">Mapping<a class="headerlink" href="#mapping_1" title="Permanent link">&para;</a></h3>
 <table>
@@ -2229,8 +2230,8 @@ credential as a plain value in <code>with:</code>. A change that comes only from
 <tbody>
 <tr>
 <td><code>run_started</code></td>
-<td><code>runs/create</code> (parent)</td>
-<td><code>run_name</code> = pipeline; tags <code>mallops.run</code>, <code>mallops.pipeline_hash</code>, <code>mlflow.source.git.commit</code>.</td>
+<td><code>runs/create</code> (parent) + <code>runs/log-batch</code></td>
+<td><code>run_name</code> = pipeline; tags <code>mallops.run</code>, <code>mallops.pipeline_hash</code>, <code>mlflow.source.git.commit</code>; params <code>env.&lt;NAME&gt;</code> for each <code>${env:NAME}</code> recorded from block <code>with:</code> strings (configured via <code>MlflowSink::with_run_params</code>, in batches of 100).</td>
 </tr>
 <tr>
 <td><code>block_started</code></td>
@@ -2257,7 +2258,7 @@ credential as a plain value in <code>with:</code>. A change that comes only from
 <p>The experiment is resolved once per sink (<code>experiments/get-by-name</code>, then <code>create</code> if it does not exist). Timestamps
 are sent in milliseconds since the epoch.</p>
 <ul>
-<li><strong>Params</strong> are the node's <code>with:</code> flattened with dotted keys (<code>a.b</code>); string values are sent as they are (no quotes), anything else as JSON, truncated to 500
+<li><strong>Params</strong>: nested node runs receive the node's <code>with:</code> flattened with dotted keys (<code>a.b</code>), and the parent run receives any run-level params configured via <code>MlflowSink::with_run_params</code> (in <code>mallops run</code>, <code>env.&lt;NAME&gt;</code> for recorded <code>${env:NAME}</code> values from block <code>with:</code> strings). Both follow the same rules: string values are sent as they are (no quotes), anything else as JSON, truncated to 500
   characters; keys that MLflow does not accept, and repeated keys (the first one wins), are dropped and counted
   apart from failed deliveries (one warning at the end of the run); params are sent in batches of 100, metrics in
   batches of 1000.</li>
@@ -2275,7 +2276,7 @@ are sent in milliseconds since the epoch.</p>
   complete local record. As for OpenLineage, do not reuse a sink on a second tokio runtime.</li>
 </ul>
 <h3 id="features-and-errors_1">Features and errors<a class="headerlink" href="#features-and-errors_1" title="Permanent link">&para;</a></h3>
-<p>In <code>mallops-std</code> the sink is <code>mallops_std::MlflowSink</code> (<code>MlflowSink::new(…)</code>), behind the <code>lineage-mlflow</code> Cargo
+<p>In <code>mallops-std</code> the sink is <code>mallops_std::MlflowSink</code> (<code>MlflowSink::new(…)</code>, plus <code>MlflowSink::with_run_params(…)</code> for parent run params), behind the <code>lineage-mlflow</code> Cargo
 feature (not in <code>default</code>; no new dependency: it reuses <code>reqwest</code> with <code>rustls</code>). <code>mallops-cli</code> enables it.</p>
 <ul>
 <li>A configuration or construction error is a startup error: <code>mallops run</code> prints <code>lineage sink mlflow: &lt;cause&gt;</code>,
@@ -2308,21 +2309,28 @@ top-level finite numbers in <code>metrics.json</code> of each <code>kind: metric
 status — succeeded, failed, cancelled, or skipped. Only a runtime error from <code>Runtime::run</code> itself (which yields no
 run ID) produces no file. Write failures log <code>warning:</code> on stderr and never fail the run.</p>
 <p>The file has the form:</p>
-<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"v"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"pipeline"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;name&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"blocks"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="err">...</span><span class="w"> </span><span class="p">}}</span>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"v"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"pipeline"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;name&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"blocks"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="err">...</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="nt">"env"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="err">...</span><span class="w"> </span><span class="p">}}</span>
 </code></pre></div>
 <p><code>blocks</code> is the pipeline's <code>blocks:</code> map (<code>use</code>, <code>in</code>, <code>with</code>, <code>cache</code>, <code>seed</code>) serialized <strong>as written in
-<code>mallops.yaml</code></strong>:</p>
+<code>mallops.yaml</code></strong> (<code>${env:…}</code> and <code>${secret:…}</code> stay literal).</p>
 <ul>
-<li><strong><code>${env:…}</code> and <code>${secret:…}</code> stay literal.</strong> Environment variable values and secrets are never saved to
-  <code>config.json</code> or printed by <code>mallops runs compare</code>.</li>
-<li><strong>Changes via <code>${env:…}</code> are still detected.</strong> Each <code>block_started</code> event in lineage records <code>config_hash</code>, computed
-  over the interpolated <code>with:</code> (with <code>${secret:…}</code> still literal). When two runs have identical raw <code>config.json</code> for
-  a node but different <code>config_hash</code> values, <code>mallops runs compare</code> reports
-  <code>&lt;node&gt;: config differs (values from ${env:…} are not recorded)</code> (and lists <code>&lt;node&gt;</code> in <code>env_changed</code> under
-  <code>--json</code>).</li>
+<li><strong><code>env</code> records <code>${env:NAME}</code> values used in block <code>with:</code> strings.</strong> It is a sorted map of <code>(NAME, value)</code> for every
+  <code>${env:NAME}</code> referenced in string values (recursively in objects and arrays, never object keys) of
+  <code>blocks.&lt;node&gt;.with</code>, captured from the same environment lookup used during YAML load. Variables used only in
+  <code>store.path</code> or <code>lineage[*].with</code>, or exported in the environment without being referenced in <code>with:</code>, are omitted.
+  <code>env</code> is always present on new runs (even <code>{}</code>); its absence identifies an older <code>config.json</code>.</li>
+<li><strong>Secrets are never recorded.</strong> <code>${secret:…}</code> is never an env reference and never enters <code>config.json</code>, <code>mallops runs</code>,
+  or MLflow. Names prefixed with <code>MALLOPS_SECRET_</code> are also excluded from <code>env</code> with a <code>warning:</code> on stderr suggesting
+  <code>${secret:…}</code>. Never put secrets in <code>${env:…}</code>.</li>
+<li><strong>Comparing runs (<code>mallops runs compare</code>):</strong> when both runs have <code>env</code> in <code>config.json</code>, <code>compare</code> shows differing
+  variables under <code>env:</code> (<code>&lt;NAME&gt;: &lt;a&gt; -&gt; &lt;b&gt;</code>, unquoted, <code>&lt;absent&gt;</code> if missing on one side; <code>"env"</code> in <code>--json</code>) and
+  leaves <code>env_changed</code> empty (an unexplained <code>config_hash</code> difference, such as a <code>block_version</code> change, is not flagged
+  in <code>env_changed</code>). Only when both runs have a <code>config.json</code> and at least one is older and lacks <code>env</code> does
+  <code>compare</code> leave <code>env:</code> empty (<code>"env": []</code>) and fall back to comparing each node's <code>block_started.config_hash</code>
+  (<code>&lt;node&gt;: config differs (values from ${env:…} are not recorded)</code>, listed in <code>env_changed</code> under <code>--json</code>).</li>
 <li><strong>Missing <code>config.json</code>:</strong> if a run has no <code>config.json</code> (for example an older run or a warned write failure),
-  <code>list</code> prints <code>-</code> for <code>PIPELINE</code> and <code>compare</code> leaves the <code>config</code> diff empty with
-  <code>note: run &lt;id&gt; has no config.json</code> on stderr.</li>
+  <code>list</code> prints <code>-</code> for <code>PIPELINE</code> (<code>"pipeline": null</code> and <code>"env": null</code> in <code>--json</code>) and <code>compare</code> leaves the <code>config</code>,
+  <code>env</code> and <code>env_changed</code> diffs empty with <code>note: run &lt;id&gt; has no config.json</code> on stderr.</li>
 </ul>
 
 

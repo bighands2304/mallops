@@ -298,9 +298,9 @@ The file has the form:
 - **Comparing runs (`mallops runs compare`):** when both runs have `env` in `config.json`, `compare` shows differing
   variables under `env:` (`<NAME>: <a> -> <b>`, unquoted, `<absent>` if missing on one side; `"env"` in `--json`) and
   leaves `env_changed` empty (an unexplained `config_hash` difference, such as a `block_version` change, is not flagged
-  in `env_changed`). Only when at least one run has no `config.json` or an older `config.json` without `env` does
+  in `env_changed`). Only when both runs have a `config.json` and at least one is older and lacks `env` does
   `compare` leave `env:` empty (`"env": []`) and fall back to comparing each node's `block_started.config_hash`
   (`<node>: config differs (values from ${env:…} are not recorded)`, listed in `env_changed` under `--json`).
 - **Missing `config.json`:** if a run has no `config.json` (for example an older run or a warned write failure),
-  `list` prints `-` for `PIPELINE` (`"pipeline": null` and `"env": null` in `--json`) and `compare` leaves the `config`
-  and `env` diffs empty with `note: run <id> has no config.json` on stderr.
+  `list` prints `-` for `PIPELINE` (`"pipeline": null` and `"env": null` in `--json`) and `compare` leaves the `config`,
+  `env` and `env_changed` diffs empty with `note: run <id> has no config.json` on stderr.

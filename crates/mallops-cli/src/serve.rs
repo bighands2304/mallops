@@ -36,6 +36,13 @@ pub(crate) struct Args {
     /// Concurrent `/predict` requests (default 64).
     #[arg(long)]
     max_concurrency: Option<usize>,
+    /// Dynamic batching: most rows per predictor call, 1 = off (default 1).
+    #[arg(long)]
+    max_batch_size: Option<usize>,
+    /// Dynamic batching: longest wait for more rows, in milliseconds (default 5; ignored
+    /// without `--max-batch-size` above 1; must be below `--timeout`).
+    #[arg(long, value_name = "MS")]
+    max_batch_delay_ms: Option<u64>,
     /// Require `Authorization: Bearer <token>`, token read from `MALLOPS_SECRET_<NAME>`.
     #[arg(long, value_name = "NAME")]
     auth_token_secret: Option<String>,
@@ -96,6 +103,12 @@ fn resolve(
     }
     if let Some(v) = args.max_concurrency {
         o.max_concurrency = v;
+    }
+    if let Some(v) = args.max_batch_size {
+        o.max_batch_size = v;
+    }
+    if let Some(v) = args.max_batch_delay_ms {
+        o.max_batch_delay = Duration::from_millis(v);
     }
     o.trust_unsafe_flavors = args.trust_unsafe_flavors;
     Ok((o, source, id))
@@ -189,14 +202,18 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
 
         let mut predictors = PredictorRegistry::new();
         register_std_predictors(&mut predictors)?;
-        let server = Server::load(&*store, &id, &predictors, opts).await?;
+        let server = Server::new(opts)?;
         let handle = server.handle();
         let listener = tokio::net::TcpListener::bind((host.as_str(), port))
             .await
             .with_context(|| format!("cannot bind {host}:{port}"))?;
-        println!("serving {id} on http://{}", listener.local_addr()?);
-
+        let addr = listener.local_addr()?;
+        // `/ready` is 503 until the load ends; a failed load returns here and ends the server.
         let mut task = tokio::spawn(server.run(listener, shutdown));
+        handle.swap(&*store, &id, &predictors).await?;
+        if !task.is_finished() {
+            println!("serving {id} on http://{addr}");
+        }
         let res = loop {
             tokio::select! {
                 res = &mut task => break res,
@@ -276,6 +293,10 @@ mod tests {
         assert_eq!(o.max_body_bytes, d.max_body_bytes);
         assert_eq!(o.timeout, d.timeout);
         assert_eq!(o.max_concurrency, d.max_concurrency);
+        assert_eq!(
+            (o.max_batch_size, o.max_batch_delay),
+            (1, d.max_batch_delay)
+        );
         assert!(!o.trust_unsafe_flavors);
 
         // flags beat serve:; an explicit id beats latest.json and is not reloadable.
@@ -292,6 +313,10 @@ mod tests {
             "7",
             "--max-concurrency",
             "2",
+            "--max-batch-size",
+            "16",
+            "--max-batch-delay-ms",
+            "20",
         ]);
         let (o, source, id) = resolve(&a, &yaml, Some(&lj)).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.2", 0));
@@ -302,6 +327,10 @@ mod tests {
             (5, Duration::from_secs(7), 2)
         );
         assert!(o.trust_unsafe_flavors);
+        assert_eq!(
+            (o.max_batch_size, o.max_batch_delay),
+            (16, Duration::from_millis(20))
+        );
 
         // an explicit id needs neither serve: nor latest.json; defaults apply.
         let (o, ..) = resolve(&args(&[ID_B]), &cfg(""), None).unwrap();

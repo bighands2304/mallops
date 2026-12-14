@@ -102,13 +102,35 @@ fn compare_shows_hyperparameter_diff_and_metric_delta_for_both_sinks() {
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["a"], a.as_str());
         assert_eq!(v["config"][0]["key"], "model.with.hyperparameters.alpha");
-        assert!(
-            v["metrics"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|m| m["delta"].is_f64())
-        );
+        let mut nonzero = false;
+        for m in v["metrics"].as_array().unwrap() {
+            let (x, y) = (m["a"].as_f64().unwrap(), m["b"].as_f64().unwrap());
+            assert_eq!(m["delta"].as_f64().unwrap(), y - x, "{sink}: {m}");
+            if y != x {
+                nonzero = true;
+                // Text: `name: a -> b (delta)` with the sign of b - a.
+                let sign = if y > x { "(+" } else { "(-" };
+                let line = text
+                    .lines()
+                    .find(|l| {
+                        l.trim_start()
+                            .starts_with(&format!("{}:", m["name"].as_str().unwrap()))
+                    })
+                    .unwrap_or_else(|| panic!("{sink}: no line for {m} in {text}"));
+                assert!(line.contains(sign), "{sink}: {line}");
+            }
+        }
+        assert!(nonzero, "{sink}: some metric must change: {v}");
+        let arts = v["artifacts"].as_array().unwrap();
+        let nodes: Vec<&str> = arts.iter().map(|x| x["node"].as_str().unwrap()).collect();
+        assert!(nodes.contains(&"model"), "{sink}: {v}");
+        assert!(nodes.windows(2).all(|w| w[0] < w[1]), "sorted: {nodes:?}");
+        for x in arts {
+            assert_ne!(x["a"], x["b"], "{sink}: {x}");
+            let (ia, ib) = (x["a"][0].as_str().unwrap(), x["b"][0].as_str().unwrap());
+            let line = format!("  {}: {ia} -> {ib}", x["node"].as_str().unwrap());
+            assert!(text.contains(&line), "{sink}: {line} not in {text}");
+        }
 
         let out = run_cli(wd.path(), &["runs", "list"]);
         let text = stdout(&out);
@@ -225,7 +247,7 @@ fn runs_ignore_remote_sinks_with_unset_env() {
     let (id, _) = run(&wd, &pipeline("json", "0.0", ""), &[]);
     let yaml = pipeline("json", "0.0", "").replace(
         "[{ sink: json }]",
-        r#"[{ sink: json }, { sink: openlineage, with: { url: "${env:OL_URL}" } }]"#,
+        r#"[{ sink: json }, { sink: openlineage, with: { url: "${env:OL_URL}" } }, { sink: mlflow, with: { tracking_uri: "${env:MLFLOW_URI}" } }]"#,
     );
     wd.write("remote.yaml", &yaml);
     let out = cli(&wd, &["runs", "list", "-f", "remote.yaml"]);
@@ -313,4 +335,113 @@ fn sqlite_sink_wins_over_json() {
         "sqlite source: {}",
         stdout(&out)
     );
+}
+
+/// `(path, body)` of every request the mock received.
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>;
+
+/// Minimal MLflow mock on loopback: returns its tracking URI and the bodies of every request.
+fn mlflow_mock() -> (String, Seen) {
+    use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+    use std::sync::{
+        Arc, Mutex,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let uri = format!("http://{}/mlflow", listener.local_addr().unwrap());
+    let seen: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let log = Arc::clone(&seen);
+    let ids = Arc::new(AtomicUsize::new(0));
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let (log, ids) = (Arc::clone(&log), Arc::clone(&ids));
+            std::thread::spawn(move || {
+                let mut rd = BufReader::new(conn.try_clone().unwrap());
+                let mut conn = conn;
+                let mut line = String::new();
+                rd.read_line(&mut line).unwrap();
+                let path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                let mut len = 0;
+                loop {
+                    line.clear();
+                    rd.read_line(&mut line).unwrap();
+                    if line.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; len];
+                rd.read_exact(&mut body).unwrap();
+                log.lock()
+                    .unwrap()
+                    .push((path.clone(), String::from_utf8_lossy(&body).into_owned()));
+                let (status, reply) = if path.contains("get-by-name") {
+                    (
+                        404,
+                        r#"{"error_code":"RESOURCE_DOES_NOT_EXIST"}"#.to_owned(),
+                    )
+                } else if path.contains("experiments/create") {
+                    (200, r#"{"experiment_id":"1"}"#.to_owned())
+                } else if path.contains("runs/create") {
+                    let n = ids.fetch_add(1, Ordering::SeqCst);
+                    (200, format!(r#"{{"run":{{"info":{{"run_id":"r{n}"}}}}}}"#))
+                } else {
+                    (200, "{}".to_owned())
+                };
+                let _ = write!(
+                    conn,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                    reply.len()
+                );
+            });
+        }
+    });
+    (uri, seen)
+}
+
+#[test]
+fn mlflow_receives_raw_params_never_env_or_secret_values() {
+    let wd = workdir();
+    let (uri, seen) = mlflow_mock();
+    let sentinel = "sentinel-env-value-9f3";
+    wd.write(
+        "mallops.yaml",
+        &format!(
+            r#"version: 1
+name: mlflow-raw
+store: {{ path: .mallops }}
+lineage: [{{ sink: mlflow, with: {{ tracking_uri: "{uri}" }} }}]
+blocks:
+  tok: {{ use: core/noop, with: {{ token: "${{secret:TOK}}", note: "${{env:P}}" }} }}
+"#
+        ),
+    );
+    let out = std::process::Command::new(common::BIN)
+        .current_dir(wd.path())
+        .envs([("P", sentinel), ("MALLOPS_SECRET_TOK", SECRET)])
+        .arg("run")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let reqs = seen.lock().unwrap();
+    let batches: Vec<&str> = reqs
+        .iter()
+        .filter(|(p, _)| p.contains("log-batch"))
+        .map(|(_, b)| b.as_str())
+        .collect();
+    assert!(
+        batches
+            .iter()
+            .any(|b| b.contains("${env:P}") && b.contains("${secret:TOK}")),
+        "literal references expected in {batches:?}"
+    );
+    for (path, body) in reqs.iter() {
+        assert!(
+            !body.contains(sentinel) && !body.contains(SECRET),
+            "{path}: {body}"
+        );
+    }
 }

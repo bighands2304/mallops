@@ -454,7 +454,8 @@ async fn write_config(
 /// node succeeds.
 pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::Result<()> {
     // The file is read once: the validated config feeds the run, a second parse that leaves
-    // `${env:…}` unresolved feeds `config.json` (no env value ever reaches the store).
+    // `${env:…}` unresolved feeds `config.json` and the MLflow params (no env value ever reaches
+    // the store or the tracking server).
     let origin = file.display().to_string();
     let src = std::fs::read_to_string(file)
         .map_err(|e| mallops_core::Error::Config(format!("{origin}: {e}")))?;

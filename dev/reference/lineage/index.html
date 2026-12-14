@@ -1034,6 +1034,45 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#reading-runs-mallops-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading runs (mallops runs)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reading runs (mallops runs)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#source-selection-sqlite-vs-json" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Source selection (sqlite vs json)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#recorded-config-runsrun-idconfigjson" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recorded config (runs/&lt;run-id&gt;/config.json)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1830,6 +1869,45 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#reading-runs-mallops-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reading runs (mallops runs)
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reading runs (mallops runs)">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#source-selection-sqlite-vs-json" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Source selection (sqlite vs json)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#recorded-config-runsrun-idconfigjson" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Recorded config (runs/&lt;run-id&gt;/config.json)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1858,7 +1936,7 @@
 <h1 id="lineage-sinks">Lineage sinks<a class="headerlink" href="#lineage-sinks" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <p>The <code>lineage:</code> section of <a href="../../guides/pipeline-yaml/"><code>mallops.yaml</code></a> picks where the runtime writes its lineage
-events (<a href="../../SPEC/">SPEC FR-LIN-1..4</a>, <a href="../../ARCHITECTURE/#62-lineage">ARCHITECTURE §6.2</a>). Blocks never touch
+events (<a href="../../SPEC/">SPEC FR-LIN-1..5</a>, <a href="../../ARCHITECTURE/#62-lineage">ARCHITECTURE §6.2</a>). Blocks never touch
 lineage: the runtime emits <code>run_started</code>, <code>block_started</code>, <code>artifact_produced</code>, <code>block_finished</code> and <code>run_finished</code>
 to every configured sink.</p>
 <table>
@@ -1946,7 +2024,10 @@ binaries include it. <code>SqliteSink::open(path)</code> returns <code>Result&lt
 <span class="k">SELECT</span><span class="w"> </span><span class="n">event</span><span class="p">,</span><span class="w"> </span><span class="n">body</span><span class="w"> </span><span class="k">FROM</span><span class="w"> </span><span class="n">events</span><span class="w"> </span><span class="k">WHERE</span><span class="w"> </span><span class="n">run</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s1">'&lt;run-id&gt;'</span><span class="w"> </span><span class="k">ORDER</span><span class="w"> </span><span class="k">BY</span><span class="w"> </span><span class="n">id</span><span class="p">;</span>
 </code></pre></div>
 <p>The JSON functions (<code>json_extract</code>, …) are available in the bundled SQLite; the <code>sqlite3</code> shell works too.
-There is no read API in <code>mallops-std</code> yet.</p>
+For read-only programmatic access, <code>mallops-std</code> (feature <code>lineage-sqlite</code>) exposes
+<code>read_events(path: &amp;Path) -&gt; Result&lt;Vec&lt;String&gt;, mallops_core::Error&gt;</code>, which opens the database in read-only mode
+(<code>SELECT body FROM events ORDER BY id</code>), never creates a missing file (<code>Error::Config("lineage db not found: …")</code>),
+and rejects any <code>PRAGMA user_version</code> other than <code>1</code>.</p>
 <h2 id="concurrency">Concurrency<a class="headerlink" href="#concurrency" title="Permanent link">&para;</a></h2>
 <p>The file is opened in WAL mode with a 5 second <code>busy_timeout</code>, and every event is one <code>INSERT</code> in its own
 transaction. Several <code>mallops run</code> processes (or several sinks on the same file) can write the same database at
@@ -2131,9 +2212,10 @@ it produced as metrics.</p>
 </table>
 <div class="admonition warning">
 <p class="admonition-title">Credentials only in <code>${secret:…}</code></p>
-<p>The <code>with:</code> of every node is sent to MLflow as <strong>params</strong>. Never put a credential in a <code>with:</code> value unless it
-is written as <code>${secret:NAME}</code> (it stays symbolic and is never resolved into what is sent). An <code>${env:NAME}</code>
-value is interpolated and would be sent in clear.</p>
+<p>The <code>with:</code> of every node is sent to MLflow as <strong>params</strong>, <strong>as written in <code>mallops.yaml</code></strong>: <code>${env:NAME}</code> and
+<code>${secret:NAME}</code> stay literal strings, so no environment value (and no secret) is ever sent. Still, never write a
+credential as a plain value in <code>with:</code>. A change that comes only from an <code>${env:…}</code> value is visible through the
+<code>mallops.config_hash</code> tag of the node's run.</p>
 </div>
 <h3 id="mapping_1">Mapping<a class="headerlink" href="#mapping_1" title="Permanent link">&para;</a></h3>
 <table>
@@ -2153,7 +2235,7 @@ value is interpolated and would be sent in clear.</p>
 <tr>
 <td><code>block_started</code></td>
 <td><code>runs/create</code> (nested) + <code>runs/log-batch</code></td>
-<td><code>run_name</code> = node; tags <code>mlflow.parentRunId</code>, <code>mallops.block</code>, <code>mallops.block_version</code>, <code>mallops.config_hash</code>, <code>mallops.seed</code>, <code>mallops.inputs</code> (artifact ids, comma separated); params = the node's <code>with:</code>.</td>
+<td><code>run_name</code> = node; tags <code>mlflow.parentRunId</code>, <code>mallops.block</code>, <code>mallops.block_version</code>, <code>mallops.config_hash</code>, <code>mallops.seed</code>, <code>mallops.inputs</code> (artifact ids, comma separated); params = the node's <code>with:</code> as written in the YAML (<code>${env:…}</code> / <code>${secret:…}</code> literal); <code>mallops.config_hash</code> is the hash of the interpolated <code>with:</code>, so it changes when an <code>${env:…}</code> value does.</td>
 </tr>
 <tr>
 <td><code>artifact_produced</code></td>
@@ -2200,6 +2282,47 @@ feature (not in <code>default</code>; no new dependency: it reuses <code>reqwest
   exits <code>1</code> and runs no node. <code>mallops validate</code> checks the configuration (keys, <code>tracking_uri</code>, <code>timeout_secs</code>, token
   over plain non-loopback <code>http</code>) without contacting the server or resolving the secret.</li>
 <li>Secrets never appear in request bodies, errors, <code>Debug</code> output or logs (FR-LIN-4).</li>
+</ul>
+<h2 id="reading-runs-mallops-runs">Reading runs (<code>mallops runs</code>)<a class="headerlink" href="#reading-runs-mallops-runs" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p><a href="../cli/#mallops-runs"><code>mallops runs list</code> and <code>mallops runs compare</code></a> read recorded runs from the local lineage
+sources configured in <code>mallops.yaml</code> (without resolving secrets) and require a persistent artifact store
+(<code>store.kind: memory</code> is rejected).</p>
+<h3 id="source-selection-sqlite-vs-json">Source selection (<code>sqlite</code> vs <code>json</code>)<a class="headerlink" href="#source-selection-sqlite-vs-json" title="Permanent link">&para;</a></h3>
+<ol>
+<li><strong><code>sqlite</code> configured:</strong> reads all event bodies from the SQLite database via read-only <code>read_events</code> (relative
+   <code>path</code> resolves against the directory of <code>mallops.yaml</code>). If the database file does not exist or its
+   <code>PRAGMA user_version</code> is not <code>1</code>, the command fails without creating or modifying any file.</li>
+<li><strong>Otherwise, <code>json</code> configured:</strong> calls <code>list_meta("runs")</code> on the store and reads only <code>runs/&lt;id&gt;/lineage.json</code>
+   entries (ignoring <code>runs/latest.json</code> and <code>runs/&lt;id&gt;/config.json</code>).</li>
+<li><strong>Neither configured</strong> (for example <code>lineage: off</code>, or only <code>openlineage</code>/<code>mlflow</code>): exits <code>1</code> with
+   <code>mallops runs needs a `json` or `sqlite` lineage sink</code>.</li>
+</ol>
+<p>Both sources produce the same JSON event stream; <code>list</code> and <code>compare</code> parse them with one code path. A run missing a
+<code>run_started</code> event (such as a truncated file) is skipped with a <code>warning:</code> on stderr. Numeric metrics are read from
+top-level finite numbers in <code>metrics.json</code> of each <code>kind: metrics</code> artifact produced by the run, named
+<code>&lt;node&gt;.&lt;metric&gt;</code>.</p>
+<h3 id="recorded-config-runsrun-idconfigjson">Recorded config (<code>runs/&lt;run-id&gt;/config.json</code>)<a class="headerlink" href="#recorded-config-runsrun-idconfigjson" title="Permanent link">&para;</a></h3>
+<p>Right after <code>Runtime::run</code> returns (before summary printing or non-zero exit), <code>mallops run</code> writes
+<code>runs/&lt;run-id&gt;/config.json</code> through <code>put_meta</code> (on <code>LocalStore</code>: <code>meta/runs/&lt;run-id&gt;/config.json</code>) for every run
+status — succeeded, failed, cancelled, or skipped. Only a runtime error from <code>Runtime::run</code> itself (which yields no
+run ID) produces no file. Write failures log <code>warning:</code> on stderr and never fail the run.</p>
+<p>The file has the form:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"v"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"pipeline"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;name&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"blocks"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="err">...</span><span class="w"> </span><span class="p">}}</span>
+</code></pre></div>
+<p><code>blocks</code> is the pipeline's <code>blocks:</code> map (<code>use</code>, <code>in</code>, <code>with</code>, <code>cache</code>, <code>seed</code>) serialized <strong>as written in
+<code>mallops.yaml</code></strong>:</p>
+<ul>
+<li><strong><code>${env:…}</code> and <code>${secret:…}</code> stay literal.</strong> Environment variable values and secrets are never saved to
+  <code>config.json</code> or printed by <code>mallops runs compare</code>.</li>
+<li><strong>Changes via <code>${env:…}</code> are still detected.</strong> Each <code>block_started</code> event in lineage records <code>config_hash</code>, computed
+  over the interpolated <code>with:</code> (with <code>${secret:…}</code> still literal). When two runs have identical raw <code>config.json</code> for
+  a node but different <code>config_hash</code> values, <code>mallops runs compare</code> reports
+  <code>&lt;node&gt;: config differs (values from ${env:…} are not recorded)</code> (and lists <code>&lt;node&gt;</code> in <code>env_changed</code> under
+  <code>--json</code>).</li>
+<li><strong>Missing <code>config.json</code>:</strong> if a run has no <code>config.json</code> (for example an older run or a warned write failure),
+  <code>list</code> prints <code>-</code> for <code>PIPELINE</code> and <code>compare</code> leaves the <code>config</code> diff empty with
+  <code>note: run &lt;id&gt; has no config.json</code> on stderr.</li>
 </ul>
 
 

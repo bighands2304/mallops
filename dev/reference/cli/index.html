@@ -891,6 +891,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops runs
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="mallops runs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mallops-runs-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops runs list
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mallops-runs-compare" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops runs compare
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-store-verify" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1845,6 +1884,45 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops runs
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="mallops runs">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mallops-runs-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops runs list
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mallops-runs-compare" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops runs compare
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-store-verify" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1930,7 +2008,7 @@
 </table>
 <div class="admonition note">
 <p class="admonition-title">Relative paths</p>
-<p>For commands that read a store or run blocks (<code>run</code>, <code>serve</code>, <code>models</code>, <code>store verify</code>), relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block <code>with:</code> configs resolve against the directory containing <code>--file</code>, not the caller's working directory.</p>
+<p>For commands that read a store or run blocks (<code>run</code>, <code>serve</code>, <code>models</code>, <code>runs</code>, <code>store verify</code>), relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block <code>with:</code> configs resolve against the directory containing <code>--file</code>, not the caller's working directory.</p>
 </div>
 <h2 id="subcommands-overview">Subcommands overview<a class="headerlink" href="#subcommands-overview" title="Permanent link">&para;</a></h2>
 <table>
@@ -1963,7 +2041,7 @@
 <td style="text-align: center;">Yes</td>
 <td style="text-align: center;">Yes</td>
 <td style="text-align: center;">Yes</td>
-<td>Execute the batch DAG, commit artifacts, update <code>runs/latest.json</code>.</td>
+<td>Execute the batch DAG, commit artifacts, record <code>runs/&lt;id&gt;/config.json</code>, update <code>runs/latest.json</code>.</td>
 </tr>
 <tr>
 <td><a href="#mallops-serve"><code>serve</code></a></td>
@@ -1978,6 +2056,13 @@
 <td style="text-align: center;">No</td>
 <td style="text-align: center;">Yes (registry only)</td>
 <td>Model registry: register, list, show, promote (see <a href="../models/"><code>mallops models</code></a>).</td>
+</tr>
+<tr>
+<td><a href="#mallops-runs"><code>runs</code></a></td>
+<td style="text-align: center;">Yes</td>
+<td style="text-align: center;">No</td>
+<td style="text-align: center;">No</td>
+<td>List and compare recorded pipeline runs (lineage, config, artifacts, metrics).</td>
 </tr>
 <tr>
 <td><a href="#mallops-graph"><code>graph</code></a></td>
@@ -2002,7 +2087,7 @@
 </tr>
 </tbody>
 </table>
-<p>Inspection commands (<code>validate</code>, <code>graph</code>, <code>blocks list</code>, <code>store verify</code>, and <code>init</code>) never execute blocks or spawn subprocesses — see <a href="../../security/#non-execution-guarantee-validate-and-graph">Non-execution guarantee</a>.</p>
+<p>Inspection commands (<code>validate</code>, <code>graph</code>, <code>blocks list</code>, <code>runs</code>, <code>store verify</code>, and <code>init</code>) never execute blocks or spawn subprocesses — see <a href="../../security/#non-execution-guarantee-validate-and-graph">Non-execution guarantee</a>.</p>
 <hr />
 <h2 id="exit-codes">Exit codes<a class="headerlink" href="#exit-codes" title="Permanent link">&para;</a></h2>
 <table>
@@ -2116,6 +2201,7 @@ mallops<span class="w"> </span>validate<span class="w"> </span>-f<span class="w"
 <li><strong>Lineage &amp; git commit:</strong> runs <code>git rev-parse HEAD</code> (best effort) in the pipeline directory and records it in the <code>RunStarted</code> lineage event.</li>
 <li><strong>Cancellation:</strong> <code>Ctrl-C</code> (<code>SIGINT</code>) cancels the run cooperatively so blocks (such as <a href="../external/"><code>std/external</code></a>) can stop child processes cleanly.</li>
 <li><strong>Output format:</strong> prints one line per node in topological order (<code>&lt;node&gt; &lt;status&gt;[ (cached)] &lt;ms&gt;ms[: &lt;detail&gt;]</code>), followed by a run summary line with the ULID run ID and per-status counts.</li>
+<li><strong><code>runs/&lt;run-id&gt;/config.json</code>:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> written in store metadata for every completed run (including failed, cancelled, and skipped runs; omitted only if <code>Runtime::run</code> itself returns an error and produces no run ID). Records <code>{"v":1,"pipeline":"&lt;name&gt;","blocks":{…}}</code> as written in the YAML (<code>${env:…}</code> and <code>${secret:…}</code> stay literal; no environment or secret values are saved). Write errors log a <code>warning:</code> on stderr and never fail the run.</li>
 <li><strong><code>runs/latest.json</code>:</strong> updated in store metadata only when every node succeeds and <code>0</code> nodes are skipped. If any node is skipped (for example, a failed quality gate with <code>on_fail: skip</code>), the CLI prints <code>latest.json not updated: &lt;N&gt; skipped</code> and exits <code>0</code>. If any node fails or is cancelled, <code>runs/latest.json</code> is not updated and the CLI exits <code>1</code>.</li>
 </ul>
 <h3 id="example">Example<a class="headerlink" href="#example" title="Permanent link">&para;</a></h3>
@@ -2229,6 +2315,104 @@ std/validate.tabular         0.1.0    preprocess  data:dataset                  
 <p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <p>Model registry on the artifact store: <code>register</code>, <code>list</code>, <code>show</code>, <code>promote</code> (needs a persistent store, never runs blocks).
 Usage, output, stages and errors: <a href="../models/"><code>mallops models</code></a>.</p>
+<hr />
+<h2 id="mallops-runs"><code>mallops runs</code><a class="headerlink" href="#mallops-runs" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p>Inspects and compares recorded pipeline runs without executing blocks. Reads lineage events from the <code>sqlite</code> or <code>json</code> sink configured in <code>--file</code> (preferring <code>sqlite</code> when both are present, without resolving secrets) and opens the configured store without creating it. Only the <code>json</code> and <code>sqlite</code> sinks are looked at (remote sinks are neither validated nor built, so an unset <code>${env:…}</code> in an <code>openlineage</code> or <code>mlflow</code> sink never breaks <code>runs</code>; unset variables elsewhere stay literal). A <code>memory</code> store (or <code>object</code> on <code>memory://</code>) exits <code>1</code> with <code>runs needs a persistent store</code>; a pipeline with neither a <code>json</code> nor a <code>sqlite</code> lineage sink exits <code>1</code> with <code>mallops runs needs a `json` or `sqlite` lineage sink</code>.</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>runs<span class="w"> </span><span class="o">[</span>-f<span class="w"> </span>&lt;FILE&gt;<span class="o">]</span><span class="w"> </span>list<span class="w"> </span><span class="o">[</span>--json<span class="o">]</span>
+mallops<span class="w"> </span>runs<span class="w"> </span><span class="o">[</span>-f<span class="w"> </span>&lt;FILE&gt;<span class="o">]</span><span class="w"> </span>compare<span class="w"> </span>&lt;A&gt;<span class="w"> </span>&lt;B&gt;<span class="w"> </span><span class="o">[</span>--json<span class="o">]</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Subcommand</th>
+<th>Options</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>list</code></td>
+<td><code>--json</code></td>
+<td>List recorded runs sorted by <code>started_at</code> descending (most recent first).</td>
+</tr>
+<tr>
+<td><code>compare &lt;A&gt; &lt;B&gt;</code></td>
+<td><code>--json</code></td>
+<td>Compare configuration, produced artifacts, and metrics between run <code>&lt;A&gt;</code> and run <code>&lt;B&gt;</code>.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Metrics:</strong> top-level finite numbers read from <code>metrics.json</code> of every <code>kind: metrics</code> artifact produced by a run, named <code>&lt;node&gt;.&lt;metric&gt;</code>.</li>
+<li><strong>Truncated runs:</strong> runs missing a <code>run_started</code> event are skipped with a <code>warning:</code> on stderr.</li>
+<li><strong>Secrets and <code>${env:…}</code>:</strong> <code>runs/&lt;run-id&gt;/config.json</code> stores the YAML as written (<code>${env:…}</code> and <code>${secret:…}</code> stay literal), so neither environment nor secret values are saved or printed. When a node's raw config matches between two runs but its <code>config_hash</code> in lineage differs (because an <code>${env:…}</code> value changed), <code>compare</code> flags the node without printing values. See <a href="../lineage/#reading-runs-mallops-runs">Lineage sinks — Reading runs</a>.</li>
+</ul>
+<h3 id="mallops-runs-list"><code>mallops runs list</code><a class="headerlink" href="#mallops-runs-list" title="Permanent link">&para;</a></h3>
+<p>Text output prints a table with columns <code>RUN</code>, <code>STARTED</code>, <code>STATUS</code>, <code>PIPELINE</code>, and <code>METRICS</code> (<code>STATUS</code> comes from <code>run_finished</code>, or <code>running</code> if absent; <code>PIPELINE</code> comes from <code>runs/&lt;id&gt;/config.json</code>, or <code>-</code> if absent; <code>METRICS</code> are sorted <code>k=v</code> pairs, or <code>-</code> when the run has none, for example a failed run):</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>runs<span class="w"> </span>list<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>RUN                         STARTED                   STATUS     PIPELINE         METRICS
+01M9QDC2K8V0Q3JXT1F6Y4ZB7N  2026-12-14T10:15:02.113Z  succeeded  churn-smartcore  eval.accuracy=0.91 eval.f1=0.88
+01M9QDA6H7A2MW78K7D17GR03W  2026-12-14T10:12:29.475Z  succeeded  churn-smartcore  eval.accuracy=0.85 eval.f1=0.82
+</code></pre></div>
+<p>With <code>--json</code>, prints an array of objects (<code>"pipeline"</code> is <code>null</code> when the run has no <code>config.json</code>):</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>runs<span class="w"> </span>list<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml<span class="w"> </span>--json
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="p">[</span>
+<span class="w">  </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"run"</span><span class="p">:</span><span class="w"> </span><span class="s2">"01M9QDC2K8V0Q3JXT1F6Y4ZB7N"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"started_at"</span><span class="p">:</span><span class="w"> </span><span class="s2">"2026-12-14T10:15:02.113Z"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"succeeded"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"pipeline"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn-smartcore"</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"metrics"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"eval.accuracy"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.91</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"eval.f1"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.88</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">]</span>
+</code></pre></div>
+<h3 id="mallops-runs-compare"><code>mallops runs compare</code><a class="headerlink" href="#mallops-runs-compare" title="Permanent link">&para;</a></h3>
+<p>Compares <code>&lt;A&gt;</code> (baseline) to <code>&lt;B&gt;</code> across three sections, always printed in this order as <code>config:</code>, <code>artifacts:</code> and <code>metrics:</code> headers with two-space-indented lines and no blank lines between them:</p>
+<ul>
+<li><strong><code>config</code></strong>: differing paths as <code>&lt;node&gt;.&lt;path&gt;: &lt;a&gt; -&gt; &lt;b&gt;</code> (for example <code>model.with.max_depth</code> or <code>model.seed</code>; added or removed keys show <code>&lt;absent&gt;</code>; empty mappings are not compared). Nodes with identical raw config but different lineage <code>config_hash</code> follow, as <code>&lt;node&gt;: config differs (values from ${env:…} are not recorded)</code>.</li>
+<li><strong><code>artifacts</code></strong>: nodes (alphabetical) whose produced artifact ID sets differ, as <code>&lt;node&gt;: &lt;ids a&gt; -&gt; &lt;ids b&gt;</code>; several IDs of a node are separated by <code>,</code> and a node with no output in one run shows <code>&lt;absent&gt;</code>.</li>
+<li><strong><code>metrics</code></strong>: <strong>every</strong> metric of either run (not only the changed ones), as <code>&lt;node&gt;.&lt;metric&gt;: &lt;a&gt; -&gt; &lt;b&gt; (&lt;delta&gt;)</code> with <code>delta = b - a</code> and an explicit sign: <code>(+0.06)</code>, <code>(-0.06)</code>, <code>(+0)</code> for an unchanged metric. A metric present in only one run shows <code>&lt;absent&gt;</code> and no delta.</li>
+</ul>
+<p>If either run ID is unknown, exits <code>1</code> with <code>run not found: &lt;id&gt;</code>. If a run has no <code>config.json</code>, the <code>config</code> section is empty and stderr prints <code>note: run &lt;id&gt; has no config.json</code>.</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>runs<span class="w"> </span>compare<span class="w"> </span>01M9QDA6H7A2MW78K7D17GR03W<span class="w"> </span>01M9QDC2K8V0Q3JXT1F6Y4ZB7N
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>config:
+  model.with.max_depth: 4 -&gt; 8
+  features: config differs (values from ${env:…} are not recorded)
+artifacts:
+  eval: 3ed95526… -&gt; b6f4b86f…
+  model: 67dd2110… -&gt; 9c04e1a7…
+metrics:
+  eval.accuracy: 0.85 -&gt; 0.91 (+0.06)
+  eval.f1: 0.82 -&gt; 0.88 (+0.06)
+</code></pre></div>
+<p>With <code>--json</code> (absent values in <code>config</code> or <code>metrics</code> are serialized as <code>null</code>; <code>artifacts</code> lists are empty when absent; an unchanged metric has <code>"delta": 0.0</code>):</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>runs<span class="w"> </span>compare<span class="w"> </span>01M9QDA6H7A2MW78K7D17GR03W<span class="w"> </span>01M9QDC2K8V0Q3JXT1F6Y4ZB7N<span class="w"> </span>--json
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="s2">"01M9QDA6H7A2MW78K7D17GR03W"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="s2">"01M9QDC2K8V0Q3JXT1F6Y4ZB7N"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"config"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"key"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model.with.max_depth"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="mi">4</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="mi">8</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"env_changed"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"features"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"artifacts"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"eval"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"3ed95526…"</span><span class="p">],</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"b6f4b86f…"</span><span class="p">]</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"67dd2110…"</span><span class="p">],</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"9c04e1a7…"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"metrics"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"eval.accuracy"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.85</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.91</span><span class="p">,</span><span class="w"> </span><span class="nt">"delta"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.06</span><span class="w"> </span><span class="p">},</span>
+<span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"eval.f1"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.82</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.88</span><span class="p">,</span><span class="w"> </span><span class="nt">"delta"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.06</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">]</span>
+<span class="p">}</span>
+</code></pre></div>
+<hr />
 <h2 id="mallops-store-verify"><code>mallops store verify</code><a class="headerlink" href="#mallops-store-verify" title="Permanent link">&para;</a></h2>
 <p>Recomputes the canonical BLAKE3 <code>ArtifactId</code> from the stored manifest and payload files of an artifact and verifies that it matches <code>&lt;ID&gt;</code>.</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>store<span class="w"> </span>verify<span class="w"> </span><span class="o">[</span>-f<span class="w"> </span>&lt;FILE&gt;<span class="o">]</span><span class="w"> </span>&lt;ID&gt;

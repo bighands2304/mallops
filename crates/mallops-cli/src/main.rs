@@ -6,6 +6,7 @@ mod inspect;
 mod models;
 mod noop;
 mod run;
+mod runs;
 mod serve;
 
 use std::path::{Path, PathBuf};
@@ -64,6 +65,11 @@ enum Cmd {
     Models {
         #[command(subcommand)]
         cmd: models::Cmd,
+    },
+    /// Past runs: list them or compare two.
+    Runs {
+        #[command(subcommand)]
+        cmd: runs::Cmd,
     },
     /// Artifact store operations.
     Store {
@@ -149,6 +155,7 @@ fn main() -> ExitCode {
             cmd: BlocksCmd::List,
         } => inspect::blocks_list(),
         Cmd::Models { cmd } => models::models(&cli.file, cmd),
+        Cmd::Runs { cmd } => runs::runs(&cli.file, cmd),
         Cmd::Store {
             cmd: StoreCmd::Verify { id },
         } => run::verify(&cli.file, &id),

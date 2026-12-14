@@ -185,6 +185,32 @@ fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::
     }
 }
 
+/// Where `mallops runs` reads lineage events from.
+pub(crate) enum EventsSource {
+    /// `runs/<id>/lineage.json` documents of the store.
+    Json,
+    /// SQLite database, relative to the pipeline directory.
+    Sqlite(PathBuf),
+}
+
+/// The configured `sqlite` sink, else the `json` sink; nothing is resolved or opened.
+pub(crate) fn events_source(cfg: &PipelineConfig) -> anyhow::Result<EventsSource> {
+    let sinks = parse_lineage_sinks(cfg)?;
+    let mut json = false;
+    for sink in sinks {
+        match sink {
+            SinkKind::Sqlite(path) => return Ok(EventsSource::Sqlite(path)),
+            SinkKind::Json => json = true,
+            _ => {}
+        }
+    }
+    if json {
+        Ok(EventsSource::Json)
+    } else {
+        anyhow::bail!("mallops runs needs a `json` or `sqlite` lineage sink")
+    }
+}
+
 fn parse_lineage_sinks(cfg: &PipelineConfig) -> anyhow::Result<Vec<SinkKind>> {
     match &cfg.lineage {
         LineageConfig::Off => Ok(Vec::new()),
@@ -406,10 +432,31 @@ fn latest_json(pipeline_name: &str, summary: &RunSummary) -> anyhow::Result<Vec<
     serde_json::to_vec(&doc).context("cannot serialize runs/latest.json")
 }
 
+/// Writes `runs/<id>/config.json`: the blocks as written in the YAML (`${env:…}` and
+/// `${secret:…}` stay literal).
+async fn write_config(
+    store: &dyn ArtifactStore,
+    src: &str,
+    origin: &str,
+    summary: &RunSummary,
+) -> anyhow::Result<()> {
+    let raw = PipelineConfig::from_yaml_str(src, origin, &|n| Some(format!("${{env:{n}}}")))?;
+    let doc = serde_json::json!({"v": 1, "pipeline": raw.name, "blocks": raw.blocks});
+    let key = RelPath::parse(&format!("runs/{}/config.json", summary.run_id))?;
+    store.put_meta(&key, &serde_json::to_vec(&doc)?).await?;
+    Ok(())
+}
+
 /// Executes the batch DAG of `file`, prints a summary and records `runs/latest.json` when every
 /// node succeeds.
 pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::Result<()> {
-    let pipeline = crate::load(file)?;
+    // The file is read once: the validated config feeds the run, a second parse that leaves
+    // `${env:…}` unresolved feeds `config.json` (no env value ever reaches the store).
+    let origin = file.display().to_string();
+    let src = std::fs::read_to_string(file)
+        .map_err(|e| mallops_core::Error::Config(format!("{origin}: {e}")))?;
+    let pipeline = PipelineConfig::from_yaml_str(&src, &origin, &|n| std::env::var(n).ok())?
+        .validate(&crate::registry()?)?;
     let cfg = pipeline.config();
     check_backends(cfg)?;
 
@@ -442,6 +489,14 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
         }
     });
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;
+
+    // Every status gets a config.json; a failed write never fails the run.
+    if let Err(e) = rt.block_on(write_config(&*store, &src, &origin, &summary)) {
+        eprintln!(
+            "warning: cannot write runs/{}/config.json: {e:#}",
+            summary.run_id
+        );
+    }
 
     print_summary(&pipeline, &summary);
 

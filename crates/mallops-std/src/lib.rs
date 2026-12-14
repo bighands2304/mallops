@@ -59,9 +59,9 @@ mod train;
 mod validate;
 
 #[cfg(feature = "lineage-sqlite")]
-pub use lineage::SqliteSink;
+pub use lineage::{SqliteSink, read_events};
 #[cfg(feature = "lineage-mlflow")]
-pub use mlflow::MlflowSink;
+pub use mlflow::{MlflowSink, read_metrics};
 #[cfg(feature = "lineage-openlineage")]
 pub use openlineage::OpenLineageSink;
 #[cfg(feature = "package")]

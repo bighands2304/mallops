@@ -47,7 +47,8 @@ blocks:
 
 Runnable trainers are `examples/onnx/train.py` (scikit-learn + `skl2onnx`, `flavor: onnx`, wired in
 `examples/onnx/mallops.yaml`) and `examples/churn/train.py` (scikit-learn, `flavor: sklearn-pickle`,
-wired in `examples/churn/mallops.yaml`), both run in CI by the `examples-python` job.
+wired in `examples/churn/mallops.yaml`), both run in CI by the `examples-python` job. `examples/python-sdk/` (stdlib only, two chained
+blocks written with the [Python SDK](../guides/python-sdk.md)) runs in the `test` matrix.
 
 ## Configuration (`with:`)
 

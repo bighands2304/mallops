@@ -1,0 +1,175 @@
+---
+since: 0.2.0
+---
+
+# Python SDK
+
+The `mallops` Python package implements the [`std/external` CLI contract v1](../reference/external.md#contract-v1)
+for you: a block is a decorated function that receives a `Context` and returns its outputs. The
+package is pure Python, uses only the standard library and has no runtime dependencies (`pyarrow` is
+optional, for the table helpers). It supports Python 3.9 and later.
+
+It does not change the contract: it reads `inputs.json` and `config.json`, checks
+`protocol_version`, and writes `outputs.json`. You can still write a block by hand, see
+[Write an external block](write-external-block.md).
+
+## Install
+
+The package is **not published on PyPI yet** (tracked in [#141](https://github.com/bighands2304/mallops/issues/141)).
+Use one of:
+
+```bash
+# from a checkout of the repository, editable
+pip install -e python/
+
+# straight from GitHub
+pip install "git+https://github.com/bighands2304/mallops#subdirectory=python"
+```
+
+Or, without installing, point `PYTHONPATH` at `python/src` with an **absolute** path. The child
+runs in a temporary working directory with a cleared environment, so a relative path would not
+resolve and the variable must be forwarded with `env:`:
+
+```yaml
+with:
+  command: ["python3", "./make.py"]
+  env: [PYTHONPATH]
+```
+
+## A block in a few lines
+
+```python
+from __future__ import annotations
+
+import mallops as m
+
+
+@m.block
+def main(ctx: m.Context):
+    n = int(ctx.params.get("rows", 5))
+    out = ctx.out("data")                      # out/data, already created
+    (out / "data.csv").write_text(
+        "x,y\n" + "".join(f"{i},{2 * i}\n" for i in range(n)), encoding="utf-8"
+    )
+    return {"data": m.Output(out, kind="dataset", format="csv")}
+
+
+if __name__ == "__main__":
+    main()
+```
+
+`@m.block` turns `main` into the entry point: calling `main()` reads the contract files from the
+current directory, runs your function, and writes `outputs.json` when it returns.
+
+## API
+
+| Name | Meaning |
+|---|---|
+| `ctx.params` | `dict` from `with.params` |
+| `ctx.flavor` | configured `with.flavor`, or `None` |
+| `ctx.run_id` | id of the current run |
+| `ctx.inputs["port"]` | `m.Input(id, path, manifest)`: `path` is a `pathlib.Path` relative to the workdir, `manifest` the artifact manifest dict |
+| `ctx.out("port")` | creates and returns the relative directory `out/<port>` to write the payload into |
+| `m.Output(path, kind, format, flavor=None, io_schema=None, metadata=None)` | one declared output; keys left at `None` are omitted from `outputs.json` |
+| `raise m.Skip("reason")` | writes `{"status": "skipped", "skip_reason": …}`; downstream nodes with a required input are skipped |
+
+The function returns a dict `port -> m.Output`. Paths are written to `outputs.json` as given
+(`/` separators); mallops validates them as usual ([`RelPath` rules](../reference/external.md#outputsjson)).
+
+If the function raises, the traceback goes to stderr and the process exits with status 1, which
+mallops reports as an error with the tail of stderr. `outputs.json` is written only when the
+function returns, and mallops reads it only after a zero exit. A `protocol_version` other than 1
+makes the block exit non-zero.
+
+### Parquet helpers (optional)
+
+These need `pyarrow`; it is imported lazily and a clear `ImportError` is raised if it is missing.
+
+- `m.read_table(ctx.inputs["train"])` returns a `pyarrow.Table` read from the input's directory.
+- `m.write_table(table, ctx.out("data"), kind="dataset")` writes `<dir>/data.parquet` and returns an
+  `m.Output` with `format="parquet"`.
+
+### File names matter
+
+mallops does not look inside payloads, but the `std` consumers expect conventional names. Keep
+them: `model.pkl` for a `sklearn-pickle` model, `data.parquet` for Parquet datasets and features,
+`metrics.json` for metrics.
+
+## Complete example: `make` → `stats`
+
+`mallops.yaml`:
+
+```yaml
+blocks:
+  make:
+    use: std/external
+    with:
+      command: ["python3", "./make.py"]
+      inputs: {}
+      outputs: { data: dataset }
+      params: { rows: 5 }
+      env: [PYTHONPATH]
+      watch_files: [make.py]
+  stats:
+    use: std/external
+    in: { data: make.data }
+    with:
+      command: ["python3", "./stats.py"]
+      inputs: { data: dataset }
+      outputs: { metrics: metrics }
+      env: [PYTHONPATH]
+      watch_files: [stats.py]
+```
+
+`make.py` is the block above. `stats.py`:
+
+```python
+from __future__ import annotations
+
+import csv
+import json
+
+import mallops as m
+
+
+@m.block
+def main(ctx: m.Context):
+    with open(ctx.inputs["data"].path / "data.csv", encoding="utf-8", newline="") as f:
+        ys = [float(r["y"]) for r in csv.DictReader(f)]
+    if not ys:
+        raise m.Skip("empty dataset")
+    out = ctx.out("metrics")
+    (out / "metrics.json").write_text(
+        json.dumps({"rows": len(ys), "mean_y": sum(ys) / len(ys)}), encoding="utf-8"
+    )
+    return {"metrics": m.Output(out, kind="metrics", format="json")}
+
+
+if __name__ == "__main__":
+    main()
+```
+
+The complete, runnable version lives in
+[`examples/python-sdk/`](https://github.com/bighands2304/mallops/tree/dev/examples/python-sdk) and is
+exercised by the Rust test matrix: it runs the pipeline, then runs it again and expects
+`0 executed, 2 cached`.
+
+## Caching
+
+The block is cacheable only because of `watch_files`. The cache key hashes those files and
+nothing else of the Python side: **the SDK itself and your installed dependencies are not seen**.
+After upgrading `mallops`, `pyarrow` or any other package, either add a lock file to `watch_files`
+or change a value in `params`. See [Cache](../reference/external.md#cache).
+
+## Cancellation and timeouts
+
+On cancellation or `timeout_secs`, mallops sends `SIGKILL` to the child's process group (on
+Windows only the direct child is killed). That signal cannot be caught, so the SDK installs no
+handler and your code gets no chance to clean up. Write only inside the workdir, which mallops
+deletes at the end of the run, and do not rely on `finally` blocks for external side effects.
+A partial `outputs.json` left behind is ignored.
+
+## See also
+
+- [Write an external block](write-external-block.md): the contract without the SDK.
+- [`std/external` reference](../reference/external.md): options, JSON Schemas, errors.

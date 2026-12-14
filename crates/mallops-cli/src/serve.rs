@@ -54,8 +54,8 @@ pub(crate) struct Args {
 /// Which package to serve.
 #[derive(Debug, PartialEq)]
 enum Source {
-    /// Given on the command line: `SIGHUP` is ignored.
-    Explicit,
+    /// Artifact id given on the command line: `SIGHUP` is ignored.
+    Explicit(ArtifactId),
     /// Registry model `name` at `selector` (version number or stage), re-resolved on `SIGHUP`.
     Registry { name: String, selector: String },
     /// Output `reference` (`<block>.<port>`) of the latest run of this pipeline.
@@ -63,44 +63,35 @@ enum Source {
 }
 
 /// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
-/// options (without the auth token); `latest` is the content of `runs/latest.json`, if any. The id
-/// is `None` for a registry source: it needs the store (see [`registry_package`]).
-fn resolve(
-    args: &Args,
-    cfg: &PipelineConfig,
-    latest: Option<&[u8]>,
-) -> anyhow::Result<(ServeOptions, Source, Option<ArtifactId>)> {
+/// options (without the auth token) and the package source; the id of a registry or latest-run
+/// source needs the store (see [`package_of`]).
+fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Source)> {
     let mut o = ServeOptions::default();
     let from_yaml = cfg.serve.as_ref();
-    let (source, id) = match &args.package_id {
+    let source = match &args.package_id {
         Some(s) => match s.strip_prefix("model:") {
             Some(r) => {
                 let (name, selector) = r.split_once('@').with_context(|| {
                     format!("invalid model reference `{s}`: expected model:<name>@<version|stage>")
                 })?;
-                let source = Source::Registry {
+                Source::Registry {
                     name: name.to_owned(),
                     selector: selector.to_owned(),
-                };
-                (source, None)
+                }
             }
-            None => {
-                let id = s
-                    .parse()
-                    .with_context(|| format!("invalid artifact id `{s}`"))?;
-                (Source::Explicit, Some(id))
-            }
+            None => Source::Explicit(
+                s.parse()
+                    .with_context(|| format!("invalid artifact id `{s}`"))?,
+            ),
         },
         None => {
             let serve = from_yaml.context(
                 "no `serve:` section in the pipeline file (add one or pass a PACKAGE_ID)",
             )?;
-            let id = latest_package(&cfg.name, &serve.package, parse_latest(latest)?.as_ref())?;
-            let source = Source::Latest {
+            Source::Latest {
                 pipeline: cfg.name.clone(),
                 reference: serve.package.clone(),
-            };
-            (source, Some(id))
+            }
         }
     };
     if let Some(host) = args
@@ -129,22 +120,31 @@ fn resolve(
         o.max_batch_delay = Duration::from_millis(v);
     }
     o.trust_unsafe_flavors = args.trust_unsafe_flavors;
-    Ok((o, source, id))
+    Ok((o, source))
 }
 
-/// Package of registry model `name` at `selector` (version number or stage).
-async fn registry_package(
-    store: &dyn ArtifactStore,
-    name: &str,
-    selector: &str,
-) -> anyhow::Result<ArtifactId> {
-    let model = models::load(store, name)
-        .await?
-        .with_context(|| format!("model `{name}` not found"))?;
-    let version = model
-        .resolve(selector)?
-        .with_context(|| format!("model `{name}` has no version or stage `{selector}`"))?;
-    Ok(version.package)
+/// Package id of `source`, read from the store now (`SIGHUP` calls it again).
+async fn package_of(source: &Source, store: &dyn ArtifactStore) -> anyhow::Result<ArtifactId> {
+    match source {
+        Source::Explicit(id) => Ok(id.clone()),
+        Source::Latest {
+            pipeline,
+            reference,
+        } => {
+            let latest = store.get_meta(&RelPath::parse(LATEST_PATH)?).await?;
+            let latest = parse_latest(latest.as_deref())?;
+            latest_package(pipeline, reference, latest.as_ref())
+        }
+        Source::Registry { name, selector } => {
+            let model = models::load(store, name)
+                .await?
+                .with_context(|| format!("model `{name}` not found"))?;
+            let version = model
+                .resolve(selector)?
+                .with_context(|| format!("model `{name}` has no version or stage `{selector}`"))?;
+            Ok(version.package)
+        }
+    }
 }
 
 /// Parses the content of `runs/latest.json`, if any.
@@ -211,7 +211,8 @@ fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'stati
     })
 }
 
-/// Runs the server until Ctrl-C / SIGTERM; `SIGHUP` reloads `runs/latest.json` (Unix).
+/// Runs the server until Ctrl-C / SIGTERM; `SIGHUP` (Unix) re-resolves `runs/latest.json` or
+/// `model:<name>@<selector>`.
 pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
     let pipeline = crate::load(file)?;
     let cfg = pipeline.config();
@@ -223,16 +224,8 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let mut hangup = Hangup::install().context("cannot install the SIGHUP handler")?;
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
-        let latest_key = RelPath::parse(LATEST_PATH)?;
-        let latest = store.get_meta(&latest_key).await?;
-        let (mut opts, source, id) = resolve(args, cfg, latest.as_deref())?;
-        let id = match (id, &source) {
-            (Some(id), _) => id,
-            (None, Source::Registry { name, selector }) => {
-                registry_package(&*store, name, selector).await?
-            }
-            (None, _) => unreachable!("only a registry source defers the id"),
-        };
+        let (mut opts, source) = resolve(args, cfg)?;
+        let id = package_of(&source, &*store).await?;
         opts.auth_token = args
             .auth_token_secret
             .as_deref()
@@ -259,22 +252,12 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
                 res = &mut task => break res,
                 Some(()) = hangup.recv() => {
                     // The reload runs inside this branch, so it is never cut off mid-swap.
-                    if source == Source::Explicit {
+                    if matches!(source, Source::Explicit(_)) {
                         eprintln!("warning: SIGHUP ignored: package id given on the command line");
                         continue;
                     }
                     let reloaded = async {
-                        let id = match &source {
-                            Source::Latest { pipeline, reference } => {
-                                let latest = store.get_meta(&latest_key).await?;
-                                let latest = parse_latest(latest.as_deref())?;
-                                latest_package(pipeline, reference, latest.as_ref())?
-                            }
-                            Source::Registry { name, selector } => {
-                                registry_package(&*store, name, selector).await?
-                            }
-                            Source::Explicit => unreachable!("handled above"),
-                        };
+                        let id = package_of(&source, &*store).await?;
                         // `swap` logs its own failures.
                         let _ = handle.swap(&*store, &id, &predictors).await;
                         Ok::<_, anyhow::Error>(())
@@ -327,9 +310,8 @@ mod tests {
         let lj = latest("p");
 
         // serve: beats defaults; the package comes from latest.json.
-        let (o, source, id) = resolve(&args(&[]), &yaml, Some(&lj)).unwrap();
+        let (o, source) = resolve(&args(&[]), &yaml).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("0.0.0.0", 9000));
-        assert_eq!(id.unwrap().to_string(), ID_A);
         assert_eq!(
             source,
             Source::Latest {
@@ -366,10 +348,9 @@ mod tests {
             "--max-batch-delay-ms",
             "20",
         ]);
-        let (o, source, id) = resolve(&a, &yaml, Some(&lj)).unwrap();
+        let (o, source) = resolve(&a, &yaml).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.2", 0));
-        assert_eq!(id.unwrap().to_string(), ID_B);
-        assert_eq!(source, Source::Explicit);
+        assert_eq!(source, Source::Explicit(ID_B.parse().unwrap()));
         assert_eq!(
             (o.max_body_bytes, o.timeout, o.max_concurrency),
             (5, Duration::from_secs(7), 2)
@@ -380,10 +361,9 @@ mod tests {
             (16, Duration::from_millis(20))
         );
 
-        // registry references: resolved later, against the store.
+        // registry references: the id is resolved later, against the store.
         for (r, sel) in [("model:x@production", "production"), ("model:x@2", "2")] {
-            let (_, source, id) = resolve(&args(&[r]), &cfg(""), None).unwrap();
-            assert!(id.is_none());
+            let (_, source) = resolve(&args(&[r]), &cfg("")).unwrap();
             assert_eq!(
                 source,
                 Source::Registry {
@@ -392,24 +372,31 @@ mod tests {
                 }
             );
         }
-        let e = resolve(&args(&["model:x"]), &cfg(""), None).unwrap_err();
+        let e = resolve(&args(&["model:x"]), &cfg("")).unwrap_err();
         assert!(e.to_string().contains("model:<name>@"), "{e}");
 
         // an explicit id needs neither serve: nor latest.json; defaults apply.
-        let (o, ..) = resolve(&args(&[ID_B]), &cfg(""), None).unwrap();
+        let (o, _) = resolve(&args(&[ID_B]), &cfg("")).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.1", 8080));
 
         // failures
-        let no_run = format!("{:#}", resolve(&args(&[]), &yaml, None).unwrap_err());
-        assert_eq!(no_run, NO_RUN);
-        let other = latest("other");
-        let e = resolve(&args(&[]), &yaml, Some(&other)).unwrap_err();
+        let pkg = |name, reference, l: Option<&[u8]>| {
+            latest_package(name, reference, parse_latest(l).unwrap().as_ref())
+        };
+        assert_eq!(
+            pkg("p", "package.package", Some(&lj)).unwrap().to_string(),
+            ID_A
+        );
+        let e = pkg("p", "package.package", None).unwrap_err();
         assert_eq!(format!("{e:#}"), NO_RUN);
-        let e = resolve(&args(&[]), &cfg(""), Some(&lj)).unwrap_err();
+        let other = latest("other");
+        let e = pkg("p", "package.package", Some(&other)).unwrap_err();
+        assert_eq!(format!("{e:#}"), NO_RUN);
+        let e = resolve(&args(&[]), &cfg("")).unwrap_err();
         assert!(e.to_string().contains("serve:"), "{e}");
-        let e = resolve(&args(&[]), &cfg("serve: { package: x.y }\n"), Some(&lj)).unwrap_err();
+        let e = pkg("p", "x.y", Some(&lj)).unwrap_err();
         assert!(e.to_string().contains("`x.y`"), "{e}");
-        assert!(resolve(&args(&["nothex"]), &yaml, None).is_err());
+        assert!(resolve(&args(&["nothex"]), &yaml).is_err());
 
         // a `serve` entry placed under `blocks:` is rejected by the loader `serve` uses.
         let dir = tempfile::tempdir().unwrap();

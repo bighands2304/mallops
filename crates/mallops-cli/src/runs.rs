@@ -10,8 +10,7 @@ use mallops_core::config::PipelineConfig;
 use mallops_core::{ArtifactId, ArtifactStore, RelPath};
 use serde_json::{Value, json};
 
-use crate::run::require_persistent;
-use crate::run::{EventsSource, base_dir, check_backends, events_source, open_existing_store};
+use crate::run::{base_dir, events_source, open_existing_store, require_persistent};
 
 /// Subcommands of `mallops runs`.
 #[derive(Subcommand)]
@@ -33,8 +32,10 @@ pub(crate) enum Cmd {
 }
 
 /// What the lineage says about one run.
+#[derive(Default)]
 struct Run {
     id: String,
+    /// Empty until the `run_started` event is seen.
     started_at: String,
     status: String,
     /// `config_hash` of every started node.
@@ -49,14 +50,13 @@ pub(crate) fn runs(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
     let cfg = PipelineConfig::from_yaml_file(file, &|n| {
         Some(std::env::var(n).unwrap_or_else(|_| format!("${{env:{n}}}")))
     })?;
-    check_backends(&cfg)?;
     require_persistent(&cfg, "runs")?;
     let source = events_source(&cfg)?;
     let base = base_dir(file);
     let store = open_existing_store(base, &cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
     rt.block_on(async {
-        let all = load_runs(&*store, &source, base).await?;
+        let all = load_runs(&*store, source.map(|p| base.join(p)).as_deref()).await?;
         match cmd {
             Cmd::List { json } => list(&*store, all, json).await,
             Cmd::Compare { a, b, json } => compare(&*store, &all, &a, &b, json).await,
@@ -64,88 +64,72 @@ pub(crate) fn runs(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
     })
 }
 
-/// Lineage events of every run, as raw JSON values.
-async fn read_events(
-    store: &dyn ArtifactStore,
-    source: &EventsSource,
-    base: &Path,
-) -> anyhow::Result<Vec<Value>> {
+/// Every run of the lineage source (`sqlite` database, or the `json` documents of the store),
+/// folded in one pass; runs without a `run_started` event are skipped with a warning.
+async fn load_runs(store: &dyn ArtifactStore, sqlite: Option<&Path>) -> anyhow::Result<Vec<Run>> {
     let mut events = Vec::new();
-    match source {
-        EventsSource::Sqlite(path) => {
-            for body in mallops_std::read_events(&base.join(path))? {
-                match serde_json::from_str::<Value>(&body) {
-                    Ok(v) => events.push(v),
-                    Err(e) => eprintln!("warning: skipping a malformed lineage event: {e}"),
-                }
+    if let Some(path) = sqlite {
+        for body in mallops_std::read_events(path)? {
+            match serde_json::from_str::<Value>(&body) {
+                Ok(v) => events.push(v),
+                Err(e) => eprintln!("warning: skipping a malformed lineage event: {e}"),
             }
         }
-        EventsSource::Json => {
-            for key in store.list_meta(&RelPath::parse("runs")?).await? {
-                let key = key.as_str();
-                let parts: Vec<&str> = key.split('/').collect();
-                if parts.len() != 3 || parts[2] != "lineage.json" {
-                    continue;
-                }
-                let Some(bytes) = store.get_meta(&RelPath::parse(key)?).await? else {
-                    continue;
-                };
-                match serde_json::from_slice::<Value>(&bytes) {
-                    Ok(doc) => {
-                        events.extend(doc["events"].as_array().cloned().unwrap_or_default());
-                    }
-                    Err(e) => eprintln!("warning: skipping {key}: {e}"),
-                }
+    } else {
+        for key in store.list_meta(&RelPath::parse("runs")?).await? {
+            let is_run = key
+                .as_str()
+                .strip_prefix("runs/")
+                .and_then(|k| k.strip_suffix("/lineage.json"))
+                .is_some_and(|id| !id.contains('/'));
+            if !is_run {
+                continue;
+            }
+            let Some(bytes) = store.get_meta(&key).await? else {
+                continue;
+            };
+            match serde_json::from_slice::<Value>(&bytes) {
+                Ok(doc) => events.extend(doc["events"].as_array().cloned().unwrap_or_default()),
+                Err(e) => eprintln!("warning: skipping {key}: {e}"),
             }
         }
     }
-    Ok(events)
-}
-
-async fn load_runs(
-    store: &dyn ArtifactStore,
-    source: &EventsSource,
-    base: &Path,
-) -> anyhow::Result<Vec<Run>> {
-    let mut by_run: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for ev in read_events(store, source, base).await? {
-        if let Some(run) = ev["run"].as_str() {
-            by_run.entry(run.to_owned()).or_default().push(ev);
-        }
-    }
-    let mut out = Vec::new();
-    for (id, events) in by_run {
-        let Some(started) = events.iter().find(|e| e["event"] == "run_started") else {
-            eprintln!("warning: skipping run {id}: no run_started event");
+    let mut runs: BTreeMap<String, Run> = BTreeMap::new();
+    for ev in &events {
+        let Some(id) = ev["run"].as_str() else {
             continue;
         };
-        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
-        let mut run = Run {
-            started_at: text(&started["timestamp"]),
+        let str_of = |k: &str| ev[k].as_str().unwrap_or_default().to_owned();
+        let run = runs.entry(id.to_owned()).or_insert_with(|| Run {
+            id: id.to_owned(),
             status: "running".into(),
-            hashes: BTreeMap::new(),
-            artifacts: BTreeMap::new(),
-            id,
-        };
-        for ev in &events {
-            match ev["event"].as_str() {
-                Some("run_finished") => run.status = text(&ev["status"]),
-                Some("block_started") => {
-                    run.hashes
-                        .insert(text(&ev["node"]), text(&ev["config_hash"]));
-                }
-                Some("artifact_produced") => {
-                    run.artifacts
-                        .entry(text(&ev["node"]))
-                        .or_default()
-                        .insert(text(&ev["artifact"]));
-                }
-                _ => {}
+            ..Run::default()
+        });
+        match ev["event"].as_str() {
+            Some("run_started") => run.started_at = str_of("timestamp"),
+            Some("run_finished") => run.status = str_of("status"),
+            Some("block_started") => {
+                run.hashes.insert(str_of("node"), str_of("config_hash"));
             }
+            Some("artifact_produced") => {
+                run.artifacts
+                    .entry(str_of("node"))
+                    .or_default()
+                    .insert(str_of("artifact"));
+            }
+            _ => {}
         }
-        out.push(run);
     }
-    Ok(out)
+    Ok(runs
+        .into_values()
+        .filter(|r| {
+            let started = !r.started_at.is_empty();
+            if !started {
+                eprintln!("warning: skipping run {}: no run_started event", r.id);
+            }
+            started
+        })
+        .collect())
 }
 
 /// `<node>.<metric>` numbers of the `kind: metrics` artifacts of `run`.
@@ -234,10 +218,11 @@ async fn list(store: &dyn ArtifactStore, mut all: Vec<Run>, as_json: bool) -> an
     Ok(())
 }
 
-/// Leaves of `v` as `<prefix>.<path>` (objects are descended, anything else is a leaf).
+/// Leaves of `v` as `<prefix>.<path>` (objects are descended, an empty one has none; anything
+/// else is a leaf).
 fn flatten(prefix: &str, v: &Value, out: &mut BTreeMap<String, Value>) {
     match v {
-        Value::Object(map) if !map.is_empty() => {
+        Value::Object(map) => {
             for (k, v) in map {
                 flatten(&format!("{prefix}.{k}"), v, out);
             }
@@ -290,38 +275,49 @@ async fn compare(
     let mut env_changed = Vec::new();
     if let (Some(ca), Some(cb)) = (&ca, &cb) {
         let (la, lb) = (leaves(ca), leaves(cb));
-        let keys: BTreeSet<&String> = la.keys().chain(lb.keys()).collect();
-        for k in keys {
-            if la.get(k) != lb.get(k) {
-                cfg_diff.push((k.clone(), la.get(k).cloned(), lb.get(k).cloned()));
-            }
-        }
-        for (node, ha) in &ra.hashes {
-            let touched = cfg_diff
-                .iter()
-                .any(|(k, ..)| k.split('.').next() == Some(node));
-            if !touched && rb.hashes.get(node).is_some_and(|hb| hb != ha) {
-                env_changed.push(node.clone());
-            }
-        }
+        cfg_diff = la
+            .keys()
+            .chain(lb.keys())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .filter(|k| la.get(*k) != lb.get(*k))
+            .map(|k| (k.clone(), la.get(k).cloned(), lb.get(k).cloned()))
+            .collect();
+        env_changed = ra
+            .hashes
+            .iter()
+            .filter(|(node, ha)| {
+                let touched = cfg_diff
+                    .iter()
+                    .any(|(k, ..)| k.split('.').next() == Some(node.as_str()));
+                !touched && rb.hashes.get(*node).is_some_and(|hb| hb != *ha)
+            })
+            .map(|(node, _)| node.clone())
+            .collect();
     }
 
-    let nodes: BTreeSet<&String> = ra.artifacts.keys().chain(rb.artifacts.keys()).collect();
     let empty = BTreeSet::new();
-    let mut arts = Vec::new();
-    for node in nodes {
-        let (xa, xb) = (
-            ra.artifacts.get(node).unwrap_or(&empty),
-            rb.artifacts.get(node).unwrap_or(&empty),
-        );
-        if xa != xb {
-            arts.push((node.clone(), xa.clone(), xb.clone()));
-        }
-    }
+    let arts: Vec<(String, BTreeSet<String>, BTreeSet<String>)> = ra
+        .artifacts
+        .keys()
+        .chain(rb.artifacts.keys())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(|n| {
+            (
+                n.clone(),
+                ra.artifacts.get(n).unwrap_or(&empty).clone(),
+                rb.artifacts.get(n).unwrap_or(&empty).clone(),
+            )
+        })
+        .filter(|(_, x, y)| x != y)
+        .collect();
 
     let (ma, mb) = (metrics(store, ra).await, metrics(store, rb).await);
-    let names: BTreeSet<&String> = ma.keys().chain(mb.keys()).collect();
-    let mets: Vec<(String, Option<f64>, Option<f64>)> = names
+    let mets: Vec<(String, Option<f64>, Option<f64>)> = ma
+        .keys()
+        .chain(mb.keys())
+        .collect::<BTreeSet<_>>()
         .into_iter()
         .map(|n| (n.clone(), ma.get(n).copied(), mb.get(n).copied()))
         .collect();

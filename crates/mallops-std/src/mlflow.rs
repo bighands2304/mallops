@@ -587,7 +587,8 @@ impl Target {
 ///
 /// # Errors
 ///
-/// [`Error::Runtime`] when the store cannot be read or no temporary directory can be created.
+/// [`Error::Store`] when the artifact cannot be read from the store; [`Error::Runtime`] when no
+/// temporary directory can be created or the read task fails.
 pub async fn read_metrics(
     store: &dyn ArtifactStore,
     id: &ArtifactId,

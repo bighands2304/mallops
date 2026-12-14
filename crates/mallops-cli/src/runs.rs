@@ -360,3 +360,20 @@ async fn compare(
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flatten_descends_objects_and_skips_empty_maps() {
+        let mut out = BTreeMap::new();
+        flatten(
+            "n",
+            &json!({"with": {}, "seed": 1, "in": {"x": "a.b"}, "list": [1, 2]}),
+            &mut out,
+        );
+        let keys: Vec<&str> = out.keys().map(String::as_str).collect();
+        assert_eq!(keys, ["n.in.x", "n.list", "n.seed"]);
+    }
+}

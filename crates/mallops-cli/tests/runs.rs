@@ -54,7 +54,7 @@ fn run(wd: &WorkDir, yaml: &str, env: &[(&str, &str)]) -> (String, std::process:
     wd.write("mallops.yaml", yaml);
     let out = std::process::Command::new(common::BIN)
         .current_dir(wd.path())
-        .envs([("P", "x"), ("TOK", "x")])
+        .envs([("P", "x"), ("TOK", "x"), ("MALLOPS_SECRET_TOK", SECRET)])
         .envs(env.iter().copied())
         .args(["run"])
         .output()
@@ -207,5 +207,110 @@ fn runs_work_with_pipeline_in_subdirectory_and_need_a_sink() {
         stderr(&out).contains("mallops runs needs a `json` or `sqlite` lineage sink"),
         "{}",
         stderr(&out)
+    );
+}
+
+fn cli(wd: &WorkDir, args: &[&str]) -> std::process::Output {
+    std::process::Command::new(common::BIN)
+        .current_dir(wd.path())
+        .envs([("P", "x"), ("TOK", "x")])
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn runs_ignore_remote_sinks_with_unset_env() {
+    let wd = workdir();
+    let (id, _) = run(&wd, &pipeline("json", "0.0", ""), &[]);
+    let yaml = pipeline("json", "0.0", "").replace(
+        "[{ sink: json }]",
+        r#"[{ sink: json }, { sink: openlineage, with: { url: "${env:OL_URL}" } }]"#,
+    );
+    wd.write("remote.yaml", &yaml);
+    let out = cli(&wd, &["runs", "list", "-f", "remote.yaml"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains(&id), "{}", stdout(&out));
+}
+
+#[test]
+fn runs_reject_memory_store() {
+    let wd = workdir();
+    wd.write(
+        "mem.yaml",
+        &pipeline("json", "0.0", "")
+            .replace("store: { path: .mallops }", "store: { kind: memory }"),
+    );
+    let out = cli(&wd, &["runs", "list", "-f", "mem.yaml"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("runs needs a persistent store"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn compare_without_config_json_notes_it_and_truncated_runs_are_skipped() {
+    let wd = workdir();
+    let (a, _) = run(&wd, &pipeline("json", "0.0", ""), &[]);
+    let (b, _) = run(&wd, &pipeline("json", "1000.0", ""), &[]);
+    fs::remove_file(
+        wd.path()
+            .join(format!(".mallops/meta/runs/{a}/config.json")),
+    )
+    .unwrap();
+    // A lineage file cut before `run_started`.
+    wd.write(
+        ".mallops/meta/runs/01TRUNCATED/lineage.json",
+        r#"{"v":1,"run":"01TRUNCATED","events":[{"event":"block_finished","run":"01TRUNCATED","node":"x"}]}"#,
+    );
+    let out = run_cli(wd.path(), &["runs", "compare", &a, &b]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(
+        err.contains(&format!("note: run {a} has no config.json")),
+        "{err}"
+    );
+    assert!(err.contains("warning: skipping run 01TRUNCATED"), "{err}");
+    let text = stdout(&out);
+    assert!(
+        !text.contains("hyperparameters.alpha"),
+        "no config section: {text}"
+    );
+    let out = run_cli(wd.path(), &["runs", "list", "--json"]);
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v.as_array().unwrap().len(), 2);
+    let ra = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["run"] == a.as_str())
+        .unwrap();
+    assert!(ra["pipeline"].is_null());
+}
+
+#[test]
+fn sqlite_sink_wins_over_json() {
+    let wd = workdir();
+    let (id, out) = run(&wd, &pipeline("json }, { sink: sqlite", "0.0", ""), &[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    fs::remove_file(
+        wd.path()
+            .join(format!(".mallops/meta/runs/{id}/lineage.json")),
+    )
+    .unwrap();
+    wd.write("only-json.yaml", &pipeline("json", "0.0", ""));
+    let out = cli(&wd, &["runs", "list", "-f", "only-json.yaml"]);
+    assert!(
+        !stdout(&out).contains(&id),
+        "json source must be empty: {}",
+        stdout(&out)
+    );
+    let out = cli(&wd, &["runs", "list"]);
+    assert!(
+        stdout(&out).contains(&id),
+        "sqlite source: {}",
+        stdout(&out)
     );
 }

@@ -6,7 +6,8 @@ pipeline block without Rust bindings. mallops passes inputs and parameters throu
 command declares.
 
 For the full configuration table, JSON Schemas, and error list, see the
-[`std/external` reference](../reference/external.md).
+[`std/external` reference](../reference/external.md). In Python you can skip the boilerplate below
+with the [Python SDK](python-sdk.md).
 
 ## How contract v1 works
 
@@ -178,6 +179,7 @@ Set `timeout_secs` and `log_cap_bytes` (default 1 MiB per stream) to bound execu
 
 ## Further reading
 
+- [Python SDK](python-sdk.md) — a decorated function instead of hand-written contract code.
 - [`std/external` reference](../reference/external.md) — full options, JSON Schemas, container wrapper pattern, and errors.
 - [Security and trust model](../security.md) — trust boundaries and secret isolation.
 - [ADR-0003](../adr/0003-plugins-wasm-and-grpc.md) and [ADR-0007](../adr/0007-core-contracts-revision.md).

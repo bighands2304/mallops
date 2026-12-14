@@ -35,6 +35,18 @@ theme:
 hooks:
   - overrides/hooks/badges.py
 
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [python/src]
+          options:
+            show_root_heading: true
+            show_source: false
+            show_signature_annotations: true
+            members_order: source
+
 extra_css:
   - stylesheets/extra.css
 
@@ -75,6 +87,7 @@ nav:
       - Pipeline YAML: guides/pipeline-yaml.md
       - Write a Rust block: guides/write-rust-block.md
       - Write an external block: guides/write-external-block.md
+      - Python SDK: guides/python-sdk.md
   - Reference:
       - CLI:
           - mallops commands: reference/cli.md
@@ -96,6 +109,7 @@ nav:
           - std/predict.forecast: reference/predict-forecast.md
       - Contracts:
           - Predictor contract: reference/predictor.md
+      - Python SDK (mallops.external): reference/python-sdk.md
   - Security: security.md
   - Contributing: contributing.md
   - API reference: https://docs.rs/mallops-core

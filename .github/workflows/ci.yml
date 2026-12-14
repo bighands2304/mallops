@@ -282,6 +282,18 @@ jobs:
           pip install --no-deps --only-binary=:all: -r examples/churn/requirements.txt
           pip install --no-deps --only-binary=:all: -r examples/onnx/requirements.txt
           pip check
+      - name: python SDK tests
+        run: python -m unittest discover -s python/tests -v
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: false
+      - name: python SDK lint and type check
+        working-directory: python
+        run: |
+          uv run --locked --only-group dev ruff check . ../examples/python-sdk
+          uv run --locked --only-group dev ruff format --check . ../examples/python-sdk
+          uv run --locked --only-group dev ty check src tests ../examples/python-sdk
       - run: cargo build --locked -p mallops-cli
       - name: churn (python)
         working-directory: examples/churn

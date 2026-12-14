@@ -108,7 +108,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 ### 3.4 Training
 - FR-TRN-1: native Rust training (`smartcore` for classic ML) — v0.1. The block is `std/train.smartcore` (version `0.2.0`, feature `train-smartcore`, not in `default`): binary and multiclass logistic regression, linear/ridge/lasso/elastic net, decision trees, random forests, extra trees, xgboost, kNN, Gaussian and Bernoulli Naive Bayes, k-means clustering, and `with.search` grid search with k-fold cross-validation; see [`std/train.smartcore`](reference/train-smartcore.md) and [ADR-0010](adr/0010-smartcore-model-format.md) (SVC/SVR, Multinomial/Categorical NB, DBSCAN, agglomerative, and LDA are out of scope; PCA/SVD is deferred to `#65`).
 - FR-TRN-2: deep learning via burn/candle — v0.3.
-- FR-TRN-3: **external trainer**: run any command/container (Python, R, Julia…) that reads input artifacts and writes outputs into a mallops-managed workspace directory — v0.1. This is how PyTorch, TensorFlow, scikit-learn, XGBoost are supported without Rust bindings. In v0.1 this is provided by the generic [`std/external`](reference/external.md) block (CLI contract v1).
+- FR-TRN-3: **external trainer**: run any command/container (Python, R, Julia…) that reads input artifacts and writes outputs into a mallops-managed workspace directory — v0.1. This is how PyTorch, TensorFlow, scikit-learn, XGBoost are supported without Rust bindings. In v0.1 this is provided by the generic [`std/external`](reference/external.md) block (CLI contract v1). In v0.2 a thin Python SDK (`mallops` package implementing contract v1, see the [guide](guides/python-sdk.md), #121) lets a block be a decorated function; PyPI publication is tracked in #141.
 - FR-TRN-4: hyperparameters, seed and environment recorded in the run lineage.
 
 ### 3.5 Model engineering
@@ -352,5 +352,4 @@ Inputs and outputs of blocks declare the accepted `kind` and optionally accepted
 
 ## 8. Open questions
 
-- Python SDK for writing external blocks (thin package implementing the protocol) — v0.2 (#121).
 - Which lineage sink becomes the recommended default for querying (SQLite vs. OpenLineage backend) once registries need search.

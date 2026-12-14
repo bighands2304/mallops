@@ -64,6 +64,8 @@ current directory, runs your function, and writes `outputs.json` when it returns
 
 ## API
 
+Full signatures and docstrings: [Python SDK reference](../reference/python-sdk.md).
+
 Everything below comes from `import mallops.external as m`. The top-level `mallops` namespace
 is kept empty on purpose (reserved for future engine bindings).
 The package ships type hints (`py.typed`), so mypy, pyright or ty check your blocks.

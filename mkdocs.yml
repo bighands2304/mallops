@@ -35,6 +35,20 @@ theme:
 hooks:
   - overrides/hooks/badges.py
 
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [python/src]
+          options:
+            docstring_style: google
+            show_root_heading: true
+            show_source: false
+            show_signature_annotations: true
+            members_order: source
+            filters: ["!^_"]
+
 extra_css:
   - stylesheets/extra.css
 
@@ -97,6 +111,7 @@ nav:
           - std/predict.forecast: reference/predict-forecast.md
       - Contracts:
           - Predictor contract: reference/predictor.md
+      - Python SDK (mallops.external): reference/python-sdk.md
   - Security: security.md
   - Contributing: contributing.md
   - API reference: https://docs.rs/mallops-core

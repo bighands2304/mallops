@@ -173,6 +173,15 @@ fn model_dir(name: &str) -> Result<RelPath, Error> {
     RelPath::parse(&format!("{ROOT}/{name}")).map_err(|_| invalid())
 }
 
+/// Checks `name` against the model name rules.
+///
+/// # Errors
+///
+/// [`Error::Config`] if `name` is invalid.
+pub fn validate_name(name: &str) -> Result<(), Error> {
+    model_dir(name).map(|_| ())
+}
+
 fn child(dir: &RelPath, rest: &str) -> Result<RelPath, Error> {
     RelPath::parse(&format!("{}/{rest}", dir.as_str()))
 }

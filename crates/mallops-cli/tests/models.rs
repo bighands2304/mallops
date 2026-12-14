@@ -174,3 +174,83 @@ fn models_errors() {
         stderr(&out)
     );
 }
+
+#[test]
+fn run_registers_package_once_per_distinct_package() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &format!("{PIPELINE}register: {{ model: churn }}\n"),
+    );
+    let reg = |data: &str| {
+        wd.write("d.csv", data);
+        let out = run_cli(wd.path(), &["run"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+        stdout(&out)
+    };
+    let (a, b) = (csv(0.0), csv(0.5));
+    assert!(reg(&a).contains("churn: registered version 1"));
+    let latest = read_json(&wd.path().join(".mallops/meta/runs/latest.json"));
+    let show = ok(&wd, &["models", "show", "churn"]);
+    assert!(
+        show.contains(&format!("run {}", latest["run"].as_str().unwrap())),
+        "{show}"
+    );
+    assert!(reg(&a).contains("package already version 1, not registered"));
+    assert!(reg(&b).contains("churn: registered version 2"));
+    assert!(reg(&a).contains("package already version 1, not registered"));
+    assert!(!ok(&wd, &["models", "show", "churn"]).contains("version 3"));
+}
+
+#[test]
+fn register_skipped_node_and_memory_store() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &format!("{PIPELINE}register: {{ model: churn }}\n")
+            .replace("blocks:", "store: { kind: memory }\nblocks:"),
+    );
+    wd.write("d.csv", &csv(0.0));
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(1));
+    let e = stderr(&out);
+    assert!(e.contains("register: needs a persistent store"), "{e}");
+    assert!(!stdout(&out).contains("raw"), "no node must run");
+
+    let wd = WorkDir::new();
+    // A gate skip skips the package: nothing is registered.
+    let yaml = format!("{PIPELINE}register: {{ model: churn }}\n")
+        .replace(
+            "  package:",
+            "  eval:\n    use: std/evaluate.classification\n    in: { model: model.model, test: features.test }\n    with: { gate: { metric: f1, min: 1.01 } }\n  package:",
+        )
+        .replace("preprocess: features.transform }", "preprocess: features.transform, metrics: eval.metrics }");
+    wd.write("mallops.yaml", &yaml);
+    wd.write("d.csv", &csv(0.0));
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("skipped"), "{}", stdout(&out));
+    assert!(!stdout(&out).contains("registered version"));
+
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &PIPELINE.replace("serve:", "register: { model: Bad }\nserve:"),
+    );
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(stderr(&out).contains("register.model"), "{}", stderr(&out));
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &PIPELINE.replace(
+            "serve: { package: package.package }\n",
+            "register: { model: churn }\n",
+        ),
+    );
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(
+        stderr(&out).contains("needs a `serve:`"),
+        "{}",
+        stderr(&out)
+    );
+}

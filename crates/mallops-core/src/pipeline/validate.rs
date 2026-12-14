@@ -303,6 +303,19 @@ impl PipelineConfig {
             }
         }
 
+        // 5. register.
+        if let Some(reg) = &self.register {
+            if self.serve.is_none() {
+                errs.push(ValidationError::new(
+                    "register",
+                    "needs a `serve:` section (its package is the one registered)",
+                ));
+            }
+            if let Err(e) = crate::models::validate_name(&reg.model) {
+                errs.push(ValidationError::new("register.model", e.to_string()));
+            }
+        }
+
         if !errs.is_empty() {
             return Err(Error::Validation(errs));
         }
@@ -519,6 +532,7 @@ mod tests {
                 host: "h".into(),
                 port: 1,
             }),
+            register: None,
         }
     }
 
@@ -837,6 +851,23 @@ mod tests {
             None,
         );
         assert_eq!(paths(&p), ["blocks.f.with", "blocks.n.use"]);
+    }
+
+    #[test]
+    fn validate_register_needs_serve_and_valid_name() {
+        use crate::config::RegisterConfig;
+        let nodes = || vec![("pkg", node("t/pkg", &[]))];
+        let reg = |m: &str| Some(RegisterConfig { model: m.into() });
+        let mut p = pipe(nodes(), None);
+        p.register = reg("churn");
+        let e = errors(&p);
+        assert!(e.iter().any(|e| e.path == "register"), "{e:?}");
+        let mut p = pipe(nodes(), Some("pkg.out"));
+        p.register = reg("Bad Name");
+        let e = errors(&p);
+        assert!(e.iter().any(|e| e.path == "register.model"), "{e:?}");
+        p.register = reg("churn");
+        assert!(p.validate(&registry()).is_ok());
     }
 
     #[test]

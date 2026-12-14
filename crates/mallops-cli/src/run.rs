@@ -185,6 +185,23 @@ fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::
     }
 }
 
+/// Where `mallops runs` reads lineage events from: `Some(path)` is the `sqlite` sink (relative
+/// to the pipeline directory), `None` the `json` sink in the store. Only these two sinks are
+/// looked at (remote sinks are neither validated nor built); `sqlite` wins over `json`.
+pub(crate) fn events_source(cfg: &PipelineConfig) -> anyhow::Result<Option<PathBuf>> {
+    let sinks = match &cfg.lineage {
+        LineageConfig::Sinks(sinks) => sinks.as_slice(),
+        _ => &[],
+    };
+    if let Some(sink) = sinks.iter().find(|s| s.sink == "sqlite") {
+        return parse_sqlite_path(cfg, &sink.with).map(Some);
+    }
+    if sinks.iter().any(|s| s.sink == "json") {
+        return Ok(None);
+    }
+    anyhow::bail!("mallops runs needs a `json` or `sqlite` lineage sink")
+}
+
 fn parse_lineage_sinks(cfg: &PipelineConfig) -> anyhow::Result<Vec<SinkKind>> {
     match &cfg.lineage {
         LineageConfig::Off => Ok(Vec::new()),
@@ -257,8 +274,18 @@ pub(crate) fn open_existing_store(
     open_store(base, cfg)
 }
 
+/// Node id to `with:` as written in the YAML (`${env:…}` and `${secret:…}` literal), the params
+/// sent to MLflow: no environment value leaves the machine.
+fn raw_params(raw: &PipelineConfig) -> Vec<(String, serde_json::Value)> {
+    raw.blocks
+        .iter()
+        .map(|(id, b)| (id.clone(), b.with.clone()))
+        .collect()
+}
+
 fn build_lineage(
     cfg: &PipelineConfig,
+    raw: &PipelineConfig,
     store: &Arc<dyn ArtifactStore>,
 ) -> anyhow::Result<Vec<Arc<dyn LineageSink>>> {
     parse_lineage_sinks(cfg)?
@@ -289,10 +316,7 @@ fn build_lineage(
                 token_secret,
                 timeout_secs,
             } => {
-                let params = cfg
-                    .blocks
-                    .iter()
-                    .map(|(id, b)| (id.clone(), b.with.clone()));
+                let params = raw_params(raw);
                 token_secret
                     .map(|name| EnvSecretProvider.get(&name))
                     .transpose()
@@ -406,10 +430,37 @@ fn latest_json(pipeline_name: &str, summary: &RunSummary) -> anyhow::Result<Vec<
     serde_json::to_vec(&doc).context("cannot serialize runs/latest.json")
 }
 
+/// The config as written in `src`: every `${env:NAME}` stays literal.
+fn raw_config(src: &str, origin: &str) -> anyhow::Result<PipelineConfig> {
+    Ok(PipelineConfig::from_yaml_str(src, origin, &|n| {
+        Some(format!("${{env:{n}}}"))
+    })?)
+}
+
+/// Writes `runs/<id>/config.json`: the blocks as written in the YAML (`${env:…}` and
+/// `${secret:…}` stay literal).
+async fn write_config(
+    store: &dyn ArtifactStore,
+    raw: &PipelineConfig,
+    summary: &RunSummary,
+) -> anyhow::Result<()> {
+    let doc = serde_json::json!({"v": 1, "pipeline": raw.name, "blocks": raw.blocks});
+    let key = RelPath::parse(&format!("runs/{}/config.json", summary.run_id))?;
+    store.put_meta(&key, &serde_json::to_vec(&doc)?).await?;
+    Ok(())
+}
+
 /// Executes the batch DAG of `file`, prints a summary and records `runs/latest.json` when every
 /// node succeeds.
 pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::Result<()> {
-    let pipeline = crate::load(file)?;
+    // The file is read once: the validated config feeds the run, a second parse that leaves
+    // `${env:…}` unresolved feeds `config.json` and the MLflow params (no env value ever reaches
+    // the store or the tracking server).
+    let origin = file.display().to_string();
+    let src = std::fs::read_to_string(file)
+        .map_err(|e| mallops_core::Error::Config(format!("{origin}: {e}")))?;
+    let pipeline = PipelineConfig::from_yaml_str(&src, &origin, &|n| std::env::var(n).ok())?
+        .validate(&crate::registry()?)?;
     let cfg = pipeline.config();
     check_backends(cfg)?;
 
@@ -420,7 +471,8 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
         .with_context(|| format!("cannot enter pipeline directory {}", dir.display()))?;
     let base = Path::new(".");
     let store = open_store(base, cfg)?;
-    let lineage = build_lineage(cfg, &store)?;
+    let raw = raw_config(&src, &origin)?;
+    let lineage = build_lineage(cfg, &raw, &store)?;
 
     let mut rt_cfg = RuntimeConfig::new(Arc::clone(&store));
     if let Some(max_jobs) = jobs {
@@ -442,6 +494,14 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
         }
     });
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;
+
+    // Every status gets a config.json; a failed write never fails the run.
+    if let Err(e) = rt.block_on(write_config(&*store, &raw, &summary)) {
+        eprintln!(
+            "warning: cannot write runs/{}/config.json: {e:#}",
+            summary.run_id
+        );
+    }
 
     print_summary(&pipeline, &summary);
 
@@ -487,6 +547,17 @@ mod tests {
 
     fn parse_cfg(yaml: &str) -> PipelineConfig {
         PipelineConfig::from_yaml_str(yaml, "test.yaml", &|_| None).unwrap()
+    }
+
+    #[test]
+    fn mlflow_params_keep_env_and_secret_references_literal() {
+        let src = "version: 1\nname: p\nblocks:\n  a: { use: core/noop, with: { x: \"${env:P}\", t: \"${secret:TOK}\" } }\n";
+        let raw = raw_config(src, "t.yaml").unwrap();
+        let params = raw_params(&raw);
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].0, "a");
+        assert_eq!(params[0].1["x"], "${env:P}");
+        assert_eq!(params[0].1["t"], "${secret:TOK}");
     }
 
     #[test]
@@ -627,7 +698,7 @@ mod tests {
         let rt = tokio::runtime::Runtime::new().unwrap();
         let go = || {
             let mut c = RuntimeConfig::new(Arc::clone(&store));
-            c.lineage = build_lineage(pipeline.config(), &store).unwrap();
+            c.lineage = build_lineage(pipeline.config(), pipeline.config(), &store).unwrap();
             rt.block_on(Runtime::new(c).run(&pipeline)).unwrap()
         };
         let first = go();

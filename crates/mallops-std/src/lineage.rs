@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use mallops_core::{BoxFuture, Error, LineageEvent, LineageSink};
-use rusqlite::Connection;
+use rusqlite::{Connection, OpenFlags};
 
 const BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -117,6 +117,41 @@ fn fail(e: rusqlite::Error) -> (bool, Error) {
     (busy, db_err(e))
 }
 
+/// Raw JSON bodies of every event of the database at `path`, in arrival order.
+///
+/// The database is opened read-only: it is never created, migrated or written.
+///
+/// # Errors
+///
+/// [`Error::Config`] when the file is missing or its schema version is not 1;
+/// [`Error::Runtime`] on other database failures.
+pub fn read_events(path: &Path) -> Result<Vec<String>, Error> {
+    if !path.exists() {
+        return Err(Error::Config(format!(
+            "lineage db not found: {}",
+            path.display()
+        )));
+    }
+    let conn =
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(db_err)?;
+    conn.busy_timeout(BUSY_TIMEOUT).map_err(db_err)?;
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .map_err(db_err)?;
+    if version != 1 {
+        return Err(Error::Config(format!(
+            "lineage db schema v{version} is not supported (expected v1)"
+        )));
+    }
+    let mut stmt = conn
+        .prepare("SELECT body FROM events ORDER BY id")
+        .map_err(db_err)?;
+    stmt.query_map([], |r| r.get::<_, String>(0))
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)
+}
+
 #[derive(serde::Deserialize)]
 struct EventHeader<'a> {
     run: &'a str,
@@ -146,5 +181,83 @@ impl LineageSink for SqliteSink {
             .await
             .map_err(|e| Error::Runtime(format!("lineage db task failed: {e}")))?
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn read_events_returns_bodies_in_order_and_missing_path_is_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("l.db");
+        // `LineageEvent` is non-exhaustive: rows are inserted by hand.
+        drop(SqliteSink::open(&db).unwrap());
+        let conn = Connection::open(&db).unwrap();
+        for (kind, body) in [("run_started", "{\"n\":1}"), ("run_finished", "{\"n\":2}")] {
+            conn.execute(
+                "INSERT INTO events(run, event, body) VALUES ('r', ?1, ?2)",
+                (kind, body),
+            )
+            .unwrap();
+        }
+        assert_eq!(read_events(&db).unwrap(), ["{\"n\":1}", "{\"n\":2}"]);
+
+        let missing = dir.path().join("nope.db");
+        let err = read_events(&missing).unwrap_err().to_string();
+        assert!(err.contains("lineage db not found"), "{err}");
+        assert!(!missing.exists());
+    }
+
+    #[test]
+    fn read_events_rejects_other_schema_versions() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("l.db");
+        Connection::open(&db)
+            .unwrap()
+            .execute_batch("PRAGMA user_version=2")
+            .unwrap();
+        let err = read_events(&db).unwrap_err().to_string();
+        assert!(err.contains("schema v2"), "{err}");
+        // A database that was never initialized (version 0) is not one of ours either.
+        let blank = dir.path().join("blank.db");
+        Connection::open(&blank).unwrap();
+        assert!(read_events(&blank).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_events_opens_the_database_read_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("l.db");
+        drop(SqliteSink::open(&db).unwrap());
+        let conn = Connection::open(&db).unwrap();
+        conn.query_row("PRAGMA journal_mode=DELETE", [], |_| Ok(()))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO events(run, event, body) VALUES ('r', 'run_started', '{}')",
+            [],
+        )
+        .unwrap();
+        drop(conn);
+        let set = |dir_mode, file_mode| {
+            std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(dir_mode))
+                .unwrap();
+            std::fs::set_permissions(&db, std::fs::Permissions::from_mode(file_mode)).unwrap();
+        };
+        set(0o555, 0o444);
+        let before = std::fs::read(&db).unwrap();
+        let res = read_events(&db);
+        set(0o755, 0o644);
+        assert_eq!(res.unwrap(), ["{}"]);
+        assert_eq!(std::fs::read(&db).unwrap(), before);
+        let mut names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        names.sort();
+        assert_eq!(names, ["l.db"], "no -wal/-shm/-journal created");
     }
 }

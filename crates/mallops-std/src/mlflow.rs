@@ -97,8 +97,8 @@ impl MlflowSink {
 
     /// Builds a sink for the pipeline `pipeline` logging into `experiment`.
     ///
-    /// `params` maps a node id to its `with:` (sent as MLflow params, so credentials belong in
-    /// `${secret:…}`); `store` is read for the `metrics` artifacts; `token` is sent as
+    /// `params` maps a node id to its `with:` (sent as MLflow params; the CLI passes it as written in
+    /// the YAML, so `${env:…}` and `${secret:…}` stay literal); `store` is read for the `metrics` artifacts; `token` is sent as
     /// `Authorization: Bearer`.
     ///
     /// # Errors
@@ -350,7 +350,9 @@ impl Worker {
                 artifact,
                 ..
             } => {
-                let metrics = read_metrics(self.store.as_ref(), &artifact).await?;
+                let metrics = read_metrics(self.store.as_ref(), &artifact)
+                    .await
+                    .map_err(|_| Fail::msg("artifact store read failed"))?;
                 if let Some(state) = self.run_state(run)?.nodes.get_mut(&node) {
                     state.outputs.push(artifact.to_string());
                     state.metrics.extend(metrics);
@@ -582,19 +584,24 @@ impl Target {
 
 /// Finite top-level numbers of the `metrics.json` of `id`; empty for anything else
 /// (unknown artifact, other kinds, missing, oversized or malformed file).
-async fn read_metrics(
+///
+/// # Errors
+///
+/// [`Error::Store`] when the artifact cannot be read from the store; [`Error::Runtime`] when no
+/// temporary directory can be created or the read task fails.
+pub async fn read_metrics(
     store: &dyn ArtifactStore,
     id: &ArtifactId,
-) -> Result<Vec<(String, f64)>, Fail> {
-    let io = |_| Fail::msg("artifact store read failed");
-    let Some(artifact) = store.get(id).await.map_err(io)? else {
+) -> Result<Vec<(String, f64)>, Error> {
+    let Some(artifact) = store.get(id).await? else {
         return Ok(Vec::new());
     };
     if artifact.manifest().kind != ArtifactKind::Metrics {
         return Ok(Vec::new());
     }
-    let dir = tempfile::tempdir().map_err(|_| Fail::msg("cannot create a temporary directory"))?;
-    store.fetch(id, dir.path()).await.map_err(io)?;
+    let dir = tempfile::tempdir()
+        .map_err(|_| Error::Runtime("cannot create a temporary directory".into()))?;
+    store.fetch(id, dir.path()).await?;
     let file = dir.path().join("metrics.json");
     // The tempdir lives until the blocking read is done.
     tokio::task::spawn_blocking(move || {
@@ -602,7 +609,7 @@ async fn read_metrics(
         read_metrics_file(&file)
     })
     .await
-    .map_err(|_| Fail::msg("metrics read failed"))
+    .map_err(|_| Error::Runtime("metrics read failed".into()))
 }
 
 fn read_metrics_file(file: &std::path::Path) -> Vec<(String, f64)> {

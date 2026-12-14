@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import mallops as m
+import mallops.external as m
 
 
 @m.block

@@ -14,7 +14,7 @@ from unittest import mock
 SRC = str(Path(__file__).resolve().parents[1] / "src")
 sys.path.insert(0, SRC)
 
-import mallops  # noqa: E402
+import mallops.external as mx  # noqa: E402
 
 try:
     import pyarrow as pa
@@ -22,7 +22,7 @@ except ImportError:
     pa = None
 
 SCRIPT = """
-import mallops as m
+import mallops.external as m
 
 @m.block
 def main(ctx):
@@ -140,19 +140,19 @@ class TableTests(unittest.TestCase):
     def test_write_then_read_table(self):
         table = pa.table({"a": [1, 2, 3]})
         with tempfile.TemporaryDirectory() as tmp:
-            out = mallops.write_table(table, Path(tmp) / "data", kind="features")
+            out = mx.write_table(table, Path(tmp) / "data", kind="features")
             self.assertEqual((out.kind, out.format), ("features", "parquet"))
             self.assertTrue((Path(tmp) / "data" / "data.parquet").is_file())
-            inp = mallops.Input("id", Path(tmp) / "data", {})
-            self.assertEqual(mallops.read_table(inp), table)
+            inp = mx.Input("id", Path(tmp) / "data", {})
+            self.assertEqual(mx.read_table(inp), table)
 
     def test_missing_pyarrow_is_clear(self):
         blocked = {"pyarrow": None, "pyarrow.parquet": None}
         with mock.patch.dict(sys.modules, blocked):
             with self.assertRaisesRegex(ImportError, "pip install pyarrow"):
-                mallops.read_table(mallops.Input("i", Path("."), {}))
+                mx.read_table(mx.Input("i", Path("."), {}))
             with self.assertRaisesRegex(ImportError, "pip install pyarrow"):
-                mallops.write_table(None, Path("."))
+                mx.write_table(None, Path("."))
 
 
 if __name__ == "__main__":

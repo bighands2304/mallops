@@ -141,6 +141,6 @@ def _pyarrow_parquet() -> Any:
         import pyarrow.parquet as pq
     except ImportError as e:
         raise ImportError(
-            "mallops.read_table/write_table need pyarrow: pip install pyarrow"
+            "mallops.external.read_table/write_table need pyarrow: pip install pyarrow"
         ) from e
     return pq

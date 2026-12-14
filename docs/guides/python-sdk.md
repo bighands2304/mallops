@@ -4,8 +4,8 @@ since: 0.2.0
 
 # Python SDK
 
-The `mallops` Python package implements the [`std/external` CLI contract v1](../reference/external.md#contract-v1)
-for you: a block is a decorated function that receives a `Context` and returns its outputs. The
+The `mallops.external` module of the `mallops` Python package implements the
+[`std/external` CLI contract v1](../reference/external.md#contract-v1) for you: a block is a decorated function that receives a `Context` and returns its outputs. The
 package is pure Python, uses only the standard library and has no runtime dependencies (`pyarrow` is
 optional, for the table helpers). It supports Python 3.9 and later.
 
@@ -41,7 +41,7 @@ with:
 ```python
 from __future__ import annotations
 
-import mallops as m
+import mallops.external as m
 
 
 @m.block
@@ -62,6 +62,9 @@ if __name__ == "__main__":
 current directory, runs your function, and writes `outputs.json` when it returns.
 
 ## API
+
+Everything below comes from `import mallops.external as m`. The top-level `mallops` namespace
+is kept empty on purpose (reserved for future engine bindings).
 
 | Name | Meaning |
 |---|---|

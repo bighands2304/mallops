@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import json
 
-import mallops as m
+import mallops.external as m
 
 
 @m.block

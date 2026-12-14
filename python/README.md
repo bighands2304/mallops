@@ -4,7 +4,7 @@ Pure-Python helper for the mallops `std/external` CLI contract v1
 : a block is a decorated function.
 
 ```python
-import mallops as m
+import mallops.external as m
 
 @m.block
 def main(ctx: m.Context):

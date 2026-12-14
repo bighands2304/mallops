@@ -1,5 +1,7 @@
 """Reads the CSV dataset and writes summary statistics as a metrics artifact."""
 
+from __future__ import annotations
+
 import csv
 import json
 
@@ -7,13 +9,16 @@ import mallops as m
 
 
 @m.block
-def main(ctx):
-    with (ctx.inputs["data"].path / "data.csv").open(newline="", encoding="utf-8") as f:
-        values = [float(r["value"]) for r in csv.DictReader(f)]
-    d = ctx.out("metrics")
-    stats = {"count": len(values), "mean": sum(values) / len(values), "max": max(values)}
-    (d / "metrics.json").write_text(json.dumps(stats), encoding="utf-8")
-    return {"metrics": m.Output(d, kind="metrics", format="json")}
+def main(ctx: m.Context):
+    with open(ctx.inputs["data"].path / "data.csv", encoding="utf-8", newline="") as f:
+        ys = [float(r["y"]) for r in csv.DictReader(f)]
+    if not ys:
+        raise m.Skip("empty dataset")
+    out = ctx.out("metrics")
+    (out / "metrics.json").write_text(
+        json.dumps({"rows": len(ys), "mean_y": sum(ys) / len(ys)}), encoding="utf-8"
+    )
+    return {"metrics": m.Output(out, kind="metrics", format="json")}
 
 
 if __name__ == "__main__":

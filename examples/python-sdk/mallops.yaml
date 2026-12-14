@@ -8,7 +8,7 @@ blocks:
       command: ["python3", "./make.py"]
       inputs: {}
       outputs: { data: dataset }
-      params: { rows: 10 }
+      params: { rows: 5 }
       env: [PYTHONPATH]
       watch_files: [make.py]
   stats:

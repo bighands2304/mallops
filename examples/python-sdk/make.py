@@ -1,20 +1,18 @@
 """Emits a small CSV dataset. Needs only the mallops SDK and the standard library."""
 
-import csv
+from __future__ import annotations
 
 import mallops as m
 
 
 @m.block
-def main(ctx):
-    d = ctx.out("data")
-    rows = ctx.params["rows"]
-    with (d / "data.csv").open("w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(["id", "value"])
-        for i in range(rows):
-            w.writerow([i, i * i])
-    return {"data": m.Output(d, kind="dataset", format="csv", metadata={"rows": rows})}
+def main(ctx: m.Context):
+    n = int(ctx.params.get("rows", 5))
+    out = ctx.out("data")                      # out/data, already created
+    (out / "data.csv").write_text(
+        "x,y\n" + "".join(f"{i},{2 * i}\n" for i in range(n)), encoding="utf-8"
+    )
+    return {"data": m.Output(out, kind="dataset", format="csv")}
 
 
 if __name__ == "__main__":

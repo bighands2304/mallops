@@ -282,6 +282,8 @@ jobs:
           pip install --no-deps --only-binary=:all: -r examples/churn/requirements.txt
           pip install --no-deps --only-binary=:all: -r examples/onnx/requirements.txt
           pip check
+      - name: python SDK tests
+        run: python -m unittest discover -s python/tests -v
       - run: cargo build --locked -p mallops-cli
       - name: churn (python)
         working-directory: examples/churn

@@ -468,18 +468,22 @@ async fn lineage_mlflow_maps_invalid_key_characters_to_underscores() {
         &m.uri,
         vec![metrics_block(
             "t/train",
-            br#"{"c=x.importance_mean":1}"#.to_vec(),
+            br#"{"c=x.importance_mean":1,"c=x.importance_std":2}"#.to_vec(),
         )],
-        vec![("train", "t/train", vec![], json!({"lr": 1}))],
+        vec![("train", "t/train", vec![], json!({"a=b": 1}))],
     )
     .await;
     let nested = entities(&m, "r2", "metrics");
     assert_eq!(value(&nested, "c_x.importance_mean"), Some(json!(1.0)));
+    assert_eq!(value(&nested, "c_x.importance_std"), Some(json!(2.0)));
+    let params = entities(&m, "r2", "params");
+    assert_eq!(value(&params, "a_b"), Some(json!("1")));
     let parent = entities(&m, "r1", "metrics");
     assert_eq!(
         value(&parent, "train.c_x.importance_mean"),
         Some(json!(1.0))
     );
+    assert_eq!(value(&parent, "train.c_x.importance_std"), Some(json!(2.0)));
     let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
     assert!(!logged.contains("keys dropped"), "{logged}");
 }

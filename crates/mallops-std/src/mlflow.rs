@@ -152,7 +152,8 @@ impl MlflowSink {
     }
 
     /// Sets params logged on the parent run of every pipeline run (`log-batch` calls of up to 100
-    /// params right after the run is created). Keys MLflow rejects are dropped and counted like node params.
+    /// params right after the run is created). Rejected characters are mapped to `_`; keys still invalid or colliding after the mapping are
+    /// dropped and counted like node params.
     #[must_use]
     pub fn with_run_params(mut self, params: impl IntoIterator<Item = (String, String)>) -> Self {
         if let Some(w) = self.worker.get_mut().ok().and_then(Option::as_mut) {
@@ -714,22 +715,24 @@ fn flatten(with: Option<&Value>) -> (Vec<Value>, u64) {
     )
 }
 
-/// `key` with every character MLflow does not accept replaced by `_` (one per character).
+/// `key` with every character outside MLflow's set (alphanumerics, `_ - . /` and space)
+/// replaced by `_`, one per character.
 fn map_key(key: &str) -> String {
     key.chars()
-        .map(|c| if allowed_char(c) { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ' | '/') {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect()
 }
 
-fn allowed_char(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ' | '/')
-}
-
-/// MLflow's rule for param and metric names: alphanumerics and `_ - . /` and space, at most
-/// 250 characters, a normalized relative path.
+/// The rest of MLflow's rule, for a key already through [`map_key`]: at most 250 characters,
+/// a normalized relative path.
 fn valid_key(key: &str) -> bool {
     key.len() <= MAX_KEY
-        && key.chars().all(allowed_char)
         && key
             .split('/')
             .all(|s| !s.is_empty() && s != "." && s != "..")
@@ -773,17 +776,7 @@ mod tests {
         for ok in ["a", "a.b", "a b/c", "acc-1_x", "a..b"] {
             assert!(valid_key(ok), "{ok}");
         }
-        for bad in [
-            "",
-            "/a",
-            "a/",
-            "a//b",
-            "a/../b",
-            "a/./b",
-            "a:b",
-            "é",
-            &"x".repeat(251),
-        ] {
+        for bad in ["", "/a", "a/", "a//b", "a/../b", "a/./b", &"x".repeat(251)] {
             assert!(!valid_key(bad), "{bad}");
         }
     }

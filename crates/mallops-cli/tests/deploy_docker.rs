@@ -14,7 +14,6 @@ use common::{
     WorkDir, csv, deploy_pipeline, deploy_record as record, free_port, http, run_cli, stderr,
     stdout,
 };
-use serde_json::Value;
 
 /// glibc of `ubuntu-latest` (where the test binary is built), so the binary runs in the image.
 const IMAGE: &str = "ubuntu:24.04";

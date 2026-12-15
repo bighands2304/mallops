@@ -102,6 +102,8 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
     cmd.args(&l.args)
         .args(["serve", package, "--host", &cfg.host, "--port"])
         .arg(cfg.port.to_string())
+        // The readiness probe is HTTP: never inherit `serve.transport: grpc`.
+        .args(["--transport", "http"])
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(io)?)
         .stderr(log)

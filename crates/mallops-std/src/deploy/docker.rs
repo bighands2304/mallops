@@ -149,6 +149,9 @@ fn run_args(s: &RunSpec<'_>) -> Result<Vec<String>, Error> {
             "0.0.0.0",
             "--port",
             &INNER_PORT.to_string(),
+            // The readiness probe is HTTP: never inherit `serve.transport: grpc`.
+            "--transport",
+            "http",
         ]
         .map(String::from),
     );
@@ -380,7 +383,7 @@ mod tests {
         assert!(joined.contains("--mount type=bind,src=/s,dst=/store,readonly"));
         assert!(joined.contains("dst=/usr/local/bin/mallops,readonly"));
         // The secret travels by name only, never by value.
-        assert!(joined.contains("-e MALLOPS_SECRET_TOK img:1 mallops -f /deploy/mallops.yaml serve PKG --host 0.0.0.0 --port 8080 --trust-unsafe-flavors --auth-token-secret TOK"));
+        assert!(joined.contains("-e MALLOPS_SECRET_TOK img:1 mallops -f /deploy/mallops.yaml serve PKG --host 0.0.0.0 --port 8080 --transport http --trust-unsafe-flavors --auth-token-secret TOK"));
         assert!(
             !run_args(&spec(None))
                 .unwrap()

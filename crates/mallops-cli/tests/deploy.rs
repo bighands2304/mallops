@@ -16,10 +16,11 @@ use common::{
 };
 use serde_json::Value;
 
+/// `serve.transport: grpc` must not leak into the deployed server: its readiness probe is HTTP.
 fn pipeline(port: u16) -> String {
     deploy_pipeline(&format!(
         "use: std/deploy.local\n    with: {{ name: t, port: {port}, ready_timeout_secs: 90 }}"
-    ))
+    )) + "serve: { package: package.package, transport: grpc }\n"
 }
 
 /// Stops the deployment when the test ends, even on a panic.

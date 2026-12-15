@@ -144,6 +144,32 @@ fn serve_e2e_health_sighup_sigterm() {
     kill("-TERM");
     let status = child.wait().unwrap();
     assert_eq!(status.code(), Some(0));
+
+    // Same package over gRPC (#129): announced as grpc://, stops cleanly on SIGTERM.
+    use std::io::{BufRead as _, BufReader};
+    let mut child = Command::new(env!("CARGO_BIN_EXE_mallops"))
+        .current_dir(wd.path())
+        .args(["serve", "--port", "0", "--transport", "grpc"])
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert!(
+        line.starts_with(&format!("serving {id} on grpc://127.0.0.1:")),
+        "{line:?}"
+    );
+    assert!(
+        Command::new("kill")
+            .args(["-TERM", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
 /// A `std/external` step (plain `sh`) publishes the `linear.onnx` fixture as an `onnx` model;

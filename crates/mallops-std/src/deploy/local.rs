@@ -37,9 +37,15 @@ impl Block for DeployLocal {
     }
 
     fn validate_config(&self, config: &Value) -> Result<(), Error> {
-        serde_json::from_value::<Common>(config.clone())
-            .map_err(|e| Error::Config(e.to_string()))?
-            .check()
+        let c: Common =
+            serde_json::from_value(config.clone()).map_err(|e| Error::Config(e.to_string()))?;
+        c.check()?;
+        if c.image.is_some() || c.mallops_bin.is_some() {
+            return Err(Error::Config(
+                "`image` and `mallops_bin` belong to std/deploy.docker".into(),
+            ));
+        }
+        Ok(())
     }
 
     fn cache_policy<'a>(&'a self, _ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
@@ -174,6 +180,8 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
         package: package.into(),
         endpoint,
         pid: Some(pid),
+        container: None,
+        image: None,
     };
     let rec_path = state_file(&l.state_dir, &cfg.name, "json");
     let bytes = serde_json::to_vec_pretty(&record)

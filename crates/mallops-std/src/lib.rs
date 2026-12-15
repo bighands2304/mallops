@@ -3,7 +3,7 @@
 //! Blocks are registered explicitly with [`register_std`] (ADR-0007 D8): only the blocks whose
 //! feature is enabled are compiled and registered.
 
-#[cfg(feature = "deploy-local")]
+#[cfg(any(feature = "deploy-local", feature = "deploy-docker"))]
 pub mod deploy;
 #[cfg(feature = "evaluate")]
 mod evaluate;

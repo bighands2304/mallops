@@ -1,4 +1,5 @@
-//! `std/deploy.local`: start `mallops serve` on a package as a detached process (issue #117).
+//! `std/deploy.local` / `std/deploy.docker`: start `mallops serve` on a package as a detached
+//! process or a Docker container (issue #117).
 //!
 //! The block is a DAG node with input `package` and output `deployment` (a JSON blob), never
 //! cached. It waits only until the server is ready (bounded), not for its whole life: that would
@@ -15,6 +16,8 @@ use mallops_core::{BlockRegistry, Error};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
+#[cfg(feature = "deploy-docker")]
+mod docker;
 #[cfg(feature = "deploy-local")]
 mod local;
 
@@ -51,7 +54,7 @@ impl Launcher {
     }
 }
 
-/// Registers the feature-enabled deploy blocks (`std/deploy.local`).
+/// Registers the feature-enabled deploy blocks (`std/deploy.local`, `std/deploy.docker`).
 ///
 /// # Errors
 ///
@@ -59,7 +62,9 @@ impl Launcher {
 #[allow(unused_variables)]
 pub fn register_deploy(registry: &mut BlockRegistry, launcher: Launcher) -> Result<(), Error> {
     #[cfg(feature = "deploy-local")]
-    registry.register(Arc::new(local::DeployLocal::new(launcher)))?;
+    registry.register(Arc::new(local::DeployLocal::new(launcher.clone())))?;
+    #[cfg(feature = "deploy-docker")]
+    registry.register(Arc::new(docker::DeployDocker::new(launcher)))?;
     Ok(())
 }
 
@@ -74,6 +79,12 @@ pub(crate) struct Record {
     /// Process id of the server (`local`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) pid: Option<u32>,
+    /// Container name (`docker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) container: Option<String>,
+    /// Image (`docker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image: Option<String>,
 }
 
 /// Common `with:` of the deploy blocks.
@@ -90,6 +101,10 @@ pub(crate) struct Common {
     pub(crate) auth_token_secret: Option<String>,
     #[serde(default = "default_ready_timeout")]
     pub(crate) ready_timeout_secs: u64,
+    /// `docker` only: image with `mallops` in `PATH` (unless `mallops_bin`).
+    pub(crate) image: Option<String>,
+    /// `docker` only: host path of a `mallops` binary mounted read-only into the container.
+    pub(crate) mallops_bin: Option<String>,
 }
 
 fn default_host() -> String {
@@ -205,7 +220,8 @@ pub(crate) async fn health(addr: &str) -> Option<serde_json::Value> {
 ///
 /// Local: SIGTERM to the server's process group only if `/health` shows the recorded pid still
 /// serving that package (a recycled pid is never signalled), SIGKILL after 10 s. A server that
-/// no longer answers is gone: only the record is removed.
+/// no longer answers is gone: only the record is removed. Docker: `docker rm -f` of the
+/// container, only if it carries this state directory's ownership label.
 ///
 /// # Errors
 ///
@@ -217,6 +233,8 @@ pub async fn stop(state_dir: &Path, name: &str) -> Result<String, Error> {
     let note = match record.target.as_str() {
         #[cfg(feature = "deploy-local")]
         "local" => local::stop(&record).await?,
+        #[cfg(feature = "deploy-docker")]
+        "docker" => docker::stop(&record, state_dir).await?,
         other => {
             return Err(Error::Runtime(format!(
                 "deployment `{name}` has target `{other}`, not supported by this build"
@@ -239,6 +257,8 @@ mod tests {
             trust_unsafe_flavors: false,
             auth_token_secret: None,
             ready_timeout_secs: 1,
+            image: None,
+            mallops_bin: None,
         }
     }
 

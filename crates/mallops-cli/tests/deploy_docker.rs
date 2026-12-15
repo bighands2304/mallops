@@ -1,0 +1,158 @@
+//! `std/deploy.docker` end to end (issue #117). Linux only (the test binary is mounted into the
+//! container); skipped when Docker is not usable.
+
+#![cfg(target_os = "linux")]
+
+#[allow(dead_code)] // only part of the shared helpers is used here
+mod common;
+
+use std::net::TcpStream;
+use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
+
+use common::{
+    WorkDir, csv, deploy_pipeline, deploy_record as record, free_port, http, run_cli, stderr,
+    stdout,
+};
+
+/// Image of the host distro (`<ID>:<VERSION_ID>` from `/etc/os-release`): the test binary is
+/// mounted into the container, so its glibc must not be older than the host's.
+fn host_image() -> String {
+    let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let field = |k: &str| {
+        os.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .map(|v| v.trim_matches('"').to_owned())
+    };
+    match (field("ID"), field("VERSION_ID")) {
+        (Some(id), Some(version)) => format!("{id}:{version}"),
+        _ => "ubuntu:latest".into(),
+    }
+}
+
+fn pipeline(port: u16, image: &str) -> String {
+    deploy_pipeline(&format!(
+        "use: std/deploy.docker\n    with: {{ name: t, port: {port}, image: \"{image}\", \
+         mallops_bin: \"{}\", ready_timeout_secs: 120 }}",
+        common::BIN
+    ))
+}
+
+fn docker(args: &[&str]) -> std::process::Output {
+    Command::new("docker")
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .unwrap()
+}
+
+fn docker_ok() -> bool {
+    Command::new("docker")
+        .arg("info")
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+fn container_id(name: &str) -> Option<String> {
+    let out = docker(&["inspect", "--format", "{{.Id}}", name]);
+    out.status
+        .success()
+        .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
+}
+
+/// Removes the deployment and the containers of the test when it ends, even on a panic.
+struct Cleanup<'a>(&'a WorkDir, std::cell::RefCell<Vec<String>>);
+
+impl Drop for Cleanup<'_> {
+    fn drop(&mut self) {
+        let _ = run_cli(self.0.path(), &["deploy", "stop", "t"]);
+        for n in self.1.borrow().iter() {
+            docker(&["rm", "-f", n]);
+        }
+    }
+}
+
+#[test]
+fn deploy_docker_run_redeploy_stop_and_foreign_container() {
+    if !docker_ok() {
+        eprintln!("skipped: docker is not available");
+        return;
+    }
+    let image = std::env::var("MALLOPS_TEST_DOCKER_IMAGE").unwrap_or_else(|_| host_image());
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    wd.write("mallops.yaml", &pipeline(port, &image));
+    let cleanup = Cleanup(&wd, Default::default());
+    let run = || run_cli(wd.path(), &["run"]);
+    let ok = || {
+        let out = run();
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{}{}",
+            stdout(&out),
+            stderr(&out)
+        );
+    };
+
+    ok();
+    let rec = record(&wd);
+    let name = rec["container"].as_str().unwrap().to_owned();
+    cleanup.1.borrow_mut().push(name.clone());
+    let id1 = container_id(&name).unwrap();
+    let body = r#"{"x1":0.5,"x2":0.1}"#;
+    let res = http(
+        &addr,
+        &format!(
+            "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
+
+    // Same package: the container is left alone.
+    ok();
+    assert_eq!(container_id(&name).as_deref(), Some(id1.as_str()));
+
+    // Another package: a new container replaces it.
+    wd.write("d.csv", &csv(true));
+    ok();
+    let rec2 = record(&wd);
+    assert_ne!(rec2["package"], rec["package"]);
+    let id2 = container_id(&name).unwrap();
+    assert_ne!(id1, id2);
+
+    let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(container_id(&name).is_none());
+    let end = Instant::now() + Duration::from_secs(10);
+    while TcpStream::connect(&addr).is_ok() {
+        assert!(Instant::now() < end, "port still open");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+
+    // A foreign container with our name is refused, never removed.
+    let started = docker(&[
+        "run",
+        "-d",
+        "--name",
+        &name,
+        "--label",
+        "mallops.deploy=other",
+        &image,
+        "sleep",
+        "300",
+    ]);
+    assert!(started.status.success(), "{}", stderr(&started));
+    let out = run();
+    assert_eq!(out.status.code(), Some(1));
+    let text = stdout(&out) + &stderr(&out);
+    assert!(text.contains("not created by this deployment"), "{text}");
+    assert!(container_id(&name).is_some(), "foreign container removed");
+    docker(&["rm", "-f", &name]);
+}

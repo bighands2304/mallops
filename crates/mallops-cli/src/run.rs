@@ -508,14 +508,14 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
     let src = std::fs::read_to_string(file)
         .map_err(|e| mallops_core::Error::Config(format!("{origin}: {e}")))?;
     let read = RefCell::new(BTreeMap::new());
-    let pipeline = PipelineConfig::from_yaml_str(&src, &origin, &|n| {
+    let config = PipelineConfig::from_yaml_str(&src, &origin, &|n| {
         let v = std::env::var(n).ok();
         if let Some(v) = &v {
             read.borrow_mut().insert(n.to_string(), v.clone());
         }
         v
-    })?
-    .validate(&crate::registry()?)?;
+    })?;
+    let pipeline = config.validate(&crate::registry_with(Some((file, &config)))?)?;
     let cfg = pipeline.config();
     check_backends(cfg)?;
     if cfg.register.is_some() {

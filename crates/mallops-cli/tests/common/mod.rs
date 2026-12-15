@@ -143,3 +143,64 @@ pub fn http(addr: &str, req: &str) -> String {
     s.read_to_string(&mut res).unwrap();
     res
 }
+
+/// Training data of the deploy tests; `extra` adds a row (another package).
+#[allow(dead_code)] // used by deploy*.rs
+pub fn csv(extra: bool) -> String {
+    let mut s = String::from("x1,x2,y\n");
+    for i in 0..40 {
+        let y = i % 2;
+        s += &format!(
+            "{},{},{y}\n",
+            f64::from(y) * 2.0 + f64::from(i) / 40.0,
+            f64::from(i % 7) / 7.0
+        );
+    }
+    if extra {
+        s += "0.5,0.5,1\n";
+    }
+    s
+}
+
+/// A TCP port nobody listens on (right now).
+#[allow(dead_code)] // used by deploy*.rs
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Pipeline up to `std/package` plus the `deploy` block `deploy_with` (its `use:` and `with:`).
+#[allow(dead_code)] // used by deploy*.rs
+pub fn deploy_pipeline(deploy_with: &str) -> String {
+    format!(
+        r#"version: 1
+name: deploy-e2e
+blocks:
+  raw: {{ use: std/ingest.csv, with: {{ path: d.csv }} }}
+  features:
+    use: std/preprocess.tabular
+    in: {{ data: raw.dataset }}
+    with: {{ target: y, steps: [ {{ split: {{ test: 0.25, seed: 1 }} }} ] }}
+  model:
+    use: std/train.smartcore
+    in: {{ train: features.train }}
+    with: {{ algorithm: logistic_regression, target: y }}
+  package:
+    use: std/package
+    in: {{ model: model.model, preprocess: features.transform }}
+  deploy:
+    in: {{ package: package.package }}
+    {deploy_with}
+"#
+    )
+}
+
+/// The record of deployment `t` in `wd`.
+#[allow(dead_code)] // used by deploy*.rs
+pub fn deploy_record(wd: &WorkDir) -> Value {
+    let b = std::fs::read(wd.path().join(".mallops-deploy/t.json")).unwrap();
+    serde_json::from_slice(&b).unwrap()
+}

@@ -4,8 +4,8 @@
 
 HTTP/JSON inference server that serves a self-contained `package` artifact produced by `mallops run`
 ([`std/package`](package.md)). Serving runs as a native process (`mallops` binary) outside the batch
-DAG; Docker/Kubernetes deploy targets (`FR-DEP-1`) are deferred to v0.2 and container packaging
-(`FR-PKG-2`) to v0.3. Flavors backed by [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor)
+DAG; the local-process and Docker deploy blocks ([`std/deploy`](deploy.md), `FR-DEP-1`) arrive in v0.2,
+the other deploy targets in v0.3+ and container packaging (`FR-PKG-2`) in v0.3. Flavors backed by [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor)
 (`sklearn-pickle`) spawn a local Python worker subprocess, not a container.
 
 In `mallops-std`, the HTTP server lives in `mallops_std::serve` behind the optional `serve-http`
@@ -117,9 +117,13 @@ so health checks do not fail with `503` when `/predict` is saturated.
 {
   "status": "ok",
   "package": "<64-hex-artifact-id>",
-  "flavor": "smartcore-logistic"
+  "flavor": "smartcore-logistic",
+  "pid": 12345
 }
 ```
+
+<!-- md:since 0.2.0 --> `pid` is the process id of the server; the [deploy blocks](deploy.md) use it
+to check that the process answering on a port is the one they started.
 
 <!-- md:changed 0.2.0 --> While the initial package is loading (before the first load completes),
 `GET /health` still returns `200 OK`, with `"package": null` and `"flavor": null`. After a

@@ -38,6 +38,10 @@ predict-external = ["predictor", "tokio/process", "tokio/io-util", "tokio/time"]
 predict-onnx = ["predictor", "dep:tract-onnx", "dep:tract-onnx-opl"]
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
 serve-http = ["package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
+# `std/deploy.local` (`deploy` module, #117): detached `mallops serve`; register with `register_deploy`.
+deploy-local = ["dep:nix", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
+# `std/deploy.docker` (`deploy` module, #117): `docker run` of `mallops serve`; no nix.
+deploy-docker = ["tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
 # SQLite lineage sink (`lineage` module, #109); bundled SQLite, WAL.
 lineage-sqlite = ["dep:rusqlite"]
 # OpenLineage HTTP sink (`openlineage` module, #110); rustls + ring through `install_tls`.

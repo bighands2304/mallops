@@ -12,7 +12,7 @@ use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use crate::store::payload::{self, PayloadEntry, WalkEntry};
 use crate::{
@@ -87,6 +87,45 @@ impl LocalStore {
     #[must_use]
     pub fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Removes the entries of `.tmp/` (staged writes `stage-*` / `meta-*`, trash `del-*`) whose
+    /// mtime is at least `older_than` ago, including read-only trees, and returns how many.
+    ///
+    /// Run it only while no process writes to this store: the mtime of an entry does not advance
+    /// during a long write, so an old-looking entry may still be in use.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::Store`] if `.tmp/` cannot be read or an old entry cannot be removed.
+    pub fn purge_tmp(&self, older_than: Duration) -> Result<usize, Error> {
+        let tmp = self.root.join(TMP_DIR);
+        ensure_within_root(&self.root, &tmp)?;
+        let entries = match fs::read_dir(&tmp) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(0),
+            Err(err) => return Err(StoreError::Io(err).into()),
+        };
+        let mut removed = 0;
+        for entry in entries {
+            let entry = entry.map_err(StoreError::from)?;
+            let Ok(meta) = entry.metadata() else {
+                continue; // raced with a concurrent removal
+            };
+            // A future mtime counts as recent.
+            let age = meta.modified().ok().and_then(|t| t.elapsed().ok());
+            if age.is_none_or(|a| a < older_than) {
+                continue;
+            }
+            let path = entry.path();
+            if meta.is_dir() {
+                remove_readonly_tree(&path).map_err(StoreError::from)?;
+            } else {
+                fs::remove_file(&path).map_err(StoreError::from)?;
+            }
+            removed += 1;
+        }
+        Ok(removed)
     }
 }
 
@@ -1302,6 +1341,29 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[tokio::test]
+    async fn purge_tmp_removes_old_readonly_trees_only() {
+        let ts = TestStore::new();
+        let tmp = ts.store.root().join(TMP_DIR);
+        let stage = tmp.join("stage-x");
+        fs::create_dir_all(stage.join("sub")).unwrap();
+        fs::write(stage.join("sub/f"), b"x").unwrap();
+        fs::write(tmp.join("meta-y"), b"y").unwrap();
+        set_tree_readonly_for_test(&stage);
+        // Nothing is old enough yet.
+        assert_eq!(ts.store.purge_tmp(Duration::from_secs(3600)).unwrap(), 0);
+        assert!(stage.exists());
+        assert_eq!(ts.store.purge_tmp(Duration::ZERO).unwrap(), 2);
+        assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
+    }
+
+    fn set_tree_readonly_for_test(dir: &Path) {
+        let file = dir.join("sub/f");
+        let mut perms = fs::metadata(&file).unwrap().permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&file, perms).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

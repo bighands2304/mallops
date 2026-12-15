@@ -105,6 +105,7 @@ nav:
           - std/evaluate: reference/evaluate.md
           - std/explain.permutation: reference/explain.md
           - std/package: reference/package.md
+          - std/deploy: reference/deploy.md
           - std/predict.batch: reference/predict-batch.md
           - std/predict.forecast: reference/predict-forecast.md
       - Contracts:

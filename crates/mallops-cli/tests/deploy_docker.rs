@@ -15,8 +15,20 @@ use common::{
     stdout,
 };
 
-/// glibc of `ubuntu-latest` (where the test binary is built), so the binary runs in the image.
-const IMAGE: &str = "ubuntu:24.04";
+/// Image of the host distro (`<ID>:<VERSION_ID>` from `/etc/os-release`): the test binary is
+/// mounted into the container, so its glibc must not be older than the host's.
+fn host_image() -> String {
+    let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
+    let field = |k: &str| {
+        os.lines()
+            .find_map(|l| l.strip_prefix(k)?.strip_prefix('='))
+            .map(|v| v.trim_matches('"').to_owned())
+    };
+    match (field("ID"), field("VERSION_ID")) {
+        (Some(id), Some(version)) => format!("{id}:{version}"),
+        _ => "ubuntu:latest".into(),
+    }
+}
 
 fn pipeline(port: u16, image: &str) -> String {
     deploy_pipeline(&format!(
@@ -68,7 +80,7 @@ fn deploy_docker_run_redeploy_stop_and_foreign_container() {
         eprintln!("skipped: docker is not available");
         return;
     }
-    let image = std::env::var("MALLOPS_TEST_DOCKER_IMAGE").unwrap_or_else(|_| IMAGE.into());
+    let image = std::env::var("MALLOPS_TEST_DOCKER_IMAGE").unwrap_or_else(|_| host_image());
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
     let wd = WorkDir::new();

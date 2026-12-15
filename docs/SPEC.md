@@ -130,7 +130,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 - FR-PKG-3: artifact signing (Sigstore/cosign or ed25519) — v0.3.
 
 ### 3.8 Model versioning
-- FR-VER-1: model registry backed by the artifact store: name → versions → stages (`staging`, `production`, `archived`), `mallops models`, `mallops_core::models`, and optional top-level `register: { model: <name> }` in `mallops.yaml` (idempotent post-run registration of `serve.package` with no auto-promote) — v0.2 ([`mallops models`](reference/models.md), [ADR-0011](adr/0011-model-registry.md)).
+- FR-VER-1: model registry backed by the artifact store: name → versions → stages (`staging`, `production`, `archived`), `mallops models`, `mallops_core::models`, and optional top-level `register: { model: <name> }` in `mallops.yaml` (idempotent post-run registration of `serve.package` with no auto-promote), concurrent `register` calls are safe through the store's create-only `put_meta_if_absent` ([ADR-0013](adr/0013-store-delete-list-and-cas.md)) — v0.2 ([`mallops models`](reference/models.md), [ADR-0011](adr/0011-model-registry.md)).
 - FR-VER-2: every version links to the run lineage that produced it (data hashes, code version, config): the version records its `package` id and `run` id (`--run`, `register:` automatically passes the run id, else the latest run if it produced the package), and `mallops models show` lists the transitive `parents` of the package (datasets, transforms, models) read from the manifests.
 
 ### 3.9 Deploy

@@ -60,10 +60,14 @@ backend supports it.
 - A single `put_meta` is atomic (last write wins), but the `ArtifactStore` rule that a metadata key cannot be a
   prefix of another (`a` vs `a/b`) is checked before writing, so it can race with a concurrent writer of a
   conflicting key; run one pipeline per store prefix at a time.
+- `put_meta_if_absent` (used by `mallops models register`) needs a conditional put: on `object` it fails with
+  `Unsupported` where the backend lacks one (e.g. S3-compatible servers with `AWS_CONDITIONAL_PUT=disabled`). On
+  `local` it publishes with a hard link, so the store directory must be on a filesystem that supports hard links
+  (not FAT32/exFAT or some FUSE/NFS mounts).
 - No garbage collection of old artifacts yet. The store can already list and delete artifacts
   ([ADR-0013](../adr/0013-store-delete-list-and-cas.md)), with these limits for the coming `mallops gc`:
   deleting is not safe while a run writes to the same store, and on `object` a delete racing a `put` of the same
   artifact can leave it committed but incomplete (reported as corrupted until deleted again).
 - Leftovers of interrupted writes or deletes are not artifacts and are never listed: payload objects without a
-  manifest on `object`, `.tmp/stage-*` and `.tmp/del-*` on `local` (read-only directories, so a plain `rm -rf` may
+  manifest on `object`, `.tmp/stage-*`, `.tmp/del-*` and `.tmp/meta-*` on `local` (read-only directories, so a plain `rm -rf` may
   fail).

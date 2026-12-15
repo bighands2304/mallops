@@ -137,7 +137,7 @@ All errors exit `1` with a message on stderr; the registry-specific ones are:
 
 ## Storage format
 
-Both kinds of files are written through the store's `put_meta` (on `LocalStore` under `meta/`):
+Stage files are written through the store's `put_meta` and version files through the create-only `put_meta_if_absent` (on `LocalStore` under `meta/`):
 
 | Key | Content |
 |---|---|

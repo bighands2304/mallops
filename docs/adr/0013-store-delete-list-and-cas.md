@@ -27,7 +27,7 @@ On `ObjectArtifactStore` the listing is one delimiter listing of `artifacts/` pl
 
 ### D3 — Defaults and `StoreError::Unsupported`
 
-`list` and `delete` have trait defaults that return the new `StoreError::Unsupported(&'static str)` (the enum is `non_exhaustive`), so third-party stores keep compiling. The conformance suite (`check_store`) now tests both, so a store that runs it must implement them.
+`list` and `delete` have trait defaults that return the new `StoreError::Unsupported(&'static str)` (the enum is `non_exhaustive`), so third-party stores keep compiling. The conformance suite (`check_store`) now tests `list`, `delete` and `put_meta_if_absent` (with concurrent writers, on a multi-threaded runtime), so a store that runs it must implement them.
 
 ### D4 — Immutability
 
@@ -42,7 +42,7 @@ An artifact is never modified; it can only be removed whole by `delete`, which i
 - `ObjectArtifactStore`: `put_opts` with `PutMode::Create` (`AlreadyExists` or `Precondition` = `false`, `NotImplemented` = `StoreError::Unsupported`). With `object_store` 0.14 and the current builder config this is supported on S3 (`If-None-Match: *`, the default `ETagMatch` conditional-put mode; `AWS_CONDITIONAL_PUT=disabled` turns it off), GCS (`x-goog-if-generation-match: 0`) and Azure (`If-None-Match: *`). The prefix-conflict check stays check-then-write, as for `put_meta`.
 - Default: a non-atomic `get_meta` + `put_meta`, correct only with a single writer.
 
-This is the CAS that ADR-0011 D5 waited for; the registry adopts it separately.
+This is the CAS that ADR-0011 D5 waited for; the registry adopts it in the same change (`register` writes each version with it).
 
 ## Concurrency contract
 
@@ -53,7 +53,7 @@ This is the CAS that ADR-0011 D5 waited for; the registry adopts it separately.
 
 ## Garbage invisible to `list`
 
-Some leftovers are not artifacts and never appear in `list`: payload keys without a manifest on `ObjectArtifactStore` (an interrupted `put` or `delete`), and `.tmp/stage-*` (an interrupted `put`) and `.tmp/del-*` (an interrupted `delete`) on `LocalStore`. Their directories may be read-only, so a plain `rm -rf` can fail. Cleaning them is part of `#130`.
+Some leftovers are not artifacts and never appear in `list`: payload keys without a manifest on `ObjectArtifactStore` (an interrupted `put` or `delete`), and `.tmp/stage-*` (an interrupted `put`), `.tmp/del-*` (an interrupted `delete`) and `.tmp/meta-*` (an interrupted metadata write) on `LocalStore`. Their directories may be read-only, so a plain `rm -rf` can fail. Cleaning them is part of `#130`.
 
 ## Alternatives considered
 
@@ -65,4 +65,4 @@ Some leftovers are not artifacts and never appear in `list`: payload keys withou
 
 - `ArtifactStore` gains three methods with defaults; existing implementors compile unchanged. `mallops-core` dependencies are unchanged.
 - `#130` builds `mallops gc` on `list` + `delete`, and must address the concurrency contract (e.g. a lock taken by `run` and `gc` on `LocalStore`) and the garbage invisible to `list`.
-- The registry (`mallops_core::models`) can drop the single-writer limit of ADR-0011 D5 by using `put_meta_if_absent`.
+- The registry (`mallops_core::models`) drops the single-writer limit of ADR-0011 D5: `register` uses `put_meta_if_absent`.

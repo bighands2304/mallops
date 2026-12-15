@@ -531,6 +531,7 @@ mod tests {
                 package: p.into(),
                 host: "h".into(),
                 port: 1,
+                transport: Default::default(),
             }),
             register: None,
         }

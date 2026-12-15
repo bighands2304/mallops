@@ -232,6 +232,22 @@ pub struct ServeConfig {
     /// Bind port (default `8080`).
     #[serde(default = "default_port")]
     pub port: u16,
+    /// Wire protocol (default `http`).
+    #[serde(default)]
+    pub transport: Transport,
+}
+
+/// Wire protocol of `mallops serve`: one per process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Transport {
+    /// HTTP/1.1 with JSON bodies (`POST /predict`).
+    #[default]
+    Http,
+    /// gRPC (`mallops.v1.Predictor/Predict`) with the standard `grpc.health.v1.Health` service.
+    Grpc,
 }
 
 /// Registration of the `serve.package` package in the model registry after a successful run.
@@ -413,6 +429,15 @@ serve:
         let c = parse("version: 1\nname: p\nblocks: {}\nserve: { package: a.b }\n").unwrap();
         let s = c.serve.unwrap();
         assert_eq!((s.host.as_str(), s.port), ("127.0.0.1", 8080));
+        assert_eq!(s.transport, Transport::Http);
+        let c =
+            parse("version: 1\nname: p\nblocks: {}\nserve: { package: a.b, transport: grpc }\n")
+                .unwrap();
+        assert_eq!(c.serve.unwrap().transport, Transport::Grpc);
+        assert!(
+            err("version: 1\nname: p\nblocks: {}\nserve: { package: a.b, transport: GRPC }\n")
+                .contains("http")
+        );
     }
 
     #[test]

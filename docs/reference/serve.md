@@ -2,21 +2,24 @@
 
 <!-- md:feature serve-http -->
 
-HTTP/JSON inference server that serves a self-contained `package` artifact produced by `mallops run`
-([`std/package`](package.md)). Serving runs as a native process (`mallops` binary) outside the batch
-DAG; the local-process and Docker deploy blocks ([`std/deploy`](deploy.md), `FR-DEP-1`) arrive in v0.2,
-the other deploy targets in v0.3+ and container packaging (`FR-PKG-2`) in v0.3. Flavors backed by [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor)
+HTTP/JSON and gRPC <!-- md:since 0.2.0 --> inference server (one transport per process) that serves
+a self-contained `package` artifact produced by `mallops run` ([`std/package`](package.md)). Serving
+runs as a native process (`mallops` binary) outside the batch DAG; the local-process and Docker
+deploy blocks ([`std/deploy`](deploy.md), `FR-DEP-1`) arrive in v0.2, the other deploy targets in
+v0.3+ and container packaging (`FR-PKG-2`) in v0.3. Flavors backed by [`ExternalPythonPredictor`](predictor.md#externalpythonpredictor)
 (`sklearn-pickle`) spawn a local Python worker subprocess, not a container.
 
-In `mallops-std`, the HTTP server lives in `mallops_std::serve` behind the optional `serve-http`
-Cargo feature (not in `default`; enabled in `mallops-cli`).
-See [SPEC FR-SRV-1](../SPEC.md#310-model-serving), [ARCHITECTURE §7](../ARCHITECTURE.md#7-serving),
+In `mallops-std`, the server lives in `mallops_std::serve` behind the optional `serve-http` (HTTP/1.1)
+and `serve-grpc` <!-- md:since 0.2.0 --> (gRPC, implies `serve-http`) Cargo features (neither is in
+`default`; both are enabled in `mallops-cli`).
+See [SPEC FR-SRV-1 / FR-SRV-2](../SPEC.md#310-model-serving), [ARCHITECTURE §7](../ARCHITECTURE.md#7-serving),
 and the [Predictor contract](predictor.md).
 
 ## CLI usage and configuration
 
 ```bash
 mallops serve [PACKAGE_ID | model:<name>@<version|stage>] \
+  [--transport <http|grpc>] \
   [--host <HOST>] \
   [--port <PORT>] \
   [--trust-unsafe-flavors] \
@@ -38,17 +41,20 @@ Configuration is resolved with precedence:
 
 **CLI flags > `serve:` in `mallops.yaml` > defaults**
 
-The top-level `serve:` section of `mallops.yaml` supports `package`, `host`, and `port`:
+The top-level `serve:` section of `mallops.yaml` supports `package`, `host`, `port`, and
+`transport` (`http` or `grpc`, default `http`; one transport per process):
 
 ```yaml
 serve:
   package: package.package
+  transport: http # http | grpc
   host: 127.0.0.1
   port: 8080
 ```
 
 | Setting | CLI flag | `mallops.yaml` | Default |
 |---|---|---|---|
+| Transport | `--transport <http\|grpc>` <!-- md:since 0.2.0 --> | `serve.transport` | `http` |
 | Bind host | `--host <HOST>` | `serve.host` | `127.0.0.1` |
 | Bind port | `--port <PORT>` | `serve.port` | `8080` (`0` = OS-assigned) |
 | Max request body | `--max-body-bytes <N>` | — | `10485760` (10 MiB) |
@@ -71,8 +77,8 @@ serve:
 - **With `model:<name>@<version|stage>`:** <!-- md:since 0.2.0 --> resolves the package from the
   [model registry](models.md) in the configured store, where `<selector>` is either a version number
   (e.g. `model:churn@2`) or a stage (`staging`, `production`, or `archived`, e.g.
-  `model:churn@production`). Does not require a `serve:` section or `runs/latest.json` (`serve.host`
-  and `serve.port` still apply if present). Omitting `@<version|stage>` (e.g. `model:churn`) fails
+  `model:churn@production`). Does not require a `serve:` section or `runs/latest.json` (`serve.host`,
+  `serve.port`, and `serve.transport` still apply if present). Omitting `@<version|stage>` (e.g. `model:churn`) fails
   with `invalid model reference \`model:churn\`: expected model:<name>@<version|stage>`; a missing
   model or unresolved version/stage fails with `model \`<name>\` not found` or
   `model \`<name>\` has no version or stage \`<selector>\``.
@@ -88,14 +94,16 @@ serve:
 
 <!-- md:changed 0.2.0 -->
 
-- The CLI binds the TCP listener and starts the HTTP server **before** loading the initial package,
-  so `GET /health` and `GET /ready` are reachable while the model loads. During initial load,
-  `GET /health` returns `200 OK` with `"package": null` and `"flavor": null`, `GET /ready` returns
-  `503 Service Unavailable` (`{"status":"loading"}`), and `POST /predict` returns
-  `503 Service Unavailable` (`{"error":"package not loaded"}`).
+- The CLI binds the TCP listener and starts the server **before** loading the initial package,
+  so probes are reachable while the model loads. During initial load:
+  - **HTTP:** `GET /health` returns `200 OK` with `"package": null` and `"flavor": null`,
+    `GET /ready` returns `503 Service Unavailable` (`{"status":"loading"}`), and `POST /predict`
+    returns `503 Service Unavailable` (`{"error":"package not loaded"}`).
+  - **gRPC:** `grpc.health.v1.Health` reports `NOT_SERVING` for both `""` and
+    `"mallops.v1.Predictor"`, and `Predict` returns `UNAVAILABLE`.
 - Only **after** the initial package and predictor finish loading does the CLI print:
   ```text
-  serving <artifact-id> on http://<addr>
+  serving <artifact-id> on http://<addr>   # or grpc://<addr> with --transport grpc
   ```
   If the initial load fails, the server shuts down and the CLI exits with an error.
 - Graceful shutdown is triggered by `Ctrl-C` (`SIGINT`) on all platforms and `SIGTERM` on Unix.
@@ -249,11 +257,112 @@ All error responses — including `400` and `413` — are returned as JSON `{"er
 | `503 Service Unavailable` | Concurrency limit (`--max-concurrency`, default 64) reached, or initial package not yet loaded (`{"error":"package not loaded"}` <!-- md:since 0.2.0 -->). |
 | `504 Gateway Timeout` | Request exceeded `--timeout` (default 30 s). |
 
+## gRPC endpoint
+
+<!-- md:since 0.2.0 -->
+
+Start the server with `--transport grpc` (or `serve.transport: grpc` in `mallops.yaml`) to expose
+gRPC instead of HTTP. One process serves one transport at a time. In `mallops-std`, gRPC serving is
+enabled by the `serve-grpc` Cargo feature (included in `mallops-cli`).
+
+gRPC requests share the exact same inference pipeline as `POST /predict`: optional bundled
+`FittedTransform`, `Predictor`, `--trust-unsafe-flavors` gate, dynamic batching (`--max-batch-size`,
+`--max-batch-delay-ms`), concurrency cap (`--max-concurrency`), request timeout (`--timeout`),
+bearer authentication (`--auth-token-secret`), and zero-downtime `SIGHUP` hot-swap on Unix.
+
+### Protobuf contract
+
+The service definition lives in
+[`proto/mallops/v1/predictor.proto`](https://github.com/bighands2304/mallops/blob/dev/proto/mallops/v1/predictor.proto)
+in the repository (also available at the matching release tag, e.g. `v0.2.0`; the `.proto` file is
+not bundled in the published `mallops-std` crate):
+
+```protobuf
+syntax = "proto3";
+package mallops.v1;
+
+service Predictor {
+  rpc Predict(PredictRequest) returns (PredictResponse);
+}
+
+message PredictRequest {
+  bytes json = 1;
+}
+
+message PredictResponse {
+  bytes json = 1;
+}
+```
+
+`json` holds the exact same UTF-8 JSON body and response shape as `POST /predict`:
+
+- a JSON object `{...}` returns a JSON prediction object `{...}`;
+- a JSON array of objects `[{...}, ...]` returns a JSON array of predictions in the same order;
+- an empty array `[]` returns `[]`.
+
+### Health checking (`grpc.health.v1.Health`)
+
+The gRPC server exposes the standard gRPC Health Checking Protocol (`grpc.health.v1.Health`, `Check`
+and `Watch`) for both the empty service name `""` (used by Kubernetes gRPC probes and
+`grpc_health_probe`) and `"mallops.v1.Predictor"`:
+
+- Before the initial package finishes loading, both `""` and `"mallops.v1.Predictor"` report
+  `NOT_SERVING`.
+- Once the initial package is loaded, both transition to `SERVING` and remain `SERVING` throughout
+  `SIGHUP` hot-swaps.
+- Health RPCs are always unauthenticated and exempt from `--timeout`, `--max-concurrency`, and
+  `--max-body-bytes`.
+
+### Status codes
+
+| gRPC code | Meaning |
+|---|---|
+| `OK` | Prediction succeeded. |
+| `INVALID_ARGUMENT` | Malformed JSON, payload is neither an object nor an array of objects, or fitted transform validation failed (`apply_json`). |
+| `UNAUTHENTICATED` | Missing `authorization` metadata, scheme other than `Bearer`, or invalid token. |
+| `OUT_OF_RANGE` | Encoded protobuf message exceeds `--max-body-bytes` (default 10 MiB; covers the JSON payload plus a few bytes of protobuf framing). |
+| `UNAVAILABLE` | Concurrency limit (`--max-concurrency`, default 64) reached, or initial package not yet loaded. |
+| `DEADLINE_EXCEEDED` | Request exceeded server `--timeout` (default 30 s) or the client's `grpc-timeout` deadline (enforced by `tonic` in addition to the server timeout). |
+| `INTERNAL` | Predictor runtime error or non-JSON prediction. Returns a generic error message; the request payload is never echoed. |
+
+### Calling with `grpcurl`
+
+Server reflection is not enabled, so pass the `.proto` file explicitly. Because TLS is terminated at
+a reverse proxy, use `-plaintext` when talking directly to `mallops serve`. In `grpcurl`, `bytes`
+fields are base64-encoded JSON strings:
+
+```bash
+# Single prediction ({"age": 42, "tenure": 12} base64-encoded)
+PAYLOAD=$(printf '{"age": 42, "tenure": 12}' | base64)
+grpcurl -plaintext \
+  -import-path proto -proto mallops/v1/predictor.proto \
+  -d "{\"json\": \"${PAYLOAD}\"}" \
+  127.0.0.1:8080 mallops.v1.Predictor/Predict
+
+# With bearer authentication
+grpcurl -plaintext \
+  -import-path proto -proto mallops/v1/predictor.proto \
+  -H "authorization: Bearer ${MALLOPS_SECRET_API_TOKEN}" \
+  -d "{\"json\": \"${PAYLOAD}\"}" \
+  127.0.0.1:8080 mallops.v1.Predictor/Predict
+
+# Health check (default service "" and named service)
+grpcurl -plaintext -d '{"service": ""}' 127.0.0.1:8080 grpc.health.v1.Health/Check
+grpcurl -plaintext -d '{"service": "mallops.v1.Predictor"}' 127.0.0.1:8080 grpc.health.v1.Health/Check
+```
+
+!!! note "Client-side 4 MiB decode limit"
+    `tonic` clients and `grpcurl` enforce a default **4 MiB** maximum receive message size. Large
+    batch responses can fail on the client side even when the server succeeds; raise the client
+    limit when needed (for example `grpcurl -max-msg-sz 16777216 ...`).
+
 ## Security and hardening
 
 ### Bearer authentication
 
-Pass `--auth-token-secret <NAME>` to require `Authorization: Bearer <token>` on `POST /predict`.
+Pass `--auth-token-secret <NAME>` to require a bearer token on inference calls:
+`Authorization: Bearer <token>` on HTTP `POST /predict`, or `authorization: Bearer <token>`
+metadata on gRPC `mallops.v1.Predictor/Predict`.
 
 - The CLI reads the token from the `MALLOPS_SECRET_<NAME>` environment variable via
   `EnvSecretProvider`.
@@ -261,9 +370,11 @@ Pass `--auth-token-secret <NAME>` to require `Authorization: Bearer <token>` on 
   whitespace-only token fails with `Error::Config`.
 - The server hashes the token with BLAKE3 on load and retains only the `blake3::Hash` digest (not
   the raw `Secret`), comparing incoming tokens in constant time via `blake3::Hash` equality.
-- Missing header, non-`Bearer` scheme, and wrong token all return `401 Unauthorized` with
-  `WWW-Authenticate: Bearer` and the same generic error message.
-- `GET /health` and `GET /ready` remain unauthenticated for liveness and readiness probes.
+- Missing credentials, non-`Bearer` scheme, and wrong token all return `401 Unauthorized` (with
+  `WWW-Authenticate: Bearer` on HTTP) or `UNAUTHENTICATED` (on gRPC) with the same generic error
+  message.
+- `GET /health`, `GET /ready`, and `grpc.health.v1.Health` remain unauthenticated for liveness and
+  readiness probes.
 - The server binds to `127.0.0.1` by default. **Whenever you bind to `0.0.0.0` or another
   non-loopback address, enable `--auth-token-secret`** and terminate TLS at a reverse proxy.
 
@@ -277,9 +388,10 @@ every hot-swap. See [SPEC §4.1 Trust model](../SPEC.md#41-trust-model) and
 
 ### Request logging (metadata only)
 
-Each `POST /predict` request emits a single structured `tracing::info!` event containing metadata only:
-`method`, `path`, `status`, `latency_ms`, `req_bytes`, and `resp_bytes`. `GET /health`,
-`GET /ready`, and unknown routes are not logged.
+Each inference request emits a single structured `tracing::info!` event containing metadata only:
+`method`, `path`, `status`, `latency_ms`, `req_bytes`, and `resp_bytes` on HTTP `POST /predict`, or
+path `/mallops.v1.Predictor/Predict`, gRPC `code`, latency, and byte counts on gRPC. `GET /health`,
+`GET /ready`, `grpc.health.v1.Health`, and unknown routes are not logged.
 
 - Request and response bodies are **never** logged.
 - `4xx` responses log only metadata (error details from JSON parsing or `apply_json` are not logged
@@ -341,7 +453,8 @@ kill -HUP <pid>
 - **Schema change warning:** if the new package has a different `io_schema`, the swap completes and
   logs a `tracing` `warn` (`mallops-std`).
 - **Health and readiness update:** `GET /health` and `GET /ready` immediately report the new
-  `package` id and `flavor` (`GET /ready` stays `200 OK` throughout the swap).
+  `package` id and `flavor` (`GET /ready` stays `200 OK` and `grpc.health.v1.Health` stays
+  `SERVING` throughout the swap).
 
 ### Operational notes for `SIGHUP`
 
@@ -375,16 +488,22 @@ kill -HUP <pid>
 - **Serialized external worker:** `ExternalPythonPredictor` serializes requests through an async
   mutex. Request timeouts work asynchronously on I/O, but timing out drops the request and kills
   the Python worker process, which restarts automatically on the next request.
-- **Reverse proxy required in production:** `mallops serve` speaks plain HTTP/1.1 without TLS,
-  connection caps, or header-read timeouts. Deploy behind a reverse proxy (e.g. nginx, Caddy,
-  Envoy) for TLS termination, connection limits, and protection against slow clients. When binding
-  to `0.0.0.0`, always configure `--auth-token-secret`.
+- **Reverse proxy required in production:** `mallops serve` speaks plain HTTP/1.1 (or plaintext
+  HTTP/2 / h2c with `--transport grpc`) without TLS, connection caps, or header-read timeouts.
+  Deploy behind a reverse proxy (e.g. Envoy, nginx, Caddy) for TLS termination, connection limits,
+  and protection against slow clients. When binding to `0.0.0.0`, always configure
+  `--auth-token-secret`.
+- **No gRPC reflection and client decode limit:** `--transport grpc` does not expose gRPC server
+  reflection (clients need `proto/mallops/v1/predictor.proto`), and gRPC clients such as `tonic`
+  and `grpcurl` enforce a 4 MiB default receive limit (`grpcurl -max-msg-sz` for large batch
+  responses).
 - **No Docker/OCI in v0.1:** `mallops serve` runs as a native process. OCI image packaging
   (`FR-PKG-2`) is planned for v0.3 and Docker/Kubernetes deploy blocks (`FR-DEP-1`) for v0.2.
 
 ## Rust API (`mallops_std::serve`)
 
-Enabled by the `serve-http` Cargo feature of `mallops-std`:
+Enabled by the `serve-http` (HTTP/1.1) and `serve-grpc` <!-- md:since 0.2.0 --> (gRPC, implies
+`serve-http`) Cargo features of `mallops-std`:
 
 ```rust
 use mallops_std::serve::{ServeHandle, ServeOptions, Server};
@@ -396,7 +515,10 @@ let server = Server::load(store.as_ref(), &package_id, &predictors, opts).await?
 let handle: ServeHandle = server.handle();
 
 let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
+// HTTP/1.1:
 server.run(listener, shutdown_signal).await?;
+// or gRPC (requires the `serve-grpc` feature):
+// server.run_grpc(listener, shutdown_signal).await?;
 ```
 
 - **`ServeOptions`** (`#[non_exhaustive]`, `Default`): holds `host` (`"127.0.0.1"`), `port`
@@ -405,12 +527,12 @@ server.run(listener, shutdown_signal).await?;
   `max_batch_delay` <!-- md:since 0.2.0 --> (`5 ms`; used only when `max_batch_size > 1`;
   `max_batch_delay >= timeout` fails with `Error::Config`), `trust_unsafe_flavors` (`false`), and
   `auth_token: Option<Secret>` (`None`; an empty token fails with `Error::Config`). `host` and
-  `port` are configuration values for callers/CLI; binding the `TcpListener` is the caller's
-  responsibility.
+  `port` are configuration values for callers/CLI; binding the `TcpListener` and choosing HTTP vs
+  gRPC (`run` vs `run_grpc`) is the caller's responsibility.
 - **`Server::new(opts)`** <!-- md:since 0.2.0 -->: validates `opts` and constructs a `Server` with
-  no package loaded yet. Bind a `TcpListener`, start `server.run(...)` (serving `GET /health` with
-  `null` package/flavor and `GET /ready` with `503 {"status":"loading"}`), and perform the initial
-  load via `handle.swap(...)`.
+  no package loaded yet. Bind a `TcpListener`, start `server.run(...)` or `server.run_grpc(...)`
+  (probes report not-ready / `NOT_SERVING` until loaded), and perform the initial load via
+  `handle.swap(...)`.
 - **`Server::load(store, id, predictors, opts)`:** convenience constructor equivalent to
   `Server::new(opts)` followed by an initial `handle.swap(store, id, predictors)` — verifies and
   materializes the package into a server-owned temporary directory via `Package::load`, enforces
@@ -419,6 +541,9 @@ server.run(listener, shutdown_signal).await?;
 - **`Server::handle(&self) -> ServeHandle`:** returns a cheaply `Clone`able handle for hot-swaps.
 - **`Server::run(self, listener, shutdown)`:** serves HTTP/1.1 on `listener` until `shutdown`
   resolves, drains in-flight requests, and drops the active state (predictor + temporary directory).
+- **`Server::run_grpc(self, listener, shutdown)`** <!-- md:since 0.2.0 --> (`serve-grpc` feature):
+  serves gRPC (`mallops.v1.Predictor` and `grpc.health.v1.Health`) on `listener` until `shutdown`
+  resolves, drains in-flight requests, and drops the active state.
 - **`ServeHandle::swap(&self, store, id, predictors) -> Result<bool, Error>`:** atomically replaces
   the active package. Returns `Ok(false)` when `id` is already active, `Ok(true)` on a successful
   swap, or `Err` (logging a `warn` and leaving the active package unchanged).

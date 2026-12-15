@@ -276,24 +276,8 @@ bearer authentication (`--auth-token-secret`), and zero-downtime `SIGHUP` hot-sw
 The service definition lives in
 [`proto/mallops/v1/predictor.proto`](https://github.com/bighands2304/mallops/blob/dev/proto/mallops/v1/predictor.proto)
 in the repository (also available at the matching release tag, e.g. `v0.2.0`; the `.proto` file is
-not bundled in the published `mallops-std` crate):
-
-```protobuf
-syntax = "proto3";
-package mallops.v1;
-
-service Predictor {
-  rpc Predict(PredictRequest) returns (PredictResponse);
-}
-
-message PredictRequest {
-  bytes json = 1;
-}
-
-message PredictResponse {
-  bytes json = 1;
-}
-```
+not bundled in the published `mallops-std` crate): one `Predict` RPC whose `PredictRequest` and
+`PredictResponse` carry a single `bytes json = 1` field.
 
 `json` holds the exact same UTF-8 JSON body and response shape as `POST /predict`:
 
@@ -334,22 +318,21 @@ fields are base64-encoded JSON strings:
 
 ```bash
 # Single prediction ({"age": 42, "tenure": 12} base64-encoded)
+# add -H "authorization: Bearer $TOKEN" if auth is on
 PAYLOAD=$(printf '{"age": 42, "tenure": 12}' | base64)
 grpcurl -plaintext \
   -import-path proto -proto mallops/v1/predictor.proto \
   -d "{\"json\": \"${PAYLOAD}\"}" \
   127.0.0.1:8080 mallops.v1.Predictor/Predict
+```
 
-# With bearer authentication
-grpcurl -plaintext \
-  -import-path proto -proto mallops/v1/predictor.proto \
-  -H "authorization: Bearer ${MALLOPS_SECRET_API_TOKEN}" \
-  -d "{\"json\": \"${PAYLOAD}\"}" \
-  127.0.0.1:8080 mallops.v1.Predictor/Predict
+Health checks (no reflection, so use
+[`grpc_health_probe`](https://github.com/grpc-ecosystem/grpc-health-probe), which embeds the health
+protocol):
 
-# Health check (default service "" and named service)
-grpcurl -plaintext -d '{"service": ""}' 127.0.0.1:8080 grpc.health.v1.Health/Check
-grpcurl -plaintext -d '{"service": "mallops.v1.Predictor"}' 127.0.0.1:8080 grpc.health.v1.Health/Check
+```bash
+grpc_health_probe -addr=127.0.0.1:8080                                # default service ""
+grpc_health_probe -addr=127.0.0.1:8080 -service=mallops.v1.Predictor
 ```
 
 !!! note "Client-side 4 MiB decode limit"
@@ -393,6 +376,11 @@ Each inference request emits a single structured `tracing::info!` event containi
 `method`, `path`, `status`, `latency_ms`, `req_bytes`, and `resp_bytes` on HTTP `POST /predict`, or
 path `/mallops.v1.Predictor/Predict`, gRPC `code`, latency, and byte counts on gRPC. `GET /health`,
 `GET /ready`, `grpc.health.v1.Health`, and unknown routes are not logged.
+
+- gRPC requests that `tonic` rejects before the handler (`OUT_OF_RANGE` for a message over
+  `--max-body-bytes`, or a client `grpc-timeout` deadline) produce no request log. The size limit
+  is checked while decoding, so it applies before authentication: an oversize request without a
+  token gets `OUT_OF_RANGE`, not `UNAUTHENTICATED`.
 
 - Request and response bodies are **never** logged.
 - `4xx` responses log only metadata (error details from JSON parsing or `apply_json` are not logged
@@ -454,8 +442,7 @@ kill -HUP <pid>
 - **Schema change warning:** if the new package has a different `io_schema`, the swap completes and
   logs a `tracing` `warn` (`mallops-std`).
 - **Health and readiness update:** `GET /health` and `GET /ready` immediately report the new
-  `package` id and `flavor` (`GET /ready` stays `200 OK` and `grpc.health.v1.Health` stays
-  `SERVING` throughout the swap).
+  `package` id and `flavor` (`GET /ready` stays `200 OK` throughout the swap).
 
 ### Operational notes for `SIGHUP`
 
@@ -494,10 +481,6 @@ kill -HUP <pid>
   Deploy behind a reverse proxy (e.g. Envoy, nginx, Caddy) for TLS termination, connection limits,
   and protection against slow clients. When binding to `0.0.0.0`, always configure
   `--auth-token-secret`.
-- **No gRPC reflection and client decode limit:** `--transport grpc` does not expose gRPC server
-  reflection (clients need `proto/mallops/v1/predictor.proto`), and gRPC clients such as `tonic`
-  and `grpcurl` enforce a 4 MiB default receive limit (`grpcurl -max-msg-sz` for large batch
-  responses).
 - **No Docker/OCI in v0.1:** `mallops serve` runs as a native process. OCI image packaging
   (`FR-PKG-2`) is planned for v0.3 and Docker/Kubernetes deploy blocks (`FR-DEP-1`) for v0.2.
 

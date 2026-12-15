@@ -1,6 +1,6 @@
 # Pipeline YAML (`mallops.yaml`)
 
-A `mallops.yaml` file declares a finite batch DAG (`blocks:`), where artifacts and lineage are stored (`store:`, `lineage:`), optionally which packaged output [`mallops serve`](../reference/serve.md) exposes over HTTP (`serve:`), and optionally which [model registry](../reference/models.md) entry `mallops run` registers that package under (`register:`).
+A `mallops.yaml` file declares a finite batch DAG (`blocks:`), where artifacts and lineage are stored (`store:`, `lineage:`), optionally which packaged output [`mallops serve`](../reference/serve.md) exposes over HTTP or gRPC (`serve:`), and optionally which [model registry](../reference/models.md) entry `mallops run` registers that package under (`register:`).
 
 In marshmallow terms, the YAML file is the skewer: it decides which blocks go on and how they connect (each block's `in:` sets the order, not its place in the file). 🍡
 
@@ -15,7 +15,7 @@ Every configuration struct uses strict parsing (`deny_unknown_fields`): unknown 
 | `store` | [`StoreConfig`](#store) | `{ kind: local, path: ./.mallops }` | No | Artifact store backend and location. |
 | `lineage` | [`LineageConfig`](#lineage) | `[{ sink: json }]` | No | `off`, or a list of lineage sinks. |
 | `blocks` | `map<string, BlockConfig>` | — | Yes | Batch DAG nodes keyed by node ID. Duplicate keys are rejected. |
-| `serve` | [`ServeConfig`](#serve) | omitted | No | Optional HTTP serving settings read by `mallops serve` (outside the DAG). |
+| `serve` | [`ServeConfig`](#serve) | omitted | No | Optional serving settings (HTTP or gRPC) read by `mallops serve` (outside the DAG). |
 | `register` <!-- md:since 0.2.0 --> | [`RegisterConfig`](#register) | omitted | No | Optional post-run model registration read by `mallops run` (requires `serve:`). |
 
 Minimal valid pipeline:
@@ -157,9 +157,9 @@ eval:
 
 ## `serve`
 
-Optional top-level section read by [`mallops serve`](../reference/serve.md#precedence-and-defaults) — it sits **outside `blocks:`** ([ADR-0007 D5](../adr/0007-core-contracts-revision.md#d5-serve-outside-the-batch-dag)), since online HTTP serving is not a finite batch step.
+Optional top-level section read by [`mallops serve`](../reference/serve.md#precedence-and-defaults) — it sits **outside `blocks:`** ([ADR-0007 D5](../adr/0007-core-contracts-revision.md#d5-serve-outside-the-batch-dag)), since online serving is not a finite batch step.
 
-- Fields: `package` (required `<node>.<output>` referencing a `package` output port), `host` (default `"127.0.0.1"`), and `port` (default `8080`; `0` = OS-assigned). CLI flags override `serve:`.
+- Fields: `package` (required `<node>.<output>` referencing a `package` output port), `host` (default `"127.0.0.1"`), `port` (default `8080`; `0` = OS-assigned), and `transport` <!-- md:since 0.2.0 --> (`http` or `grpc`, default `http`; see [gRPC endpoint](../reference/serve.md#grpc-endpoint)). CLI flags override `serve:`.
 - `mallops run` never starts a server; it updates `runs/latest.json` when every node succeeds with zero skips, and `mallops serve` resolves `serve.package` from there (or from a registry reference `model:<name>@<version|stage>` or an explicit `PACKAGE_ID`).
 - Placing `serve:` under `blocks:` fails schema parsing, and `Stage::Serve` blocks inside `blocks:` are rejected by `mallops validate`.
 

@@ -527,6 +527,13 @@ fn delete_sync(root: &Path, id: ArtifactId) -> Result<(), Error> {
     // Into `<trash>/a`: renaming onto an existing (even empty) directory fails on Windows.
     match fs::rename(&dir, trash.join("a")) {
         Ok(()) => {
+            // Make the removal durable, as `put_sync` does for the publish.
+            #[cfg(unix)]
+            if let Some(parent) = dir.parent() {
+                File::open(parent)
+                    .and_then(|d| d.sync_all())
+                    .map_err(StoreError::from)?;
+            }
             // ponytail: the artifact is already gone; a failed cleanup leaves garbage in `.tmp`.
             let _ = remove_readonly_tree(&trash);
             Ok(())
@@ -793,17 +800,28 @@ fn stage_meta(
 fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
     let (dest, tmp) = stage_meta(root, key, data)?;
     tmp.persist(&dest).map_err(|err| {
-        if err.error.kind() == io::ErrorKind::IsADirectory
-            || fs::symlink_metadata(&dest).is_ok_and(|meta| meta.file_type().is_dir())
-        {
-            Error::InvalidPath(format!(
-                "metadata key '{key}' conflicts with an existing directory prefix"
-            ))
+        if err.error.kind() == io::ErrorKind::IsADirectory {
+            dir_conflict(key)
         } else {
-            StoreError::Io(err.error).into()
+            dir_conflict_or(&dest, key, err.error)
         }
     })?;
     Ok(())
+}
+
+fn dir_conflict(key: &RelPath) -> Error {
+    Error::InvalidPath(format!(
+        "metadata key '{key}' conflicts with an existing directory prefix"
+    ))
+}
+
+/// `dir_conflict` if `dest` is a directory, else the I/O error.
+fn dir_conflict_or(dest: &Path, key: &RelPath, err: io::Error) -> Error {
+    if fs::symlink_metadata(dest).is_ok_and(|meta| meta.file_type().is_dir()) {
+        dir_conflict(key)
+    } else {
+        StoreError::Io(err).into()
+    }
 }
 
 /// Publishes the staged file with a hard link, which fails atomically if `dest` exists.
@@ -813,9 +831,7 @@ fn put_meta_if_absent_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<bo
         Ok(()) => Ok(true),
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             if fs::symlink_metadata(&dest).is_ok_and(|meta| meta.file_type().is_dir()) {
-                return Err(Error::InvalidPath(format!(
-                    "metadata key '{key}' conflicts with an existing directory prefix"
-                )));
+                return Err(dir_conflict(key));
             }
             Ok(false)
         }
@@ -1180,6 +1196,20 @@ mod tests {
         assert!(matches!(err, Error::Store(StoreError::PathOutsideRoot(_))));
         let err = store.exists(&id).await.unwrap_err();
         assert!(matches!(err, Error::Store(StoreError::PathOutsideRoot(_))));
+
+        let err = store.put_meta_if_absent(&key, b"x").await.unwrap_err();
+        assert!(matches!(err, Error::Store(StoreError::PathOutsideRoot(_))));
+        let err = store.delete(&id).await.unwrap_err();
+        assert!(matches!(err, Error::Store(StoreError::PathOutsideRoot(_))));
+        assert_eq!(
+            fs::read(outside.path().join("target.txt")).unwrap(),
+            b"outside"
+        );
+
+        // `list` skips the symlink, a regular file and a non-id directory.
+        fs::write(artifacts_root.join("a".repeat(64)), b"file").unwrap();
+        fs::create_dir(artifacts_root.join("not-an-id")).unwrap();
+        assert!(store.list().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1274,7 +1304,7 @@ mod tests {
         assert!(leftovers.is_empty(), "{leftovers:?}");
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn conformance() {
         crate::store::conformance::check_store(|| TestStore::new().into_parts()).await;
     }

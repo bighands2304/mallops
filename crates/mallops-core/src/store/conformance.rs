@@ -519,24 +519,31 @@ async fn put_meta_if_absent_is_create_only<S: ArtifactStore + 'static>(store: S)
     }
 
     // Of concurrent writers on one key exactly one wins, and its bytes stay.
+    // A barrier lines the writers up and several rounds widen the window, so a non-atomic
+    // check-then-write loses at least once on a multi-threaded runtime.
     let store = Arc::new(store);
-    let race = rel("registry/m/versions/2.json");
-    let tasks: Vec<_> = (0..8u8)
-        .map(|i| {
-            let store = Arc::clone(&store);
-            let race = race.clone();
-            tokio::spawn(async move { (i, store.put_meta_if_absent(&race, &[i]).await) })
-        })
-        .collect();
-    let mut winners = Vec::new();
-    for t in tasks {
-        let (i, won) = t.await.unwrap();
-        if won.unwrap() {
-            winners.push(i);
+    for round in 0..20 {
+        let race = rel(&format!("registry/m/versions/r{round}.json"));
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let tasks: Vec<_> = (0..8u8)
+            .map(|i| {
+                let (store, race, barrier) = (Arc::clone(&store), race.clone(), barrier.clone());
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    (i, store.put_meta_if_absent(&race, &[i]).await)
+                })
+            })
+            .collect();
+        let mut winners = Vec::new();
+        for t in tasks {
+            let (i, won) = t.await.unwrap();
+            if won.unwrap() {
+                winners.push(i);
+            }
         }
+        assert_eq!(winners.len(), 1, "round {round} winners: {winners:?}");
+        assert_eq!(store.get_meta(&race).await.unwrap().unwrap(), [winners[0]]);
     }
-    assert_eq!(winners.len(), 1, "winners: {winners:?}");
-    assert_eq!(store.get_meta(&race).await.unwrap().unwrap(), [winners[0]]);
 }
 
 /// Runs every conformance check, each against a fresh store from `make()`.
@@ -545,7 +552,9 @@ async fn put_meta_if_absent_is_create_only<S: ArtifactStore + 'static>(store: S)
 /// [`ArtifactStore::put_meta_if_absent`]: the defaults fail these checks.
 ///
 /// `make` returns `(store, guard)`; `guard` is kept alive while its store is in use (e.g. the
-/// `tempfile::TempDir` backing an on-disk store). Call from a `#[tokio::test]`.
+/// `tempfile::TempDir` backing an on-disk store). Call from a
+/// `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]`: on a single thread in-memory
+/// stores never interleave the concurrent writers, so the atomicity check proves nothing.
 ///
 /// # Panics
 ///

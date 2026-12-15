@@ -285,7 +285,8 @@ mod tests {
     use super::*;
     use crate::ArtifactKind;
 
-    struct StubStore;
+    #[derive(Default)]
+    struct StubStore(std::sync::Mutex<std::collections::BTreeMap<String, Vec<u8>>>);
 
     impl ArtifactStore for StubStore {
         fn put<'a>(
@@ -322,17 +323,23 @@ mod tests {
 
         fn put_meta<'a>(
             &'a self,
-            _key: &'a RelPath,
-            _data: &'a [u8],
+            key: &'a RelPath,
+            data: &'a [u8],
         ) -> BoxFuture<'a, Result<(), Error>> {
-            Box::pin(async { Ok(()) })
+            Box::pin(async move {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .insert(key.as_str().to_owned(), data.to_vec());
+                Ok(())
+            })
         }
 
         fn get_meta<'a>(
             &'a self,
             key: &'a RelPath,
         ) -> BoxFuture<'a, Result<Option<Vec<u8>>, Error>> {
-            Box::pin(async move { Ok((key.as_str() == "taken").then(Vec::new)) })
+            Box::pin(async move { Ok(self.0.lock().unwrap().get(key.as_str()).cloned()) })
         }
 
         fn list_meta<'a>(
@@ -353,7 +360,7 @@ mod tests {
     async fn artifact_store_is_object_safe() {
         assert_send_sync::<Box<dyn ArtifactStore>>();
 
-        let store: Box<dyn ArtifactStore> = Box::new(StubStore);
+        let store: Box<dyn ArtifactStore> = Box::new(StubStore::default());
         let manifest = Manifest::new(ArtifactKind::Blob, "bin");
         let id = store
             .put(manifest, PayloadSource::Bytes(b"payload"))
@@ -370,7 +377,7 @@ mod tests {
         let key = RelPath::parse("cache/entry.json").unwrap();
         let prefix = RelPath::parse("cache").unwrap();
         store.put_meta(&key, b"{}").await.unwrap();
-        assert!(store.get_meta(&key).await.unwrap().is_none());
+        assert_eq!(store.get_meta(&key).await.unwrap().unwrap(), b"{}");
         assert!(store.list_meta(&prefix).await.unwrap().is_empty());
         store.delete_meta(&key).await.unwrap();
 
@@ -382,9 +389,10 @@ mod tests {
             err,
             Error::Store(StoreError::Unsupported("delete"))
         ));
-        assert!(store.put_meta_if_absent(&key, b"{}").await.unwrap());
-        let taken = RelPath::parse("taken").unwrap();
-        assert!(!store.put_meta_if_absent(&taken, b"{}").await.unwrap());
+        let fresh = RelPath::parse("fresh").unwrap();
+        assert!(store.put_meta_if_absent(&fresh, b"v1").await.unwrap());
+        assert!(!store.put_meta_if_absent(&fresh, b"v2").await.unwrap());
+        assert_eq!(store.get_meta(&fresh).await.unwrap().unwrap(), b"v1");
     }
 
     #[test]

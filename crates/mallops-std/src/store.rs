@@ -5,10 +5,14 @@
 //! - `artifacts/<artifact-id>/manifest.json`: canonical manifest, written **last**: it is the
 //!   commit, and `exists` / `get` look only at it;
 //! - `meta/<key>`: mutable metadata.
+//!
+//! `delete` removes the manifest first (so `exists` turns false), then every key under
+//! `artifacts/<artifact-id>/`.
 
 use std::io::Cursor;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use mallops_core::store::payload::{self, PayloadEntry};
 use mallops_core::{
@@ -17,7 +21,7 @@ use mallops_core::{
 };
 use object_store::memory::InMemory;
 use object_store::path::Path;
-use object_store::{ListResult, ObjectStore, ObjectStoreExt};
+use object_store::{ListResult, ObjectStore, ObjectStoreExt, PutMode};
 // Named only to enable `rustls-no-provider` on object_store's HTTP client (see Cargo.toml).
 #[cfg(feature = "_store-cloud")]
 use reqwest as _;
@@ -127,7 +131,7 @@ impl ObjectArtifactStore {
     }
 
     /// Every object key strictly under `dir`, recursively.
-    async fn list(&self, dir: &Path) -> Result<Vec<Path>, Error> {
+    async fn keys_under(&self, dir: &Path) -> Result<Vec<Path>, Error> {
         let mut out = Vec::new();
         let mut stack = vec![dir.clone()];
         while let Some(dir) = stack.pop() {
@@ -152,7 +156,7 @@ impl ObjectArtifactStore {
     /// The stored payload files of `id` as `(relative path, object key)`.
     async fn payload_keys(&self, id: &ArtifactId) -> Result<Vec<(RelPath, Path)>, Error> {
         let dir = self.key(&format!("artifacts/{id}/payload"))?;
-        self.list(&dir)
+        self.keys_under(&dir)
             .await?
             .into_iter()
             .map(|key| {
@@ -161,6 +165,41 @@ impl ObjectArtifactStore {
                 Ok((rel, key))
             })
             .collect()
+    }
+
+    /// Deletes `key`; an absent key is not an error (some backends answer 404).
+    async fn remove(&self, key: &Path) -> Result<(), Error> {
+        match self.store.delete(key).await {
+            Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
+            Err(e) => Err(backend(e)),
+        }
+    }
+
+    /// The object key of metadata `key`, after the prefix-conflict check of `put_meta`.
+    ///
+    /// ponytail: check-then-write, not atomic against a concurrent writer of a conflicting key (no
+    /// conditional put expresses "no prefix exists"); fine for one runtime per store.
+    async fn meta_target(&self, key: &RelPath) -> Result<Path, Error> {
+        let conflict = || {
+            Error::InvalidPath(format!(
+                "metadata key '{key}' conflicts with an existing key prefix"
+            ))
+        };
+        let mut ancestor = String::from("meta");
+        if let Some((parents, _)) = key.as_str().rsplit_once('/') {
+            for segment in parents.split('/') {
+                ancestor = format!("{ancestor}/{segment}");
+                if self.head(&self.key(&ancestor)?).await? {
+                    return Err(conflict());
+                }
+            }
+        }
+        let target = self.key(&format!("meta/{key}"))?;
+        let below = self.children(&target).await?;
+        if !below.objects.is_empty() || !below.common_prefixes.is_empty() {
+            return Err(conflict());
+        }
+        Ok(target)
     }
 
     async fn download(&self, id: &ArtifactId, rel: &RelPath, key: &Path) -> Result<Vec<u8>, Error> {
@@ -448,38 +487,86 @@ impl ArtifactStore for ObjectArtifactStore {
         Box::pin(async move { self.head(&self.manifest_key(id)?).await })
     }
 
+    fn list<'a>(&'a self) -> BoxFuture<'a, Result<Vec<(ArtifactId, SystemTime)>, Error>> {
+        Box::pin(async move {
+            let mut out = Vec::new();
+            // ponytail: one HEAD per artifact (N+1 requests); switch to a flat streaming listing
+            // (`futures-util` under `store-object`) when stores hold very many artifacts.
+            for dir in self
+                .children(&self.key("artifacts")?)
+                .await?
+                .common_prefixes
+            {
+                // Lowercase hex only, so a parsed name is the canonical prefix of its id.
+                let Some(id) = dir.filename().and_then(|n| n.parse::<ArtifactId>().ok()) else {
+                    continue;
+                };
+                match self.store.head(&self.manifest_key(&id)?).await {
+                    Ok(meta) => out.push((id, SystemTime::from(meta.last_modified))),
+                    // No manifest: an uncommitted (interrupted) put, not an artifact.
+                    Err(object_store::Error::NotFound { .. }) => {}
+                    Err(e) => return Err(backend(e)),
+                }
+            }
+            out.sort_unstable_by_key(|(id, _)| *id);
+            Ok(out)
+        })
+    }
+
+    fn delete<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            // The manifest is the commit: remove it first so `exists` turns false before payload
+            // goes. Then every key, not `payload_keys`, which rejects a corrupted artifact.
+            self.remove(&self.manifest_key(id)?).await?;
+            for key in self
+                .keys_under(&self.key(&format!("artifacts/{id}"))?)
+                .await?
+            {
+                self.remove(&key).await?;
+            }
+            Ok(())
+        })
+    }
+
     fn put_meta<'a>(
         &'a self,
         key: &'a RelPath,
         data: &'a [u8],
     ) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            let conflict = || {
-                Error::InvalidPath(format!(
-                    "metadata key '{key}' conflicts with an existing key prefix"
-                ))
-            };
-            // ponytail: check-then-write, not atomic against a concurrent writer of a conflicting
-            // key (no conditional put expresses "no prefix exists"); fine for one runtime per store.
-            let mut ancestor = String::from("meta");
-            if let Some((parents, _)) = key.as_str().rsplit_once('/') {
-                for segment in parents.split('/') {
-                    ancestor = format!("{ancestor}/{segment}");
-                    if self.head(&self.key(&ancestor)?).await? {
-                        return Err(conflict());
-                    }
-                }
-            }
-            let target = self.key(&format!("meta/{key}"))?;
-            let below = self.children(&target).await?;
-            if !below.objects.is_empty() || !below.common_prefixes.is_empty() {
-                return Err(conflict());
-            }
+            let target = self.meta_target(key).await?;
             self.store
                 .put(&target, data.to_vec().into())
                 .await
                 .map_err(backend)?;
             Ok(())
+        })
+    }
+
+    fn put_meta_if_absent<'a>(
+        &'a self,
+        key: &'a RelPath,
+        data: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        Box::pin(async move {
+            let target = self.meta_target(key).await?;
+            // S3 `If-None-Match: *` (unless `AWS_CONDITIONAL_PUT=disabled`), GCS generation 0,
+            // Azure `If-None-Match: *`: each maps a lost race to `AlreadyExists`.
+            match self
+                .store
+                .put_opts(&target, data.to_vec().into(), PutMode::Create.into())
+                .await
+            {
+                Ok(_) => Ok(true),
+                Err(
+                    object_store::Error::AlreadyExists { .. }
+                    | object_store::Error::Precondition { .. },
+                ) => Ok(false),
+                Err(object_store::Error::NotImplemented { .. }) => {
+                    Err(StoreError::Unsupported("put_meta_if_absent").into())
+                }
+                Err(e) => Err(backend(e)),
+            }
         })
     }
 
@@ -495,7 +582,7 @@ impl ArtifactStore for ObjectArtifactStore {
             if self.head(&base).await? {
                 keys.push(prefix.clone());
             }
-            for key in self.list(&base).await? {
+            for key in self.keys_under(&base).await? {
                 keys.push(relative(&root, &key).ok_or_else(|| {
                     Error::from(StoreError::Backend(format!(
                         "unexpected metadata key `{key}`"
@@ -508,12 +595,7 @@ impl ArtifactStore for ObjectArtifactStore {
     }
 
     fn delete_meta<'a>(&'a self, key: &'a RelPath) -> BoxFuture<'a, Result<(), Error>> {
-        Box::pin(async move {
-            match self.store.delete(&self.key(&format!("meta/{key}"))?).await {
-                Ok(()) | Err(object_store::Error::NotFound { .. }) => Ok(()),
-                Err(e) => Err(backend(e)),
-            }
-        })
+        Box::pin(async move { self.remove(&self.key(&format!("meta/{key}"))?).await })
     }
 }
 
@@ -524,7 +606,7 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn conformance_in_memory() {
         check_store(|| {
             let store = ObjectArtifactStore::new(Arc::new(InMemory::new()), "some/prefix");
@@ -645,11 +727,15 @@ mod tests {
         );
     }
 
-    #[derive(Debug)]
+    #[derive(Debug, Default)]
     struct FaultyStore {
         inner: Arc<InMemory>,
         rewrite_on_head: Option<PathBuf>,
         fail_put_suffix: Option<&'static str>,
+        /// Answers every `PutMode::Create` put with this error instead of storing.
+        create_error: Option<fn() -> object_store::Error>,
+        /// `delete <key>` for each delete, `create <key>` for each create-only put, in order.
+        log: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     impl std::fmt::Display for FaultyStore {
@@ -673,6 +759,12 @@ mod tests {
                     store: "FaultyStore",
                     source: "injected put failure".into(),
                 });
+            }
+            if opts.mode == PutMode::Create {
+                self.log.lock().unwrap().push(format!("create {location}"));
+                if let Some(err) = self.create_error {
+                    return Err(err());
+                }
             }
             self.inner.put_opts(location, payload, opts).await
         }
@@ -703,7 +795,13 @@ mod tests {
             &self,
             locations: futures_util::stream::BoxStream<'static, object_store::Result<Path>>,
         ) -> futures_util::stream::BoxStream<'static, object_store::Result<Path>> {
-            self.inner.delete_stream(locations)
+            let log = Arc::clone(&self.log);
+            let seen = futures_util::StreamExt::inspect(locations, move |p| {
+                if let Ok(p) = p {
+                    log.lock().unwrap().push(format!("delete {p}"));
+                }
+            });
+            self.inner.delete_stream(Box::pin(seen))
         }
 
         fn list(
@@ -771,7 +869,7 @@ mod tests {
         let faulty = FaultyStore {
             inner: Arc::clone(&inner),
             rewrite_on_head: Some(src.join("b.bin")),
-            fail_put_suffix: None,
+            ..Default::default()
         };
         let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
         let err = store
@@ -785,8 +883,8 @@ mod tests {
         let inner = Arc::new(InMemory::new());
         let faulty = FaultyStore {
             inner: Arc::clone(&inner),
-            rewrite_on_head: None,
             fail_put_suffix: Some("/b.bin"),
+            ..Default::default()
         };
         let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
         let err = store
@@ -894,7 +992,7 @@ mod tests {
         assert!(summary.is_success(), "{:?}", summary.nodes);
 
         let all = ObjectArtifactStore::new(Arc::clone(&inner) as _, "").unwrap();
-        let keys = all.list(&Path::from("p")).await.unwrap();
+        let keys = all.keys_under(&Path::from("p")).await.unwrap();
         let lineage = format!("p/meta/runs/{}/lineage.json", summary.run_id);
         assert!(keys.iter().any(|k| k.as_ref() == lineage), "{keys:?}");
         assert!(
@@ -908,5 +1006,109 @@ mod tests {
                 "secret in {key}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn delete_removes_every_key_manifest_first() {
+        let inner = Arc::new(InMemory::new());
+        let faulty = FaultyStore {
+            inner: Arc::clone(&inner),
+            ..Default::default()
+        };
+        let log = Arc::clone(&faulty.log);
+        let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
+        let id = store
+            .put(
+                Manifest::new(ArtifactKind::Blob, "bin"),
+                PayloadSource::Bytes(b"payload"),
+            )
+            .await
+            .unwrap();
+        // A corrupted artifact with a stray key outside `payload/` is removed too; it sorts
+        // before the manifest, so only an explicit manifest-first delete keeps the order.
+        let stray = Path::from(format!("p/artifacts/{id}/aaa-stray"));
+        inner.put(&stray, b"x".to_vec().into()).await.unwrap();
+
+        store.delete(&id).await.unwrap();
+
+        let deleted: Vec<_> = log.lock().unwrap().clone();
+        assert_eq!(
+            deleted.first().map(String::as_str),
+            Some(format!("delete p/artifacts/{id}/manifest.json").as_str()),
+            "{deleted:?}"
+        );
+        let all = ObjectArtifactStore::new(Arc::clone(&inner) as _, "").unwrap();
+        let left = all.keys_under(&Path::from("p/artifacts")).await.unwrap();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn list_skips_uncommitted_and_foreign_prefixes() {
+        let inner = Arc::new(InMemory::new());
+        let store = ObjectArtifactStore::new(Arc::clone(&inner) as _, "p").unwrap();
+        let id = store
+            .put(
+                Manifest::new(ArtifactKind::Blob, "bin"),
+                PayloadSource::Bytes(b"payload"),
+            )
+            .await
+            .unwrap();
+        let orphan = format!("p/artifacts/{}/payload/data", "a".repeat(64));
+        for key in [orphan.as_str(), "p/artifacts/not-an-id/manifest.json"] {
+            inner
+                .put(&Path::from(key), b"x".to_vec().into())
+                .await
+                .unwrap();
+        }
+        let ids: Vec<_> = store
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(ids, [id]);
+    }
+
+    #[tokio::test]
+    async fn put_meta_if_absent_uses_create_mode_and_maps_errors() {
+        let key = RelPath::parse("registry/m/1.json").unwrap();
+        let make = |create_error| FaultyStore {
+            create_error,
+            ..Default::default()
+        };
+
+        let faulty = make(None);
+        let log = Arc::clone(&faulty.log);
+        let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
+        assert!(store.put_meta_if_absent(&key, b"a").await.unwrap());
+        assert_eq!(*log.lock().unwrap(), ["create p/meta/registry/m/1.json"]);
+
+        let store = ObjectArtifactStore::new(
+            Arc::new(make(Some(|| object_store::Error::Precondition {
+                path: "k".into(),
+                source: "exists".into(),
+            }))),
+            "p",
+        )
+        .unwrap();
+        assert!(!store.put_meta_if_absent(&key, b"a").await.unwrap());
+
+        let store = ObjectArtifactStore::new(
+            Arc::new(make(Some(|| object_store::Error::NotImplemented {
+                operation: "put".into(),
+                implementer: "test".into(),
+            }))),
+            "p",
+        )
+        .unwrap();
+        let err = store.put_meta_if_absent(&key, b"a").await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Store(StoreError::Unsupported("put_meta_if_absent"))
+            ),
+            "{err:?}"
+        );
     }
 }

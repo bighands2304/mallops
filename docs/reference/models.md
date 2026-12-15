@@ -132,12 +132,12 @@ All errors exit `1` with a message on stderr; the registry-specific ones are:
 | Message (after `error: `) | Cause |
 |---|---|
 | `` config error: invalid model name `<NAME>` (…) `` | Name does not match the rule above. |
-| `` config error: concurrent register of model `<NAME>` version <N>, retry `` | The version key appeared between listing and writing (see Limits). |
+| `` config error: concurrent register of model `<NAME>` version <N>, retry `` | The version key was taken by a concurrent `register` between listing and writing; re-run (see Limits). |
 | `` artifact store error: store backend error: malformed registry entry `<KEY>`: … `` | A registry file is not valid JSON, misses a field, has an unknown `v` or run id, or a transition names an unknown version. |
 
 ## Storage format
 
-Both kinds of files are written through the store's `put_meta` (on `LocalStore` under `meta/`):
+Stage files are written through the store's `put_meta` and version files through the create-only `put_meta_if_absent` (on `LocalStore` under `meta/`):
 
 | Key | Content |
 |---|---|
@@ -149,10 +149,12 @@ The registry holds a reference to each `package` id; those packages are roots fo
 
 ## Limits
 
-- **One writer per model.** `register` refuses to overwrite an existing version
-  (`concurrent register, retry`), but the check is not atomic: two concurrent `register` calls on the
-  same model can still overwrite each other. A compare-and-swap in the store arrives with
-  [`#120`](https://github.com/bighands2304/mallops/issues/120). Stage promotions are append-only and
+- **Concurrent `register`.** `register` writes the version key with the store's create-only
+  `put_meta_if_absent` ([ADR-0013](../adr/0013-store-delete-list-and-cas.md)),
+  so two concurrent calls on the same model never overwrite each other: one gets the version, the
+  other fails with `concurrent register, retry` and can be re-run. This is atomic on `LocalStore`,
+  `MemoryStore` and `ObjectArtifactStore`; a custom store that keeps the default
+  `put_meta_if_absent` is correct only with a single writer. Stage promotions are append-only and
   safe to run concurrently, though concurrent promotions to `production` resolve by ULID order.
 - Stage changes do not redeploy automatically: a running [`mallops serve`](serve.md) started with
   `model:<name>@<stage>` switches to the newly promoted version only after receiving `SIGHUP` on

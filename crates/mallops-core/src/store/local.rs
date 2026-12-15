@@ -4,13 +4,15 @@
 //! - `artifacts/<artifact-id>/manifest.json` — canonical JSON manifest (`0444` on Unix)
 //! - `artifacts/<artifact-id>/payload/…` — read-only payload files (`0444` files / `0555` dirs on Unix)
 //! - `meta/<rel-path>` — mutable auxiliary metadata (cache entries, run lineage, etc.)
-//! - `.tmp/` — same-filesystem staging directory for atomic writes
+//! - `.tmp/` — same-filesystem staging for atomic writes (`stage-*`, `meta-*`) and trash of
+//!   [`delete`](ArtifactStore::delete) (`del-*`); artifacts are never modified in place
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::store::payload::{self, PayloadEntry, WalkEntry};
 use crate::{
@@ -183,6 +185,15 @@ impl ArtifactStore for LocalStore {
         self.blocking(move |root| exists_sync(root, id))
     }
 
+    fn list<'a>(&'a self) -> BoxFuture<'a, Result<Vec<(ArtifactId, SystemTime)>, Error>> {
+        self.blocking(list_sync)
+    }
+
+    fn delete<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<(), Error>> {
+        let id = *id;
+        self.blocking(move |root| delete_sync(root, id))
+    }
+
     fn put_meta<'a>(
         &'a self,
         key: &'a RelPath,
@@ -191,6 +202,16 @@ impl ArtifactStore for LocalStore {
         let key = key.clone();
         let data = data.to_vec();
         self.blocking(move |root| put_meta_sync(root, &key, &data))
+    }
+
+    fn put_meta_if_absent<'a>(
+        &'a self,
+        key: &'a RelPath,
+        data: &'a [u8],
+    ) -> BoxFuture<'a, Result<bool, Error>> {
+        let key = key.clone();
+        let data = data.to_vec();
+        self.blocking(move |root| put_meta_if_absent_sync(root, &key, &data))
     }
 
     fn get_meta<'a>(&'a self, key: &'a RelPath) -> BoxFuture<'a, Result<Option<Vec<u8>>, Error>> {
@@ -452,6 +473,82 @@ fn exists_sync(root: &Path, id: ArtifactId) -> Result<bool, Error> {
     Ok(stat_artifact_dir(root, id)?.is_some())
 }
 
+fn list_sync(root: &Path) -> Result<Vec<(ArtifactId, SystemTime)>, Error> {
+    let dir = root.join(ARTIFACTS_DIR);
+    ensure_within_root(root, &dir)?;
+    let entries = match fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => return Err(StoreError::Io(err).into()),
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(StoreError::from)?;
+        // Lowercase hex only, so a parsed name is the canonical directory of its id.
+        let Some(id) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+            continue;
+        };
+        // `DirEntry::metadata` does not follow symlinks; a racing delete just drops the entry.
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(StoreError::Io(err).into()),
+        };
+        if meta.file_type().is_dir() {
+            out.push((id, meta.modified().map_err(StoreError::from)?));
+        }
+    }
+    out.sort_unstable_by_key(|(id, _)| *id);
+    Ok(out)
+}
+
+/// Moves `artifacts/<id>` into a fresh `.tmp/del-*` trash in one rename (so `exists` turns false
+/// atomically), then removes the trash best-effort.
+fn delete_sync(root: &Path, id: ArtifactId) -> Result<(), Error> {
+    let Some(dir) = stat_artifact_dir(root, id)? else {
+        return Ok(());
+    };
+    let tmp_root = root.join(TMP_DIR);
+    ensure_dir_within_root(root, &tmp_root)?;
+    let trash = tempfile::Builder::new()
+        .prefix("del-")
+        .tempdir_in(&tmp_root)
+        .map_err(StoreError::from)?
+        .keep();
+
+    // Moving a directory updates its `..` entry, so a `0555` artifact dir cannot be renamed.
+    // Errors are left to the rename (a racing delete makes both fail with NotFound).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o755));
+    }
+
+    // Into `<trash>/a`: renaming onto an existing (even empty) directory fails on Windows.
+    match fs::rename(&dir, trash.join("a")) {
+        Ok(()) => {
+            // Make the removal durable, as `put_sync` does for the publish.
+            #[cfg(unix)]
+            if let Some(parent) = dir.parent() {
+                File::open(parent)
+                    .and_then(|d| d.sync_all())
+                    .map_err(StoreError::from)?;
+            }
+            // ponytail: the artifact is already gone; a failed cleanup leaves garbage in `.tmp`.
+            let _ = remove_readonly_tree(&trash);
+            Ok(())
+        }
+        Err(err) => {
+            let _ = fs::remove_dir(&trash);
+            if err.kind() == io::ErrorKind::NotFound {
+                return Ok(());
+            }
+            let _ = set_dir_readonly(&dir);
+            Err(StoreError::Io(err).into())
+        }
+    }
+}
+
 #[cfg(unix)]
 type RootId = (u64, u64);
 #[cfg(not(unix))]
@@ -646,7 +743,13 @@ fn walk_stored_payload(
     Ok(files)
 }
 
-fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
+/// Validates `key` against the prefix rule, creates its parent directories and stages `data` in
+/// `.tmp`; returns the destination path and the staged file.
+fn stage_meta(
+    root: &Path,
+    key: &RelPath,
+    data: &[u8],
+) -> Result<(PathBuf, tempfile::NamedTempFile), Error> {
     let tmp_root = root.join(TMP_DIR);
     let meta_root = root.join(META_DIR);
     ensure_dir_within_root(root, &tmp_root)?;
@@ -691,19 +794,50 @@ fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
         .map_err(StoreError::from)?;
     tmp.write_all(data).map_err(StoreError::from)?;
     tmp.flush().map_err(StoreError::from)?;
+    Ok((dest, tmp))
+}
 
+fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
+    let (dest, tmp) = stage_meta(root, key, data)?;
     tmp.persist(&dest).map_err(|err| {
-        if err.error.kind() == io::ErrorKind::IsADirectory
-            || fs::symlink_metadata(&dest).is_ok_and(|meta| meta.file_type().is_dir())
-        {
-            Error::InvalidPath(format!(
-                "metadata key '{key}' conflicts with an existing directory prefix"
-            ))
+        if err.error.kind() == io::ErrorKind::IsADirectory {
+            dir_conflict(key)
         } else {
-            StoreError::Io(err.error).into()
+            dir_conflict_or(&dest, key, err.error)
         }
     })?;
     Ok(())
+}
+
+fn dir_conflict(key: &RelPath) -> Error {
+    Error::InvalidPath(format!(
+        "metadata key '{key}' conflicts with an existing directory prefix"
+    ))
+}
+
+/// `dir_conflict` if `dest` is a directory, else the I/O error.
+fn dir_conflict_or(dest: &Path, key: &RelPath, err: io::Error) -> Error {
+    if fs::symlink_metadata(dest).is_ok_and(|meta| meta.file_type().is_dir()) {
+        dir_conflict(key)
+    } else {
+        StoreError::Io(err).into()
+    }
+}
+
+/// Publishes the staged file with a hard link, which fails atomically if `dest` exists.
+fn put_meta_if_absent_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<bool, Error> {
+    let (dest, tmp) = stage_meta(root, key, data)?;
+    match fs::hard_link(tmp.path(), &dest) {
+        Ok(()) => Ok(true),
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(&dest).is_ok_and(|meta| meta.file_type().is_dir()) {
+                return Err(dir_conflict(key));
+            }
+            Ok(false)
+        }
+        Err(err) => Err(StoreError::Io(err).into()),
+    }
+    // `tmp` is removed on drop; `dest` keeps the data through its own link.
 }
 
 fn get_meta_sync(root: &Path, key: &RelPath) -> Result<Option<Vec<u8>>, Error> {
@@ -1062,6 +1196,20 @@ mod tests {
         assert!(matches!(err, Error::Store(StoreError::PathOutsideRoot(_))));
         let err = store.exists(&id).await.unwrap_err();
         assert!(matches!(err, Error::Store(StoreError::PathOutsideRoot(_))));
+
+        let err = store.put_meta_if_absent(&key, b"x").await.unwrap_err();
+        assert!(matches!(err, Error::Store(StoreError::PathOutsideRoot(_))));
+        let err = store.delete(&id).await.unwrap_err();
+        assert!(matches!(err, Error::Store(StoreError::PathOutsideRoot(_))));
+        assert_eq!(
+            fs::read(outside.path().join("target.txt")).unwrap(),
+            b"outside"
+        );
+
+        // `list` skips the symlink, a regular file and a non-id directory.
+        fs::write(artifacts_root.join("a".repeat(64)), b"file").unwrap();
+        fs::create_dir(artifacts_root.join("not-an-id")).unwrap();
+        assert!(store.list().await.unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1141,6 +1289,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn delete_leaves_no_trash() {
+        let ts = TestStore::new();
+        let store = &ts.store;
+        let id = store
+            .put(sample_manifest(), PayloadSource::Bytes(b"payload"))
+            .await
+            .unwrap();
+        store.delete(&id).await.unwrap();
+        let leftovers: Vec<_> = fs::read_dir(store.root().join(TMP_DIR))
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn conformance() {
         crate::store::conformance::check_store(|| TestStore::new().into_parts()).await;
     }

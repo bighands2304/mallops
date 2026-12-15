@@ -606,7 +606,7 @@ mod tests {
 
     use super::*;
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn conformance_in_memory() {
         check_store(|| {
             let store = ObjectArtifactStore::new(Arc::new(InMemory::new()), "some/prefix");
@@ -727,11 +727,15 @@ mod tests {
         );
     }
 
-    #[derive(Debug)]
+    #[derive(Debug, Default)]
     struct FaultyStore {
         inner: Arc<InMemory>,
         rewrite_on_head: Option<PathBuf>,
         fail_put_suffix: Option<&'static str>,
+        /// Answers every `PutMode::Create` put with this error instead of storing.
+        create_error: Option<fn() -> object_store::Error>,
+        /// `delete <key>` for each delete, `create <key>` for each create-only put, in order.
+        log: Arc<std::sync::Mutex<Vec<String>>>,
     }
 
     impl std::fmt::Display for FaultyStore {
@@ -755,6 +759,12 @@ mod tests {
                     store: "FaultyStore",
                     source: "injected put failure".into(),
                 });
+            }
+            if opts.mode == PutMode::Create {
+                self.log.lock().unwrap().push(format!("create {location}"));
+                if let Some(err) = self.create_error {
+                    return Err(err());
+                }
             }
             self.inner.put_opts(location, payload, opts).await
         }
@@ -785,7 +795,13 @@ mod tests {
             &self,
             locations: futures_util::stream::BoxStream<'static, object_store::Result<Path>>,
         ) -> futures_util::stream::BoxStream<'static, object_store::Result<Path>> {
-            self.inner.delete_stream(locations)
+            let log = Arc::clone(&self.log);
+            let seen = futures_util::StreamExt::inspect(locations, move |p| {
+                if let Ok(p) = p {
+                    log.lock().unwrap().push(format!("delete {p}"));
+                }
+            });
+            self.inner.delete_stream(Box::pin(seen))
         }
 
         fn list(
@@ -853,7 +869,7 @@ mod tests {
         let faulty = FaultyStore {
             inner: Arc::clone(&inner),
             rewrite_on_head: Some(src.join("b.bin")),
-            fail_put_suffix: None,
+            ..Default::default()
         };
         let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
         let err = store
@@ -867,8 +883,8 @@ mod tests {
         let inner = Arc::new(InMemory::new());
         let faulty = FaultyStore {
             inner: Arc::clone(&inner),
-            rewrite_on_head: None,
             fail_put_suffix: Some("/b.bin"),
+            ..Default::default()
         };
         let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
         let err = store
@@ -990,5 +1006,109 @@ mod tests {
                 "secret in {key}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn delete_removes_every_key_manifest_first() {
+        let inner = Arc::new(InMemory::new());
+        let faulty = FaultyStore {
+            inner: Arc::clone(&inner),
+            ..Default::default()
+        };
+        let log = Arc::clone(&faulty.log);
+        let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
+        let id = store
+            .put(
+                Manifest::new(ArtifactKind::Blob, "bin"),
+                PayloadSource::Bytes(b"payload"),
+            )
+            .await
+            .unwrap();
+        // A corrupted artifact with a stray key outside `payload/` is removed too; it sorts
+        // before the manifest, so only an explicit manifest-first delete keeps the order.
+        let stray = Path::from(format!("p/artifacts/{id}/aaa-stray"));
+        inner.put(&stray, b"x".to_vec().into()).await.unwrap();
+
+        store.delete(&id).await.unwrap();
+
+        let deleted: Vec<_> = log.lock().unwrap().clone();
+        assert_eq!(
+            deleted.first().map(String::as_str),
+            Some(format!("delete p/artifacts/{id}/manifest.json").as_str()),
+            "{deleted:?}"
+        );
+        let all = ObjectArtifactStore::new(Arc::clone(&inner) as _, "").unwrap();
+        let left = all.keys_under(&Path::from("p/artifacts")).await.unwrap();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn list_skips_uncommitted_and_foreign_prefixes() {
+        let inner = Arc::new(InMemory::new());
+        let store = ObjectArtifactStore::new(Arc::clone(&inner) as _, "p").unwrap();
+        let id = store
+            .put(
+                Manifest::new(ArtifactKind::Blob, "bin"),
+                PayloadSource::Bytes(b"payload"),
+            )
+            .await
+            .unwrap();
+        let orphan = format!("p/artifacts/{}/payload/data", "a".repeat(64));
+        for key in [orphan.as_str(), "p/artifacts/not-an-id/manifest.json"] {
+            inner
+                .put(&Path::from(key), b"x".to_vec().into())
+                .await
+                .unwrap();
+        }
+        let ids: Vec<_> = store
+            .list()
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|(i, _)| i)
+            .collect();
+        assert_eq!(ids, [id]);
+    }
+
+    #[tokio::test]
+    async fn put_meta_if_absent_uses_create_mode_and_maps_errors() {
+        let key = RelPath::parse("registry/m/1.json").unwrap();
+        let make = |create_error| FaultyStore {
+            create_error,
+            ..Default::default()
+        };
+
+        let faulty = make(None);
+        let log = Arc::clone(&faulty.log);
+        let store = ObjectArtifactStore::new(Arc::new(faulty), "p").unwrap();
+        assert!(store.put_meta_if_absent(&key, b"a").await.unwrap());
+        assert_eq!(*log.lock().unwrap(), ["create p/meta/registry/m/1.json"]);
+
+        let store = ObjectArtifactStore::new(
+            Arc::new(make(Some(|| object_store::Error::Precondition {
+                path: "k".into(),
+                source: "exists".into(),
+            }))),
+            "p",
+        )
+        .unwrap();
+        assert!(!store.put_meta_if_absent(&key, b"a").await.unwrap());
+
+        let store = ObjectArtifactStore::new(
+            Arc::new(make(Some(|| object_store::Error::NotImplemented {
+                operation: "put".into(),
+                implementer: "test".into(),
+            }))),
+            "p",
+        )
+        .unwrap();
+        let err = store.put_meta_if_absent(&key, b"a").await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                Error::Store(StoreError::Unsupported("put_meta_if_absent"))
+            ),
+            "{err:?}"
+        );
     }
 }

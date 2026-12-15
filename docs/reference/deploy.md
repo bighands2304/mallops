@@ -157,8 +157,9 @@ deployment (and `<name>.pipeline.yaml` for `docker`). It is per machine and outs
 - **`std/deploy.docker` needs a `local` store** (bind-mounted): with `memory` or `object` stores it fails with `needs store: { kind: local }`. The `docker` CLI must be installed and the daemon reachable.
 - **Probes are plain HTTP/1.0 `GET`s** with a 2 s timeout, always against `127.0.0.1` when `host` is a wildcard.
 - **Same `name`, same record:** two nodes (or pipelines in the same directory) with the same `name` act on the same record; see [Redeploy](#redeploy-and-idempotency).
-- **Deployed packages are not garbage-collection roots** (`mallops gc`, [#130](https://github.com/bighands2304/mallops/issues/130)):
-  a package served only by a deployment can be collected unless it is also reachable from a run, the
-  cache or the registry.
+- **Garbage-collection roots are local to this pipeline and machine:** [`mallops gc`](cli.md#mallops-gc)
+  treats every `package` in `.mallops-deploy/*.json` next to `--file` as a root, so deployed packages
+  of that pipeline are preserved. Deployments on other machines or from other pipelines sharing the
+  same store are not visible to `gc` (register their packages in the model registry if they must be kept).
 - **Trusted configuration:** like the rest of `mallops.yaml`, deploy blocks run local programs and
   Docker; see [Security](../security.md).

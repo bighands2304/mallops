@@ -18,7 +18,7 @@ Global flags are accepted either before or after the subcommand.
 | `-V`, `--version` | — | Print the `mallops` version (top-level only). |
 
 !!! note "Relative paths"
-    For commands that read a store or run blocks (`run`, `serve`, `models`, `runs`, `store verify`), relative paths in `store.path`, `lineage[*].with.path` and block `with:` configs resolve against the directory containing `--file`, not the caller's working directory.
+    For commands that read a store or run blocks (`run`, `serve`, `models`, `runs`, `gc`, `store verify`), relative paths in `store.path`, `lineage[*].with.path` and block `with:` configs resolve against the directory containing `--file`, not the caller's working directory.
 
 ## Subcommands overview
 
@@ -30,6 +30,7 @@ Global flags are accepted either before or after the subcommand.
 | [`serve`](#mallops-serve) | Yes | Flavor-dependent | No | Serve a packaged model over HTTP (see [`mallops serve`](serve.md)). |
 | [`models`](#mallops-models) | Yes | No | Yes (registry only) | Model registry: register, list, show, promote (see [`mallops models`](models.md)). |
 | [`runs`](#mallops-runs) | Yes | No | No | List and compare recorded pipeline runs (lineage, config, artifacts, metrics). |
+| [`gc`](#mallops-gc) | Yes | No | With `--delete` | Remove unreferenced artifacts and stale cache entries (dry-run by default). |
 | [`deploy`](#mallops-deploy) | Directory only | Yes (stops processes/containers) | No | Stop a deployment started by a `std/deploy.*` block (see [`std/deploy`](deploy.md)). |
 | [`graph`](#mallops-graph) | Yes | No | No | Print the validated DAG as Mermaid or Graphviz DOT. |
 | [`blocks list`](#mallops-blocks-list) | No | No | No | List every block registered in the CLI. |
@@ -393,6 +394,50 @@ mallops runs compare 01M9QDA6H7A2MW78K7D17GR03W 01M9QDC2K8V0Q3JXT1F6Y4ZB7N --jso
     { "name": "eval.f1", "a": 0.82, "b": 0.88, "delta": 0.06 }
   ]
 }
+```
+
+---
+
+## `mallops gc`
+
+<!-- md:since 0.2.0 -->
+
+Removes artifacts from the store that are no longer reachable from any root, without executing blocks. Runs in dry-run mode by default (prints what would be deleted without modifying the store); pass `--delete` to delete. Requires a persistent store (exits `1` on `memory` or `object` on `memory://`) and a `json` or `sqlite` lineage sink.
+
+```bash
+mallops gc [-f <FILE>] [--keep-last <N>] [--older-than <DUR>] [--grace <DUR>] [--dry-run | --delete]
+```
+
+| Option | Default | Description |
+|---|---|---|
+| `--keep-last <N>` | none | Keep the `N` most recent runs (by `started_at`). |
+| `--older-than <DUR>` | none | Prune runs older than `<DUR>` (`<n>s\|m\|h\|d`, e.g. `30m`, `24h`, `7d`). |
+| `--grace <DUR>` | `1h` | Never delete artifacts whose store write time is newer than `<DUR>` (`<n>s\|m\|h\|d`). Pass `--grace 0s` explicitly to disable. |
+| `--dry-run` | `true` (default) | Report what would be deleted without modifying the store (`.tmp/` entries of `local` stores are not counted). Conflicts with `--delete`. |
+| `--delete` | `false` | Delete unreferenced artifacts, stale cache entries, and (on `local` stores) old `.tmp/` entries. Conflicts with `--dry-run`. |
+
+- **Retained runs:** without `--keep-last` or `--older-than`, all recorded runs are kept. With `--keep-last N`, the `N` most recent runs by `started_at` are kept. With `--older-than DUR`, runs newer than `DUR` are kept. With both, a run is pruned only if it is outside the last `N` **and** older than `DUR`. Runs without a `run_finished` event are always kept.
+- **Roots:** an artifact is kept if referenced by:
+  - `artifact_produced` events of any retained run (including cache hits), read from the union of `runs/*/lineage.json` in the store (always read) and the configured `sqlite` database (if any), deduplicated by run ID;
+  - `runs/latest.json`;
+  - `package` of every model registry version (all stages);
+  - `package` of every `.mallops-deploy/*.json` record next to `--file`.
+  Manifest `parents` are not followed (packages are self-contained). Cache entries (`cache/*.json`) are not roots; with `--delete`, cache entries pointing to missing artifacts are removed.
+- **Fail-closed:** malformed lineage files or events, runs missing `run_started`, or unreadable `runs/latest.json`, registry, or deploy records emit a `warning:` in dry-run mode, and fail with exit `1` under `--delete` (nothing is deleted).
+- **Grace period and `.tmp/`:** artifacts newer than `--grace` (default `1h`) are skipped. On `local` stores, `--delete` also removes `.tmp/` leftovers older than `--grace`.
+- **Concurrency:** do not run `mallops gc` while a pipeline run is active on the same store. See [Artifact stores — Garbage collection](store.md#garbage-collection) for details and limits.
+
+### Example
+
+```bash
+# Preview what would be deleted when keeping only the last 5 runs
+mallops gc --keep-last 5
+
+# Delete artifacts outside the last 5 runs and older than 7 days
+mallops gc --keep-last 5 --older-than 7d --delete
+
+# Delete immediately without waiting for the 1h grace window
+mallops gc --keep-last 1 --grace 0s --delete
 ```
 
 ---

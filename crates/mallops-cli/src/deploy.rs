@@ -18,7 +18,8 @@ pub(crate) enum Cmd {
     Stop { name: String },
 }
 
-fn state_dir(file: &Path) -> anyhow::Result<PathBuf> {
+/// Absolute state directory of the deployments of the pipeline `file`.
+pub(crate) fn state_dir(file: &Path) -> anyhow::Result<PathBuf> {
     Ok(std::path::absolute(base_dir(file))?.join(STATE_DIR))
 }
 

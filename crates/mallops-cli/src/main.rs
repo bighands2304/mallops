@@ -3,6 +3,7 @@
 //! `validate` and `graph` never execute blocks or spawn processes (SPEC §4.1).
 
 mod deploy;
+mod gc;
 mod inspect;
 mod models;
 mod noop;
@@ -77,6 +78,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: deploy::Cmd,
     },
+    /// Delete the artifacts no retained run, model version or deployment refers to (dry run unless
+    /// `--delete`).
+    Gc(gc::Args),
     /// Artifact store operations.
     Store {
         #[command(subcommand)]
@@ -174,6 +178,7 @@ fn main() -> ExitCode {
         Cmd::Models { cmd } => models::models(&cli.file, cmd),
         Cmd::Runs { cmd } => runs::runs(&cli.file, cmd),
         Cmd::Deploy { cmd } => deploy::deploy(&cli.file, cmd),
+        Cmd::Gc(args) => gc::gc(&cli.file, &args),
         Cmd::Store {
             cmd: StoreCmd::Verify { id },
         } => run::verify(&cli.file, &id),

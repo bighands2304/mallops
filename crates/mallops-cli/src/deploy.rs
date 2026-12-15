@@ -30,7 +30,9 @@ pub(crate) fn launcher(pipeline: Option<(&Path, &PipelineConfig)>) -> anyhow::Re
         return Ok(Launcher::new(program, vec![], PathBuf::new(), None));
     };
     let file = std::path::absolute(file)?;
-    let store_dir = (cfg.store.kind == "local").then(|| base_dir(&file).join(&cfg.store.path));
+    let store_dir = (cfg.store.kind == "local")
+        .then(|| std::path::absolute(base_dir(&file).join(&cfg.store.path)))
+        .transpose()?;
     Ok(Launcher::new(
         program,
         vec!["-f".into(), file.to_string_lossy().into_owned()],

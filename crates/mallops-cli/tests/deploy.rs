@@ -10,52 +10,16 @@ use std::path::Path;
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use common::{WorkDir, http, run_cli, stderr};
+use common::{
+    WorkDir, csv, deploy_pipeline, deploy_record as record, free_port, http, run_cli, stderr,
+    stdout,
+};
 use serde_json::Value;
 
-const PIPELINE: &str = r#"version: 1
-name: deploy-e2e
-blocks:
-  raw: { use: std/ingest.csv, with: { path: d.csv } }
-  features:
-    use: std/preprocess.tabular
-    in: { data: raw.dataset }
-    with: { target: y, steps: [ { split: { test: 0.25, seed: 1 } } ] }
-  model:
-    use: std/train.smartcore
-    in: { train: features.train }
-    with: { algorithm: logistic_regression, target: y }
-  package:
-    use: std/package
-    in: { model: model.model, preprocess: features.transform }
-  deploy:
-    use: std/deploy.local
-    in: { package: package.package }
-    with: { name: t, port: PORT, ready_timeout_secs: 90 }
-"#;
-
-fn csv(extra: bool) -> String {
-    let mut s = String::from("x1,x2,y\n");
-    for i in 0..40 {
-        let y = i % 2;
-        s += &format!(
-            "{},{},{y}\n",
-            f64::from(y) * 2.0 + f64::from(i) / 40.0,
-            f64::from(i % 7) / 7.0
-        );
-    }
-    if extra {
-        s += "0.5,0.5,1\n";
-    }
-    s
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+fn pipeline(port: u16) -> String {
+    deploy_pipeline(&format!(
+        "use: std/deploy.local\n    with: {{ name: t, port: {port}, ready_timeout_secs: 90 }}"
+    ))
 }
 
 /// Stops the deployment when the test ends, even on a panic.
@@ -93,22 +57,18 @@ fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
     }
 }
 
-fn record(wd: &WorkDir) -> Value {
-    let b = std::fs::read(wd.path().join(".mallops-deploy/t.json")).unwrap();
-    serde_json::from_slice(&b).unwrap()
-}
-
 #[test]
 fn deploy_local_run_redeploy_stop() {
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
     let wd = WorkDir::new();
     wd.write("d.csv", &csv(false));
-    wd.write("mallops.yaml", &PIPELINE.replace("PORT", &port.to_string()));
+    wd.write("mallops.yaml", &pipeline(port));
     let _stop = Stop(wd.path());
     let run = || {
         let out = run_cli(wd.path(), &["run"]);
         assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        stdout(&out)
     };
 
     run();
@@ -132,8 +92,16 @@ fn deploy_local_run_redeploy_stop() {
     );
     assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
 
-    // Same package: the server is left alone.
-    run();
+    // Same package: the server is left alone, and deploy is never served from the cache.
+    let out = run();
+    let line = |name: &str| {
+        out.lines()
+            .find(|l| l.contains(name))
+            .unwrap_or("")
+            .to_owned()
+    };
+    assert!(line("package").contains("(cached)"), "{out}");
+    assert!(!line("deploy").contains("(cached)"), "{out}");
     assert_eq!(record(&wd)["pid"].as_u64(), Some(pid));
 
     // Another package: the old server dies, a new one answers.
@@ -167,11 +135,36 @@ fn deploy_local_failed_start_leaves_no_record() {
     let port = taken.local_addr().unwrap().port();
     let wd = WorkDir::new();
     wd.write("d.csv", &csv(false));
-    wd.write("mallops.yaml", &PIPELINE.replace("PORT", &port.to_string()));
+    wd.write("mallops.yaml", &pipeline(port));
     let out = run_cli(wd.path(), &["run"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(wd.path().join(".mallops-deploy/t.log").exists());
     assert!(!wd.path().join(".mallops-deploy/t.json").exists());
     let text = common::stdout(&out) + &stderr(&out);
     assert!(text.contains("server exited"), "{text}");
+}
+
+/// A redeploy whose new server cannot start stops the old one and leaves no stale record.
+#[test]
+fn deploy_local_failed_redeploy_leaves_no_record() {
+    let (port, taken) = (
+        free_port(),
+        std::net::TcpListener::bind("127.0.0.1:0").unwrap(),
+    );
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    wd.write("mallops.yaml", &pipeline(port));
+    let _stop = Stop(wd.path());
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let pid = record(&wd)["pid"].as_u64().unwrap();
+
+    wd.write(
+        "mallops.yaml",
+        &pipeline(taken.local_addr().unwrap().port()),
+    );
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(!wd.path().join(".mallops-deploy/t.json").exists());
+    wait_until("old server exit", || !alive(pid));
 }

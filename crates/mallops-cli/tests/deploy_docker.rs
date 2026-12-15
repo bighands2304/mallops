@@ -10,32 +10,22 @@ use std::net::TcpStream;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use common::{WorkDir, http, run_cli, stderr, stdout};
+use common::{
+    WorkDir, csv, deploy_pipeline, deploy_record as record, free_port, http, run_cli, stderr,
+    stdout,
+};
 use serde_json::Value;
 
 /// glibc of `ubuntu-latest` (where the test binary is built), so the binary runs in the image.
 const IMAGE: &str = "ubuntu:24.04";
 
-const PIPELINE: &str = r#"version: 1
-name: deploy-docker-e2e
-blocks:
-  raw: { use: std/ingest.csv, with: { path: d.csv } }
-  features:
-    use: std/preprocess.tabular
-    in: { data: raw.dataset }
-    with: { target: y, steps: [ { split: { test: 0.25, seed: 1 } } ] }
-  model:
-    use: std/train.smartcore
-    in: { train: features.train }
-    with: { algorithm: logistic_regression, target: y }
-  package:
-    use: std/package
-    in: { model: model.model, preprocess: features.transform }
-  deploy:
-    use: std/deploy.docker
-    in: { package: package.package }
-    with: { name: t, port: PORT, image: "IMAGE", mallops_bin: "BIN", ready_timeout_secs: 120 }
-"#;
+fn pipeline(port: u16, image: &str) -> String {
+    deploy_pipeline(&format!(
+        "use: std/deploy.docker\n    with: {{ name: t, port: {port}, image: \"{image}\", \
+         mallops_bin: \"{}\", ready_timeout_secs: 120 }}",
+        common::BIN
+    ))
+}
 
 fn docker(args: &[&str]) -> std::process::Output {
     Command::new("docker")
@@ -54,35 +44,6 @@ fn docker_ok() -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn csv(extra: bool) -> String {
-    let mut s = String::from("x1,x2,y\n");
-    for i in 0..40 {
-        let y = i % 2;
-        s += &format!(
-            "{},{},{y}\n",
-            f64::from(y) * 2.0 + f64::from(i) / 40.0,
-            f64::from(i % 7) / 7.0
-        );
-    }
-    if extra {
-        s += "0.5,0.5,1\n";
-    }
-    s
-}
-
-fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-fn record(wd: &WorkDir) -> Value {
-    let b = std::fs::read(wd.path().join(".mallops-deploy/t.json")).unwrap();
-    serde_json::from_slice(&b).unwrap()
-}
-
 fn container_id(name: &str) -> Option<String> {
     let out = docker(&["inspect", "--format", "{{.Id}}", name]);
     out.status
@@ -90,18 +51,14 @@ fn container_id(name: &str) -> Option<String> {
         .then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
-/// Removes the deployment and any container of that name when the test ends.
-struct Cleanup<'a>(&'a WorkDir);
+/// Removes the deployment and the containers of the test when it ends, even on a panic.
+struct Cleanup<'a>(&'a WorkDir, std::cell::RefCell<Vec<String>>);
 
 impl Drop for Cleanup<'_> {
     fn drop(&mut self) {
-        let name = std::fs::read(self.0.path().join(".mallops-deploy/t.json"))
-            .ok()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
-            .and_then(|r| r["container"].as_str().map(str::to_owned));
         let _ = run_cli(self.0.path(), &["deploy", "stop", "t"]);
-        if let Some(n) = name {
-            docker(&["rm", "-f", &n]);
+        for n in self.1.borrow().iter() {
+            docker(&["rm", "-f", n]);
         }
     }
 }
@@ -117,14 +74,8 @@ fn deploy_docker_run_redeploy_stop_and_foreign_container() {
     let addr = format!("127.0.0.1:{port}");
     let wd = WorkDir::new();
     wd.write("d.csv", &csv(false));
-    wd.write(
-        "mallops.yaml",
-        &PIPELINE
-            .replace("PORT", &port.to_string())
-            .replace("IMAGE", &image)
-            .replace("BIN", common::BIN),
-    );
-    let _cleanup = Cleanup(&wd);
+    wd.write("mallops.yaml", &pipeline(port, &image));
+    let cleanup = Cleanup(&wd, Default::default());
     let run = || run_cli(wd.path(), &["run"]);
     let ok = || {
         let out = run();
@@ -140,6 +91,7 @@ fn deploy_docker_run_redeploy_stop_and_foreign_container() {
     ok();
     let rec = record(&wd);
     let name = rec["container"].as_str().unwrap().to_owned();
+    cleanup.1.borrow_mut().push(name.clone());
     let id1 = container_id(&name).unwrap();
     let body = r#"{"x1":0.5,"x2":0.1}"#;
     let res = http(

@@ -223,9 +223,14 @@ The experiment is resolved once per sink (`experiments/get-by-name`, then `creat
 are sent in milliseconds since the epoch.
 
 - **Params**: nested node runs receive the node's `with:` flattened with dotted keys (`a.b`), and the parent run receives any run-level params configured via `MlflowSink::with_run_params` (in `mallops run`, `env.<NAME>` for recorded `${env:NAME}` values from block `with:` strings). Both follow the same rules: string values are sent as they are (no quotes), anything else as JSON, truncated to 500
-  characters; keys that MLflow does not accept, and repeated keys (the first one wins), are dropped and counted
-  apart from failed deliveries (one warning at the end of the run); params are sent in batches of 100, metrics in
+  characters; see *Keys* below for how names are mapped and dropped; params are sent in batches of 100, metrics in
   batches of 1000.
+- **Keys**: param and metric names (including the parent's `<node>.<metric>`) are sent to MLflow with every
+  character outside `A-Za-z0-9_-. /` replaced by `_` (one `_` per character, also non-ASCII), so the one-hot column
+  `contract=month` is logged as `contract_month`. Names that collide after the mapping keep the first one, and names
+  that are still invalid (longer than 250 characters, empty `/` segments, `.` or `..` segments) are dropped; dropped
+  names are counted apart from failed deliveries (one warning at the end of the run). The store, the lineage events and
+  the other sinks keep the original names.
 - **Limits**: `mallops.inputs` and `mallops.outputs` are truncated to 5000 characters; `metrics.json` is read only up to 1 MiB; non-numeric
   or non-finite values are skipped.
 

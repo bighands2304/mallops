@@ -652,8 +652,9 @@ fn read_metrics_file(file: &std::path::Path) -> Vec<(String, f64)> {
     }
 }
 
-/// Entities for the entries whose key MLflow accepts (first occurrence of a key wins), and
-/// how many were dropped (invalid or duplicate key).
+/// Entities for the entries whose key MLflow accepts once every character it rejects is
+/// mapped to `_` (first occurrence of a mapped key wins), and how many were dropped (still
+/// invalid or duplicate key).
 fn keep_valid<V>(
     items: impl IntoIterator<Item = (String, V)>,
     entity: impl Fn(String, V) -> Value,
@@ -663,6 +664,7 @@ fn keep_valid<V>(
     let entities = items
         .into_iter()
         .filter_map(|(key, v)| {
+            let key = map_key(&key);
             if valid_key(&key) && seen.insert(key.clone()) {
                 Some(entity(key, v))
             } else {
@@ -712,13 +714,22 @@ fn flatten(with: Option<&Value>) -> (Vec<Value>, u64) {
     )
 }
 
+/// `key` with every character MLflow does not accept replaced by `_` (one per character).
+fn map_key(key: &str) -> String {
+    key.chars()
+        .map(|c| if allowed_char(c) { c } else { '_' })
+        .collect()
+}
+
+fn allowed_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ' | '/')
+}
+
 /// MLflow's rule for param and metric names: alphanumerics and `_ - . /` and space, at most
 /// 250 characters, a normalized relative path.
 fn valid_key(key: &str) -> bool {
     key.len() <= MAX_KEY
-        && key
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | ' ' | '/'))
+        && key.chars().all(allowed_char)
         && key
             .split('/')
             .all(|s| !s.is_empty() && s != "." && s != "..")
@@ -778,8 +789,27 @@ mod tests {
     }
 
     #[test]
+    fn invalid_characters_are_mapped_to_underscores() {
+        let items = [
+            ("c=x.importance_mean", 1),
+            ("a:b", 2),
+            ("é€", 3),
+            ("a_b", 4),  // collides with `a:b` after mapping
+            ("a//b", 5), // still invalid
+        ];
+        let (out, dropped) = keep_valid(
+            items.map(|(k, v)| (k.to_owned(), v)),
+            |k, v| json!({"key": k, "value": v}),
+        );
+        let keys: Vec<_> = out.iter().map(|e| e["key"].as_str().unwrap()).collect();
+        assert_eq!(keys, ["c_x.importance_mean", "a_b", "__"]);
+        assert_eq!(out[1]["value"], 2); // the first one wins
+        assert_eq!(dropped, 2);
+    }
+
+    #[test]
     fn params_are_flattened_truncated_filtered_and_deduplicated() {
-        let with = json!({"a": {"b": 1, "c": "x"}, "a.b": 9, "bad:key": 2, "list": [1, 2], "long": "y".repeat(600)});
+        let with = json!({"a": {"b": 1, "c": "x"}, "a.b": 9, "bad//key": 2, "list": [1, 2], "long": "y".repeat(600)});
         let (params, dropped) = flatten(Some(&with));
         assert_eq!(dropped, 2); // the invalid name and the second `a.b`
         let get = |k: &str| {

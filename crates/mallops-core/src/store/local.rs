@@ -109,8 +109,11 @@ impl LocalStore {
         let mut removed = 0;
         for entry in entries {
             let entry = entry.map_err(StoreError::from)?;
-            let Ok(meta) = entry.metadata() else {
-                continue; // raced with a concurrent removal
+            let meta = match entry.metadata() {
+                Ok(meta) => meta,
+                // Raced with a concurrent removal.
+                Err(err) if err.kind() == io::ErrorKind::NotFound => continue,
+                Err(err) => return Err(StoreError::Io(err).into()),
             };
             // A future mtime counts as recent.
             let age = meta.modified().ok().and_then(|t| t.elapsed().ok());
@@ -121,6 +124,8 @@ impl LocalStore {
             if meta.is_dir() {
                 remove_readonly_tree(&path).map_err(StoreError::from)?;
             } else {
+                // A read-only file cannot be removed on Windows.
+                make_tree_writable(&path);
                 fs::remove_file(&path).map_err(StoreError::from)?;
             }
             removed += 1;
@@ -1351,7 +1356,7 @@ mod tests {
         fs::create_dir_all(stage.join("sub")).unwrap();
         fs::write(stage.join("sub/f"), b"x").unwrap();
         fs::write(tmp.join("meta-y"), b"y").unwrap();
-        set_tree_readonly_for_test(&stage);
+        set_tree_readonly(&stage).unwrap();
         // Nothing is old enough yet.
         assert_eq!(ts.store.purge_tmp(Duration::from_secs(3600)).unwrap(), 0);
         assert!(stage.exists());
@@ -1359,11 +1364,12 @@ mod tests {
         assert_eq!(fs::read_dir(&tmp).unwrap().count(), 0);
     }
 
-    fn set_tree_readonly_for_test(dir: &Path) {
-        let file = dir.join("sub/f");
-        let mut perms = fs::metadata(&file).unwrap().permissions();
-        perms.set_readonly(true);
-        fs::set_permissions(&file, perms).unwrap();
+    #[test]
+    fn purge_tmp_without_tmp_dir_is_a_no_op() {
+        let ts = TestStore::new();
+        let tmp = ts.store.root().join(TMP_DIR);
+        let _ = fs::remove_dir_all(&tmp);
+        assert_eq!(ts.store.purge_tmp(Duration::ZERO).unwrap(), 0);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

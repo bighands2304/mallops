@@ -53,6 +53,19 @@ backend supports it.
   tampered or truncated object is reported as corrupted. `fetch` always writes a local copy.
 - A run and its re-run on the same store are a full cache hit.
 
+## Garbage collection
+
+<!-- md:since 0.2.0 -->
+
+[`mallops gc`](cli.md#mallops-gc) removes unreferenced artifacts from persistent stores (`local` and `object`). It runs in dry-run mode by default; pass `--delete` to modify the store.
+
+- **Roots:** `artifact_produced` events of retained runs (union of `runs/*/lineage.json` in the store and any configured `sqlite` sink, deduplicated by run ID; runs without `run_finished` are always retained), `runs/latest.json`, `package` of every model registry version (all stages), and `package` of every `.mallops-deploy/*.json` record next to `-f`. Manifest `parents` are not followed because packages are self-contained.
+- **Cache entries are not roots:** every cached output creates a `cache/*.json` entry, so pinning cache entries would prevent collection. With `--delete`, `mallops gc` removes cache entries that point to missing artifacts (deleted in this run or earlier); runtime cache lookups already treat missing artifacts as a miss.
+- **Ghost runs in `mallops runs`:** `mallops gc` keeps `runs/<id>/lineage.json` and `runs/<id>/config.json`. Pruned runs remain visible in `mallops runs list` and `compare`, even though their artifacts are gone (reading their metrics prints a warning per missing artifact).
+- **Leftovers:** on `local`, `--delete` purges `.tmp/` entries (interrupted writes or deletes, including read-only directories) older than `--grace` (default `1h`). On `object`, orphaned payload keys without a `manifest.json` are **not** cleaned up by `mallops gc`; use bucket lifecycle rules if needed.
+- **No lock (concurrency):** v0.2 does not lock the store between `mallops run` and `mallops gc`. Do **not** run `gc` while a pipeline run is writing to the same store. The `--grace` window protects recently written artifacts only; it does not cover deduplicated `put`s of old artifacts, cache hits, or long single-file writes whose `.tmp/` mtime does not advance.
+- **Shared stores and other machines:** `mallops gc` only inspects `.mallops-deploy/` and any configured `sqlite` database belonging to the pipeline passed with `-f`. Deployments or SQLite databases on other machines or from other pipelines sharing the same store are not roots.
+
 ## Limits
 
 - One payload file is held in memory at a time, and uploads are single requests (no multipart): a file must fit
@@ -64,10 +77,9 @@ backend supports it.
   `Unsupported` where the backend lacks one (e.g. S3-compatible servers with `AWS_CONDITIONAL_PUT=disabled`). On
   `local` it publishes with a hard link, so the store directory must be on a filesystem that supports hard links
   (not FAT32/exFAT or some FUSE/NFS mounts).
-- No garbage collection of old artifacts yet. The store can already list and delete artifacts
-  ([ADR-0013](../adr/0013-store-delete-list-and-cas.md)), with these limits for the coming `mallops gc`:
-  deleting is not safe while a run writes to the same store, and on `object` a delete racing a `put` of the same
+- Deleting artifacts ([`mallops gc`](cli.md#mallops-gc), [ADR-0013](../adr/0013-store-delete-list-and-cas.md)) is not
+  safe while a run writes to the same store (no lock in v0.2). On `object`, a delete racing a `put` of the same
   artifact can leave it committed but incomplete (reported as corrupted until deleted again).
-- Leftovers of interrupted writes or deletes are not artifacts and are never listed: payload objects without a
-  manifest on `object`, `.tmp/stage-*`, `.tmp/del-*` and `.tmp/meta-*` on `local` (read-only directories, so a plain `rm -rf` may
-  fail).
+- Leftovers of interrupted writes or deletes are not artifacts and are never listed: `.tmp/stage-*`, `.tmp/del-*` and
+  `.tmp/meta-*` on `local` (read-only directories, so a plain `rm -rf` may fail; purged by `mallops gc --delete` once
+  older than `--grace`), and payload objects without a manifest on `object` (not managed by `mallops gc`).

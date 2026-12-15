@@ -1484,6 +1484,42 @@
   
   
     <li class="md-nav__item">
+      <a href="../deploy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/deploy
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../predict-batch/" class="md-nav__link">
         
   
@@ -2085,8 +2121,8 @@
 <p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-http</code></span></p>
 <p>HTTP/JSON inference server that serves a self-contained <code>package</code> artifact produced by <code>mallops run</code>
 (<a href="../package/"><code>std/package</code></a>). Serving runs as a native process (<code>mallops</code> binary) outside the batch
-DAG; Docker/Kubernetes deploy targets (<code>FR-DEP-1</code>) are deferred to v0.2 and container packaging
-(<code>FR-PKG-2</code>) to v0.3. Flavors backed by <a href="../predictor/#externalpythonpredictor"><code>ExternalPythonPredictor</code></a>
+DAG; the local-process and Docker deploy blocks (<a href="../deploy/"><code>std/deploy</code></a>, <code>FR-DEP-1</code>) arrive in v0.2,
+the other deploy targets in v0.3+ and container packaging (<code>FR-PKG-2</code>) in v0.3. Flavors backed by <a href="../predictor/#externalpythonpredictor"><code>ExternalPythonPredictor</code></a>
 (<code>sklearn-pickle</code>) spawn a local Python worker subprocess, not a container.</p>
 <p>In <code>mallops-std</code>, the HTTP server lives in <code>mallops_std::serve</code> behind the optional <code>serve-http</code>
 Cargo feature (not in <code>default</code>; enabled in <code>mallops-cli</code>).
@@ -2230,9 +2266,12 @@ so health checks do not fail with <code>503</code> when <code>/predict</code> is
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"ok"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"package"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;64-hex-artifact-id&gt;"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"smartcore-logistic"</span>
+<span class="w">  </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"smartcore-logistic"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"pid"</span><span class="p">:</span><span class="w"> </span><span class="mi">12345</span>
 <span class="p">}</span>
 </code></pre></div>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span> <code>pid</code> is the process id of the server; the <a href="../deploy/">deploy blocks</a> use it
+to check that the process answering on a port is the one they started.</p>
 <p><span class="md-badge md-badge--changed">Changed in v0.2.0</span> While the initial package is loading (before the first load completes),
 <code>GET /health</code> still returns <code>200 OK</code>, with <code>"package": null</code> and <code>"flavor": null</code>. After a
 hot-swap, <code>package</code> (and <code>flavor</code>) immediately report the newly active package.</p>

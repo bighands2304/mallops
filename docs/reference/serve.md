@@ -1,6 +1,7 @@
 # `mallops serve`
 
 <!-- md:feature serve-http -->
+<!-- md:feature serve-grpc -->
 
 HTTP/JSON and gRPC <!-- md:since 0.2.0 --> inference server (one transport per process) that serves
 a self-contained `package` artifact produced by `mallops run` ([`std/package`](package.md)). Serving

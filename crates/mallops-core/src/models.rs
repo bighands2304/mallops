@@ -267,20 +267,19 @@ pub async fn register(
         .max()
         .map_or(1, |n| n.saturating_add(1));
     let key = child(&dir, &format!("{next}.json"))?;
-    // ponytail: check-then-put narrows, but does not close, the race between two registers;
-    // a metadata compare-and-swap (#120) closes it.
-    if store.get_meta(&key).await?.is_some() {
-        return Err(Error::Config(format!(
-            "concurrent register of model `{name}` version {next}, retry"
-        )));
-    }
     let doc = VersionDoc {
         v: DOC_VERSION,
         package: *package,
         run: run.map(|r| r.to_string()),
         registered_at: rfc3339(SystemTime::now())?,
     };
-    put_doc(store, &key, &doc).await?;
+    let bytes = serde_json::to_vec(&doc)
+        .map_err(|e| Error::Runtime(format!("cannot serialize registry entry: {e}")))?;
+    if !store.put_meta_if_absent(&key, &bytes).await? {
+        return Err(Error::Config(format!(
+            "concurrent register of model `{name}` version {next}, retry"
+        )));
+    }
     Ok(next)
 }
 
@@ -546,6 +545,7 @@ mod tests {
     }
 
     /// Store that creates `registry/m/1.json` right after listing, as a concurrent register would.
+    /// `put_meta_if_absent` is delegated, so the conflict is detected atomically by the inner store.
     struct Racing(MemoryStore, ArtifactId);
 
     impl ArtifactStore for Racing {
@@ -601,6 +601,55 @@ mod tests {
         fn delete_meta<'a>(&'a self, key: &'a RelPath) -> BoxFuture<'a, Result<(), Error>> {
             self.0.delete_meta(key)
         }
+        fn put_meta_if_absent<'a>(
+            &'a self,
+            key: &'a RelPath,
+            data: &'a [u8],
+        ) -> BoxFuture<'a, Result<bool, Error>> {
+            self.0.put_meta_if_absent(key, data)
+        }
+    }
+
+    async fn concurrent_registers(store: std::sync::Arc<dyn ArtifactStore>) {
+        const N: usize = 8;
+        let mut ids = Vec::new();
+        for i in 0..N {
+            ids.push(package(&*store, format!("p{i}").as_bytes()).await);
+        }
+        let tasks: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let (store, id) = (store.clone(), *id);
+                tokio::spawn(async move { (id, register(&*store, "m", &id, None).await) })
+            })
+            .collect();
+        let mut won = std::collections::BTreeMap::new();
+        for t in tasks {
+            let (id, res) = t.await.unwrap();
+            match res {
+                Ok(n) => assert!(won.insert(n, id).is_none(), "version {n} handed out twice"),
+                Err(Error::Config(m)) => assert!(m.contains("retry"), "{m}"),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        assert!(!won.is_empty());
+        let m = load(&*store, "m").await.unwrap().unwrap();
+        assert_eq!(m.versions.len(), won.len());
+        for (n, id) in won {
+            let v = m.versions.iter().find(|v| v.number == n).unwrap();
+            assert_eq!(v.package, id);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_registers_never_overwrite_memory() {
+        concurrent_registers(std::sync::Arc::new(MemoryStore::new())).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn concurrent_registers_never_overwrite_local() {
+        let dir = tempfile::tempdir().unwrap();
+        concurrent_registers(std::sync::Arc::new(LocalStore::new(dir.path()).unwrap())).await;
     }
 
     #[tokio::test]

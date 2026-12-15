@@ -145,6 +145,7 @@ pub fn http(addr: &str, req: &str) -> String {
 }
 
 /// Training data of the deploy tests; `extra` adds a row (another package).
+#[allow(dead_code)] // used by deploy*.rs
 pub fn csv(extra: bool) -> String {
     let mut s = String::from("x1,x2,y\n");
     for i in 0..40 {
@@ -162,6 +163,7 @@ pub fn csv(extra: bool) -> String {
 }
 
 /// A TCP port nobody listens on (right now).
+#[allow(dead_code)] // used by deploy*.rs
 pub fn free_port() -> u16 {
     std::net::TcpListener::bind("127.0.0.1:0")
         .unwrap()
@@ -171,6 +173,7 @@ pub fn free_port() -> u16 {
 }
 
 /// Pipeline up to `std/package` plus the `deploy` block `deploy_with` (its `use:` and `with:`).
+#[allow(dead_code)] // used by deploy*.rs
 pub fn deploy_pipeline(deploy_with: &str) -> String {
     format!(
         r#"version: 1
@@ -196,6 +199,7 @@ blocks:
 }
 
 /// The record of deployment `t` in `wd`.
+#[allow(dead_code)] // used by deploy*.rs
 pub fn deploy_record(wd: &WorkDir) -> Value {
     let b = std::fs::read(wd.path().join(".mallops-deploy/t.json")).unwrap();
     serde_json::from_slice(&b).unwrap()

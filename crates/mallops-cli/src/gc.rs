@@ -290,11 +290,11 @@ async fn sweep(
             .into_iter()
             .flat_map(|o| o.values())
         {
-            if let Some(id) = id.as_str().and_then(|s| s.parse::<ArtifactId>().ok()) {
-                if victim_set.contains(&id) || !store.exists(&id).await? {
-                    dead = true;
-                    break;
-                }
+            if let Some(id) = id.as_str().and_then(|s| s.parse::<ArtifactId>().ok())
+                && (victim_set.contains(&id) || !store.exists(&id).await?)
+            {
+                dead = true;
+                break;
             }
         }
         if dead {

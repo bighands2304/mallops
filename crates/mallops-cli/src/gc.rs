@@ -41,18 +41,21 @@ pub(crate) struct Args {
     delete: bool,
 }
 
-/// `<n>s`, `<n>m`, `<n>h` or `<n>d`.
+/// `<n>s`, `<n>m`, `<n>h` or `<n>d` (`<n>` is ASCII digits only).
 fn parse_dur(s: &str) -> Result<Duration, String> {
     let bad = || format!("invalid duration `{s}`: expected <n>s|m|h|d, e.g. 90s, 30m, 1h, 7d");
-    let unit = s.chars().last().ok_or_else(bad)?;
-    let mult: u64 = match unit {
-        's' => 1,
-        'm' => 60,
-        'h' => 3600,
-        'd' => 86400,
+    let (n, unit) = s.split_at(s.char_indices().last().map_or(0, |(i, _)| i));
+    let mult = match unit {
+        "s" => 1,
+        "m" => 60,
+        "h" => 3600,
+        "d" => 86400,
         _ => return Err(bad()),
     };
-    let n: u64 = s[..s.len() - 1].parse().map_err(|_| bad())?;
+    if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(bad());
+    }
+    let n: u64 = n.parse().map_err(|_| bad())?;
     n.checked_mul(mult).map(Duration::from_secs).ok_or_else(bad)
 }
 
@@ -63,7 +66,7 @@ pub(crate) fn gc(file: &Path, args: &Args) -> anyhow::Result<()> {
         Some(std::env::var(n).unwrap_or_else(|_| format!("${{env:{n}}}")))
     })?;
     require_persistent(&cfg, "gc")?;
-    let sqlite = events_source(&cfg)?;
+    let sqlite = events_source(&cfg, "gc")?;
     let base = base_dir(file);
     let store = open_existing_store(base, &cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
@@ -80,23 +83,63 @@ pub(crate) fn gc(file: &Path, args: &Args) -> anyhow::Result<()> {
 
 /// Whether `run` keeps its artifacts (D1): a run that never finished is always kept.
 fn retained(run: &Run, rank: usize, args: &Args, cutoff: &str) -> bool {
-    if run.status == "running" {
-        return true;
-    }
-    match (args.keep_last, args.older_than) {
-        (None, None) => true,
-        (n, d) => n.is_some_and(|n| rank < n) || d.is_some() && run.started_at.as_str() >= cutoff,
+    run.status == "running"
+        || (args.keep_last.is_none() && args.older_than.is_none())
+        || args.keep_last.is_some_and(|n| rank < n)
+        || args.older_than.is_some() && run.started_at.as_str() >= cutoff
+}
+
+/// RFC 3339 form of `t`, as the lineage events write timestamps.
+fn rfc3339(t: SystemTime) -> anyhow::Result<String> {
+    serde_json::to_value(Timestamp::new(t))?
+        .as_str()
+        .map(str::to_owned)
+        .context("cannot format a timestamp")
+}
+
+/// The artifacts that must not be deleted, and what could not be read to know them.
+#[derive(Default)]
+struct Roots {
+    ids: BTreeSet<ArtifactId>,
+    problems: Vec<String>,
+}
+
+impl Roots {
+    /// Adds `id`; an unparsable one is a problem.
+    fn add(&mut self, what: &str, id: &str) {
+        match id.parse() {
+            Ok(id) => {
+                self.ids.insert(id);
+            }
+            Err(e) => self
+                .problems
+                .push(format!("{what}: invalid artifact id `{id}`: {e}")),
+        }
     }
 }
 
-/// Adds `id` to `roots`; an unparsable id is a problem.
-fn add(what: &str, id: &str, roots: &mut BTreeSet<ArtifactId>, problems: &mut Vec<String>) {
-    match id.parse() {
-        Ok(id) => {
-            roots.insert(id);
-        }
-        Err(e) => problems.push(format!("{what}: invalid artifact id `{id}`: {e}")),
+/// The ids of the `outputs` of `runs/latest.json` (`{node: {port: id}}`), or why it is not that.
+fn latest_ids(doc: &Value) -> Result<Vec<&str>, String> {
+    let nodes = doc["outputs"]
+        .as_object()
+        .ok_or("`outputs` is not an object")?;
+    let mut ids = Vec::new();
+    for ports in nodes.values() {
+        let ports = ports
+            .as_object()
+            .ok_or("a node of `outputs` is not an object")?;
+        ids.extend(ports.values().map(|id| id.as_str().unwrap_or("")));
     }
+    Ok(ids)
+}
+
+/// The package a deploy record points to.
+fn deploy_package(path: &Path) -> anyhow::Result<String> {
+    let doc: Value = serde_json::from_slice(&std::fs::read(path)?)?;
+    doc["package"]
+        .as_str()
+        .map(str::to_owned)
+        .context("no `package`")
 }
 
 async fn sweep(
@@ -105,31 +148,30 @@ async fn sweep(
     sqlite: Option<&Path>,
     args: &Args,
 ) -> anyhow::Result<()> {
-    let mut problems: Vec<String> = Vec::new();
-    let mut roots: BTreeSet<ArtifactId> = BTreeSet::new();
+    let mut roots = Roots::default();
 
     // Retained runs.
-    let loaded = load_runs(store, sqlite, true).await?;
-    if loaded.skipped > 0 {
-        problems.push(format!("{} lineage records were skipped", loaded.skipped));
+    let (mut runs, skipped) = load_runs(store, sqlite, true).await?;
+    if skipped > 0 {
+        roots
+            .problems
+            .push(format!("{skipped} lineage records were skipped"));
     }
-    let mut runs = loaded.runs;
     runs.sort_by(|a, b| (&b.started_at, &b.id).cmp(&(&a.started_at, &a.id)));
-    let cutoff = args.older_than.map_or_else(String::new, |d| {
-        let t = SystemTime::now()
-            .checked_sub(d)
-            .unwrap_or(SystemTime::UNIX_EPOCH);
-        serde_json::to_value(Timestamp::new(t))
-            .ok()
-            .and_then(|v| v.as_str().map(str::to_owned))
-            .unwrap_or_default()
-    });
+    let cutoff = match args.older_than {
+        Some(d) => rfc3339(
+            SystemTime::now()
+                .checked_sub(d)
+                .unwrap_or(SystemTime::UNIX_EPOCH),
+        )?,
+        None => String::new(),
+    };
     let mut kept_runs = 0;
     for (rank, run) in runs.iter().enumerate() {
         if retained(run, rank, args, &cutoff) {
             kept_runs += 1;
             for id in run.artifacts.values().flatten() {
-                add(&format!("run {}", run.id), id, &mut roots, &mut problems);
+                roots.add(&format!("run {}", run.id), id);
             }
         }
     }
@@ -138,25 +180,13 @@ async fn sweep(
     match store.get_meta(&RelPath::parse(LATEST_PATH)?).await {
         Ok(None) => {}
         Ok(Some(bytes)) => match serde_json::from_slice::<Value>(&bytes) {
-            Ok(doc) => {
-                let ids = doc["outputs"]
-                    .as_object()
-                    .into_iter()
-                    .flat_map(|nodes| nodes.values())
-                    .filter_map(Value::as_object)
-                    .flat_map(|ports| ports.values());
-                for id in ids {
-                    add(
-                        LATEST_PATH,
-                        id.as_str().unwrap_or(""),
-                        &mut roots,
-                        &mut problems,
-                    );
-                }
-            }
-            Err(e) => problems.push(format!("{LATEST_PATH}: {e}")),
+            Ok(doc) => match latest_ids(&doc) {
+                Ok(ids) => ids.into_iter().for_each(|id| roots.add(LATEST_PATH, id)),
+                Err(e) => roots.problems.push(format!("{LATEST_PATH}: {e}")),
+            },
+            Err(e) => roots.problems.push(format!("{LATEST_PATH}: {e}")),
         },
-        Err(e) => problems.push(format!("{LATEST_PATH}: {e}")),
+        Err(e) => roots.problems.push(format!("{LATEST_PATH}: {e}")),
     }
 
     // Model registry, every stage.
@@ -164,45 +194,44 @@ async fn sweep(
         Ok(names) => {
             for name in names {
                 match models::load(store, &name).await {
-                    Ok(Some(model)) => {
-                        roots.extend(model.versions.iter().map(|v| v.package));
-                    }
+                    Ok(Some(model)) => roots.ids.extend(model.versions.iter().map(|v| v.package)),
                     Ok(None) => {}
-                    Err(e) => problems.push(format!("model `{name}`: {e}")),
+                    Err(e) => roots.problems.push(format!("model `{name}`: {e}")),
                 }
             }
         }
-        Err(e) => problems.push(format!("model registry: {e}")),
+        Err(e) => roots.problems.push(format!("model registry: {e}")),
     }
 
     // Deploy records of this pipeline.
     let dir = state_dir(file)?;
     match std::fs::read_dir(&dir) {
         Ok(entries) => {
-            for entry in entries.flatten() {
-                let path = entry.path();
+            for entry in entries {
+                let path = match entry {
+                    Ok(entry) => entry.path(),
+                    Err(e) => {
+                        roots.problems.push(format!("{}: {e}", dir.display()));
+                        continue;
+                    }
+                };
                 if path.extension().is_none_or(|e| e != "json") {
                     continue;
                 }
                 let what = path.display().to_string();
-                let package = std::fs::read(&path)
-                    .map_err(|e| e.to_string())
-                    .and_then(|b| serde_json::from_slice::<Value>(&b).map_err(|e| e.to_string()))
-                    .and_then(|v| {
-                        v["package"]
-                            .as_str()
-                            .map(str::to_owned)
-                            .ok_or_else(|| "no `package`".into())
-                    });
-                match package {
-                    Ok(id) => add(&what, &id, &mut roots, &mut problems),
-                    Err(e) => problems.push(format!("{what}: {e}")),
+                match deploy_package(&path) {
+                    Ok(id) => roots.add(&what, &id),
+                    Err(e) => roots.problems.push(format!("{what}: {e:#}")),
                 }
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => problems.push(format!("{}: {e}", dir.display())),
+        Err(e) => roots.problems.push(format!("{}: {e}", dir.display())),
     }
+    let Roots {
+        ids: roots,
+        problems,
+    } = roots;
 
     // Fail closed: with `--delete` one unreadable record means nothing is deleted.
     for p in &problems {
@@ -232,10 +261,10 @@ async fn sweep(
             graced += 1;
         }
     }
-    let verb = if args.delete {
-        "deleted"
+    let (verb, removed) = if args.delete {
+        ("deleted", "removed")
     } else {
-        "would delete"
+        ("would delete", "would remove")
     };
     for id in &victims {
         if args.delete {
@@ -262,7 +291,10 @@ async fn sweep(
             .flat_map(|o| o.values())
         {
             if let Some(id) = id.as_str().and_then(|s| s.parse::<ArtifactId>().ok()) {
-                dead |= victim_set.contains(&id) || !store.exists(&id).await?;
+                if victim_set.contains(&id) || !store.exists(&id).await? {
+                    dead = true;
+                    break;
+                }
             }
         }
         if dead {
@@ -274,14 +306,9 @@ async fn sweep(
     }
 
     println!(
-        "{verb} {} artifact(s); kept {} root(s), {kept_runs} run(s), {graced} within the grace period; {} {dangling} cache entr(ies)",
+        "{verb} {} artifact(s); kept {} root(s), {kept_runs} run(s), {graced} within the grace period; {removed} {dangling} cache entr(ies)",
         victims.len(),
         roots.len(),
-        if args.delete {
-            "removed"
-        } else {
-            "would remove"
-        },
     );
     if !args.delete {
         println!("dry run: pass --delete to delete");
@@ -300,7 +327,18 @@ mod tests {
         assert_eq!(parse_dur("2h"), Ok(Duration::from_secs(7200)));
         assert_eq!(parse_dur("7d"), Ok(Duration::from_secs(604_800)));
         assert_eq!(parse_dur("0s"), Ok(Duration::ZERO));
-        for bad in ["", "s", "5", "5x", "-1h", "1.5h", "99999999999999999999d"] {
+        for bad in [
+            "",
+            "s",
+            "5",
+            "5x",
+            "-1h",
+            "+5s",
+            "1.5h",
+            "5é",
+            "é",
+            "99999999999999999999d",
+        ] {
             assert!(parse_dur(bad).is_err(), "{bad}");
         }
     }

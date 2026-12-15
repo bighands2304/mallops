@@ -186,10 +186,13 @@ fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::
     }
 }
 
-/// Where `mallops runs` reads lineage events from: `Some(path)` is the `sqlite` sink (relative
+/// Where `mallops <command>` reads lineage events from: `Some(path)` is the `sqlite` sink (relative
 /// to the pipeline directory), `None` the `json` sink in the store. Only these two sinks are
 /// looked at (remote sinks are neither validated nor built); `sqlite` wins over `json`.
-pub(crate) fn events_source(cfg: &PipelineConfig) -> anyhow::Result<Option<PathBuf>> {
+pub(crate) fn events_source(
+    cfg: &PipelineConfig,
+    command: &str,
+) -> anyhow::Result<Option<PathBuf>> {
     let sinks = match &cfg.lineage {
         LineageConfig::Sinks(sinks) => sinks.as_slice(),
         _ => &[],
@@ -200,7 +203,7 @@ pub(crate) fn events_source(cfg: &PipelineConfig) -> anyhow::Result<Option<PathB
     if sinks.iter().any(|s| s.sink == "json") {
         return Ok(None);
     }
-    anyhow::bail!("mallops runs needs a `json` or `sqlite` lineage sink")
+    anyhow::bail!("mallops {command} needs a `json` or `sqlite` lineage sink")
 }
 
 fn parse_lineage_sinks(cfg: &PipelineConfig) -> anyhow::Result<Vec<SinkKind>> {

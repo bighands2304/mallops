@@ -52,14 +52,12 @@ pub(crate) fn runs(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
         Some(std::env::var(n).unwrap_or_else(|_| format!("${{env:{n}}}")))
     })?;
     require_persistent(&cfg, "runs")?;
-    let source = events_source(&cfg)?;
+    let source = events_source(&cfg, "runs")?;
     let base = base_dir(file);
     let store = open_existing_store(base, &cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
     rt.block_on(async {
-        let all = load_runs(&*store, source.map(|p| base.join(p)).as_deref(), false)
-            .await?
-            .runs;
+        let (all, _) = load_runs(&*store, source.map(|p| base.join(p)).as_deref(), false).await?;
         match cmd {
             Cmd::List { json } => list(&*store, all, json).await,
             Cmd::Compare { a, b, json } => compare(&*store, &all, &a, &b, json).await,
@@ -67,22 +65,15 @@ pub(crate) fn runs(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
     })
 }
 
-/// The runs of the lineage and how many records had to be skipped.
-pub(crate) struct Loaded {
-    pub(crate) runs: Vec<Run>,
-    /// Malformed documents or events, and runs without `run_started` (each also warned about).
-    pub(crate) skipped: usize,
-}
-
-/// Every run of the lineage source, folded in one pass; unreadable records and runs without a
-/// `run_started` event are skipped with a warning and counted. `sqlite` is the database (when
+/// Every run of the lineage source, folded in one pass, and how many records were skipped
+/// (malformed documents or events, runs without a `run_started` event; each also warned about). `sqlite` is the database (when
 /// configured); the `json` documents of the store are read when there is no database, or always
 /// with `union` (`gc` must not miss a run because the sink changed), deduplicated by run id.
 pub(crate) async fn load_runs(
     store: &dyn ArtifactStore,
     sqlite: Option<&Path>,
     union: bool,
-) -> anyhow::Result<Loaded> {
+) -> anyhow::Result<(Vec<Run>, usize)> {
     let mut events = Vec::new();
     let mut skipped = 0;
     if let Some(path) = sqlite {
@@ -110,7 +101,13 @@ pub(crate) async fn load_runs(
                 continue;
             };
             match serde_json::from_slice::<Value>(&bytes) {
-                Ok(doc) => events.extend(doc["events"].as_array().cloned().unwrap_or_default()),
+                Ok(doc) => match doc["events"].as_array() {
+                    Some(evs) => events.extend(evs.iter().cloned()),
+                    None => {
+                        skipped += 1;
+                        eprintln!("warning: skipping {key}: no `events` array");
+                    }
+                },
                 Err(e) => {
                     skipped += 1;
                     eprintln!("warning: skipping {key}: {e}");
@@ -124,19 +121,30 @@ pub(crate) async fn load_runs(
             skipped += 1;
             continue;
         };
+        let Some(kind) = ev["event"].as_str() else {
+            skipped += 1;
+            eprintln!("warning: skipping an event of run {id} without an `event` name");
+            continue;
+        };
         let str_of = |k: &str| ev[k].as_str().unwrap_or_default().to_owned();
         let run = runs.entry(id.to_owned()).or_insert_with(|| Run {
             id: id.to_owned(),
             status: "running".into(),
             ..Run::default()
         });
-        match ev["event"].as_str() {
-            Some("run_started") => run.started_at = str_of("timestamp"),
-            Some("run_finished") => run.status = str_of("status"),
-            Some("block_started") => {
+        match kind {
+            "run_started" => run.started_at = str_of("timestamp"),
+            "run_finished" => match ev["status"].as_str() {
+                Some(status) => run.status = status.to_owned(),
+                None => {
+                    skipped += 1;
+                    eprintln!("warning: run {id}: run_finished without a `status`");
+                }
+            },
+            "block_started" => {
                 run.hashes.insert(str_of("node"), str_of("config_hash"));
             }
-            Some("artifact_produced") => {
+            "artifact_produced" => {
                 run.artifacts
                     .entry(str_of("node"))
                     .or_default()
@@ -145,7 +153,7 @@ pub(crate) async fn load_runs(
             _ => {}
         }
     }
-    let runs = runs
+    let runs: Vec<Run> = runs
         .into_values()
         .filter(|r| {
             let started = !r.started_at.is_empty();
@@ -156,7 +164,7 @@ pub(crate) async fn load_runs(
             started
         })
         .collect();
-    Ok(Loaded { runs, skipped })
+    Ok((runs, skipped))
 }
 
 /// `<node>.<metric>` numbers of the `kind: metrics` artifacts of `run`.

@@ -3,6 +3,8 @@
 //! Blocks are registered explicitly with [`register_std`] (ADR-0007 D8): only the blocks whose
 //! feature is enabled are compiled and registered.
 
+#[cfg(feature = "deploy-local")]
+pub mod deploy;
 #[cfg(feature = "evaluate")]
 mod evaluate;
 #[cfg(feature = "explain")]
@@ -139,6 +141,9 @@ pub(crate) fn has_secret_ref(value: &impl serde::Serialize) -> bool {
 }
 
 /// Registers every feature-enabled standard block into `registry`.
+///
+/// The deploy blocks (`std/deploy.*`) are not registered here: they need to know how to start
+/// the server, so the host calls [`deploy::register_deploy`] (a deviation from ADR-0007 D8).
 ///
 /// # Errors
 ///

@@ -7,7 +7,7 @@
 //! the model. [`Server::run`] serves until the shutdown future resolves.
 //!
 //! Endpoints:
-//! - `GET /health` → `200 {"status":"ok","package":ID,"flavor":F}` (`package` and `flavor` are
+//! - `GET /health` → `200 {"status":"ok","package":ID,"flavor":F,"pid":PID}` (`pid` is the server's process id; `package` and `flavor` are
 //!   `null` until the first package is loaded); no auth, timeout or concurrency limit, so a
 //!   liveness probe never gets `503` from a busy server.
 //! - `GET /ready` → `503 {"status":"loading"}` until the first package is loaded, then
@@ -454,7 +454,10 @@ async fn health(State(h): State<ServeHandle>) -> Response {
     let s = h.current();
     let package = s.as_ref().map(|s| s.id);
     let flavor = s.as_ref().map(|s| s.flavor.as_str());
-    axum::Json(json!({ "status": "ok", "package": package, "flavor": flavor })).into_response()
+    axum::Json(
+        json!({ "status": "ok", "package": package, "flavor": flavor, "pid": std::process::id() }),
+    )
+    .into_response()
 }
 
 async fn ready(State(h): State<ServeHandle>) -> Response {
@@ -938,7 +941,7 @@ mod tests {
         let h = health(s.addr).await;
         assert_eq!(
             h,
-            json!({"status": "ok", "package": id, "flavor": "smartcore-logistic"})
+            json!({"status": "ok", "package": id, "flavor": "smartcore-logistic", "pid": std::process::id()})
         );
 
         // offline: transform + predict
@@ -1304,7 +1307,7 @@ mod tests {
             get(s.addr, "/health").await,
             (
                 200,
-                json!({"status": "ok", "package": null, "flavor": null})
+                json!({"status": "ok", "package": null, "flavor": null, "pid": std::process::id()})
             )
         );
 

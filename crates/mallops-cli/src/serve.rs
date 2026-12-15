@@ -1,10 +1,10 @@
-//! `mallops serve`: HTTP inference over a `package` artifact (issue #17).
+//! `mallops serve`: HTTP or gRPC inference over a `package` artifact (issues #17, #129).
 
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use mallops_core::config::PipelineConfig;
+use mallops_core::config::{PipelineConfig, Transport};
 use mallops_core::models;
 use mallops_core::{ArtifactId, ArtifactStore, EnvSecretProvider, RelPath, SecretProvider as _};
 use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
@@ -27,6 +27,10 @@ pub(crate) struct Args {
     /// Bind port, 0 = OS-assigned (default: `serve.port`, then 8080).
     #[arg(long)]
     port: Option<u16>,
+    /// Wire protocol: `http` (`POST /predict`) or `grpc` (`mallops.v1.Predictor` + health)
+    /// (default: `serve.transport`, then http).
+    #[arg(long, value_parser = ["http", "grpc"])]
+    transport: Option<String>,
     /// Allow model flavors that execute code from the package (e.g. `sklearn-pickle`).
     #[arg(long)]
     trust_unsafe_flavors: bool,
@@ -63,9 +67,9 @@ enum Source {
 }
 
 /// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
-/// options (without the auth token) and the package source; the id of a registry or latest-run
-/// source needs the store (see [`package_of`]).
-fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Source)> {
+/// options (without the auth token), the transport and the package source; the id of a registry
+/// or latest-run source needs the store (see [`package_of`]).
+fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Transport, Source)> {
     let mut o = ServeOptions::default();
     let from_yaml = cfg.serve.as_ref();
     let source = match &args.package_id {
@@ -120,7 +124,12 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, S
         o.max_batch_delay = Duration::from_millis(v);
     }
     o.trust_unsafe_flavors = args.trust_unsafe_flavors;
-    Ok((o, source))
+    let transport = match args.transport.as_deref() {
+        Some("grpc") => Transport::Grpc,
+        Some(_) => Transport::Http, // clap allows only http|grpc
+        None => from_yaml.map(|s| s.transport).unwrap_or_default(),
+    };
+    Ok((o, transport, source))
 }
 
 /// Package id of `source`, read from the store now (`SIGHUP` calls it again).
@@ -224,7 +233,7 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let mut hangup = Hangup::install().context("cannot install the SIGHUP handler")?;
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
-        let (mut opts, source) = resolve(args, cfg)?;
+        let (mut opts, transport, source) = resolve(args, cfg)?;
         let id = package_of(&source, &*store).await?;
         opts.auth_token = args
             .auth_token_secret
@@ -241,11 +250,16 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
             .await
             .with_context(|| format!("cannot bind {host}:{port}"))?;
         let addr = listener.local_addr()?;
-        // `/ready` is 503 until the load ends; a failed load returns here and ends the server.
-        let mut task = tokio::spawn(server.run(listener, shutdown));
+        // `/ready` (gRPC health) says loading until the load ends; a failed load returns here
+        // and ends the server.
+        let (mut task, scheme) = match transport {
+            Transport::Http => (tokio::spawn(server.run(listener, shutdown)), "http"),
+            Transport::Grpc => (tokio::spawn(server.run_grpc(listener, shutdown)), "grpc"),
+            other => anyhow::bail!("unsupported transport `{other:?}`"),
+        };
         handle.swap(&*store, &id, &predictors).await?;
         if !task.is_finished() {
-            println!("serving {id} on http://{addr}");
+            println!("serving {id} on {scheme}://{addr}");
         }
         let res = loop {
             tokio::select! {
@@ -306,12 +320,15 @@ mod tests {
 
     #[test]
     fn cli_serve_flags_and_config() {
-        let yaml = cfg("serve: { package: package.package, host: 0.0.0.0, port: 9000 }\n");
+        let yaml = cfg(
+            "serve: { package: package.package, host: 0.0.0.0, port: 9000, transport: grpc }\n",
+        );
         let lj = latest("p");
 
         // serve: beats defaults; the package comes from latest.json.
-        let (o, source) = resolve(&args(&[]), &yaml).unwrap();
+        let (o, transport, source) = resolve(&args(&[]), &yaml).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("0.0.0.0", 9000));
+        assert_eq!(transport, Transport::Grpc);
         assert_eq!(
             source,
             Source::Latest {
@@ -347,9 +364,12 @@ mod tests {
             "16",
             "--max-batch-delay-ms",
             "20",
+            "--transport",
+            "http",
         ]);
-        let (o, source) = resolve(&a, &yaml).unwrap();
+        let (o, transport, source) = resolve(&a, &yaml).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.2", 0));
+        assert_eq!(transport, Transport::Http);
         assert_eq!(source, Source::Explicit(ID_B.parse().unwrap()));
         assert_eq!(
             (o.max_body_bytes, o.timeout, o.max_concurrency),
@@ -363,7 +383,7 @@ mod tests {
 
         // registry references: the id is resolved later, against the store.
         for (r, sel) in [("model:x@production", "production"), ("model:x@2", "2")] {
-            let (_, source) = resolve(&args(&[r]), &cfg("")).unwrap();
+            let (_, _, source) = resolve(&args(&[r]), &cfg("")).unwrap();
             assert_eq!(
                 source,
                 Source::Registry {
@@ -376,8 +396,13 @@ mod tests {
         assert!(e.to_string().contains("model:<name>@"), "{e}");
 
         // an explicit id needs neither serve: nor latest.json; defaults apply.
-        let (o, _) = resolve(&args(&[ID_B]), &cfg("")).unwrap();
+        let (o, transport, _) = resolve(&args(&[ID_B]), &cfg("")).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.1", 8080));
+        assert_eq!(transport, Transport::Http);
+        let (_, transport, _) = resolve(&args(&[ID_B, "--transport", "grpc"]), &cfg("")).unwrap();
+        assert_eq!(transport, Transport::Grpc);
+        let parse = |a: &[&str]| crate::Cli::try_parse_from(a.iter().copied());
+        assert!(parse(&["mallops", "serve", "--transport", "tcp"]).is_err());
 
         // failures
         let pkg = |name, reference, l: Option<&[u8]>| {

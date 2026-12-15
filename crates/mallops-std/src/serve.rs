@@ -30,6 +30,9 @@
 //! Request logs (`tracing` INFO) carry only method, path, status, latency and byte sizes, never
 //! bodies; the predictor error of a `500` is logged at WARN and may quote the worker's stderr.
 //!
+//! gRPC (feature `serve-grpc`): [`Server::run_grpc`] serves the same `/predict` logic as
+//! `mallops.v1.Predictor/Predict` plus `grpc.health.v1.Health`; codes and health in `docs/reference/serve.md`.
+//!
 //! Hot swap: [`ServeHandle::swap`] builds the new state completely, then swaps it atomically;
 //! requests in flight finish on the old state, which is freed with its last reference.
 
@@ -41,7 +44,7 @@ use axum::Router;
 use axum::body::{Bytes, HttpBody};
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -49,13 +52,16 @@ use axum::routing::{get, post};
 use mallops_core::Manifest;
 use mallops_core::{ArtifactId, ArtifactStore, Error, Secret};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Semaphore, mpsc, oneshot};
+use tokio::sync::{Mutex, Semaphore, SemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
 
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
 use crate::Package;
 use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry};
+
+#[cfg(feature = "serve-grpc")]
+mod grpc;
 
 /// Options of [`Server::new`] and [`Server::load`].
 #[derive(Debug, Clone)]
@@ -184,6 +190,8 @@ struct Shared {
     trust: bool,
     /// Queue of the batching task; `None` when batching is off.
     queue: Option<mpsc::Sender<Entry>>,
+    /// Becomes `true` at the first successful swap (gRPC health).
+    loaded: watch::Sender<bool>,
 }
 
 /// Swaps the served package while the server runs (cheap to clone).
@@ -243,6 +251,7 @@ impl ServeHandle {
             .current
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(new));
+        self.0.loaded.send_replace(true);
         match &old {
             Some(o) => tracing::info!(old = %o.id, new = %id, "package swapped"),
             None => tracing::info!(package = %id, "package loaded"),
@@ -333,6 +342,7 @@ impl Server {
                 swapping: Mutex::new(()),
                 trust: opts.trust_unsafe_flavors,
                 queue,
+                loaded: watch::Sender::new(false),
             })),
             guard: Arc::new(Guard {
                 timeout: opts.timeout,
@@ -359,14 +369,11 @@ impl Server {
     ///
     /// [`Error::Runtime`] if the listener fails.
     pub async fn run(
-        self,
+        mut self,
         listener: tokio::net::TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), Error> {
-        if let Some(rx) = self.queue_rx {
-            // The task owns only the receiver: it ends when the last sender (in `Shared`) drops.
-            tokio::spawn(batch_loop(rx, self.max_batch_size, self.max_batch_delay));
-        }
+        self.spawn_batcher();
         let predict = post(predict)
             .layer(DefaultBodyLimit::max(self.max_body_bytes))
             .layer(from_fn_with_state(self.guard, guard));
@@ -379,6 +386,36 @@ impl Server {
             .with_graceful_shutdown(shutdown)
             .await
             .map_err(|e| Error::Runtime(format!("serve: {e}")))
+    }
+
+    /// Like [`Server::run`], over gRPC: `mallops.v1.Predictor` and `grpc.health.v1.Health`
+    /// (see the module docs).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the listener fails.
+    #[cfg(feature = "serve-grpc")]
+    pub async fn run_grpc(
+        mut self,
+        listener: tokio::net::TcpListener,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), Error> {
+        self.spawn_batcher();
+        grpc::run(
+            self.handle,
+            self.guard,
+            self.max_body_bytes,
+            listener,
+            shutdown,
+        )
+        .await
+    }
+
+    fn spawn_batcher(&mut self) {
+        if let Some(rx) = self.queue_rx.take() {
+            // The task owns only the receiver: it ends when the last sender (in `Shared`) drops.
+            tokio::spawn(batch_loop(rx, self.max_batch_size, self.max_batch_delay));
+        }
     }
 }
 
@@ -425,29 +462,40 @@ async fn guard(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Respons
 }
 
 async fn admit(g: &Guard, req: Request, next: Next) -> Response {
-    if let Some(want) = &g.token
-        && !authorized(req.headers(), want)
-    {
-        let mut r = error(StatusCode::UNAUTHORIZED, "missing or invalid bearer token");
-        r.headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        return r;
-    }
-    let Ok(_permit) = g.permits.try_acquire() else {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many concurrent requests",
-        );
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let _permit = match g.check(bearer) {
+        Ok(p) => p,
+        Err((status, msg)) => {
+            let mut r = error(status, &msg);
+            if status == StatusCode::UNAUTHORIZED {
+                r.headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            return r;
+        }
     };
     next.run(req).await
 }
 
-fn authorized(headers: &HeaderMap, want: &blake3::Hash) -> bool {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| blake3::hash(t.as_bytes()) == *want)
+impl Guard {
+    /// Auth (`bearer` = the `Authorization` value) then a concurrency permit, for both transports.
+    fn check(&self, bearer: Option<&str>) -> Result<SemaphorePermit<'_>, Fail> {
+        if let Some(want) = &self.token
+            && !bearer
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .is_some_and(|t| blake3::hash(t.as_bytes()) == *want)
+        {
+            let msg = "missing or invalid bearer token";
+            return Err((StatusCode::UNAUTHORIZED, msg.into()));
+        }
+        self.permits.try_acquire().map_err(|_| {
+            let msg = "too many concurrent requests";
+            (StatusCode::SERVICE_UNAVAILABLE, msg.into())
+        })
+    }
 }
 
 async fn health(State(h): State<ServeHandle>) -> Response {
@@ -1511,5 +1559,291 @@ mod tests {
         let bad = post(s.addr, &[], r#"{"fail": true}"#).await;
         assert_eq!(good.await.unwrap(), (200, json!({"answer": "A", "id": 1})));
         assert_eq!(bad, (500, json!({"error": "prediction failed"})));
+    }
+
+    #[cfg(feature = "serve-grpc")]
+    mod grpc {
+        use tonic::Code;
+        use tonic::transport::Channel;
+        use tonic_health::pb::HealthCheckRequest;
+        use tonic_health::pb::health_check_response::ServingStatus;
+        use tonic_health::pb::health_client::HealthClient;
+
+        use super::*;
+        use crate::serve::grpc::pb::PredictRequest;
+        use crate::serve::grpc::pb::predictor_client::PredictorClient;
+
+        async fn start_grpc(server: Server) -> Running {
+            global_sink();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = server.handle();
+            let (stop, rx) = oneshot::channel();
+            let task = tokio::spawn(server.run_grpc(listener, async {
+                let _ = rx.await;
+            }));
+            Running {
+                addr,
+                handle,
+                stop,
+                task,
+            }
+        }
+
+        async fn channel(addr: SocketAddr) -> Channel {
+            Channel::from_shared(format!("http://{addr}"))
+                .unwrap()
+                .connect()
+                .await
+                .unwrap()
+        }
+
+        /// `Predict` with `body` and an optional bearer token: the response JSON, or the error.
+        async fn predict(
+            addr: SocketAddr,
+            token: Option<&str>,
+            body: &str,
+        ) -> Result<Value, (Code, String)> {
+            let mut req = tonic::Request::new(PredictRequest {
+                json: body.as_bytes().to_vec(),
+            });
+            if let Some(t) = token {
+                let v = format!("Bearer {t}").parse().unwrap();
+                req.metadata_mut().insert("authorization", v);
+            }
+            PredictorClient::new(channel(addr).await)
+                .predict(req)
+                .await
+                .map(|r| serde_json::from_slice(&r.into_inner().json).unwrap())
+                .map_err(|s| (s.code(), s.message().to_owned()))
+        }
+
+        async fn health(addr: SocketAddr, service: &str) -> ServingStatus {
+            let req = HealthCheckRequest {
+                service: service.into(),
+            };
+            let resp = HealthClient::new(channel(addr).await)
+                .check(req)
+                .await
+                .unwrap();
+            resp.into_inner().status()
+        }
+
+        const SERVICES: [&str; 2] = ["", "mallops.v1.Predictor"];
+
+        #[tokio::test]
+        async fn serve_grpc_same_predictions_as_http() {
+            let store = new_store();
+            let id = mock_package(&store, MOCK, "A").await;
+            let bodies = [
+                r#"{"id": 1}"#,
+                r#"[{"id": 2}, {"id": 3}]"#,
+                "[]",
+                r#"{"x": "é"}"#,
+            ];
+            for opts in [
+                ServeOptions::default(),
+                batching(4, Duration::from_millis(20)),
+            ] {
+                let http = serve(&store, &id, opts.clone()).await;
+                let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
+                    .await
+                    .unwrap();
+                let g = start_grpc(srv).await;
+                for body in bodies {
+                    let (status, want) = post(http.addr, &[], body).await;
+                    assert_eq!(status, 200, "{want}");
+                    assert_eq!(predict(g.addr, None, body).await, Ok(want), "{body}");
+                }
+                for body in ["{", "1", r#"{"fail": true}"#] {
+                    let (status, v) = post(http.addr, &[], body).await;
+                    let (code, msg) = predict(g.addr, None, body).await.unwrap_err();
+                    let want = if status == 400 {
+                        Code::InvalidArgument
+                    } else {
+                        Code::Internal
+                    };
+                    assert_eq!((code, json!(msg)), (want, v["error"].clone()), "{body}");
+                }
+                g.stop.send(()).unwrap();
+                g.task.await.unwrap().unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn serve_grpc_batching_one_call_own_rows() {
+            let store = new_store();
+            let id = mock_package(&store, MOCK, "A").await;
+            let (reg, calls) = counting();
+            let srv = Server::load(
+                store.as_ref(),
+                &id,
+                &reg,
+                batching(4, Duration::from_secs(10)),
+            )
+            .await
+            .unwrap();
+            let s = start_grpc(srv).await;
+            let bodies = [r#"{"id": 0}"#, r#"[{"id": 1}, {"id": 2}]"#, r#"{"id": 3}"#];
+            let tasks: Vec<_> = bodies
+                .iter()
+                .map(|b| {
+                    let (addr, b) = (s.addr, (*b).to_owned());
+                    tokio::spawn(async move { predict(addr, None, &b).await })
+                })
+                .collect();
+            let mut got = Vec::new();
+            for t in tasks {
+                got.push(t.await.unwrap().unwrap());
+            }
+            let row = |i: u64| json!({"answer": "A", "id": i});
+            assert_eq!(got, [row(0), json!([row(1), row(2)]), row(3)]);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn serve_grpc_unsafe_flavor_gate() {
+            let store = new_store();
+            let id = mock_package(&store, UNSAFE, "U").await;
+            let s = start_grpc(Server::new(ServeOptions::default()).unwrap()).await;
+            let err = s
+                .handle
+                .swap(store.as_ref(), &id, &predictors())
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("--trust-unsafe-flavors"), "{err}");
+            assert_eq!(
+                predict(s.addr, None, "{}").await,
+                Err((Code::Unavailable, "package not loaded".into()))
+            );
+            assert_eq!(health(s.addr, "").await, ServingStatus::NotServing);
+
+            let trusted = ServeOptions {
+                trust_unsafe_flavors: true,
+                ..ServeOptions::default()
+            };
+            let srv = Server::load(store.as_ref(), &id, &predictors(), trusted)
+                .await
+                .unwrap();
+            let s = start_grpc(srv).await;
+            assert_eq!(
+                predict(s.addr, None, "{}").await,
+                Ok(json!({"answer": "U"}))
+            );
+        }
+
+        #[tokio::test]
+        async fn serve_grpc_health_not_serving_until_loaded() {
+            let store = new_store();
+            let id = mock_package(&store, "mock-gated", "G").await;
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let mut reg = PredictorRegistry::new();
+            reg.register(Arc::new(Gated(Arc::clone(&gate)))).unwrap();
+            let s = start_grpc(Server::new(ServeOptions::default()).unwrap()).await;
+
+            let handle = s.handle.clone();
+            let st = Arc::clone(&store);
+            let load = tokio::spawn(async move { handle.swap(st.as_ref(), &id, &reg).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!load.is_finished());
+            for svc in SERVICES {
+                assert_eq!(
+                    health(s.addr, svc).await,
+                    ServingStatus::NotServing,
+                    "{svc:?}"
+                );
+            }
+            assert_eq!(
+                predict(s.addr, None, "{}").await,
+                Err((Code::Unavailable, "package not loaded".into()))
+            );
+
+            gate.notify_one();
+            assert!(load.await.unwrap().unwrap());
+            for svc in SERVICES {
+                // set by a task woken by the swap: allow it a moment
+                let mut tries = 0;
+                while health(s.addr, svc).await != ServingStatus::Serving {
+                    tries += 1;
+                    assert!(tries < 100, "{svc:?} never SERVING");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            assert_eq!(
+                predict(s.addr, None, "{}").await,
+                Ok(json!({"answer": "G"}))
+            );
+        }
+
+        // current_thread runtime: the thread-local subscriber also sees the server's tasks.
+        #[tokio::test]
+        async fn serve_grpc_hardening() {
+            global_sink();
+            let logs = Logs::default();
+            let w = logs.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+
+            let store = new_store();
+            let id = mock_package(&store, MOCK, "A").await;
+            let opts = ServeOptions {
+                max_body_bytes: 256,
+                timeout: Duration::from_millis(300),
+                max_concurrency: 1,
+                auth_token: Some(Secret::new("s3cret")),
+                ..ServeOptions::default()
+            };
+            let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
+                .await
+                .unwrap();
+            let s = start_grpc(srv).await;
+            let ok = Some("s3cret");
+
+            // health needs no token
+            for svc in SERVICES {
+                assert_eq!(health(s.addr, svc).await, ServingStatus::Serving, "{svc:?}");
+            }
+            // auth
+            for token in [None, Some("wrong"), Some("")] {
+                let (code, _) = predict(s.addr, token, "{}").await.unwrap_err();
+                assert_eq!(code, Code::Unauthenticated, "{token:?}");
+            }
+            assert_eq!(predict(s.addr, ok, "{}").await, Ok(json!({"answer": "A"})));
+            // message limit (tonic's own check)
+            let big = json!({ "pad": "x".repeat(1000) }).to_string();
+            assert_eq!(
+                predict(s.addr, ok, &big).await.unwrap_err().0,
+                Code::OutOfRange
+            );
+            // timeout
+            let (code, _) = predict(s.addr, ok, r#"{"sleep_ms": 2000}"#)
+                .await
+                .unwrap_err();
+            assert_eq!(code, Code::DeadlineExceeded);
+            // concurrency: one slow request holds the only permit
+            let addr = s.addr;
+            let slow = tokio::spawn(async move { predict(addr, ok, r#"{"sleep_ms": 200}"#).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (code, _) = predict(s.addr, ok, "{}").await.unwrap_err();
+            assert_eq!(code, Code::Unavailable);
+            assert!(slow.await.unwrap().is_ok());
+
+            s.stop.send(()).unwrap();
+            s.task.await.unwrap().unwrap();
+            let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+            for want in [
+                "path=\"/mallops.v1.Predictor/Predict\"",
+                "code=Unauthenticated",
+                "code=DeadlineExceeded",
+                "code=Unavailable",
+                "latency_ms=",
+            ] {
+                assert!(text.contains(want), "missing {want} in logs:\n{text}");
+            }
+        }
     }
 }

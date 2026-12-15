@@ -27,7 +27,7 @@ Global flags are accepted either before or after the subcommand.
 | [`init`](#mallops-init) | No | No | No | Scaffold a minimal runnable `mallops.yaml`. |
 | [`validate`](#mallops-validate) | Yes | No | No | Parse and validate YAML, ports, types, configs, and backends. |
 | [`run`](#mallops-run) | Yes | Yes | Yes | Execute the batch DAG, commit artifacts, record `runs/<id>/config.json`, update `runs/latest.json`. |
-| [`serve`](#mallops-serve) | Yes | Flavor-dependent | No | Serve a packaged model over HTTP (see [`mallops serve`](serve.md)). |
+| [`serve`](#mallops-serve) | Yes | Flavor-dependent | No | Serve a packaged model over HTTP or gRPC <!-- md:since 0.2.0 --> (see [`mallops serve`](serve.md)). |
 | [`models`](#mallops-models) | Yes | No | Yes (registry only) | Model registry: register, list, show, promote (see [`mallops models`](models.md)). |
 | [`runs`](#mallops-runs) | Yes | No | No | List and compare recorded pipeline runs (lineage, config, artifacts, metrics). |
 | [`gc`](#mallops-gc) | Yes | No | With `--delete` | Remove unreferenced artifacts and stale cache entries (dry-run by default). |
@@ -162,16 +162,17 @@ Re-running without changes hits the cache for every node (`0 executed, 8 cached`
 
 ## `mallops serve`
 
-Serves a packaged model over HTTP (`GET /health`, `GET /ready` <!-- md:since 0.2.0 -->, `POST /predict`) outside the batch DAG.
+Serves a packaged model over HTTP (`GET /health`, `GET /ready` <!-- md:since 0.2.0 -->, `POST /predict`) or gRPC (`mallops.v1.Predictor/Predict`, `grpc.health.v1.Health`, via `--transport grpc` or `serve.transport: grpc` <!-- md:since 0.2.0 -->; one transport per process, default `http`) outside the batch DAG.
 
 ```bash
-mallops serve [PACKAGE_ID | model:<name>@<version|stage>] [OPTIONS]
+mallops serve [PACKAGE_ID | model:<name>@<version|stage>] [--transport <http|grpc>] [OPTIONS]
 ```
 
 - **Package source:** without a positional argument, resolves `serve.package` from `runs/latest.json`; with `model:<name>@<version|stage>` <!-- md:since 0.2.0 --> (`stage` = `staging | production | archived`), resolves from the [model registry](models.md) without requiring `serve:` or `runs/latest.json` (`model:<name>` without `@` is an error); with an explicit `PACKAGE_ID`, loads that artifact directly.
+- **Transport:** <!-- md:since 0.2.0 --> `--transport <http|grpc>` selects the protocol (`http` by default, overriding `serve.transport`).
 - **Precedence:** CLI flags > `serve:` in `mallops.yaml` > defaults. Requires a persistent store (`store.kind: local`, or `object` on a cloud URL) and logs at `INFO` by default.
 - **Signals:** `Ctrl-C` / `SIGTERM` shuts down gracefully; on Unix, `SIGHUP` reloads `runs/latest.json` or re-resolves `model:<name>@<version|stage>` (ignored when an explicit `PACKAGE_ID` was given).
-- See the [`mallops serve` reference](serve.md) for all flags, defaults, endpoints, dynamic batching, bearer auth, `SIGHUP` hot-swap behavior, and reverse-proxy guidance.
+- See the [`mallops serve` reference](serve.md) for all flags, defaults, HTTP and gRPC endpoints, dynamic batching, bearer auth, `SIGHUP` hot-swap behavior, and reverse-proxy guidance.
 
 ---
 
@@ -470,6 +471,6 @@ mallops store verify -f mallops.smartcore.yaml 000000000000000000000000000000000
 
 - [Pipeline YAML guide](../guides/pipeline-yaml.md) — every field in `mallops.yaml`
 - [`mallops models` reference](models.md) — model registry, stages, rollback
-- [`mallops serve` reference](serve.md) — HTTP serving endpoints, auth, and `SIGHUP` hot-swaps
+- [`mallops serve` reference](serve.md) — HTTP and gRPC serving endpoints, auth, and `SIGHUP` hot-swaps
 - [Getting started](../guides/getting-started.md) — end-to-end churn walkthrough
 - [Security and trust model](../security.md) — trust boundaries and `--trust-unsafe-flavors`

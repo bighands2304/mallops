@@ -51,7 +51,7 @@ The block is never cached (`CachePolicy::Uncacheable`): it runs on every `mallop
 | `trust_unsafe_flavors` | both | `false` | Same as `mallops serve --trust-unsafe-flavors`. |
 | `auth_token_secret` | both | none | Name (`[A-Za-z0-9_]+`) of the secret holding the bearer token, as in `serve` (read from `MALLOPS_SECRET_<NAME>`); checked before anything is started. Only the name, never the value, is written to the record. `${secret:…}` inline in `with:` is rejected. |
 | `ready_timeout_secs` | both | `60` | How long to wait for `GET /ready` (at least `1`). |
-| `image` | docker | required | Image that has `mallops` in its `PATH` (a non-empty string). |
+| `image` | docker | required | Image that has `mallops` (≥ 0.2.0) in its `PATH` (a non-empty string), unless `mallops_bin` is set. |
 | `mallops_bin` | docker | none | Host path of a `mallops` binary, mounted read-only at `/usr/local/bin/mallops`. |
 
 There are no free-form server arguments: unknown keys are rejected.
@@ -87,7 +87,7 @@ A JSON record, also written to `.mallops-deploy/<name>.json` next to the pipelin
 
 ### `std/deploy.local`
 
-1. Runs `mallops -f <pipeline> serve <package> --host H --port P …` in its own process group, with
+1. Runs `mallops -f <pipeline> serve <package> --transport http --host H --port P …` in its own process group, with
    stdin closed and stdout/stderr appended to `.mallops-deploy/<name>.log`. The process outlives
    `mallops run`. Of the environment only `MALLOPS_SECRET_<auth_token_secret>` is passed on among the
    `MALLOPS_SECRET_*` variables; the others are removed.
@@ -106,8 +106,8 @@ A JSON record, also written to `.mallops-deploy/<name>.json` next to the pipelin
 2. Mounts, all read-only (`--mount type=bind,…,readonly`): the local artifact store at `/store`, the
    generated pipeline at `/deploy/mallops.yaml`, and, with `mallops_bin`, that host binary at
    `/usr/local/bin/mallops`. Paths containing `,` are rejected.
-3. Runs `mallops -f /deploy/mallops.yaml serve <package> --host 0.0.0.0 --port 8080` in the container
-   (so the image must have `mallops` in its `PATH`, or you give `mallops_bin`; a binary built on the
+3. Runs `mallops -f /deploy/mallops.yaml serve <package> --transport http --host 0.0.0.0 --port 8080` in the container
+   (so the image must have `mallops` ≥ 0.2.0 in its `PATH`, or you give `mallops_bin`; a binary built on the
    host must match the image's libc).
 4. With `auth_token_secret`, passes `-e MALLOPS_SECRET_<NAME>` **without a value**: docker reads it
    from the environment of `mallops run`, so the token never appears in the command line, the
@@ -155,6 +155,7 @@ deployment (and `<name>.pipeline.yaml` for `docker`). It is per machine and outs
 - **Logs are never rotated:** `<name>.log` grows by appending; truncate or delete it yourself.
 - **`std/deploy.local` is Unix only** (process groups and signals); elsewhere it fails with a clear error.
 - **`std/deploy.docker` needs a `local` store** (bind-mounted): with `memory` or `object` stores it fails with `needs store: { kind: local }`. The `docker` CLI must be installed and the daemon reachable.
+- **HTTP transport only in v0.2:** `std/deploy.local` and `std/deploy.docker` always start `mallops serve` with `--transport http` (even if `serve.transport: grpc` is configured in `mallops.yaml`), because their readiness and liveness probes use HTTP `/ready` and `/health`. Deploying gRPC endpoints is planned for v0.3.
 - **Probes are plain HTTP/1.0 `GET`s** with a 2 s timeout, always against `127.0.0.1` when `host` is a wildcard.
 - **Same `name`, same record:** two nodes (or pipelines in the same directory) with the same `name` act on the same record; see [Redeploy](#redeploy-and-idempotency).
 - **Garbage-collection roots are local to this pipeline and machine:** [`mallops gc`](cli.md#mallops-gc)

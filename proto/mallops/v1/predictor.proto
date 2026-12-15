@@ -1,0 +1,28 @@
+// gRPC transport of `mallops serve --transport grpc`.
+//
+// The payload is the same JSON as the body of HTTP `POST /predict`: one object is one row and
+// returns one object; an array of objects is a batch and returns an array in the same order.
+// The JSON stays opaque bytes so the API does not depend on any data format.
+// Liveness/readiness: the standard `grpc.health.v1.Health` service (`""` and
+// `mallops.v1.Predictor`), NOT_SERVING until the first package is loaded.
+syntax = "proto3";
+
+package mallops.v1;
+
+// Predictions of the served package.
+service Predictor {
+  // One row or a batch of rows; auth with metadata `authorization: Bearer <token>` when enabled.
+  rpc Predict(PredictRequest) returns (PredictResponse);
+}
+
+// Input rows.
+message PredictRequest {
+  // UTF-8 JSON: an object (one row) or an array of objects (a batch).
+  bytes json = 1;
+}
+
+// Predictions.
+message PredictResponse {
+  // UTF-8 JSON: an object for a one-row request, else an array in request order.
+  bytes json = 1;
+}

@@ -124,6 +124,7 @@ impl PipelineBuilder {
             package: package.into(),
             host: default_host(),
             port: default_port(),
+            transport: Default::default(),
         });
         self
     }

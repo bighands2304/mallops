@@ -97,11 +97,11 @@ Built-in protections in `mallops serve` (see the [`mallops serve` reference](ref
 
 - Binds to `127.0.0.1:8080` by default.
 - Enforces body-size, request-timeout, concurrency, bearer-auth, and unsafe-flavor gates.
-- Leaves `GET /health` and `GET /ready` unauthenticated so liveness and readiness probes stay healthy under load.
+- Leaves `GET /health`, `GET /ready` and the gRPC `grpc.health.v1.Health` service unauthenticated so liveness and readiness probes stay healthy under load.
 - Never logs request/response bodies and never echoes internal `500` details to clients.
 
 !!! warning "Do not expose `mallops serve` without a reverse proxy"
-    `mallops serve` speaks plain HTTP/1.1 with **no TLS, no connection caps, no rate limiting, and no header-read timeouts**.
+    `mallops serve` speaks plain HTTP/1.1 (or plaintext HTTP/2 for gRPC with `--transport grpc`) with **no TLS, no connection caps, no rate limiting, and no header-read timeouts**.
     Never expose it directly to untrusted networks.
 
 !!! tip "Recommended production setup"

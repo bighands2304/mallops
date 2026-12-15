@@ -33,15 +33,16 @@ pub(crate) enum Cmd {
 
 /// What the lineage says about one run.
 #[derive(Default)]
-struct Run {
-    id: String,
+pub(crate) struct Run {
+    pub(crate) id: String,
     /// Empty until the `run_started` event is seen.
-    started_at: String,
-    status: String,
+    pub(crate) started_at: String,
+    /// `running` until the `run_finished` event is seen.
+    pub(crate) status: String,
     /// `config_hash` of every started node.
-    hashes: BTreeMap<String, String>,
+    pub(crate) hashes: BTreeMap<String, String>,
     /// Artifact ids per node.
-    artifacts: BTreeMap<String, BTreeSet<String>>,
+    pub(crate) artifacts: BTreeMap<String, BTreeSet<String>>,
 }
 
 /// Runs `cmd` against the store and lineage sink configured by `file`.
@@ -56,7 +57,9 @@ pub(crate) fn runs(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
     let store = open_existing_store(base, &cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
     rt.block_on(async {
-        let all = load_runs(&*store, source.map(|p| base.join(p)).as_deref()).await?;
+        let all = load_runs(&*store, source.map(|p| base.join(p)).as_deref(), false)
+            .await?
+            .runs;
         match cmd {
             Cmd::List { json } => list(&*store, all, json).await,
             Cmd::Compare { a, b, json } => compare(&*store, &all, &a, &b, json).await,
@@ -64,18 +67,36 @@ pub(crate) fn runs(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
     })
 }
 
-/// Every run of the lineage source (`sqlite` database, or the `json` documents of the store),
-/// folded in one pass; runs without a `run_started` event are skipped with a warning.
-async fn load_runs(store: &dyn ArtifactStore, sqlite: Option<&Path>) -> anyhow::Result<Vec<Run>> {
+/// The runs of the lineage and how many records had to be skipped.
+pub(crate) struct Loaded {
+    pub(crate) runs: Vec<Run>,
+    /// Malformed documents or events, and runs without `run_started` (each also warned about).
+    pub(crate) skipped: usize,
+}
+
+/// Every run of the lineage source, folded in one pass; unreadable records and runs without a
+/// `run_started` event are skipped with a warning and counted. `sqlite` is the database (when
+/// configured); the `json` documents of the store are read when there is no database, or always
+/// with `union` (`gc` must not miss a run because the sink changed), deduplicated by run id.
+pub(crate) async fn load_runs(
+    store: &dyn ArtifactStore,
+    sqlite: Option<&Path>,
+    union: bool,
+) -> anyhow::Result<Loaded> {
     let mut events = Vec::new();
+    let mut skipped = 0;
     if let Some(path) = sqlite {
         for body in mallops_std::read_events(path)? {
             match serde_json::from_str::<Value>(&body) {
                 Ok(v) => events.push(v),
-                Err(e) => eprintln!("warning: skipping a malformed lineage event: {e}"),
+                Err(e) => {
+                    skipped += 1;
+                    eprintln!("warning: skipping a malformed lineage event: {e}");
+                }
             }
         }
-    } else {
+    }
+    if sqlite.is_none() || union {
         for key in store.list_meta(&RelPath::parse("runs")?).await? {
             let is_run = key
                 .as_str()
@@ -90,13 +111,17 @@ async fn load_runs(store: &dyn ArtifactStore, sqlite: Option<&Path>) -> anyhow::
             };
             match serde_json::from_slice::<Value>(&bytes) {
                 Ok(doc) => events.extend(doc["events"].as_array().cloned().unwrap_or_default()),
-                Err(e) => eprintln!("warning: skipping {key}: {e}"),
+                Err(e) => {
+                    skipped += 1;
+                    eprintln!("warning: skipping {key}: {e}");
+                }
             }
         }
     }
     let mut runs: BTreeMap<String, Run> = BTreeMap::new();
     for ev in &events {
         let Some(id) = ev["run"].as_str() else {
+            skipped += 1;
             continue;
         };
         let str_of = |k: &str| ev[k].as_str().unwrap_or_default().to_owned();
@@ -120,16 +145,18 @@ async fn load_runs(store: &dyn ArtifactStore, sqlite: Option<&Path>) -> anyhow::
             _ => {}
         }
     }
-    Ok(runs
+    let runs = runs
         .into_values()
         .filter(|r| {
             let started = !r.started_at.is_empty();
             if !started {
+                skipped += 1;
                 eprintln!("warning: skipping run {}: no run_started event", r.id);
             }
             started
         })
-        .collect())
+        .collect();
+    Ok(Loaded { runs, skipped })
 }
 
 /// `<node>.<metric>` numbers of the `kind: metrics` artifacts of `run`.

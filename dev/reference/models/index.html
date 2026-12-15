@@ -1968,7 +1968,7 @@ and <strong>inputs</strong>; <code>history</code> lists the transitions, oldest 
 </tr>
 <tr>
 <td><code>config error: concurrent register of model `&lt;NAME&gt;` version &lt;N&gt;, retry</code></td>
-<td>The version key appeared between listing and writing (see Limits).</td>
+<td>The version key was taken by a concurrent <code>register</code> between listing and writing; re-run (see Limits).</td>
 </tr>
 <tr>
 <td><code>artifact store error: store backend error: malformed registry entry `&lt;KEY&gt;`: …</code></td>
@@ -1977,7 +1977,7 @@ and <strong>inputs</strong>; <code>history</code> lists the transitions, oldest 
 </tbody>
 </table>
 <h2 id="storage-format">Storage format<a class="headerlink" href="#storage-format" title="Permanent link">&para;</a></h2>
-<p>Both kinds of files are written through the store's <code>put_meta</code> (on <code>LocalStore</code> under <code>meta/</code>):</p>
+<p>Stage files are written through the store's <code>put_meta</code> and version files through the create-only <code>put_meta_if_absent</code> (on <code>LocalStore</code> under <code>meta/</code>):</p>
 <table>
 <thead>
 <tr>
@@ -2000,10 +2000,12 @@ and <strong>inputs</strong>; <code>history</code> lists the transitions, oldest 
 (<a href="https://github.com/bighands2304/mallops/issues/130"><code>#130</code></a>).</p>
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>One writer per model.</strong> <code>register</code> refuses to overwrite an existing version
-  (<code>concurrent register, retry</code>), but the check is not atomic: two concurrent <code>register</code> calls on the
-  same model can still overwrite each other. A compare-and-swap in the store arrives with
-  <a href="https://github.com/bighands2304/mallops/issues/120"><code>#120</code></a>. Stage promotions are append-only and
+<li><strong>Concurrent <code>register</code>.</strong> <code>register</code> writes the version key with the store's create-only
+  <code>put_meta_if_absent</code> (<a href="../../adr/0013-store-delete-list-and-cas/">ADR-0013</a>),
+  so two concurrent calls on the same model never overwrite each other: one gets the version, the
+  other fails with <code>concurrent register, retry</code> and can be re-run. This is atomic on <code>LocalStore</code>,
+  <code>MemoryStore</code> and <code>ObjectArtifactStore</code>; a custom store that keeps the default
+  <code>put_meta_if_absent</code> is correct only with a single writer. Stage promotions are append-only and
   safe to run concurrently, though concurrent promotions to <code>production</code> resolve by ULID order.</li>
 <li>Stage changes do not redeploy automatically: a running <a href="../serve/"><code>mallops serve</code></a> started with
   <code>model:&lt;name&gt;@&lt;stage&gt;</code> switches to the newly promoted version only after receiving <code>SIGHUP</code> on

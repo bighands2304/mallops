@@ -49,8 +49,8 @@ The block is never cached (`CachePolicy::Uncacheable`): it runs on every `mallop
 | `host` | both | `127.0.0.1` | Bind address (docker: host side of the published port; the server inside binds `0.0.0.0:8080`). Must not be empty. |
 | `port` | both | `8080` | Port; `0` is rejected (the endpoint must be known). |
 | `trust_unsafe_flavors` | both | `false` | Same as `mallops serve --trust-unsafe-flavors`. |
-| `auth_token_secret` | both | none | Name of the secret holding the bearer token, as in `serve` (read from `MALLOPS_SECRET_<NAME>`); checked before anything is started and never written to the record. |
-| `ready_timeout_secs` | both | `60` | How long to wait for `GET /ready`. |
+| `auth_token_secret` | both | none | Name (`[A-Za-z0-9_]+`) of the secret holding the bearer token, as in `serve` (read from `MALLOPS_SECRET_<NAME>`); checked before anything is started. Only the name, never the value, is written to the record. `${secret:…}` inline in `with:` is rejected. |
+| `ready_timeout_secs` | both | `60` | How long to wait for `GET /ready` (at least `1`). |
 | `image` | docker | required | Image that has `mallops` in its `PATH` (a non-empty string). |
 | `mallops_bin` | docker | none | Host path of a `mallops` binary, mounted read-only at `/usr/local/bin/mallops`. |
 
@@ -70,7 +70,7 @@ A JSON record, also written to `.mallops-deploy/<name>.json` next to the pipelin
 }
 ```
 
-`pid` is set for `local`; For `docker` the record has `container` (name) and `image` instead of `pid`:
+`pid` is set for `local`; for `docker` the record has `container` (name) and `image` instead of `pid`:
 
 ```json
 {
@@ -89,7 +89,8 @@ A JSON record, also written to `.mallops-deploy/<name>.json` next to the pipelin
 
 1. Runs `mallops -f <pipeline> serve <package> --host H --port P …` in its own process group, with
    stdin closed and stdout/stderr appended to `.mallops-deploy/<name>.log`. The process outlives
-   `mallops run`.
+   `mallops run`. Of the environment only `MALLOPS_SECRET_<auth_token_secret>` is passed on among the
+   `MALLOPS_SECRET_*` variables; the others are removed.
 2. Polls `GET /ready` until it returns `200`, the child exits, or `ready_timeout_secs` elapses. On
    failure the process group is killed, no record is written and the error carries the last ~20
    lines of the log.
@@ -125,9 +126,11 @@ earlier failed start (no record) is cleaned up the same way.
 - Same `name`, record present, and the server still answers with the same package → nothing is
   restarted; the existing record is returned. For `local` the `/health` `pid` must also match the
   record; for `docker` the owned container must be running and the `endpoint` and `image` unchanged
-  (changing `image`, `host` or `port` redeploys).
-- Otherwise the old deployment is stopped and a new one started, so promoting a new package and
-  re-running the pipeline replaces the server.
+  (changing `image`, `host` or `port` redeploys). A change of `auth_token_secret` or
+  `trust_unsafe_flavors` also redeploys: both are kept in the record (the secret by name only).
+- Otherwise the old deployment is stopped, whatever its target (`local` or `docker`), and its record
+  removed; then a new one is started, so promoting a new package and re-running the pipeline
+  replaces the server. If the new start fails, no record is left.
 - Two nodes with the same `name` act on the same record; give each deployment a unique name.
 
 ## Stopping: `mallops deploy stop <name>`
@@ -145,7 +148,7 @@ the ownership-label check; a container that no longer exists just drops the reco
 ## State directory
 
 `<directory of the pipeline file>/.mallops-deploy/` holds `<name>.json` and `<name>.log` per
-deployment. It is per machine and outside the artifact store: add it to `.gitignore`.
+deployment (and `<name>.pipeline.yaml` for `docker`). It is per machine and outside the artifact store: add it to `.gitignore`.
 
 ## Limits
 

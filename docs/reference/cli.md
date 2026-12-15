@@ -30,7 +30,7 @@ Global flags are accepted either before or after the subcommand.
 | [`serve`](#mallops-serve) | Yes | Flavor-dependent | No | Serve a packaged model over HTTP (see [`mallops serve`](serve.md)). |
 | [`models`](#mallops-models) | Yes | No | Yes (registry only) | Model registry: register, list, show, promote (see [`mallops models`](models.md)). |
 | [`runs`](#mallops-runs) | Yes | No | No | List and compare recorded pipeline runs (lineage, config, artifacts, metrics). |
-| [`deploy`](#mallops-deploy) | Yes | Yes (stops processes/containers) | No | Stop a deployment started by a `std/deploy.*` block (see [`std/deploy`](deploy.md)). |
+| [`deploy`](#mallops-deploy) | Directory only | Yes (stops processes/containers) | No | Stop a deployment started by a `std/deploy.*` block (see [`std/deploy`](deploy.md)). |
 | [`graph`](#mallops-graph) | Yes | No | No | Print the validated DAG as Mermaid or Graphviz DOT. |
 | [`blocks list`](#mallops-blocks-list) | No | No | No | List every block registered in the CLI. |
 | [`store verify`](#mallops-store-verify) | Yes | No | No | Recompute and verify the BLAKE3 digest of a stored artifact. |

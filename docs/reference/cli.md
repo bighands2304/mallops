@@ -413,7 +413,7 @@ mallops gc [-f <FILE>] [--keep-last <N>] [--older-than <DUR>] [--grace <DUR>] [-
 | `--keep-last <N>` | none | Keep the `N` most recent runs (by `started_at`). |
 | `--older-than <DUR>` | none | Prune runs older than `<DUR>` (`<n>s\|m\|h\|d`, e.g. `30m`, `24h`, `7d`). |
 | `--grace <DUR>` | `1h` | Never delete artifacts whose store write time is newer than `<DUR>` (`<n>s\|m\|h\|d`). Pass `--grace 0s` explicitly to disable. |
-| `--dry-run` | `true` (default) | Report what would be deleted without modifying the store. Conflicts with `--delete`. |
+| `--dry-run` | `true` (default) | Report what would be deleted without modifying the store (`.tmp/` entries of `local` stores are not counted). Conflicts with `--delete`. |
 | `--delete` | `false` | Delete unreferenced artifacts, stale cache entries, and (on `local` stores) old `.tmp/` entries. Conflicts with `--dry-run`. |
 
 - **Retained runs:** without `--keep-last` or `--older-than`, all recorded runs are kept. With `--keep-last N`, the `N` most recent runs by `started_at` are kept. With `--older-than DUR`, runs newer than `DUR` are kept. With both, a run is pruned only if it is outside the last `N` **and** older than `DUR`. Runs without a `run_finished` event are always kept.

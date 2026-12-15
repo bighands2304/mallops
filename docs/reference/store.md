@@ -64,7 +64,7 @@ backend supports it.
 - **Ghost runs in `mallops runs`:** `mallops gc` keeps `runs/<id>/lineage.json` and `runs/<id>/config.json`. Pruned runs remain visible in `mallops runs list` and `compare`, even though their artifacts are gone (reading their metrics prints a warning per missing artifact).
 - **Leftovers:** on `local`, `--delete` purges `.tmp/` entries (interrupted writes or deletes, including read-only directories) older than `--grace` (default `1h`). On `object`, orphaned payload keys without a `manifest.json` are **not** cleaned up by `mallops gc`; use bucket lifecycle rules if needed.
 - **No lock (concurrency):** v0.2 does not lock the store between `mallops run` and `mallops gc`. Do **not** run `gc` while a pipeline run is writing to the same store. The `--grace` window protects recently written artifacts only; it does not cover deduplicated `put`s of old artifacts, cache hits, or long single-file writes whose `.tmp/` mtime does not advance.
-- **Shared stores and other machines:** `mallops gc` only inspects `.mallops-deploy/` and any configured `sqlite` database belonging to the pipeline passed with `-f`. Deployments or SQLite databases on other machines or from other pipelines sharing the same store are not roots.
+- **Other machines and pipelines:** see the [deploy limits](deploy.md#limits) for what `gc` cannot see.
 
 ## Limits
 

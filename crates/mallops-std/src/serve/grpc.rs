@@ -10,8 +10,9 @@ use tonic::transport::Server as TonicServer;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Code, Request, Response, Status};
 use tonic_health::ServingStatus;
+use tonic_health::server::HealthReporter;
 
-use super::{Fail, Guard, ServeHandle, answer, authorized, internal};
+use super::{Fail, Guard, ServeHandle, answer, internal};
 
 // Generated from `proto/mallops/v1/predictor.proto` (see `tests::pb_up_to_date`); never edit.
 #[rustfmt::skip]
@@ -20,7 +21,7 @@ pub(super) mod pb {
     include!("pb/mallops.v1.rs");
 }
 
-use pb::predictor_server::{Predictor, PredictorServer};
+use pb::predictor_server::{Predictor, PredictorServer, SERVICE_NAME};
 use pb::{PredictRequest, PredictResponse};
 
 const PATH: &str = "/mallops.v1.Predictor/Predict";
@@ -59,20 +60,11 @@ impl Predictor for Svc {
 impl Svc {
     /// Auth, concurrency permit and the shared `/predict` logic.
     async fn admit(&self, req: Request<PredictRequest>) -> Result<Vec<u8>, Fail> {
-        if let Some(want) = &self.guard.token {
-            let bearer = req
-                .metadata()
-                .get("authorization")
-                .and_then(|v| v.to_str().ok());
-            if !authorized(bearer, want) {
-                let msg = "missing or invalid bearer token";
-                return Err((StatusCode::UNAUTHORIZED, msg.into()));
-            }
-        }
-        let Ok(_permit) = self.guard.permits.try_acquire() else {
-            let msg = "too many concurrent requests";
-            return Err((StatusCode::SERVICE_UNAVAILABLE, msg.into()));
-        };
+        let bearer = req
+            .metadata()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok());
+        let _permit = self.guard.check(bearer)?;
         let value = answer(&self.handle, &req.into_inner().json).await?;
         serde_json::to_vec(&value).map_err(|e| internal(Error::Runtime(e.to_string())))
     }
@@ -90,6 +82,17 @@ fn status((code, msg): Fail) -> Status {
     Status::new(code, msg)
 }
 
+/// Sets `""` and `mallops.v1.Predictor` to SERVING (`up`) or NOT_SERVING.
+async fn set_health(r: &HealthReporter, up: bool) {
+    let s = if up {
+        ServingStatus::Serving
+    } else {
+        ServingStatus::NotServing
+    };
+    r.set_service_status("", s).await;
+    r.set_service_status(SERVICE_NAME, s).await;
+}
+
 /// Serves `Predict` and the health service on `listener` until `shutdown` resolves.
 pub(super) async fn run(
     handle: ServeHandle,
@@ -99,21 +102,18 @@ pub(super) async fn run(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
     let (reporter, health) = tonic_health::server::health_reporter();
-    // The reporter starts `""` as SERVING: both names say NOT_SERVING until the first load.
-    reporter
-        .set_service_status("", ServingStatus::NotServing)
-        .await;
-    reporter.set_not_serving::<PredictorServer<Svc>>().await;
+    // The reporter starts `""` as SERVING: both names follow the load state before serving.
     let mut loaded = handle.0.loaded.subscribe();
-    tokio::spawn(async move {
-        // `wait_for` sees a load that finished before this task started; `Err` = server gone.
-        if loaded.wait_for(|l| *l).await.is_ok() {
-            reporter
-                .set_service_status("", ServingStatus::Serving)
-                .await;
-            reporter.set_serving::<PredictorServer<Svc>>().await;
-        }
-    });
+    let up = *loaded.borrow_and_update();
+    set_health(&reporter, up).await;
+    if !up {
+        tokio::spawn(async move {
+            // `wait_for` sees a load that finished before this task started; `Err` = server gone.
+            if loaded.wait_for(|l| *l).await.is_ok() {
+                set_health(&reporter, true).await;
+            }
+        });
+    }
     let predictor =
         PredictorServer::new(Svc { handle, guard }).max_decoding_message_size(max_body_bytes);
     TonicServer::builder()

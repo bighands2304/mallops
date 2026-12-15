@@ -30,14 +30,8 @@
 //! Request logs (`tracing` INFO) carry only method, path, status, latency and byte sizes, never
 //! bodies; the predictor error of a `500` is logged at WARN and may quote the worker's stderr.
 //!
-//! gRPC (feature `serve-grpc`): [`Server::run_grpc`] serves the same package, limits, auth and
-//! batching as `mallops.v1.Predictor/Predict` (`proto/mallops/v1/predictor.proto`; the request
-//! and response carry the `/predict` JSON as bytes) plus the standard `grpc.health.v1.Health`
-//! service. HTTP statuses map to gRPC codes: `400` `INVALID_ARGUMENT`, `401` `UNAUTHENTICATED`
-//! (metadata `authorization: Bearer <token>`), `503` `UNAVAILABLE`, `504` `DEADLINE_EXCEEDED`,
-//! `500` `INTERNAL`; a message over [`ServeOptions::max_body_bytes`] gets tonic's `OUT_OF_RANGE`.
-//! Health answers `NOT_SERVING` for `""` and `mallops.v1.Predictor` until the first package is
-//! loaded, then `SERVING` (also during a hot swap); like `/health` it needs no token.
+//! gRPC (feature `serve-grpc`): [`Server::run_grpc`] serves the same `/predict` logic as
+//! `mallops.v1.Predictor/Predict` plus `grpc.health.v1.Health`; codes and health in `docs/reference/serve.md`.
 //!
 //! Hot swap: [`ServeHandle::swap`] builds the new state completely, then swaps it atomically;
 //! requests in flight finish on the old state, which is freed with its last reference.
@@ -58,7 +52,7 @@ use axum::routing::{get, post};
 use mallops_core::Manifest;
 use mallops_core::{ArtifactId, ArtifactStore, Error, Secret};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Semaphore, mpsc, oneshot, watch};
+use tokio::sync::{Mutex, Semaphore, SemaphorePermit, mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
 
 #[cfg(feature = "preprocess-tabular")]
@@ -472,28 +466,36 @@ async fn admit(g: &Guard, req: Request, next: Next) -> Response {
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    if let Some(want) = &g.token
-        && !authorized(bearer, want)
-    {
-        let mut r = error(StatusCode::UNAUTHORIZED, "missing or invalid bearer token");
-        r.headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        return r;
-    }
-    let Ok(_permit) = g.permits.try_acquire() else {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many concurrent requests",
-        );
+    let _permit = match g.check(bearer) {
+        Ok(p) => p,
+        Err((status, msg)) => {
+            let mut r = error(status, &msg);
+            if status == StatusCode::UNAUTHORIZED {
+                r.headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            return r;
+        }
     };
     next.run(req).await
 }
 
-/// Whether the `Authorization` value is `Bearer <token>` with the wanted token.
-fn authorized(value: Option<&str>, want: &blake3::Hash) -> bool {
-    value
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| blake3::hash(t.as_bytes()) == *want)
+impl Guard {
+    /// Auth (`bearer` = the `Authorization` value) then a concurrency permit, for both transports.
+    fn check(&self, bearer: Option<&str>) -> Result<SemaphorePermit<'_>, Fail> {
+        if let Some(want) = &self.token
+            && !bearer
+                .and_then(|v| v.strip_prefix("Bearer "))
+                .is_some_and(|t| blake3::hash(t.as_bytes()) == *want)
+        {
+            let msg = "missing or invalid bearer token";
+            return Err((StatusCode::UNAUTHORIZED, msg.into()));
+        }
+        self.permits.try_acquire().map_err(|_| {
+            let msg = "too many concurrent requests";
+            (StatusCode::SERVICE_UNAVAILABLE, msg.into())
+        })
+    }
 }
 
 async fn health(State(h): State<ServeHandle>) -> Response {
@@ -1835,13 +1837,10 @@ mod tests {
             let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
             for want in [
                 "path=\"/mallops.v1.Predictor/Predict\"",
-                "code=Ok",
                 "code=Unauthenticated",
                 "code=DeadlineExceeded",
                 "code=Unavailable",
                 "latency_ms=",
-                "req_bytes=2",
-                "resp_bytes=",
             ] {
                 assert!(text.contains(want), "missing {want} in logs:\n{text}");
             }

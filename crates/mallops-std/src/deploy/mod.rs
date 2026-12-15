@@ -8,11 +8,22 @@
 //! store. Because it needs the `mallops` binary, blocks are registered with
 //! [`register_deploy`], not by `register_std`.
 
+// ponytail: `deploy.local` is Unix-only, so with only that feature on another OS the shared
+// probe/readiness helpers have no caller; one allow instead of a cfg on each of them.
+#![cfg_attr(
+    not(any(unix, feature = "deploy-docker")),
+    allow(dead_code, unused_imports)
+)]
+
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
-use mallops_core::{BlockRegistry, Error};
+use mallops_core::{
+    ArtifactKind, BlockOutcome, BlockRegistry, BoxFuture, Context, DraftPayload, Error, Manifest,
+    OutputDraft, OutputDrafts,
+};
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
@@ -85,6 +96,24 @@ pub(crate) struct Record {
     /// Image (`docker`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) image: Option<String>,
+    /// Name (not value) of the auth token secret the server was started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_token_secret: Option<String>,
+    /// Whether the server was started with `--trust-unsafe-flavors`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) trust_unsafe_flavors: bool,
+}
+
+impl Record {
+    /// Whether `self` (the running deployment) was started with the same settings as `want`.
+    pub(crate) fn same_config(&self, want: &Record) -> bool {
+        self.target == want.target
+            && self.package == want.package
+            && self.endpoint == want.endpoint
+            && self.image == want.image
+            && self.auth_token_secret == want.auth_token_secret
+            && self.trust_unsafe_flavors == want.trust_unsafe_flavors
+    }
 }
 
 /// Common `with:` of the deploy blocks.
@@ -117,17 +146,42 @@ fn default_ready_timeout() -> u64 {
     60
 }
 
+/// `name` must be 1-63 characters of `[a-z0-9_-]` (it becomes a file and container name).
+fn check_name(name: &str) -> Result<(), Error> {
+    let ok = !name.is_empty()
+        && name.len() <= 63
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Config(
+            "`name` must be 1-63 characters of [a-z0-9_-]".into(),
+        ))
+    }
+}
+
 impl Common {
-    pub(crate) fn check(&self) -> Result<(), Error> {
-        let ok_name = !self.name.is_empty()
-            && self.name.len() <= 63
-            && self
-                .name
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
-        if !ok_name {
+    /// Parses and checks a block config (`validate_config`); secrets only via
+    /// `auth_token_secret`, never inline.
+    pub(crate) fn parse(config: &serde_json::Value) -> Result<Self, Error> {
+        if config.to_string().contains("${secret:") {
             return Err(Error::Config(
-                "`name` must be 1-63 characters of [a-z0-9_-]".into(),
+                "`${secret:...}` is not supported in deploy config: use `auth_token_secret`".into(),
+            ));
+        }
+        let c: Self =
+            serde_json::from_value(config.clone()).map_err(|e| Error::Config(e.to_string()))?;
+        c.check()?;
+        Ok(c)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        check_name(&self.name)?;
+        if self.ready_timeout_secs == 0 {
+            return Err(Error::Config(
+                "`ready_timeout_secs` must be at least 1".into(),
             ));
         }
         if self.port == 0 {
@@ -136,34 +190,122 @@ impl Common {
         if self.host.is_empty() {
             return Err(Error::Config("`host` must not be empty".into()));
         }
-        if self.auth_token_secret.as_deref() == Some("") {
+        if let Some(n) = &self.auth_token_secret
+            && (n.is_empty() || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        {
             return Err(Error::Config(
-                "`auth_token_secret` must not be empty".into(),
+                "`auth_token_secret` must be a name of [A-Za-z0-9_]".into(),
             ));
         }
         Ok(())
     }
 
-    /// `host:port` the server answers on; a wildcard bind is probed on loopback.
-    pub(crate) fn probe_addr(&self) -> String {
-        probe_addr(&self.host, self.port)
+    pub(crate) fn endpoint(&self) -> String {
+        format!("http://{}:{}", bracket(&self.host), self.port)
     }
 
-    pub(crate) fn endpoint(&self) -> String {
-        format!("http://{}:{}", self.host, self.port)
+    /// The record of a deployment started with this config (`pid` / `container` are the caller's).
+    pub(crate) fn record(&self, target: &str, package: &str) -> Record {
+        Record {
+            target: target.into(),
+            name: self.name.clone(),
+            package: package.into(),
+            endpoint: self.endpoint(),
+            pid: None,
+            container: None,
+            image: self.image.clone().filter(|_| target == "docker"),
+            auth_token_secret: self.auth_token_secret.clone(),
+            trust_unsafe_flavors: self.trust_unsafe_flavors,
+        }
     }
 }
 
-fn probe_addr(host: &str, port: u16) -> String {
-    let host = if matches!(host, "0.0.0.0" | "::" | "[::]") {
-        "127.0.0.1"
-    } else {
-        host
-    };
+/// `host` as it appears in `host:port`: IPv6 literals in brackets.
+pub(crate) fn bracket(host: &str) -> Cow<'_, str> {
     if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
+        Cow::Owned(format!("[{host}]"))
     } else {
-        format!("{host}:{port}")
+        Cow::Borrowed(host)
+    }
+}
+
+/// `host:port` the server answers on; a wildcard bind is probed on loopback.
+pub(crate) fn probe_addr(host: &str, port: u16) -> String {
+    let host = match host {
+        "0.0.0.0" => "127.0.0.1",
+        "::" | "[::]" => "::1",
+        h => h,
+    };
+    format!("{}:{port}", bracket(host))
+}
+
+/// Fails fast, before anything is started: the host has a state directory and the token exists.
+pub(crate) fn preflight(
+    l: &Launcher,
+    cfg: &Common,
+    ctx: &Context,
+    block: &str,
+) -> Result<(), Error> {
+    if l.state_dir.as_os_str().is_empty() {
+        return Err(Error::Runtime(format!(
+            "{block} needs a pipeline file to locate its state"
+        )));
+    }
+    if let Some(name) = &cfg.auth_token_secret {
+        ctx.secret(name)?;
+    }
+    Ok(())
+}
+
+/// The `deployment` output (the record as JSON).
+pub(crate) fn outcome(record: &Record) -> Result<BlockOutcome, Error> {
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
+    let draft = OutputDraft::new(
+        Manifest::new(ArtifactKind::Blob, "json"),
+        DraftPayload::Bytes(bytes),
+    );
+    Ok(BlockOutcome::Produced(
+        OutputDrafts::new().with("deployment", draft),
+    ))
+}
+
+/// Writes `<state_dir>/<name>.json`.
+pub(crate) fn write_record(state_dir: &Path, record: &Record) -> Result<(), Error> {
+    let path = state_file(state_dir, &record.name, "json");
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
+    std::fs::write(&path, bytes).map_err(|e| Error::Runtime(format!("{}: {e}", path.display())))
+}
+
+/// Polls `GET /ready` until it reports `package`, for at most `timeout_secs`. `alive` runs before
+/// each poll and fails when the server (process / container) is gone.
+pub(crate) async fn wait_ready<'a>(
+    ctx: &Context,
+    probe: &str,
+    package: &str,
+    timeout_secs: u64,
+    poll: Duration,
+    alive: impl Fn() -> BoxFuture<'a, Result<(), Error>>,
+) -> Result<(), Error> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        if ctx.cancel().is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        alive().await?;
+        if let Ok((200, body)) = http_get(probe, "/ready").await
+            && serde_json::from_str::<serde_json::Value>(&body)
+                .is_ok_and(|v| v["package"] == package)
+        {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Error::Runtime(format!(
+                "server not ready after {timeout_secs}s"
+            )));
+        }
+        tokio::time::sleep(poll).await;
     }
 }
 
@@ -191,7 +333,8 @@ pub(crate) async fn http_get(addr: &str, path: &str) -> Result<(u16, String), Er
         s.write_all(format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes())
             .await?;
         let mut raw = Vec::new();
-        s.read_to_end(&mut raw).await?;
+        // A stranger on the port must not make us buffer without bound.
+        (&mut s).take(64 * 1024).read_to_end(&mut raw).await?;
         Ok::<_, std::io::Error>(raw)
     };
     let raw = tokio::time::timeout(Duration::from_secs(2), work)
@@ -228,6 +371,7 @@ pub(crate) async fn health(addr: &str) -> Option<serde_json::Value> {
 /// [`Error::Config`] if there is no such deployment, [`Error::Runtime`] on I/O failure or when
 /// the process cannot be stopped.
 pub async fn stop(state_dir: &Path, name: &str) -> Result<String, Error> {
+    check_name(name)?;
     let record = read_record(state_dir, name)?
         .ok_or_else(|| Error::Config(format!("no deployment named `{name}`")))?;
     let note = match record.target.as_str() {
@@ -272,8 +416,35 @@ mod tests {
     }
 
     #[test]
+    fn secret_name_timeout_and_inline_secrets_are_rejected() {
+        let ok = |v: serde_json::Value| Common::parse(&v);
+        assert!(ok(serde_json::json!({"name": "a", "auth_token_secret": "TOK_1"})).is_ok());
+        for bad in ["", "A B", "FOO=bar"] {
+            assert!(ok(serde_json::json!({"name": "a", "auth_token_secret": bad})).is_err());
+        }
+        assert!(ok(serde_json::json!({"name": "a", "ready_timeout_secs": 0})).is_err());
+        assert!(ok(serde_json::json!({"name": "${secret:X}"})).is_err());
+    }
+
+    #[test]
+    fn config_change_is_detected_and_ipv6_is_bracketed() {
+        let mut c = common("a", 80);
+        let old = c.record("local", "P");
+        assert!(old.same_config(&c.record("local", "P")));
+        c.auth_token_secret = Some("T".into());
+        assert!(!old.same_config(&c.record("local", "P")));
+        c.auth_token_secret = None;
+        c.trust_unsafe_flavors = true;
+        assert!(!old.same_config(&c.record("local", "P")));
+        c.trust_unsafe_flavors = false;
+        c.host = "::1".into();
+        assert_eq!(c.endpoint(), "http://[::1]:80");
+    }
+
+    #[test]
     fn wildcard_hosts_probe_loopback() {
         assert_eq!(probe_addr("0.0.0.0", 1), "127.0.0.1:1");
+        assert_eq!(probe_addr("::", 1), "[::1]:1");
         assert_eq!(probe_addr("::1", 1), "[::1]:1");
         assert_eq!(probe_addr("example", 1), "example:1");
     }
@@ -296,6 +467,10 @@ mod tests {
         assert!(matches!(
             stop(dir.path(), "nope").await,
             Err(Error::Config(m)) if m.contains("no deployment")
+        ));
+        assert!(matches!(
+            stop(dir.path(), "../nope").await,
+            Err(Error::Config(m)) if m.contains("`name`")
         ));
     }
 }

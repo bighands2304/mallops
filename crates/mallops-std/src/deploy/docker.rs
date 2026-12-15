@@ -5,15 +5,18 @@
 //! happens to have our name is refused, never deleted.
 
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use mallops_core::{
-    ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context, DraftPayload,
-    Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage,
+    ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context, Error, Inputs,
+    Port, Stage,
 };
 use serde_json::Value;
 
-use super::{Common, Launcher, Record, health, http_get, read_record, state_file};
+use super::{
+    Common, Launcher, Record, bracket, health, outcome, preflight, probe_addr, read_record,
+    state_file, wait_ready, write_record,
+};
 
 const LABEL: &str = "mallops.deploy";
 const POLL: Duration = Duration::from_millis(300);
@@ -30,7 +33,7 @@ pub(super) struct DeployDocker {
 impl DeployDocker {
     pub(super) fn new(launcher: Launcher) -> Self {
         Self {
-            spec: BlockSpec::new("std/deploy.docker", "1.0.0", Stage::Deploy)
+            spec: BlockSpec::new("std/deploy.docker", "0.1.0", Stage::Deploy)
                 .with_input(Port::new("package", ArtifactKind::Package))
                 .with_output(Port::new("deployment", ArtifactKind::Blob).with_format("json")),
             launcher,
@@ -44,9 +47,7 @@ impl Block for DeployDocker {
     }
 
     fn validate_config(&self, config: &Value) -> Result<(), Error> {
-        let c: Common =
-            serde_json::from_value(config.clone()).map_err(|e| Error::Config(e.to_string()))?;
-        c.check()?;
+        let c = Common::parse(config)?;
         if c.image.as_deref().is_none_or(str::is_empty) {
             return Err(Error::Config("`image` is required".into()));
         }
@@ -65,26 +66,9 @@ impl Block for DeployDocker {
         Box::pin(async move {
             let cfg: Common = ctx.config_as()?;
             self.validate_config(ctx.config())?;
-            let l = &self.launcher;
-            if l.state_dir.as_os_str().is_empty() {
-                return Err(Error::Runtime(
-                    "std/deploy.docker needs a pipeline file to locate its state".into(),
-                ));
-            }
-            if let Some(name) = &cfg.auth_token_secret {
-                ctx.secret(name)?;
-            }
+            preflight(&self.launcher, &cfg, ctx, "std/deploy.docker")?;
             let package = inputs.get("package")?.id().to_string();
-            let record = deploy(l, &cfg, &package, ctx).await?;
-            let bytes = serde_json::to_vec_pretty(&record)
-                .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
-            let draft = OutputDraft::new(
-                Manifest::new(ArtifactKind::Blob, "json"),
-                DraftPayload::Bytes(bytes),
-            );
-            Ok(BlockOutcome::Produced(
-                OutputDrafts::new().with("deployment", draft),
-            ))
+            outcome(&deploy(&self.launcher, &cfg, &package, ctx).await?)
         })
     }
 }
@@ -127,11 +111,7 @@ fn run_args(s: &RunSpec<'_>) -> Result<Vec<String>, Error> {
             )));
         }
     }
-    let host = if c.host.contains(':') && !c.host.starts_with('[') {
-        format!("[{}]", c.host)
-    } else {
-        c.host.clone()
-    };
+    let host = bracket(&c.host);
     let mount =
         |src: &Path, dst: &str| format!("type=bind,src={},dst={dst},readonly", src.display());
     let mut a: Vec<String> = [
@@ -182,7 +162,9 @@ fn run_args(s: &RunSpec<'_>) -> Result<Vec<String>, Error> {
 }
 
 /// Runs `docker args…`: `(success, stdout, stderr)`.
-async fn docker(args: &[String]) -> Result<(bool, String, String), Error> {
+async fn docker(
+    args: impl IntoIterator<Item: AsRef<std::ffi::OsStr>>,
+) -> Result<(bool, String, String), Error> {
     let out = tokio::process::Command::new("docker")
         .args(args)
         .stdin(std::process::Stdio::null())
@@ -196,31 +178,40 @@ async fn docker(args: &[String]) -> Result<(bool, String, String), Error> {
     ))
 }
 
-fn strs(a: &[&str]) -> Vec<String> {
-    a.iter().map(|s| (*s).to_owned()).collect()
+/// Splits the output of the `inspect` format (`<running> <label>`, the label may be empty and
+/// the output trimmed) into `(label, running)`.
+fn parse_inspect(out: &str) -> (&str, bool) {
+    let (running, label) = out.split_once(' ').unwrap_or((out, ""));
+    (label, running == "true")
+}
+
+/// Whether a container carrying `found` as ownership label is ours (`expected`).
+fn is_ours(found: &str, expected: &str) -> bool {
+    !found.is_empty() && found == expected
 }
 
 /// Ownership label and running state of `container`; `None` if it does not exist.
 async fn inspect(container: &str) -> Result<Option<(String, bool)>, Error> {
-    let fmt = format!("{{{{index .Config.Labels \"{LABEL}\"}}}} {{{{.State.Running}}}}");
-    let (ok, out, err) = docker(&strs(&["inspect", "--format", &fmt, container])).await?;
+    let fmt = format!("{{{{.State.Running}}}} {{{{index .Config.Labels \"{LABEL}\"}}}}");
+    let (ok, out, err) =
+        docker(["inspect", "--type=container", "--format", &fmt, container]).await?;
     if !ok {
-        return if err.contains("No such") {
+        return if err.contains("No such container") {
             Ok(None)
         } else {
             Err(Error::Runtime(format!("docker inspect {container}: {err}")))
         };
     }
-    let (label, running) = out.rsplit_once(' ').unwrap_or((&out, ""));
-    Ok(Some((label.to_owned(), running == "true")))
+    let (label, running) = parse_inspect(&out);
+    Ok(Some((label.to_owned(), running)))
 }
 
 /// `docker rm -f` of `container` if it is ours; absent is fine, foreign is refused.
 async fn remove_owned(container: &str, label: &str) -> Result<bool, Error> {
     match inspect(container).await? {
         None => Ok(false),
-        Some((l, _)) if l == label => {
-            let (ok, _, err) = docker(&strs(&["rm", "-f", container])).await?;
+        Some((l, _)) if is_ours(&l, label) => {
+            let (ok, _, err) = docker(["rm", "-f", container]).await?;
             if ok {
                 Ok(true)
             } else {
@@ -237,27 +228,24 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
     let image = cfg.image.as_deref().unwrap_or_default();
     let label = owner_label(&l.state_dir);
     let container = container_name(&cfg.name, &label);
-    let probe = cfg.probe_addr();
-    let endpoint = cfg.endpoint();
+    let probe = probe_addr(&cfg.host, cfg.port);
+    let want = cfg.record("docker", package);
     let store_dir = l
         .store_dir
         .as_deref()
         .ok_or_else(|| Error::Config("std/deploy.docker needs `store: { kind: local }`".into()))?;
 
     if let Some(old) = read_record(&l.state_dir, &cfg.name)? {
-        let running = matches!(inspect(&container).await?, Some((l, true)) if l == label);
-        let same = old.target == "docker"
-            && old.package == package
-            && old.endpoint == endpoint
-            && old.image.as_deref() == Some(image)
-            && running
+        let same = old.same_config(&want)
+            && matches!(inspect(&container).await?, Some((l, true)) if l == label)
             && health(&probe)
                 .await
                 .is_some_and(|h| h["package"] == package);
         if same {
             return Ok(old);
         }
-        stop(&old, &l.state_dir).await?;
+        // Whatever the old target was; removes the record, so a failed start leaves none.
+        super::stop(&l.state_dir, &cfg.name).await?;
     }
     // A leftover of a failed earlier start (no record) is cleaned, a foreign one refused.
     remove_owned(&container, &label).await?;
@@ -290,29 +278,18 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
         return Err(Error::Runtime(format!("docker run: {err}")));
     }
 
-    let deadline = Instant::now() + Duration::from_secs(cfg.ready_timeout_secs);
-    let outcome = loop {
-        if ctx.cancel().is_cancelled() {
-            break Err(Error::Cancelled);
-        }
-        if !matches!(inspect(&container).await?, Some((_, true))) {
-            break Err(Error::Runtime("container exited".into()));
-        }
-        if let Ok((200, body)) = http_get(&probe, "/ready").await
-            && serde_json::from_str::<Value>(&body).is_ok_and(|v| v["package"] == package)
-        {
-            break Ok(());
-        }
-        if Instant::now() >= deadline {
-            break Err(Error::Runtime(format!(
-                "server not ready after {}s",
-                cfg.ready_timeout_secs
-            )));
-        }
-        tokio::time::sleep(POLL).await;
-    };
+    let outcome = wait_ready(ctx, &probe, package, cfg.ready_timeout_secs, POLL, || {
+        Box::pin(async {
+            if matches!(inspect(&container).await?, Some((_, true))) {
+                Ok(())
+            } else {
+                Err(Error::Runtime("container exited".into()))
+            }
+        })
+    })
+    .await;
     if let Err(e) = outcome {
-        let logs = docker(&strs(&["logs", "--tail", "20", &container])).await;
+        let logs = docker(["logs", "--tail", "20", &container]).await;
         let _ = remove_owned(&container, &label).await;
         if matches!(e, Error::Cancelled) {
             return Err(e);
@@ -327,20 +304,12 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
     }
 
     let record = Record {
-        target: "docker".into(),
-        name: cfg.name.clone(),
-        package: package.into(),
-        endpoint,
-        pid: None,
         container: Some(container.clone()),
-        image: Some(image.into()),
+        ..want
     };
-    let rec_path = state_file(&l.state_dir, &cfg.name, "json");
-    let bytes = serde_json::to_vec_pretty(&record)
-        .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
-    if let Err(e) = std::fs::write(&rec_path, bytes) {
+    if let Err(e) = write_record(&l.state_dir, &record) {
         let _ = remove_owned(&container, &label).await;
-        return Err(Error::Runtime(format!("{}: {e}", rec_path.display())));
+        return Err(e);
     }
     Ok(record)
 }
@@ -370,6 +339,18 @@ mod tests {
             "auth_token_secret": "TOK", "trust_unsafe_flavors": true
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn inspect_output_and_ownership() {
+        assert_eq!(parse_inspect("true abc"), ("abc", true));
+        assert_eq!(parse_inspect("false abc"), ("abc", false));
+        // A container without our label: the trimmed output has no space.
+        assert_eq!(parse_inspect("true"), ("", true));
+        let label = owner_label(Path::new("/a"));
+        assert!(is_ours(&label, &label));
+        assert!(!is_ours("other", &label));
+        assert!(!is_ours("", &label));
     }
 
     #[test]

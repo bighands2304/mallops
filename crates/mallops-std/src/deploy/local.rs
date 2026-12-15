@@ -1,15 +1,18 @@
 //! `std/deploy.local`: a detached `mallops serve` in its own process group.
 
-use std::io::{Read as _, Seek as _, SeekFrom};
+// ponytail: the Unix-only implementation is cfg-gated below; the rest is unused elsewhere.
+#![cfg_attr(not(unix), allow(dead_code, unused_imports))]
+
 use std::time::{Duration, Instant};
 
 use mallops_core::{
-    ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context, DraftPayload,
-    Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage,
+    ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context, Error, Inputs,
+    Port, Stage,
 };
 use serde_json::Value;
 
-use super::{Common, Launcher, Record, health, http_get, probe_addr, read_record, state_file};
+use super::{Common, Launcher, Record, outcome, preflight};
+use super::{health, probe_addr, read_record, state_file, wait_ready, write_record};
 
 const POLL: Duration = Duration::from_millis(200);
 const TERM_GRACE: Duration = Duration::from_secs(10);
@@ -23,7 +26,7 @@ pub(super) struct DeployLocal {
 impl DeployLocal {
     pub(super) fn new(launcher: Launcher) -> Self {
         Self {
-            spec: BlockSpec::new("std/deploy.local", "1.0.0", Stage::Deploy)
+            spec: BlockSpec::new("std/deploy.local", "0.1.0", Stage::Deploy)
                 .with_input(Port::new("package", ArtifactKind::Package))
                 .with_output(Port::new("deployment", ArtifactKind::Blob).with_format("json")),
             launcher,
@@ -37,9 +40,7 @@ impl Block for DeployLocal {
     }
 
     fn validate_config(&self, config: &Value) -> Result<(), Error> {
-        let c: Common =
-            serde_json::from_value(config.clone()).map_err(|e| Error::Config(e.to_string()))?;
-        c.check()?;
+        let c = Common::parse(config)?;
         if c.image.is_some() || c.mallops_bin.is_some() {
             return Err(Error::Config(
                 "`image` and `mallops_bin` belong to std/deploy.docker".into(),
@@ -60,26 +61,9 @@ impl Block for DeployLocal {
         Box::pin(async move {
             let cfg: Common = ctx.config_as()?;
             cfg.check()?;
-            if self.launcher.state_dir.as_os_str().is_empty() {
-                return Err(Error::Runtime(
-                    "std/deploy.local needs a pipeline file to locate its state".into(),
-                ));
-            }
-            // Fail before starting anything when the token is missing.
-            if let Some(name) = &cfg.auth_token_secret {
-                ctx.secret(name)?;
-            }
+            preflight(&self.launcher, &cfg, ctx, "std/deploy.local")?;
             let package = inputs.get("package")?.id().to_string();
-            let record = deploy(&self.launcher, &cfg, &package, ctx).await?;
-            let bytes = serde_json::to_vec_pretty(&record)
-                .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
-            let draft = OutputDraft::new(
-                Manifest::new(ArtifactKind::Blob, "json"),
-                DraftPayload::Bytes(bytes),
-            );
-            Ok(BlockOutcome::Produced(
-                OutputDrafts::new().with("deployment", draft),
-            ))
+            outcome(&deploy(&self.launcher, &cfg, &package, ctx).await?)
         })
     }
 }
@@ -88,20 +72,19 @@ impl Block for DeployLocal {
 async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Result<Record, Error> {
     use std::process::Stdio;
 
-    let probe = cfg.probe_addr();
-    let endpoint = cfg.endpoint();
+    let probe = probe_addr(&cfg.host, cfg.port);
+    let want = cfg.record("local", package);
     if let Some(old) = read_record(&l.state_dir, &cfg.name)? {
-        // Same package, same endpoint, same live process: nothing to do.
+        // Same settings, same live process: nothing to do.
         let h = health(&probe).await;
-        let same = old.target == "local"
-            && old.package == package
-            && old.endpoint == endpoint
+        let same = old.same_config(&want)
             && h.as_ref()
                 .is_some_and(|h| h["package"] == package && old.pid.is_some_and(|p| h["pid"] == p));
         if same {
             return Ok(old);
         }
-        stop(&old).await?;
+        // Whatever the old target was; removes the record, so a failed start leaves none.
+        super::stop(&l.state_dir, &cfg.name).await?;
     }
 
     std::fs::create_dir_all(&l.state_dir)
@@ -125,49 +108,56 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
         // ponytail: own group (not setsid, which needs unsafe `pre_exec`); a terminal's SIGHUP
         // still reaches it through the session.
         .process_group(0);
+    // Other `MALLOPS_SECRET_*` of the pipeline are not the server's business.
+    for (k, _) in std::env::vars_os() {
+        let own = cfg
+            .auth_token_secret
+            .as_ref()
+            .is_some_and(|n| k.to_string_lossy() == format!("MALLOPS_SECRET_{n}"));
+        if k.to_string_lossy().starts_with("MALLOPS_SECRET_") && !own {
+            cmd.env_remove(k);
+        }
+    }
     if cfg.trust_unsafe_flavors {
         cmd.arg("--trust-unsafe-flavors");
     }
     if let Some(n) = &cfg.auth_token_secret {
         cmd.args(["--auth-token-secret", n]);
     }
-    let mut child = cmd
+    let child = cmd
         .spawn()
         .map_err(|e| Error::Runtime(format!("cannot start `{}`: {e}", l.program.display())))?;
     let pid = child
         .id()
         .ok_or_else(|| Error::Runtime("server exited immediately".into()))?;
+    // `Mutex` only so the liveness probe below is `Send`.
+    let child = std::sync::Mutex::new(child);
 
-    let deadline = Instant::now() + Duration::from_secs(cfg.ready_timeout_secs);
-    let outcome = loop {
-        if ctx.cancel().is_cancelled() {
-            break Err(Error::Cancelled);
-        }
-        if let Ok(Some(status)) = child.try_wait() {
-            break Err(Error::Runtime(format!("server exited ({status})")));
-        }
-        if let Ok((200, body)) = http_get(&probe, "/ready").await
-            && serde_json::from_str::<Value>(&body).is_ok_and(|v| v["package"] == package)
-        {
-            // A foreign server on the port also answers: it must be our child.
-            if health(&probe).await.is_some_and(|h| h["pid"] == pid) {
-                break Ok(());
-            }
-            break Err(Error::Runtime(format!(
+    let outcome = async {
+        wait_ready(ctx, &probe, package, cfg.ready_timeout_secs, POLL, || {
+            let exited = child
+                .lock()
+                .ok()
+                .and_then(|mut c| c.try_wait().ok().flatten());
+            Box::pin(std::future::ready(match exited {
+                Some(status) => Err(Error::Runtime(format!("server exited ({status})"))),
+                None => Ok(()),
+            }))
+        })
+        .await?;
+        // A foreign server on the port also answers: it must be our child.
+        if health(&probe).await.is_some_and(|h| h["pid"] == pid) {
+            Ok(())
+        } else {
+            Err(Error::Runtime(format!(
                 "{probe} is served by another process"
-            )));
+            )))
         }
-        if Instant::now() >= deadline {
-            break Err(Error::Runtime(format!(
-                "server not ready after {}s",
-                cfg.ready_timeout_secs
-            )));
-        }
-        tokio::time::sleep(POLL).await;
-    };
+    }
+    .await;
     if let Err(e) = outcome {
         kill_group(pid, nix::sys::signal::Signal::SIGKILL);
-        let _ = child.wait().await;
+        reap(child).await;
         if matches!(e, Error::Cancelled) {
             return Err(e);
         }
@@ -175,20 +165,13 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
     }
 
     let record = Record {
-        target: "local".into(),
-        name: cfg.name.clone(),
-        package: package.into(),
-        endpoint,
         pid: Some(pid),
-        container: None,
-        image: None,
+        ..want
     };
-    let rec_path = state_file(&l.state_dir, &cfg.name, "json");
-    let bytes = serde_json::to_vec_pretty(&record)
-        .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
-    if let Err(e) = std::fs::write(&rec_path, bytes) {
+    if let Err(e) = write_record(&l.state_dir, &record) {
         kill_group(pid, nix::sys::signal::Signal::SIGKILL);
-        return Err(Error::Runtime(format!("{}: {e}", rec_path.display())));
+        reap(child).await;
+        return Err(e);
     }
     // The child stays running after this process exits; it is reaped by init.
     drop(child);
@@ -202,17 +185,22 @@ async fn deploy(_: &Launcher, _: &Common, _: &str, _: &Context) -> Result<Record
     ))
 }
 
+#[cfg(unix)]
+async fn reap(child: std::sync::Mutex<tokio::process::Child>) {
+    if let Ok(mut c) = child.into_inner() {
+        let _ = c.wait().await;
+    }
+}
+
 /// Last [`TAIL_LINES`] lines the server wrote to `log` since byte `from`.
 #[cfg(unix)]
 fn tail(log: &std::path::Path, from: u64) -> String {
-    let mut text = String::new();
-    if let Ok(mut f) = std::fs::File::open(log)
-        && f.seek(SeekFrom::Start(from)).is_ok()
-    {
-        let mut bytes = Vec::new();
-        let _ = f.read_to_end(&mut bytes);
-        text = String::from_utf8_lossy(&bytes).into_owned();
-    }
+    let bytes = std::fs::read(log).unwrap_or_default();
+    let text = String::from_utf8_lossy(
+        bytes
+            .get(usize::try_from(from).unwrap_or(0)..)
+            .unwrap_or_default(),
+    );
     let lines: Vec<&str> = text.lines().collect();
     let shown = &lines[lines.len().saturating_sub(TAIL_LINES)..];
     format!("server log ({}):\n{}", log.display(), shown.join("\n"))

@@ -1930,7 +1930,7 @@ See <a href="../../SPEC/#39-deploy">SPEC FR-DEP-1</a> and <a href="../../ARCHITE
 <td><code>image</code></td>
 <td>docker</td>
 <td>required</td>
-<td>Image that has <code>mallops</code> in its <code>PATH</code> (a non-empty string).</td>
+<td>Image that has <code>mallops</code> (≥ 0.2.0) in its <code>PATH</code> (a non-empty string), unless <code>mallops_bin</code> is set.</td>
 </tr>
 <tr>
 <td><code>mallops_bin</code></td>
@@ -1964,7 +1964,7 @@ See <a href="../../SPEC/#39-deploy">SPEC FR-DEP-1</a> and <a href="../../ARCHITE
 <h2 id="behavior">Behavior<a class="headerlink" href="#behavior" title="Permanent link">&para;</a></h2>
 <h3 id="stddeploylocal"><code>std/deploy.local</code><a class="headerlink" href="#stddeploylocal" title="Permanent link">&para;</a></h3>
 <ol>
-<li>Runs <code>mallops -f &lt;pipeline&gt; serve &lt;package&gt; --host H --port P …</code> in its own process group, with
+<li>Runs <code>mallops -f &lt;pipeline&gt; serve &lt;package&gt; --transport http --host H --port P …</code> in its own process group, with
    stdin closed and stdout/stderr appended to <code>.mallops-deploy/&lt;name&gt;.log</code>. The process outlives
    <code>mallops run</code>. Of the environment only <code>MALLOPS_SECRET_&lt;auth_token_secret&gt;</code> is passed on among the
    <code>MALLOPS_SECRET_*</code> variables; the others are removed.</li>
@@ -1983,8 +1983,8 @@ See <a href="../../SPEC/#39-deploy">SPEC FR-DEP-1</a> and <a href="../../ARCHITE
 <li>Mounts, all read-only (<code>--mount type=bind,…,readonly</code>): the local artifact store at <code>/store</code>, the
    generated pipeline at <code>/deploy/mallops.yaml</code>, and, with <code>mallops_bin</code>, that host binary at
    <code>/usr/local/bin/mallops</code>. Paths containing <code>,</code> are rejected.</li>
-<li>Runs <code>mallops -f /deploy/mallops.yaml serve &lt;package&gt; --host 0.0.0.0 --port 8080</code> in the container
-   (so the image must have <code>mallops</code> in its <code>PATH</code>, or you give <code>mallops_bin</code>; a binary built on the
+<li>Runs <code>mallops -f /deploy/mallops.yaml serve &lt;package&gt; --transport http --host 0.0.0.0 --port 8080</code> in the container
+   (so the image must have <code>mallops</code> ≥ 0.2.0 in its <code>PATH</code>, or you give <code>mallops_bin</code>; a binary built on the
    host must match the image's libc).</li>
 <li>With <code>auth_token_secret</code>, passes <code>-e MALLOPS_SECRET_&lt;NAME&gt;</code> <strong>without a value</strong>: docker reads it
    from the environment of <code>mallops run</code>, so the token never appears in the command line, the
@@ -2025,6 +2025,7 @@ deployment (and <code>&lt;name&gt;.pipeline.yaml</code> for <code>docker</code>)
 <li><strong>Logs are never rotated:</strong> <code>&lt;name&gt;.log</code> grows by appending; truncate or delete it yourself.</li>
 <li><strong><code>std/deploy.local</code> is Unix only</strong> (process groups and signals); elsewhere it fails with a clear error.</li>
 <li><strong><code>std/deploy.docker</code> needs a <code>local</code> store</strong> (bind-mounted): with <code>memory</code> or <code>object</code> stores it fails with <code>needs store: { kind: local }</code>. The <code>docker</code> CLI must be installed and the daemon reachable.</li>
+<li><strong>HTTP transport only in v0.2:</strong> <code>std/deploy.local</code> and <code>std/deploy.docker</code> always start <code>mallops serve</code> with <code>--transport http</code> (even if <code>serve.transport: grpc</code> is configured in <code>mallops.yaml</code>), because their readiness and liveness probes use HTTP <code>/ready</code> and <code>/health</code>. Deploying gRPC endpoints is planned for v0.3.</li>
 <li><strong>Probes are plain HTTP/1.0 <code>GET</code>s</strong> with a 2 s timeout, always against <code>127.0.0.1</code> when <code>host</code> is a wildcard.</li>
 <li><strong>Same <code>name</code>, same record:</strong> two nodes (or pipelines in the same directory) with the same <code>name</code> act on the same record; see <a href="#redeploy-and-idempotency">Redeploy</a>.</li>
 <li><strong>Garbage-collection roots are local to this pipeline and machine:</strong> <a href="../cli/#mallops-gc"><code>mallops gc</code></a>

@@ -2162,7 +2162,7 @@
 <td style="text-align: center;">Yes</td>
 <td style="text-align: center;">Flavor-dependent</td>
 <td style="text-align: center;">No</td>
-<td>Serve a packaged model over HTTP (see <a href="../serve/"><code>mallops serve</code></a>).</td>
+<td>Serve a packaged model over HTTP or gRPC <span class="md-badge md-badge--new">New in v0.2.0</span> (see <a href="../serve/"><code>mallops serve</code></a>).</td>
 </tr>
 <tr>
 <td><a href="#mallops-models"><code>models</code></a></td>
@@ -2350,14 +2350,15 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
 <p>Re-running without changes hits the cache for every node (<code>0 executed, 8 cached</code>; see <a href="../../guides/getting-started/#run-and-observe-cache-hits">Getting started</a>). Pass <code>--no-cache</code> to force re-execution without reading or writing cache entries.</p>
 <hr />
 <h2 id="mallops-serve"><code>mallops serve</code><a class="headerlink" href="#mallops-serve" title="Permanent link">&para;</a></h2>
-<p>Serves a packaged model over HTTP (<code>GET /health</code>, <code>GET /ready</code> <span class="md-badge md-badge--new">New in v0.2.0</span>, <code>POST /predict</code>) outside the batch DAG.</p>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span><span class="o">[</span>PACKAGE_ID<span class="w"> </span><span class="p">|</span><span class="w"> </span>model:&lt;name&gt;@&lt;version<span class="p">|</span>stage&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
+<p>Serves a packaged model over HTTP (<code>GET /health</code>, <code>GET /ready</code> <span class="md-badge md-badge--new">New in v0.2.0</span>, <code>POST /predict</code>) or gRPC (<code>mallops.v1.Predictor/Predict</code>, <code>grpc.health.v1.Health</code>, via <code>--transport grpc</code> or <code>serve.transport: grpc</code> <span class="md-badge md-badge--new">New in v0.2.0</span>; one transport per process, default <code>http</code>) outside the batch DAG.</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span><span class="o">[</span>PACKAGE_ID<span class="w"> </span><span class="p">|</span><span class="w"> </span>model:&lt;name&gt;@&lt;version<span class="p">|</span>stage&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>--transport<span class="w"> </span>&lt;http<span class="p">|</span>grpc&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>OPTIONS<span class="o">]</span>
 </code></pre></div>
 <ul>
 <li><strong>Package source:</strong> without a positional argument, resolves <code>serve.package</code> from <code>runs/latest.json</code>; with <code>model:&lt;name&gt;@&lt;version|stage&gt;</code> <span class="md-badge md-badge--new">New in v0.2.0</span> (<code>stage</code> = <code>staging | production | archived</code>), resolves from the <a href="../models/">model registry</a> without requiring <code>serve:</code> or <code>runs/latest.json</code> (<code>model:&lt;name&gt;</code> without <code>@</code> is an error); with an explicit <code>PACKAGE_ID</code>, loads that artifact directly.</li>
+<li><strong>Transport:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> <code>--transport &lt;http|grpc&gt;</code> selects the protocol (<code>http</code> by default, overriding <code>serve.transport</code>).</li>
 <li><strong>Precedence:</strong> CLI flags &gt; <code>serve:</code> in <code>mallops.yaml</code> &gt; defaults. Requires a persistent store (<code>store.kind: local</code>, or <code>object</code> on a cloud URL) and logs at <code>INFO</code> by default.</li>
 <li><strong>Signals:</strong> <code>Ctrl-C</code> / <code>SIGTERM</code> shuts down gracefully; on Unix, <code>SIGHUP</code> reloads <code>runs/latest.json</code> or re-resolves <code>model:&lt;name&gt;@&lt;version|stage&gt;</code> (ignored when an explicit <code>PACKAGE_ID</code> was given).</li>
-<li>See the <a href="../serve/"><code>mallops serve</code> reference</a> for all flags, defaults, endpoints, dynamic batching, bearer auth, <code>SIGHUP</code> hot-swap behavior, and reverse-proxy guidance.</li>
+<li>See the <a href="../serve/"><code>mallops serve</code> reference</a> for all flags, defaults, HTTP and gRPC endpoints, dynamic batching, bearer auth, <code>SIGHUP</code> hot-swap behavior, and reverse-proxy guidance.</li>
 </ul>
 <hr />
 <h2 id="mallops-deploy"><code>mallops deploy</code><a class="headerlink" href="#mallops-deploy" title="Permanent link">&para;</a></h2>
@@ -2652,7 +2653,7 @@ mallops<span class="w"> </span>store<span class="w"> </span>verify<span class="w
 <ul>
 <li><a href="../../guides/pipeline-yaml/">Pipeline YAML guide</a> — every field in <code>mallops.yaml</code></li>
 <li><a href="../models/"><code>mallops models</code> reference</a> — model registry, stages, rollback</li>
-<li><a href="../serve/"><code>mallops serve</code> reference</a> — HTTP serving endpoints, auth, and <code>SIGHUP</code> hot-swaps</li>
+<li><a href="../serve/"><code>mallops serve</code> reference</a> — HTTP and gRPC serving endpoints, auth, and <code>SIGHUP</code> hot-swaps</li>
 <li><a href="../../guides/getting-started/">Getting started</a> — end-to-end churn walkthrough</li>
 <li><a href="../../security/">Security and trust model</a> — trust boundaries and <code>--trust-unsafe-flavors</code></li>
 </ul>

@@ -925,6 +925,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#grpc-endpoint" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        gRPC endpoint
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="gRPC endpoint">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#protobuf-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Protobuf contract
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#health-checking-grpchealthv1health" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Health checking (grpc.health.v1.Health)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#status-codes_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Status codes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calling-with-grpcurl" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calling with grpcurl
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#security-and-hardening" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1982,6 +2043,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#grpc-endpoint" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        gRPC endpoint
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="gRPC endpoint">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#protobuf-contract" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Protobuf contract
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#health-checking-grpchealthv1health" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Health checking (grpc.health.v1.Health)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#status-codes_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Status codes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#calling-with-grpcurl" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Calling with grpcurl
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#security-and-hardening" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2118,18 +2240,22 @@
 
 
 <h1 id="mallops-serve"><code>mallops serve</code><a class="headerlink" href="#mallops-serve" title="Permanent link">&para;</a></h1>
-<p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-http</code></span></p>
-<p>HTTP/JSON inference server that serves a self-contained <code>package</code> artifact produced by <code>mallops run</code>
-(<a href="../package/"><code>std/package</code></a>). Serving runs as a native process (<code>mallops</code> binary) outside the batch
-DAG; the local-process and Docker deploy blocks (<a href="../deploy/"><code>std/deploy</code></a>, <code>FR-DEP-1</code>) arrive in v0.2,
-the other deploy targets in v0.3+ and container packaging (<code>FR-PKG-2</code>) in v0.3. Flavors backed by <a href="../predictor/#externalpythonpredictor"><code>ExternalPythonPredictor</code></a>
+<p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-http</code></span>
+<span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-grpc</code></span></p>
+<p>HTTP/JSON and gRPC <span class="md-badge md-badge--new">New in v0.2.0</span> inference server (one transport per process) that serves
+a self-contained <code>package</code> artifact produced by <code>mallops run</code> (<a href="../package/"><code>std/package</code></a>). Serving
+runs as a native process (<code>mallops</code> binary) outside the batch DAG; the local-process and Docker
+deploy blocks (<a href="../deploy/"><code>std/deploy</code></a>, <code>FR-DEP-1</code>) arrive in v0.2, the other deploy targets in
+v0.3+ and container packaging (<code>FR-PKG-2</code>) in v0.3. Flavors backed by <a href="../predictor/#externalpythonpredictor"><code>ExternalPythonPredictor</code></a>
 (<code>sklearn-pickle</code>) spawn a local Python worker subprocess, not a container.</p>
-<p>In <code>mallops-std</code>, the HTTP server lives in <code>mallops_std::serve</code> behind the optional <code>serve-http</code>
-Cargo feature (not in <code>default</code>; enabled in <code>mallops-cli</code>).
-See <a href="../../SPEC/#310-model-serving">SPEC FR-SRV-1</a>, <a href="../../ARCHITECTURE/#7-serving">ARCHITECTURE §7</a>,
+<p>In <code>mallops-std</code>, the server lives in <code>mallops_std::serve</code> behind the optional <code>serve-http</code> (HTTP/1.1)
+and <code>serve-grpc</code> <span class="md-badge md-badge--new">New in v0.2.0</span> (gRPC, implies <code>serve-http</code>) Cargo features (neither is in
+<code>default</code>; both are enabled in <code>mallops-cli</code>).
+See <a href="../../SPEC/#310-model-serving">SPEC FR-SRV-1 / FR-SRV-2</a>, <a href="../../ARCHITECTURE/#7-serving">ARCHITECTURE §7</a>,
 and the <a href="../predictor/">Predictor contract</a>.</p>
 <h2 id="cli-usage-and-configuration">CLI usage and configuration<a class="headerlink" href="#cli-usage-and-configuration" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span><span class="o">[</span>PACKAGE_ID<span class="w"> </span><span class="p">|</span><span class="w"> </span>model:&lt;name&gt;@&lt;version<span class="p">|</span>stage&gt;<span class="o">]</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="o">[</span>--transport<span class="w"> </span>&lt;http<span class="p">|</span>grpc&gt;<span class="o">]</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="o">[</span>--host<span class="w"> </span>&lt;HOST&gt;<span class="o">]</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="o">[</span>--port<span class="w"> </span>&lt;PORT&gt;<span class="o">]</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="o">[</span>--trust-unsafe-flavors<span class="o">]</span><span class="w"> </span><span class="se">\</span>
@@ -2146,9 +2272,11 @@ Unlike other subcommands (which default to <code>WARN</code>), <code>mallops ser
 <h3 id="precedence-and-defaults">Precedence and defaults<a class="headerlink" href="#precedence-and-defaults" title="Permanent link">&para;</a></h3>
 <p>Configuration is resolved with precedence:</p>
 <p><strong>CLI flags &gt; <code>serve:</code> in <code>mallops.yaml</code> &gt; defaults</strong></p>
-<p>The top-level <code>serve:</code> section of <code>mallops.yaml</code> supports <code>package</code>, <code>host</code>, and <code>port</code>:</p>
+<p>The top-level <code>serve:</code> section of <code>mallops.yaml</code> supports <code>package</code>, <code>host</code>, <code>port</code>, and
+<code>transport</code> (<code>http</code> or <code>grpc</code>, default <code>http</code>; one transport per process):</p>
 <div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">package</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">package.package</span>
+<span class="w">  </span><span class="nt">transport</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http</span><span class="w"> </span><span class="c1"># http | grpc</span>
 <span class="w">  </span><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">127.0.0.1</span>
 <span class="w">  </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8080</span>
 </code></pre></div>
@@ -2162,6 +2290,12 @@ Unlike other subcommands (which default to <code>WARN</code>), <code>mallops ser
 </tr>
 </thead>
 <tbody>
+<tr>
+<td>Transport</td>
+<td><code>--transport &lt;http\|grpc&gt;</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
+<td><code>serve.transport</code></td>
+<td><code>http</code></td>
+</tr>
 <tr>
 <td>Bind host</td>
 <td><code>--host &lt;HOST&gt;</code></td>
@@ -2229,8 +2363,8 @@ Unlike other subcommands (which default to <code>WARN</code>), <code>mallops ser
 <li><strong>With <code>model:&lt;name&gt;@&lt;version|stage&gt;</code>:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> resolves the package from the
   <a href="../models/">model registry</a> in the configured store, where <code>&lt;selector&gt;</code> is either a version number
   (e.g. <code>model:churn@2</code>) or a stage (<code>staging</code>, <code>production</code>, or <code>archived</code>, e.g.
-  <code>model:churn@production</code>). Does not require a <code>serve:</code> section or <code>runs/latest.json</code> (<code>serve.host</code>
-  and <code>serve.port</code> still apply if present). Omitting <code>@&lt;version|stage&gt;</code> (e.g. <code>model:churn</code>) fails
+  <code>model:churn@production</code>). Does not require a <code>serve:</code> section or <code>runs/latest.json</code> (<code>serve.host</code>,
+  <code>serve.port</code>, and <code>serve.transport</code> still apply if present). Omitting <code>@&lt;version|stage&gt;</code> (e.g. <code>model:churn</code>) fails
   with <code>invalid model reference \</code>model:churn`: expected model:<name>@<version|stage><code>; a missing
   model or unresolved version/stage fails with</code>model `<name>` not found<code>or</code>model `<name>` has no version or stage `<selector>``.</li>
 <li><strong>With an explicit <code>PACKAGE_ID</code>:</strong> loads that <code>ArtifactId</code> directly from the store configured in
@@ -2243,13 +2377,15 @@ Unlike other subcommands (which default to <code>WARN</code>), <code>mallops ser
 <h3 id="startup-and-shutdown">Startup and shutdown<a class="headerlink" href="#startup-and-shutdown" title="Permanent link">&para;</a></h3>
 <p><span class="md-badge md-badge--changed">Changed in v0.2.0</span></p>
 <ul>
-<li>The CLI binds the TCP listener and starts the HTTP server <strong>before</strong> loading the initial package,
-  so <code>GET /health</code> and <code>GET /ready</code> are reachable while the model loads. During initial load,
-  <code>GET /health</code> returns <code>200 OK</code> with <code>"package": null</code> and <code>"flavor": null</code>, <code>GET /ready</code> returns
-  <code>503 Service Unavailable</code> (<code>{"status":"loading"}</code>), and <code>POST /predict</code> returns
-  <code>503 Service Unavailable</code> (<code>{"error":"package not loaded"}</code>).</li>
+<li>The CLI binds the TCP listener and starts the server <strong>before</strong> loading the initial package,
+  so probes are reachable while the model loads. During initial load:</li>
+<li><strong>HTTP:</strong> <code>GET /health</code> returns <code>200 OK</code> with <code>"package": null</code> and <code>"flavor": null</code>,
+    <code>GET /ready</code> returns <code>503 Service Unavailable</code> (<code>{"status":"loading"}</code>), and <code>POST /predict</code>
+    returns <code>503 Service Unavailable</code> (<code>{"error":"package not loaded"}</code>).</li>
+<li><strong>gRPC:</strong> <code>grpc.health.v1.Health</code> reports <code>NOT_SERVING</code> for both <code>""</code> and
+    <code>"mallops.v1.Predictor"</code>, and <code>Predict</code> returns <code>UNAVAILABLE</code>.</li>
 <li>Only <strong>after</strong> the initial package and predictor finish loading does the CLI print:
-  <div class="highlight"><pre><span></span><code>serving &lt;artifact-id&gt; on http://&lt;addr&gt;
+  <div class="highlight"><pre><span></span><code>serving &lt;artifact-id&gt; on http://&lt;addr&gt;   # or grpc://&lt;addr&gt; with --transport grpc
 </code></pre></div>
   If the initial load fails, the server shuts down and the CLI exits with an error.</li>
 <li>Graceful shutdown is triggered by <code>Ctrl-C</code> (<code>SIGINT</code>) on all platforms and <code>SIGTERM</code> on Unix.
@@ -2402,9 +2538,107 @@ with <code>N &gt; 1</code> coalesces concurrent <code>POST /predict</code> reque
 </tr>
 </tbody>
 </table>
+<h2 id="grpc-endpoint">gRPC endpoint<a class="headerlink" href="#grpc-endpoint" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p>Start the server with <code>--transport grpc</code> (or <code>serve.transport: grpc</code> in <code>mallops.yaml</code>) to expose
+gRPC instead of HTTP. One process serves one transport at a time. In <code>mallops-std</code>, gRPC serving is
+enabled by the <code>serve-grpc</code> Cargo feature (included in <code>mallops-cli</code>).</p>
+<p>gRPC requests share the exact same inference pipeline as <code>POST /predict</code>: optional bundled
+<code>FittedTransform</code>, <code>Predictor</code>, <code>--trust-unsafe-flavors</code> gate, dynamic batching (<code>--max-batch-size</code>,
+<code>--max-batch-delay-ms</code>), concurrency cap (<code>--max-concurrency</code>), request timeout (<code>--timeout</code>),
+bearer authentication (<code>--auth-token-secret</code>), and zero-downtime <code>SIGHUP</code> hot-swap on Unix.</p>
+<h3 id="protobuf-contract">Protobuf contract<a class="headerlink" href="#protobuf-contract" title="Permanent link">&para;</a></h3>
+<p>The service definition lives in
+<a href="https://github.com/bighands2304/mallops/blob/dev/proto/mallops/v1/predictor.proto"><code>proto/mallops/v1/predictor.proto</code></a>
+in the repository (also available at the matching release tag, e.g. <code>v0.2.0</code>; the <code>.proto</code> file is
+not bundled in the published <code>mallops-std</code> crate): one <code>Predict</code> RPC whose <code>PredictRequest</code> and
+<code>PredictResponse</code> carry a single <code>bytes json = 1</code> field.</p>
+<p><code>json</code> holds the exact same UTF-8 JSON body and response shape as <code>POST /predict</code>:</p>
+<ul>
+<li>a JSON object <code>{...}</code> returns a JSON prediction object <code>{...}</code>;</li>
+<li>a JSON array of objects <code>[{...}, ...]</code> returns a JSON array of predictions in the same order;</li>
+<li>an empty array <code>[]</code> returns <code>[]</code>.</li>
+</ul>
+<h3 id="health-checking-grpchealthv1health">Health checking (<code>grpc.health.v1.Health</code>)<a class="headerlink" href="#health-checking-grpchealthv1health" title="Permanent link">&para;</a></h3>
+<p>The gRPC server exposes the standard gRPC Health Checking Protocol (<code>grpc.health.v1.Health</code>, <code>Check</code>
+and <code>Watch</code>) for both the empty service name <code>""</code> (used by Kubernetes gRPC probes and
+<code>grpc_health_probe</code>) and <code>"mallops.v1.Predictor"</code>:</p>
+<ul>
+<li>Before the initial package finishes loading, both <code>""</code> and <code>"mallops.v1.Predictor"</code> report
+  <code>NOT_SERVING</code>.</li>
+<li>Once the initial package is loaded, both transition to <code>SERVING</code> and remain <code>SERVING</code> throughout
+  <code>SIGHUP</code> hot-swaps.</li>
+<li>Health RPCs are always unauthenticated and exempt from <code>--timeout</code>, <code>--max-concurrency</code>, and
+  <code>--max-body-bytes</code>.</li>
+</ul>
+<h3 id="status-codes_1">Status codes<a class="headerlink" href="#status-codes_1" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>gRPC code</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>OK</code></td>
+<td>Prediction succeeded.</td>
+</tr>
+<tr>
+<td><code>INVALID_ARGUMENT</code></td>
+<td>Malformed JSON, payload is neither an object nor an array of objects, or fitted transform validation failed (<code>apply_json</code>).</td>
+</tr>
+<tr>
+<td><code>UNAUTHENTICATED</code></td>
+<td>Missing <code>authorization</code> metadata, scheme other than <code>Bearer</code>, or invalid token.</td>
+</tr>
+<tr>
+<td><code>OUT_OF_RANGE</code></td>
+<td>Encoded protobuf message exceeds <code>--max-body-bytes</code> (default 10 MiB; covers the JSON payload plus a few bytes of protobuf framing).</td>
+</tr>
+<tr>
+<td><code>UNAVAILABLE</code></td>
+<td>Concurrency limit (<code>--max-concurrency</code>, default 64) reached, or initial package not yet loaded.</td>
+</tr>
+<tr>
+<td><code>DEADLINE_EXCEEDED</code></td>
+<td>Request exceeded server <code>--timeout</code> (default 30 s) or the client's <code>grpc-timeout</code> deadline (enforced by <code>tonic</code> in addition to the server timeout).</td>
+</tr>
+<tr>
+<td><code>INTERNAL</code></td>
+<td>Predictor runtime error or non-JSON prediction. Returns a generic error message; the request payload is never echoed.</td>
+</tr>
+</tbody>
+</table>
+<h3 id="calling-with-grpcurl">Calling with <code>grpcurl</code><a class="headerlink" href="#calling-with-grpcurl" title="Permanent link">&para;</a></h3>
+<p>Server reflection is not enabled, so pass the <code>.proto</code> file explicitly. Because TLS is terminated at
+a reverse proxy, use <code>-plaintext</code> when talking directly to <code>mallops serve</code>. In <code>grpcurl</code>, <code>bytes</code>
+fields are base64-encoded JSON strings:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># Single prediction ({"age": 42, "tenure": 12} base64-encoded)</span>
+<span class="c1"># add -H "authorization: Bearer $TOKEN" if auth is on</span>
+<span class="nv">PAYLOAD</span><span class="o">=</span><span class="k">$(</span><span class="nb">printf</span><span class="w"> </span><span class="s1">'{"age": 42, "tenure": 12}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="k">)</span>
+grpcurl<span class="w"> </span>-plaintext<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-import-path<span class="w"> </span>proto<span class="w"> </span>-proto<span class="w"> </span>mallops/v1/predictor.proto<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>-d<span class="w"> </span><span class="s2">"{\"json\": \"</span><span class="si">${</span><span class="nv">PAYLOAD</span><span class="si">}</span><span class="s2">\"}"</span><span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="m">127</span>.0.0.1:8080<span class="w"> </span>mallops.v1.Predictor/Predict
+</code></pre></div>
+<p>Health checks (no reflection, so use
+<a href="https://github.com/grpc-ecosystem/grpc-health-probe"><code>grpc_health_probe</code></a>, which embeds the health
+protocol):</p>
+<div class="highlight"><pre><span></span><code>grpc_health_probe<span class="w"> </span>-addr<span class="o">=</span><span class="m">127</span>.0.0.1:8080<span class="w">                                </span><span class="c1"># default service ""</span>
+grpc_health_probe<span class="w"> </span>-addr<span class="o">=</span><span class="m">127</span>.0.0.1:8080<span class="w"> </span>-service<span class="o">=</span>mallops.v1.Predictor
+</code></pre></div>
+<div class="admonition note">
+<p class="admonition-title">Client-side 4 MiB decode limit</p>
+<p><code>tonic</code> clients and <code>grpcurl</code> enforce a default <strong>4 MiB</strong> maximum receive message size. Large
+batch responses can fail on the client side even when the server succeeds; raise the client
+limit when needed (for example <code>grpcurl -max-msg-sz 16777216 ...</code>).</p>
+</div>
 <h2 id="security-and-hardening">Security and hardening<a class="headerlink" href="#security-and-hardening" title="Permanent link">&para;</a></h2>
 <h3 id="bearer-authentication">Bearer authentication<a class="headerlink" href="#bearer-authentication" title="Permanent link">&para;</a></h3>
-<p>Pass <code>--auth-token-secret &lt;NAME&gt;</code> to require <code>Authorization: Bearer &lt;token&gt;</code> on <code>POST /predict</code>.</p>
+<p>Pass <code>--auth-token-secret &lt;NAME&gt;</code> to require a bearer token on inference calls:
+<code>Authorization: Bearer &lt;token&gt;</code> on HTTP <code>POST /predict</code>, or <code>authorization: Bearer &lt;token&gt;</code>
+metadata on gRPC <code>mallops.v1.Predictor/Predict</code>.</p>
 <ul>
 <li>The CLI reads the token from the <code>MALLOPS_SECRET_&lt;NAME&gt;</code> environment variable via
   <code>EnvSecretProvider</code>.</li>
@@ -2412,9 +2646,11 @@ with <code>N &gt; 1</code> coalesces concurrent <code>POST /predict</code> reque
   whitespace-only token fails with <code>Error::Config</code>.</li>
 <li>The server hashes the token with BLAKE3 on load and retains only the <code>blake3::Hash</code> digest (not
   the raw <code>Secret</code>), comparing incoming tokens in constant time via <code>blake3::Hash</code> equality.</li>
-<li>Missing header, non-<code>Bearer</code> scheme, and wrong token all return <code>401 Unauthorized</code> with
-  <code>WWW-Authenticate: Bearer</code> and the same generic error message.</li>
-<li><code>GET /health</code> and <code>GET /ready</code> remain unauthenticated for liveness and readiness probes.</li>
+<li>Missing credentials, non-<code>Bearer</code> scheme, and wrong token all return <code>401 Unauthorized</code> (with
+  <code>WWW-Authenticate: Bearer</code> on HTTP) or <code>UNAUTHENTICATED</code> (on gRPC) with the same generic error
+  message.</li>
+<li><code>GET /health</code>, <code>GET /ready</code>, and <code>grpc.health.v1.Health</code> remain unauthenticated for liveness and
+  readiness probes.</li>
 <li>The server binds to <code>127.0.0.1</code> by default. <strong>Whenever you bind to <code>0.0.0.0</code> or another
   non-loopback address, enable <code>--auth-token-secret</code></strong> and terminate TLS at a reverse proxy.</li>
 </ul>
@@ -2425,11 +2661,20 @@ with <code>N &gt; 1</code> coalesces concurrent <code>POST /predict</code> reque
 every hot-swap. See <a href="../../SPEC/#41-trust-model">SPEC §4.1 Trust model</a> and
 <a href="../predictor/#resolution-get"><code>PredictorRegistry::get</code></a>.</p>
 <h3 id="request-logging-metadata-only">Request logging (metadata only)<a class="headerlink" href="#request-logging-metadata-only" title="Permanent link">&para;</a></h3>
-<p>Each <code>POST /predict</code> request emits a single structured <code>tracing::info!</code> event containing metadata only:
-<code>method</code>, <code>path</code>, <code>status</code>, <code>latency_ms</code>, <code>req_bytes</code>, and <code>resp_bytes</code>. <code>GET /health</code>,
-<code>GET /ready</code>, and unknown routes are not logged.</p>
+<p>Each inference request emits a single structured <code>tracing::info!</code> event containing metadata only:
+<code>method</code>, <code>path</code>, <code>status</code>, <code>latency_ms</code>, <code>req_bytes</code>, and <code>resp_bytes</code> on HTTP <code>POST /predict</code>, or
+path <code>/mallops.v1.Predictor/Predict</code>, gRPC <code>code</code>, latency, and byte counts on gRPC. <code>GET /health</code>,
+<code>GET /ready</code>, <code>grpc.health.v1.Health</code>, and unknown routes are not logged.</p>
 <ul>
-<li>Request and response bodies are <strong>never</strong> logged.</li>
+<li>
+<p>gRPC requests that <code>tonic</code> rejects before the handler (<code>OUT_OF_RANGE</code> for a message over
+  <code>--max-body-bytes</code>, or a client <code>grpc-timeout</code> deadline) produce no request log. The size limit
+  is checked while decoding, so it applies before authentication: an oversize request without a
+  token gets <code>OUT_OF_RANGE</code>, not <code>UNAUTHENTICATED</code>.</p>
+</li>
+<li>
+<p>Request and response bodies are <strong>never</strong> logged.</p>
+</li>
 <li><code>4xx</code> responses log only metadata (error details from JSON parsing or <code>apply_json</code> are not logged
   because they may contain input values).</li>
 <li><code>500</code> responses additionally log the internal predictor error at <code>warn</code> level (for external
@@ -2515,15 +2760,17 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
 <li><strong>Serialized external worker:</strong> <code>ExternalPythonPredictor</code> serializes requests through an async
   mutex. Request timeouts work asynchronously on I/O, but timing out drops the request and kills
   the Python worker process, which restarts automatically on the next request.</li>
-<li><strong>Reverse proxy required in production:</strong> <code>mallops serve</code> speaks plain HTTP/1.1 without TLS,
-  connection caps, or header-read timeouts. Deploy behind a reverse proxy (e.g. nginx, Caddy,
-  Envoy) for TLS termination, connection limits, and protection against slow clients. When binding
-  to <code>0.0.0.0</code>, always configure <code>--auth-token-secret</code>.</li>
+<li><strong>Reverse proxy required in production:</strong> <code>mallops serve</code> speaks plain HTTP/1.1 (or plaintext
+  HTTP/2 / h2c with <code>--transport grpc</code>) without TLS, connection caps, or header-read timeouts.
+  Deploy behind a reverse proxy (e.g. Envoy, nginx, Caddy) for TLS termination, connection limits,
+  and protection against slow clients. When binding to <code>0.0.0.0</code>, always configure
+  <code>--auth-token-secret</code>.</li>
 <li><strong>No Docker/OCI in v0.1:</strong> <code>mallops serve</code> runs as a native process. OCI image packaging
   (<code>FR-PKG-2</code>) is planned for v0.3 and Docker/Kubernetes deploy blocks (<code>FR-DEP-1</code>) for v0.2.</li>
 </ul>
 <h2 id="rust-api-mallops_stdserve">Rust API (<code>mallops_std::serve</code>)<a class="headerlink" href="#rust-api-mallops_stdserve" title="Permanent link">&para;</a></h2>
-<p>Enabled by the <code>serve-http</code> Cargo feature of <code>mallops-std</code>:</p>
+<p>Enabled by the <code>serve-http</code> (HTTP/1.1) and <code>serve-grpc</code> <span class="md-badge md-badge--new">New in v0.2.0</span> (gRPC, implies
+<code>serve-http</code>) Cargo features of <code>mallops-std</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">mallops_std</span><span class="p">::</span><span class="n">serve</span><span class="p">::{</span><span class="n">ServeHandle</span><span class="p">,</span><span class="w"> </span><span class="n">ServeOptions</span><span class="p">,</span><span class="w"> </span><span class="n">Server</span><span class="p">};</span>
 
 <span class="kd">let</span><span class="w"> </span><span class="k">mut</span><span class="w"> </span><span class="n">opts</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">ServeOptions</span><span class="p">::</span><span class="n">default</span><span class="p">();</span>
@@ -2533,7 +2780,10 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
 <span class="kd">let</span><span class="w"> </span><span class="n">handle</span><span class="p">:</span><span class="w"> </span><span class="nc">ServeHandle</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">server</span><span class="p">.</span><span class="n">handle</span><span class="p">();</span>
 
 <span class="kd">let</span><span class="w"> </span><span class="n">listener</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">tokio</span><span class="p">::</span><span class="n">net</span><span class="p">::</span><span class="n">TcpListener</span><span class="p">::</span><span class="n">bind</span><span class="p">(</span><span class="s">"127.0.0.1:8080"</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<span class="c1">// HTTP/1.1:</span>
 <span class="n">server</span><span class="p">.</span><span class="n">run</span><span class="p">(</span><span class="n">listener</span><span class="p">,</span><span class="w"> </span><span class="n">shutdown_signal</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
+<span class="c1">// or gRPC (requires the `serve-grpc` feature):</span>
+<span class="c1">// server.run_grpc(listener, shutdown_signal).await?;</span>
 </code></pre></div>
 <ul>
 <li><strong><code>ServeOptions</code></strong> (<code>#[non_exhaustive]</code>, <code>Default</code>): holds <code>host</code> (<code>"127.0.0.1"</code>), <code>port</code>
@@ -2542,12 +2792,12 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
   <code>max_batch_delay</code> <span class="md-badge md-badge--new">New in v0.2.0</span> (<code>5 ms</code>; used only when <code>max_batch_size &gt; 1</code>;
   <code>max_batch_delay &gt;= timeout</code> fails with <code>Error::Config</code>), <code>trust_unsafe_flavors</code> (<code>false</code>), and
   <code>auth_token: Option&lt;Secret&gt;</code> (<code>None</code>; an empty token fails with <code>Error::Config</code>). <code>host</code> and
-  <code>port</code> are configuration values for callers/CLI; binding the <code>TcpListener</code> is the caller's
-  responsibility.</li>
+  <code>port</code> are configuration values for callers/CLI; binding the <code>TcpListener</code> and choosing HTTP vs
+  gRPC (<code>run</code> vs <code>run_grpc</code>) is the caller's responsibility.</li>
 <li><strong><code>Server::new(opts)</code></strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: validates <code>opts</code> and constructs a <code>Server</code> with
-  no package loaded yet. Bind a <code>TcpListener</code>, start <code>server.run(...)</code> (serving <code>GET /health</code> with
-  <code>null</code> package/flavor and <code>GET /ready</code> with <code>503 {"status":"loading"}</code>), and perform the initial
-  load via <code>handle.swap(...)</code>.</li>
+  no package loaded yet. Bind a <code>TcpListener</code>, start <code>server.run(...)</code> or <code>server.run_grpc(...)</code>
+  (probes report not-ready / <code>NOT_SERVING</code> until loaded), and perform the initial load via
+  <code>handle.swap(...)</code>.</li>
 <li><strong><code>Server::load(store, id, predictors, opts)</code>:</strong> convenience constructor equivalent to
   <code>Server::new(opts)</code> followed by an initial <code>handle.swap(store, id, predictors)</code> — verifies and
   materializes the package into a server-owned temporary directory via <code>Package::load</code>, enforces
@@ -2556,6 +2806,9 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
 <li><strong><code>Server::handle(&amp;self) -&gt; ServeHandle</code>:</strong> returns a cheaply <code>Clone</code>able handle for hot-swaps.</li>
 <li><strong><code>Server::run(self, listener, shutdown)</code>:</strong> serves HTTP/1.1 on <code>listener</code> until <code>shutdown</code>
   resolves, drains in-flight requests, and drops the active state (predictor + temporary directory).</li>
+<li><strong><code>Server::run_grpc(self, listener, shutdown)</code></strong> <span class="md-badge md-badge--new">New in v0.2.0</span> (<code>serve-grpc</code> feature):
+  serves gRPC (<code>mallops.v1.Predictor</code> and <code>grpc.health.v1.Health</code>) on <code>listener</code> until <code>shutdown</code>
+  resolves, drains in-flight requests, and drops the active state.</li>
 <li><strong><code>ServeHandle::swap(&amp;self, store, id, predictors) -&gt; Result&lt;bool, Error&gt;</code>:</strong> atomically replaces
   the active package. Returns <code>Ok(false)</code> when <code>id</code> is already active, <code>Ok(true)</code> on a successful
   swap, or <code>Err</code> (logging a <code>warn</code> and leaving the active package unchanged).</li>

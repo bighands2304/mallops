@@ -1976,12 +1976,12 @@ Do <strong>not</strong> package or distribute <code>kNN</code> or <code>k-means<
 <ul>
 <li>Binds to <code>127.0.0.1:8080</code> by default.</li>
 <li>Enforces body-size, request-timeout, concurrency, bearer-auth, and unsafe-flavor gates.</li>
-<li>Leaves <code>GET /health</code> and <code>GET /ready</code> unauthenticated so liveness and readiness probes stay healthy under load.</li>
+<li>Leaves <code>GET /health</code>, <code>GET /ready</code> and the gRPC <code>grpc.health.v1.Health</code> service unauthenticated so liveness and readiness probes stay healthy under load.</li>
 <li>Never logs request/response bodies and never echoes internal <code>500</code> details to clients.</li>
 </ul>
 <div class="admonition warning">
 <p class="admonition-title">Do not expose <code>mallops serve</code> without a reverse proxy</p>
-<p><code>mallops serve</code> speaks plain HTTP/1.1 with <strong>no TLS, no connection caps, no rate limiting, and no header-read timeouts</strong>.
+<p><code>mallops serve</code> speaks plain HTTP/1.1 (or plaintext HTTP/2 for gRPC with <code>--transport grpc</code>) with <strong>no TLS, no connection caps, no rate limiting, and no header-read timeouts</strong>.
 Never expose it directly to untrusted networks.</p>
 </div>
 <div class="admonition tip">

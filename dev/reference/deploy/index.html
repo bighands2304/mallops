@@ -2027,9 +2027,10 @@ deployment (and <code>&lt;name&gt;.pipeline.yaml</code> for <code>docker</code>)
 <li><strong><code>std/deploy.docker</code> needs a <code>local</code> store</strong> (bind-mounted): with <code>memory</code> or <code>object</code> stores it fails with <code>needs store: { kind: local }</code>. The <code>docker</code> CLI must be installed and the daemon reachable.</li>
 <li><strong>Probes are plain HTTP/1.0 <code>GET</code>s</strong> with a 2 s timeout, always against <code>127.0.0.1</code> when <code>host</code> is a wildcard.</li>
 <li><strong>Same <code>name</code>, same record:</strong> two nodes (or pipelines in the same directory) with the same <code>name</code> act on the same record; see <a href="#redeploy-and-idempotency">Redeploy</a>.</li>
-<li><strong>Deployed packages are not garbage-collection roots</strong> (<code>mallops gc</code>, <a href="https://github.com/bighands2304/mallops/issues/130">#130</a>):
-  a package served only by a deployment can be collected unless it is also reachable from a run, the
-  cache or the registry.</li>
+<li><strong>Garbage-collection roots are local to this pipeline and machine:</strong> <a href="../cli/#mallops-gc"><code>mallops gc</code></a>
+  treats every <code>package</code> in <code>.mallops-deploy/*.json</code> next to <code>--file</code> as a root, so deployed packages
+  of that pipeline are preserved. Deployments on other machines or from other pipelines sharing the
+  same store are not visible to <code>gc</code> (register their packages in the model registry if they must be kept).</li>
 <li><strong>Trusted configuration:</strong> like the rest of <code>mallops.yaml</code>, deploy blocks run local programs and
   Docker; see <a href="../../security/">Security</a>.</li>
 </ul>

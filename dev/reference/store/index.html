@@ -888,6 +888,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#garbage-collection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Garbage collection
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#limits" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1656,6 +1667,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#garbage-collection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Garbage collection
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#limits" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1752,6 +1774,17 @@ backend supports it.</p>
   tampered or truncated object is reported as corrupted. <code>fetch</code> always writes a local copy.</li>
 <li>A run and its re-run on the same store are a full cache hit.</li>
 </ul>
+<h2 id="garbage-collection">Garbage collection<a class="headerlink" href="#garbage-collection" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p><a href="../cli/#mallops-gc"><code>mallops gc</code></a> removes unreferenced artifacts from persistent stores (<code>local</code> and <code>object</code>). It runs in dry-run mode by default; pass <code>--delete</code> to modify the store.</p>
+<ul>
+<li><strong>Roots:</strong> <code>artifact_produced</code> events of retained runs (union of <code>runs/*/lineage.json</code> in the store and any configured <code>sqlite</code> sink, deduplicated by run ID; runs without <code>run_finished</code> are always retained), <code>runs/latest.json</code>, <code>package</code> of every model registry version (all stages), and <code>package</code> of every <code>.mallops-deploy/*.json</code> record next to <code>-f</code>. Manifest <code>parents</code> are not followed because packages are self-contained.</li>
+<li><strong>Cache entries are not roots:</strong> every cached output creates a <code>cache/*.json</code> entry, so pinning cache entries would prevent collection. With <code>--delete</code>, <code>mallops gc</code> removes cache entries that point to missing artifacts (deleted in this run or earlier); runtime cache lookups already treat missing artifacts as a miss.</li>
+<li><strong>Ghost runs in <code>mallops runs</code>:</strong> <code>mallops gc</code> keeps <code>runs/&lt;id&gt;/lineage.json</code> and <code>runs/&lt;id&gt;/config.json</code>. Pruned runs remain visible in <code>mallops runs list</code> and <code>compare</code>, even though their artifacts are gone (reading their metrics prints a warning per missing artifact).</li>
+<li><strong>Leftovers:</strong> on <code>local</code>, <code>--delete</code> purges <code>.tmp/</code> entries (interrupted writes or deletes, including read-only directories) older than <code>--grace</code> (default <code>1h</code>). On <code>object</code>, orphaned payload keys without a <code>manifest.json</code> are <strong>not</strong> cleaned up by <code>mallops gc</code>; use bucket lifecycle rules if needed.</li>
+<li><strong>No lock (concurrency):</strong> v0.2 does not lock the store between <code>mallops run</code> and <code>mallops gc</code>. Do <strong>not</strong> run <code>gc</code> while a pipeline run is writing to the same store. The <code>--grace</code> window protects recently written artifacts only; it does not cover deduplicated <code>put</code>s of old artifacts, cache hits, or long single-file writes whose <code>.tmp/</code> mtime does not advance.</li>
+<li><strong>Other machines and pipelines:</strong> see the <a href="../deploy/#limits">deploy limits</a> for what <code>gc</code> cannot see.</li>
+</ul>
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
 <li>One payload file is held in memory at a time, and uploads are single requests (no multipart): a file must fit
@@ -1763,13 +1796,12 @@ backend supports it.</p>
   <code>Unsupported</code> where the backend lacks one (e.g. S3-compatible servers with <code>AWS_CONDITIONAL_PUT=disabled</code>). On
   <code>local</code> it publishes with a hard link, so the store directory must be on a filesystem that supports hard links
   (not FAT32/exFAT or some FUSE/NFS mounts).</li>
-<li>No garbage collection of old artifacts yet. The store can already list and delete artifacts
-  (<a href="../../adr/0013-store-delete-list-and-cas/">ADR-0013</a>), with these limits for the coming <code>mallops gc</code>:
-  deleting is not safe while a run writes to the same store, and on <code>object</code> a delete racing a <code>put</code> of the same
+<li>Deleting artifacts (<a href="../cli/#mallops-gc"><code>mallops gc</code></a>, <a href="../../adr/0013-store-delete-list-and-cas/">ADR-0013</a>) is not
+  safe while a run writes to the same store (no lock in v0.2). On <code>object</code>, a delete racing a <code>put</code> of the same
   artifact can leave it committed but incomplete (reported as corrupted until deleted again).</li>
-<li>Leftovers of interrupted writes or deletes are not artifacts and are never listed: payload objects without a
-  manifest on <code>object</code>, <code>.tmp/stage-*</code>, <code>.tmp/del-*</code> and <code>.tmp/meta-*</code> on <code>local</code> (read-only directories, so a plain <code>rm -rf</code> may
-  fail).</li>
+<li>Leftovers of interrupted writes or deletes are not artifacts and are never listed: <code>.tmp/stage-*</code>, <code>.tmp/del-*</code> and
+  <code>.tmp/meta-*</code> on <code>local</code> (read-only directories, so a plain <code>rm -rf</code> may fail; purged by <code>mallops gc --delete</code> once
+  older than <code>--grace</code>), and payload objects without a manifest on <code>object</code> (not managed by <code>mallops gc</code>).</li>
 </ul>
 
 

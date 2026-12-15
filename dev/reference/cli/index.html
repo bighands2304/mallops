@@ -941,6 +941,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-gc" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops gc
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="mallops gc">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#example_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-store-verify" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1981,6 +2009,34 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-gc" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops gc
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="mallops gc">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#example_2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-store-verify" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2066,7 +2122,7 @@
 </table>
 <div class="admonition note">
 <p class="admonition-title">Relative paths</p>
-<p>For commands that read a store or run blocks (<code>run</code>, <code>serve</code>, <code>models</code>, <code>runs</code>, <code>store verify</code>), relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block <code>with:</code> configs resolve against the directory containing <code>--file</code>, not the caller's working directory.</p>
+<p>For commands that read a store or run blocks (<code>run</code>, <code>serve</code>, <code>models</code>, <code>runs</code>, <code>gc</code>, <code>store verify</code>), relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block <code>with:</code> configs resolve against the directory containing <code>--file</code>, not the caller's working directory.</p>
 </div>
 <h2 id="subcommands-overview">Subcommands overview<a class="headerlink" href="#subcommands-overview" title="Permanent link">&para;</a></h2>
 <table>
@@ -2121,6 +2177,13 @@
 <td style="text-align: center;">No</td>
 <td style="text-align: center;">No</td>
 <td>List and compare recorded pipeline runs (lineage, config, artifacts, metrics).</td>
+</tr>
+<tr>
+<td><a href="#mallops-gc"><code>gc</code></a></td>
+<td style="text-align: center;">Yes</td>
+<td style="text-align: center;">No</td>
+<td style="text-align: center;">With <code>--delete</code></td>
+<td>Remove unreferenced artifacts and stale cache entries (dry-run by default).</td>
 </tr>
 <tr>
 <td><a href="#mallops-deploy"><code>deploy</code></a></td>
@@ -2490,6 +2553,70 @@ metrics:
 <span class="w">    </span><span class="p">{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"eval.f1"</span><span class="p">,</span><span class="w"> </span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.82</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.88</span><span class="p">,</span><span class="w"> </span><span class="nt">"delta"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.06</span><span class="w"> </span><span class="p">}</span>
 <span class="w">  </span><span class="p">]</span>
 <span class="p">}</span>
+</code></pre></div>
+<hr />
+<h2 id="mallops-gc"><code>mallops gc</code><a class="headerlink" href="#mallops-gc" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
+<p>Removes artifacts from the store that are no longer reachable from any root, without executing blocks. Runs in dry-run mode by default (prints what would be deleted without modifying the store); pass <code>--delete</code> to delete. Requires a persistent store (exits <code>1</code> on <code>memory</code> or <code>object</code> on <code>memory://</code>) and a <code>json</code> or <code>sqlite</code> lineage sink.</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>gc<span class="w"> </span><span class="o">[</span>-f<span class="w"> </span>&lt;FILE&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>--keep-last<span class="w"> </span>&lt;N&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>--older-than<span class="w"> </span>&lt;DUR&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>--grace<span class="w"> </span>&lt;DUR&gt;<span class="o">]</span><span class="w"> </span><span class="o">[</span>--dry-run<span class="w"> </span><span class="p">|</span><span class="w"> </span>--delete<span class="o">]</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--keep-last &lt;N&gt;</code></td>
+<td>none</td>
+<td>Keep the <code>N</code> most recent runs (by <code>started_at</code>).</td>
+</tr>
+<tr>
+<td><code>--older-than &lt;DUR&gt;</code></td>
+<td>none</td>
+<td>Prune runs older than <code>&lt;DUR&gt;</code> (<code>&lt;n&gt;s\|m\|h\|d</code>, e.g. <code>30m</code>, <code>24h</code>, <code>7d</code>).</td>
+</tr>
+<tr>
+<td><code>--grace &lt;DUR&gt;</code></td>
+<td><code>1h</code></td>
+<td>Never delete artifacts whose store write time is newer than <code>&lt;DUR&gt;</code> (<code>&lt;n&gt;s\|m\|h\|d</code>). Pass <code>--grace 0s</code> explicitly to disable.</td>
+</tr>
+<tr>
+<td><code>--dry-run</code></td>
+<td><code>true</code> (default)</td>
+<td>Report what would be deleted without modifying the store (<code>.tmp/</code> entries of <code>local</code> stores are not counted). Conflicts with <code>--delete</code>.</td>
+</tr>
+<tr>
+<td><code>--delete</code></td>
+<td><code>false</code></td>
+<td>Delete unreferenced artifacts, stale cache entries, and (on <code>local</code> stores) old <code>.tmp/</code> entries. Conflicts with <code>--dry-run</code>.</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><strong>Retained runs:</strong> without <code>--keep-last</code> or <code>--older-than</code>, all recorded runs are kept. With <code>--keep-last N</code>, the <code>N</code> most recent runs by <code>started_at</code> are kept. With <code>--older-than DUR</code>, runs newer than <code>DUR</code> are kept. With both, a run is pruned only if it is outside the last <code>N</code> <strong>and</strong> older than <code>DUR</code>. Runs without a <code>run_finished</code> event are always kept.</li>
+<li><strong>Roots:</strong> an artifact is kept if referenced by:</li>
+<li><code>artifact_produced</code> events of any retained run (including cache hits), read from the union of <code>runs/*/lineage.json</code> in the store (always read) and the configured <code>sqlite</code> database (if any), deduplicated by run ID;</li>
+<li><code>runs/latest.json</code>;</li>
+<li><code>package</code> of every model registry version (all stages);</li>
+<li><code>package</code> of every <code>.mallops-deploy/*.json</code> record next to <code>--file</code>.
+  Manifest <code>parents</code> are not followed (packages are self-contained). Cache entries (<code>cache/*.json</code>) are not roots; with <code>--delete</code>, cache entries pointing to missing artifacts are removed.</li>
+<li><strong>Fail-closed:</strong> malformed lineage files or events, runs missing <code>run_started</code>, or unreadable <code>runs/latest.json</code>, registry, or deploy records emit a <code>warning:</code> in dry-run mode, and fail with exit <code>1</code> under <code>--delete</code> (nothing is deleted).</li>
+<li><strong>Grace period and <code>.tmp/</code>:</strong> artifacts newer than <code>--grace</code> (default <code>1h</code>) are skipped. On <code>local</code> stores, <code>--delete</code> also removes <code>.tmp/</code> leftovers older than <code>--grace</code>.</li>
+<li><strong>Concurrency:</strong> do not run <code>mallops gc</code> while a pipeline run is active on the same store. See <a href="../store/#garbage-collection">Artifact stores — Garbage collection</a> for details and limits.</li>
+</ul>
+<h3 id="example_2">Example<a class="headerlink" href="#example_2" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="c1"># Preview what would be deleted when keeping only the last 5 runs</span>
+mallops<span class="w"> </span>gc<span class="w"> </span>--keep-last<span class="w"> </span><span class="m">5</span>
+
+<span class="c1"># Delete artifacts outside the last 5 runs and older than 7 days</span>
+mallops<span class="w"> </span>gc<span class="w"> </span>--keep-last<span class="w"> </span><span class="m">5</span><span class="w"> </span>--older-than<span class="w"> </span>7d<span class="w"> </span>--delete
+
+<span class="c1"># Delete immediately without waiting for the 1h grace window</span>
+mallops<span class="w"> </span>gc<span class="w"> </span>--keep-last<span class="w"> </span><span class="m">1</span><span class="w"> </span>--grace<span class="w"> </span>0s<span class="w"> </span>--delete
 </code></pre></div>
 <hr />
 <h2 id="mallops-store-verify"><code>mallops store verify</code><a class="headerlink" href="#mallops-store-verify" title="Permanent link">&para;</a></h2>

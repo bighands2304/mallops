@@ -253,8 +253,9 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         // `/ready` (gRPC health) says loading until the load ends; a failed load returns here
         // and ends the server.
         let (mut task, scheme) = match transport {
+            Transport::Http => (tokio::spawn(server.run(listener, shutdown)), "http"),
             Transport::Grpc => (tokio::spawn(server.run_grpc(listener, shutdown)), "grpc"),
-            _ => (tokio::spawn(server.run(listener, shutdown)), "http"),
+            other => anyhow::bail!("unsupported transport `{other:?}`"),
         };
         handle.swap(&*store, &id, &predictors).await?;
         if !task.is_finished() {

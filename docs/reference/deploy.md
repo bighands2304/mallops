@@ -5,6 +5,7 @@ since: 0.2.0
 # `std/deploy.local` and `std/deploy.docker`
 
 <!-- md:feature deploy-local -->
+<!-- md:feature deploy-docker -->
 <!-- md:experimental -->
 
 Deploy blocks start [`mallops serve`](serve.md) on a `package` artifact as the last node of a pipeline,
@@ -45,12 +46,12 @@ The block is never cached (`CachePolicy::Uncacheable`): it runs on every `mallop
 | Key | Blocks | Default | Meaning |
 |---|---|---|---|
 | `name` | both | required | Deployment name, `[a-z0-9_-]`, 1–63 characters. Identifies the deployment for redeploy and `mallops deploy stop`. |
-| `host` | both | `127.0.0.1` | Bind address (docker: host side of the published port). |
+| `host` | both | `127.0.0.1` | Bind address (docker: host side of the published port; the server inside binds `0.0.0.0:8080`). Must not be empty. |
 | `port` | both | `8080` | Port; `0` is rejected (the endpoint must be known). |
 | `trust_unsafe_flavors` | both | `false` | Same as `mallops serve --trust-unsafe-flavors`. |
-| `auth_token_secret` | both | none | Name of the secret holding the bearer token, as in `serve`; resolved with `${secret:…}` rules, never written to the record. |
+| `auth_token_secret` | both | none | Name of the secret holding the bearer token, as in `serve` (read from `MALLOPS_SECRET_<NAME>`); checked before anything is started and never written to the record. |
 | `ready_timeout_secs` | both | `60` | How long to wait for `GET /ready`. |
-| `image` | docker | required | Image that has `mallops` in its `PATH`. |
+| `image` | docker | required | Image that has `mallops` in its `PATH` (a non-empty string). |
 | `mallops_bin` | docker | none | Host path of a `mallops` binary, mounted read-only at `/usr/local/bin/mallops`. |
 
 There are no free-form server arguments: unknown keys are rejected.
@@ -69,7 +70,18 @@ A JSON record, also written to `.mallops-deploy/<name>.json` next to the pipelin
 }
 ```
 
-`pid` is set for `local`; `docker` records the `container` instead.
+`pid` is set for `local`; For `docker` the record has `container` (name) and `image` instead of `pid`:
+
+```json
+{
+  "target": "docker",
+  "name": "churn",
+  "package": "<64-hex-artifact-id>",
+  "endpoint": "http://127.0.0.1:8080",
+  "container": "mallops-churn-1a2b3c4d",
+  "image": "ubuntu:24.04"
+}
+```
 
 ## Behavior
 
@@ -86,18 +98,34 @@ A JSON record, also written to `.mallops-deploy/<name>.json` next to the pipelin
 
 ### `std/deploy.docker`
 
-Runs `docker run -d` named `mallops-<name>-<hash>`, publishing `host:port` to port `8080` in the
-container, with the local artifact store bind-mounted read-only at `/store` and a generated pipeline
-file (store only) mounted read-only. The container carries a `mallops.deploy` label derived from the
-state directory; before removing any container the block inspects the label and refuses to touch one
-that does not match. A failed start removes the container and reports the tail of `docker logs`.
-With `auth_token_secret` the secret is passed as `-e MALLOPS_SECRET_<NAME>` without a value on the
-command line.
+1. Writes a store-only pipeline to `.mallops-deploy/<name>.pipeline.yaml` and runs
+   `docker run -d --name mallops-<name>-<hash8> --label mallops.deploy=<hash> -p <host>:<port>:8080 …`.
+   `<hash>` is the BLAKE3 of the absolute state directory (`<hash8>` its first 8 hex digits), so
+   deployments of different pipelines never share a container name.
+2. Mounts, all read-only (`--mount type=bind,…,readonly`): the local artifact store at `/store`, the
+   generated pipeline at `/deploy/mallops.yaml`, and, with `mallops_bin`, that host binary at
+   `/usr/local/bin/mallops`. Paths containing `,` are rejected.
+3. Runs `mallops -f /deploy/mallops.yaml serve <package> --host 0.0.0.0 --port 8080` in the container
+   (so the image must have `mallops` in its `PATH`, or you give `mallops_bin`; a binary built on the
+   host must match the image's libc).
+4. With `auth_token_secret`, passes `-e MALLOPS_SECRET_<NAME>` **without a value**: docker reads it
+   from the environment of `mallops run`, so the token never appears in the command line, the
+   record or the generated pipeline.
+5. Polls `GET /ready` until `200`, the container stops running, or `ready_timeout_secs` elapses; on
+   failure it removes the container, writes no record and reports the last 20 lines of
+   `docker logs`.
+
+**Ownership.** Before every `docker rm -f` the block runs `docker inspect` and compares the
+`mallops.deploy` label with that of its own state directory. A container with the same name but a
+different (or no) label is never removed: the block fails instead. A leftover container from an
+earlier failed start (no record) is cleaned up the same way.
 
 ## Redeploy and idempotency
 
-- Same `name`, record present, and `/health` shows the same package and the same pid (or container)
-  → nothing is restarted; the existing record is returned.
+- Same `name`, record present, and the server still answers with the same package → nothing is
+  restarted; the existing record is returned. For `local` the `/health` `pid` must also match the
+  record; for `docker` the owned container must be running and the `endpoint` and `image` unchanged
+  (changing `image`, `host` or `port` redeploys).
 - Otherwise the old deployment is stopped and a new one started, so promoting a new package and
   re-running the pipeline replaces the server.
 - Two nodes with the same `name` act on the same record; give each deployment a unique name.
@@ -111,7 +139,8 @@ mallops deploy stop churn
 See [`mallops deploy`](cli.md#mallops-deploy). For `local`, the process group receives `SIGTERM` only
 if `/health` reports the recorded `pid` (and the same package, or `null` while loading), so a recycled
 pid is never signalled; after 10 s it gets `SIGKILL`. A server that no longer answers is considered
-gone and only the record is removed. An unknown name exits with code `1`.
+gone and only the record is removed. For `docker`, the container is removed (`docker rm -f`) after
+the ownership-label check; a container that no longer exists just drops the record. An unknown name exits with code `1`.
 
 ## State directory
 
@@ -122,8 +151,9 @@ deployment. It is per machine and outside the artifact store: add it to `.gitign
 
 - **Logs are never rotated:** `<name>.log` grows by appending; truncate or delete it yourself.
 - **`std/deploy.local` is Unix only** (process groups and signals); elsewhere it fails with a clear error.
-- **`std/deploy.docker` needs a `local` store** (bind-mounted); other store kinds are rejected.
-- **Same `name`, same record:** see [Redeploy](#redeploy-and-idempotency).
+- **`std/deploy.docker` needs a `local` store** (bind-mounted): with `memory` or `object` stores it fails with `needs store: { kind: local }`. The `docker` CLI must be installed and the daemon reachable.
+- **Probes are plain HTTP/1.0 `GET`s** with a 2 s timeout, always against `127.0.0.1` when `host` is a wildcard.
+- **Same `name`, same record:** two nodes (or pipelines in the same directory) with the same `name` act on the same record; see [Redeploy](#redeploy-and-idempotency).
 - **Deployed packages are not garbage-collection roots** (`mallops gc`, [#130](https://github.com/bighands2304/mallops/issues/130)):
   a package served only by a deployment can be collected unless it is also reachable from a run, the
   cache or the registry.

@@ -463,8 +463,8 @@ Behind the `serve-http` feature, `mallops-std` provides `mallops_std::serve` (`S
 - **Process group, not `setsid`.** `local` uses `Command::process_group(0)`: `setsid` would need an `unsafe` `pre_exec` and `unsafe_code` is forbidden. A terminal `SIGHUP` can still reach the child through its session; the server ignores it unless a reload is meant.
 - **Identity checks before any kill.** `GET /health` reports the server `pid` (additive field of FR-SRV-1). `local` signals the recorded process group only if `/health` returns that pid with the same package (or `null` while loading), so a recycled pid is never killed; `docker` removes a container only after `docker inspect` shows the `mallops.deploy` label of this state directory.
 - **Idempotent redeploy.** A record whose server still answers with the same package and pid is returned as is; anything else is stopped and restarted.
-- **Minimal HTTP client.** Probes are plain `GET`s over `tokio::net::TcpStream` with a 2 s timeout: no HTTP client dependency for three requests.
-- **Docker** bind-mounts the local store read-only (hence "local store only") and a generated, store-only pipeline file; secrets are forwarded by name (`-e MALLOPS_SECRET_<NAME>`), never by value.
+- **Minimal HTTP client.** Probes are plain HTTP/1.0 `GET`s (no chunked responses) over `tokio::net::TcpStream` with a 2 s timeout: no HTTP client dependency for three requests.
+- **Docker** bind-mounts the local store read-only (hence "local store only"), a generated store-only pipeline file (`<name>.pipeline.yaml`) and optionally a host `mallops` binary; the record also keeps `container` and `image`, and a changed `image` redeploys; secrets are forwarded by name (`-e MALLOPS_SECRET_<NAME>`), never by value.
 - **GC.** Deployed packages are not roots for `mallops gc` (`#130`) yet.
 
 ## 8. Edge and federated learning (v0.4)

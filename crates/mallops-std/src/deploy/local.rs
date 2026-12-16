@@ -188,7 +188,7 @@ async fn deploy(
 }
 
 #[cfg(not(unix))]
-async fn deploy(_: &Launcher, _: &Common, _: &str, _: &Context) -> Result<Record, Error> {
+async fn deploy(_: &Launcher, _: &Path, _: &Common, _: &str, _: &Context) -> Result<Record, Error> {
     Err(Error::Runtime(
         "std/deploy.local is supported on Unix only".into(),
     ))

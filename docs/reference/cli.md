@@ -47,6 +47,7 @@ Inspection commands (`validate`, `graph`, `blocks list`, `runs`, `store verify`,
 | `0` | Success. For `run`, includes runs where one or more nodes were skipped (as long as no node failed or was cancelled). |
 | `1` | Runtime, configuration, validation, store, or server error. Validation prints every error on stderr as `error: <path>: <message>`. |
 | `2` | Invalid CLI syntax or unknown flag (reported by the argument parser). |
+| `130` | `run` only: second `Ctrl-C` while a cancelled run is still stopping. |
 
 ---
 

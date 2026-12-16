@@ -285,7 +285,7 @@ Rules:
 
 Global flags: `--version` (`-V`), `-v` / `--verbose` (stderr `tracing` logs at `DEBUG` instead of `WARN`), and `-f` / `--file <PATH>` (default `mallops.yaml`).
 
-Exit codes: `0` on success, `1` on configuration, validation, runtime, or store verification error, `2` on CLI argument/usage error (`clap`).
+Exit codes: `0` on success, `1` on configuration, validation, runtime, or store verification error, `2` on CLI argument/usage error (`clap`), `130` on a second Ctrl-C during `mallops run`.
 
 | Command | Behavior |
 |---|---|

@@ -64,7 +64,7 @@ impl Predictor for OnnxPredictor {
             let manifest = artifact.manifest();
             expect_model(manifest, self.flavors())?;
             let path = model_file(payload_dir, "model.onnx")?;
-            let features = feature_names(manifest.io_schema.as_ref())?;
+            let features = feature_names(manifest.io_schema.as_ref())?.unwrap_or_default();
             if features.is_empty() {
                 return Err(rt("the manifest needs a non-empty io_schema.input"));
             }
@@ -78,11 +78,13 @@ impl Predictor for OnnxPredictor {
 enum Outputs {
     /// One numeric output.
     Regression,
-    /// Label output index, probability output index, class keys for the `probabilities` object.
+    /// Label output index, scores output index, class keys for the `probabilities` object, and
+    /// whether the scores are probabilities (decided once at load, see [`emits_probabilities`]).
     Classification {
         label: usize,
         proba: usize,
         keys: Vec<String>,
+        probabilistic: bool,
     },
 }
 
@@ -93,35 +95,69 @@ struct Loaded {
     outputs: Outputs,
 }
 
-/// `classlabels_*` of the graph's classifier node, as `probabilities` keys.
-fn class_keys(proto: &tract_onnx::pb::ModelProto) -> Option<Vec<String>> {
-    let nodes = &proto.graph.as_ref()?.node;
-    nodes
-        .iter()
-        .flat_map(|n| &n.attribute)
-        .find_map(|a| match a.name.as_str() {
-            "classlabels_int64s" | "classlabels_ints" if !a.ints.is_empty() => {
-                Some(a.ints.iter().map(|&i| class_key(&Value::from(i))).collect())
-            }
-            "classlabels_strings" if !a.strings.is_empty() => Some(
-                a.strings
-                    .iter()
-                    .map(|s| String::from_utf8_lossy(s).into_owned())
-                    .collect(),
-            ),
-            _ => None,
-        })
+/// The node that produces graph output `index`.
+fn producer(
+    proto: &tract_onnx::pb::ModelProto,
+    index: usize,
+) -> Option<&tract_onnx::pb::NodeProto> {
+    let graph = proto.graph.as_ref()?;
+    let name = &graph.output.get(index)?.name;
+    graph.node.iter().find(|n| n.output.contains(name))
+}
+
+fn attr<'a>(
+    node: &'a tract_onnx::pb::NodeProto,
+    name: &str,
+) -> Option<&'a tract_onnx::pb::AttributeProto> {
+    node.attribute.iter().find(|a| a.name == name)
+}
+
+/// `classlabels_*` of the classifier `node`, as `probabilities` keys.
+fn class_keys(node: &tract_onnx::pb::NodeProto) -> Option<Vec<String>> {
+    node.attribute.iter().find_map(|a| match a.name.as_str() {
+        "classlabels_int64s" | "classlabels_ints" if !a.ints.is_empty() => {
+            Some(a.ints.iter().map(|&i| class_key(&Value::from(i))).collect())
+        }
+        "classlabels_strings" if !a.strings.is_empty() => Some(
+            a.strings
+                .iter()
+                .map(|s| String::from_utf8_lossy(s).into_owned())
+                .collect(),
+        ),
+        _ => None,
+    })
+}
+
+/// Whether the scores output of `node` are probabilities. An `ai.onnx.ml` classifier without a
+/// `post_transform` emits raw scores (margins), except a tree ensemble whose weights are all
+/// non-negative (a forest averaging probabilities). Any other producer is taken at its word.
+fn emits_probabilities(node: &tract_onnx::pb::NodeProto) -> bool {
+    let raw = attr(node, "post_transform").is_none_or(|a| matches!(&a.s[..], b"" | b"NONE"));
+    match node.op_type.as_str() {
+        "TreeEnsembleClassifier" => {
+            !raw || attr(node, "class_weights").is_none_or(|a| a.floats.iter().all(|&w| w >= 0.0))
+        }
+        "LinearClassifier" | "SVMClassifier" => !raw,
+        _ => true,
+    }
 }
 
 impl Loaded {
     fn build(bytes: &[u8], features: Vec<String>) -> Result<Self, Error> {
         let mut onnx = tract_onnx::onnx();
-        super::onnx::ml::register(&mut onnx);
+        ml::register(&mut onnx);
         let proto = tract(
             "reading the model",
             onnx.proto_model_for_read(&mut std::io::Cursor::new(bytes)),
         )?;
-        let keys = class_keys(&proto);
+        Self::from_proto(&onnx, &proto, features)
+    }
+
+    fn from_proto(
+        onnx: &tract_onnx::Onnx,
+        proto: &tract_onnx::pb::ModelProto,
+        features: Vec<String>,
+    ) -> Result<Self, Error> {
         // tract has no ZipMap: refuse it here, before tract fails with a less helpful error.
         if proto
             .graph
@@ -132,7 +168,7 @@ impl Loaded {
                 "ZipMap outputs are not supported; {ZIPMAP_HINT}"
             )));
         }
-        let model = tract("loading the model", onnx.model_for_proto_model(&proto))?;
+        let model = tract("loading the model", onnx.model_for_proto_model(proto))?;
         if model.inputs.len() != 1 {
             return Err(rt(format!(
                 "the graph has {} inputs; only a single [N, F] input is supported",
@@ -183,10 +219,12 @@ impl Loaded {
             [d] if is_float(d) => Outputs::Regression,
             [a, b] if (is_label(a) && is_float(b)) || (is_float(a) && is_label(b)) => {
                 let (label, proba) = if is_label(a) { (0, 1) } else { (1, 0) };
+                let node = producer(proto, proba);
                 Outputs::Classification {
                     label,
                     proba,
-                    keys: keys.unwrap_or_default(),
+                    keys: node.and_then(class_keys).unwrap_or_default(),
+                    probabilistic: node.is_none_or(emits_probabilities),
                 }
             }
             other => {
@@ -199,7 +237,9 @@ impl Loaded {
         let row_dims = |i: usize| per_row(&facts[i], &batch);
         let shapes_ok = match &mut outputs {
             Outputs::Regression => matches!(row_dims(0).as_deref(), Some([] | [1])),
-            Outputs::Classification { label, proba, keys } => {
+            Outputs::Classification {
+                label, proba, keys, ..
+            } => {
                 let c = row_dims(*proba)
                     .and_then(|d| <[usize; 1]>::try_from(d).ok())
                     .map(|[c]| c)
@@ -239,7 +279,17 @@ impl Loaded {
         let input = tract(
             "building the input",
             if self.dtype == DatumType::F32 {
-                Tensor::from_shape(&[n, f], &flat.map(|v| v as f32).collect::<Vec<_>>())
+                let cast = flat
+                    .map(|v| {
+                        let x = v as f32;
+                        if x.is_finite() {
+                            Ok(x)
+                        } else {
+                            Err(rt(format!("feature value {v} overflows f32")))
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Tensor::from_shape(&[n, f], &cast)
             } else {
                 Tensor::from_shape(&[n, f], &flat.collect::<Vec<_>>())
             },
@@ -255,7 +305,12 @@ impl Loaded {
                     .map(|p| Ok(PredictInput::Json(json!({ "prediction": number(p)? }))))
                     .collect()
             }
-            Outputs::Classification { label, proba, keys } => {
+            Outputs::Classification {
+                label,
+                proba,
+                keys,
+                probabilistic,
+            } => {
                 let probs = floats(&out[*proba])?;
                 let c = keys.len();
                 let labels = labels(&out[*label])?;
@@ -266,7 +321,10 @@ impl Loaded {
                 for (label, p) in labels.into_iter().zip(probs.chunks(c)) {
                     let mut obj = Map::new();
                     obj.insert("prediction".into(), label);
-                    if let [_, positive] = p {
+                    if !probabilistic {
+                        let scores = p.iter().map(|s| number(*s)).collect::<Result<_, _>>()?;
+                        obj.insert("scores".into(), Value::Array(scores));
+                    } else if let [_, positive] = p {
                         obj.insert("probability".into(), number(*positive)?);
                     } else if c > 2 {
                         let mut by_class = Map::new();
@@ -445,6 +503,23 @@ mod tests {
             return;
         }
         assert_eq!(got["prediction"], ort["label"][i], "{model} row {i} label");
+        if model == "bin_none_neg" {
+            // Margins, not probabilities: reported as `scores` only.
+            assert!(!got.contains_key("probability"), "{got:?}");
+            let scores: Vec<f64> = got["scores"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|v| v.as_f64().unwrap())
+                .collect();
+            for (g, w) in scores
+                .iter()
+                .zip(ort["probabilities"][i].as_array().unwrap())
+            {
+                close(&json!(g), w.as_f64().unwrap());
+            }
+            return;
+        }
         let probs: Vec<f64> = ort["probabilities"][i]
             .as_array()
             .unwrap()
@@ -514,6 +589,72 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[cfg(any(feature = "evaluate", feature = "predict-batch"))]
+    #[tokio::test]
+    async fn onnx_predictor_margin_scores_are_not_probabilities() {
+        let dir = fixture("bin_none_neg");
+        let loaded = OnnxPredictor::new()
+            .load(&model_art(), dir.path())
+            .await
+            .unwrap();
+        let rows: Vec<_> = expected()["models"]["bin_none_neg"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(row)
+            .collect();
+        let out = loaded.predict_batch(rows.clone()).await.unwrap();
+        // Every row alike (decided at load), and the evaluation helpers accept the outputs.
+        assert!(out.iter().all(|o| out_obj(o).contains_key("scores")));
+        let parsed = crate::predictor::parse_outputs(out, rows.len()).unwrap();
+        assert!(parsed.proba.is_none());
+    }
+
+    #[tokio::test]
+    async fn onnx_predictor_f32_input_overflow_is_an_error() {
+        let dir = fixture("gbr");
+        let loaded = OnnxPredictor::new()
+            .load(&model_art(), dir.path())
+            .await
+            .unwrap();
+        let mut r = expected()["models"]["gbr"]["rows"][0].clone();
+        r[0] = json!(1e39);
+        let e = loaded.predict(row(&r)).await.unwrap_err();
+        assert!(e.to_string().contains("overflows f32"), "{e}");
+    }
+
+    fn load_proto(proto: &tract_onnx::pb::ModelProto) -> Loaded {
+        let mut onnx = tract_onnx::onnx();
+        ml::register(&mut onnx);
+        let features = names().into_iter().map(str::to_owned).collect();
+        Loaded::from_proto(&onnx, proto, features).unwrap()
+    }
+
+    #[test]
+    fn onnx_predictor_class_keys_come_from_the_producing_node() {
+        let mut onnx = tract_onnx::onnx();
+        ml::register(&mut onnx);
+        let mut proto = onnx
+            .proto_model_for_path(format!("{DIR}/rf_multi.onnx"))
+            .unwrap();
+        let graph = proto.graph.as_mut().unwrap();
+        let mut decoy = graph.node.last().unwrap().clone();
+        decoy.name = "decoy".into();
+        decoy.output = vec!["decoy_label".into(), "decoy_scores".into()];
+        for a in &mut decoy.attribute {
+            if a.name.starts_with("classlabels") {
+                a.ints = vec![7, 8, 9];
+                a.strings.clear();
+            }
+        }
+        graph.node.insert(0, decoy);
+        let Outputs::Classification { keys, .. } = load_proto(&proto).outputs else {
+            panic!("not a classifier")
+        };
+        assert_ne!(keys, ["7", "8", "9"]);
+        assert_eq!(keys.len(), 3);
     }
 
     #[tokio::test]

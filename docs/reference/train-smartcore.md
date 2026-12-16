@@ -92,7 +92,7 @@ Validation rules:
 
 | Key | Type | Default | Constraints |
 |---|---|---|---|
-| `grid` | map of `string -> array` | required | Non-empty map of hyperparameter names to non-empty candidate value lists. Each combination overrides `with.hyperparameters` (which must then be an object) and is validated with the algorithm's hyperparameter parser at configuration time (`mallops validate`). |
+| `grid` | map of `string -> array` | required | Non-empty map of hyperparameter names to non-empty candidate value lists, at most 10 000 combinations in total. Each combination overrides `with.hyperparameters` (which must then be an object) and is validated with the algorithm's hyperparameter parser at configuration time (`mallops validate`). |
 | `folds` | `usize` | `5` | Number of cross-validation folds (`>= 2`). |
 | `metric` | string | required | Classification: `accuracy`, `precision`, `recall`, `f1` (`roc_auc` is excluded because a fold may omit a class). Binary targets score `precision`/`recall`/`f1` for the larger class of the whole target; multiclass targets always use macro averages over the classes observed in each fold. Regression: `rmse`, `mae`, `r2`. `rmse` and `mae` are minimized; all others are maximized. |
 
@@ -158,7 +158,7 @@ Validation rules:
   fitting. A singular-matrix error from `smartcore` reports
   `"features are linearly dependent (e.g. one_hot with all categories); drop a column"`.
   Cooperative cancellation (`ctx.cancel()`) is checked at run start, after fetching inputs, during
-  Parquet reading, before and after search/fitting, and before writing the output; an in-flight
+  Parquet reading, before and after search/fitting and between cross-validation fits, and before writing the output; an in-flight
   fit itself is not interruptible.
 
 ## Model format (`model.json`)
@@ -286,7 +286,7 @@ Output manifest fields:
 
 | Situation | Error |
 |---|---|
-| Unknown field, invalid `algorithm`/enum, cross-algorithm hyperparameter key, out-of-range/non-finite parameter, empty `target`, `target` set on `kmeans`, missing `k` on `kmeans`, invalid `with.search` (empty grid, `folds < 2`, invalid `metric`, an invalid grid combination, a non-object `hyperparameters` base, or `kmeans`), `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
+| Unknown field, invalid `algorithm`/enum, cross-algorithm hyperparameter key, out-of-range/non-finite parameter, empty `target`, `target` set on `kmeans`, missing `k` on `kmeans`, invalid `with.search` (empty grid, more than 10 000 combinations, `folds < 2`, invalid `metric`, an invalid grid combination, a non-object `hyperparameters` base, or `kmeans`), `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
 | Missing `target` (supervised), `with.target` differing from input `metadata["target"]`, or `target` absent from schema | `Error::Runtime` naming the target |
 | Unsupported feature column type (not `Boolean`, `Int64`, or `Float64`) | `Error::Runtime` suggesting `encode`/`select` in preprocess |
 | Null value in features or target | `Error::Runtime` naming the column |

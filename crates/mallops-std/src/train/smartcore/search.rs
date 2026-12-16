@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use ::smartcore::linalg::basic::arrays::{Array, Array2};
 use ::smartcore::model_selection::{BaseKFold, KFold};
-use mallops_core::Error;
+use mallops_core::{CancelToken, Error};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
@@ -19,6 +19,10 @@ const DEFAULT_FOLDS: usize = 5;
 fn default_folds() -> usize {
     DEFAULT_FOLDS
 }
+
+/// Largest accepted `search.grid` (product of the value counts), checked before any candidate is
+/// built.
+const MAX_CANDIDATES: usize = 10_000;
 
 /// Validated `with.search`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -83,6 +87,15 @@ impl SearchConfig {
             return Err(Error::Config(format!(
                 "search.metric for `{algorithm}` must be one of {metrics:?}, got `{}`",
                 search.metric
+            )));
+        }
+        let combinations = search
+            .grid
+            .values()
+            .try_fold(1usize, |acc, v| acc.checked_mul(v.len()));
+        if combinations.is_none_or(|n| n > MAX_CANDIDATES) {
+            return Err(Error::Config(format!(
+                "search.grid has more than {MAX_CANDIDATES} combinations"
             )));
         }
         search.candidates = candidates(&search.grid, algorithm, hyperparameters)?;
@@ -250,6 +263,7 @@ pub(crate) fn run(
     x: &Matrix,
     y: &Target,
     seed: u64,
+    cancel: &CancelToken,
 ) -> Result<(AlgorithmConfig, Value), Error> {
     let (nrows, _) = x.shape();
     if nrows < search.folds {
@@ -291,7 +305,7 @@ pub(crate) fn run(
         })
         .collect();
 
-    let minimize = matches!(search.metric.as_str(), "rmse" | "mae");
+    let minimize = metrics::LOWER_IS_BETTER.contains(&search.metric.as_str());
     let mut scores = Vec::with_capacity(search.candidates.len());
     let mut best_idx = 0usize;
     let mut best_score = f64::NEG_INFINITY;
@@ -299,6 +313,9 @@ pub(crate) fn run(
     for (idx, (params, cfg)) in search.candidates.iter().enumerate() {
         let mut fold_scores = Vec::with_capacity(folds.len());
         for (i, fold) in folds.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
             // Folds are not stratified: name the fold, the data in the message is the fold's.
             let fitted = super::fit_native(cfg, &fold.x_train, &fold.y_train, seed)
                 .map_err(|e| fold_error(e, i, search.folds))?;
@@ -748,6 +765,49 @@ mod tests {
         .await;
         assert!(third.is_success(), "{third:?}");
         assert!(!third.nodes["train"].cached);
+    }
+
+    #[test]
+    fn grid_limit_is_exact_and_overflow_is_rejected() {
+        use crate::smartcore_model::Algorithm::Ridge;
+        let parse = |grid: Value| {
+            super::SearchConfig::parse(&json!({"grid": grid, "metric": "rmse"}), Ridge, None)
+        };
+        let vals = |n: usize| (1..=n).map(|i| json!(i as f64)).collect::<Vec<_>>();
+        assert!(parse(json!({"alpha": vals(10_000)})).is_ok());
+        for grid in [
+            json!({"alpha": vals(10_001)}),
+            // 2^64 wraps to 0 with wrapping_mul: the limit check must not see that.
+            Value::Object(
+                (0..64)
+                    .map(|i| (format!("k{i}"), Value::from(vals(2))))
+                    .collect(),
+            ),
+        ] {
+            let err = parse(grid).unwrap_err();
+            assert!(
+                matches!(&err, Error::Config(m) if m.contains("10000 combinations")),
+                "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn run_stops_before_the_first_fit_when_cancelled() {
+        use super::super::Target;
+        use ::smartcore::linalg::basic::matrix::DenseMatrix;
+
+        let cfg = json!({"grid": {"alpha": [0.1, 1.0]}, "metric": "rmse"});
+        let search =
+            super::SearchConfig::parse(&cfg, crate::smartcore_model::Algorithm::Ridge, None)
+                .unwrap();
+        let rows: Vec<Vec<f64>> = (0..10).map(|i| vec![f64::from(i)]).collect();
+        let x = DenseMatrix::from_2d_vec(&rows).unwrap();
+        let y = Target::Values((0..10).map(f64::from).collect());
+        let source = CancelSource::new();
+        source.cancel();
+        let err = super::run(&search, &x, &y, 1, &source.token()).unwrap_err();
+        assert!(matches!(err, Error::Cancelled), "{err}");
     }
 
     #[test]

@@ -2032,7 +2032,7 @@ in <code>with:</code> (and are resolved dynamically via <code>Block::resolve_por
   commits the outputs.</li>
 </ul>
 <h2 id="contract-v1">Contract v1<a class="headerlink" href="#contract-v1" title="Permanent link">&para;</a></h2>
-<p>mallops runs the command with the node workdir as cwd (mode <code>0700</code> on Unix; removed with the run).
+<p>mallops runs the command with the node workdir as cwd (mode <code>0700</code> on Unix; removed as soon as the node ends).
 Every contract file carries <code>"protocol_version": 1</code>; a command must refuse any other value.</p>
 <div class="highlight"><pre><span></span><code>&lt;workdir&gt;/
   inputs.json        written by mallops
@@ -2042,7 +2042,7 @@ Every contract file carries <code>"protocol_version": 1</code>; a command must r
   …                  whatever the command writes (outputs live here)
 </code></pre></div>
 <p>Input files are materialized read-only (directories stay writable) and made writable again when
-the node ends, whatever the outcome, so the run workdir can be removed (Windows refuses to delete
+the node ends, whatever the outcome, so the node workdir can be removed (Windows refuses to delete
 read-only files).
 All paths in the contract use <code>/</code> and are relative to the workdir.</p>
 <h3 id="inputsjson"><code>inputs.json</code><a class="headerlink" href="#inputsjson" title="Permanent link">&para;</a></h3>

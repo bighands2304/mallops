@@ -2238,6 +2238,10 @@
 <td><code>2</code></td>
 <td>Invalid CLI syntax or unknown flag (reported by the argument parser).</td>
 </tr>
+<tr>
+<td><code>130</code></td>
+<td><code>run</code> only: second <code>Ctrl-C</code> while a cancelled run is still stopping.</td>
+</tr>
 </tbody>
 </table>
 <hr />
@@ -2327,7 +2331,7 @@ mallops<span class="w"> </span>validate<span class="w"> </span>-f<span class="w"
 <ul>
 <li><strong>Working directory:</strong> changes into the directory of <code>--file</code> before opening the store and running blocks, so relative paths in <code>store.path</code>, <code>lineage[*].with.path</code> and block configs resolve against the pipeline file.</li>
 <li><strong>Lineage &amp; git commit:</strong> runs <code>git rev-parse HEAD</code> (best effort) in the pipeline directory and records it in the <code>RunStarted</code> lineage event.</li>
-<li><strong>Cancellation:</strong> <code>Ctrl-C</code> (<code>SIGINT</code>) cancels the run cooperatively so blocks (such as <a href="../external/"><code>std/external</code></a>) can stop child processes cleanly.</li>
+<li><strong>Cancellation:</strong> <code>Ctrl-C</code> (<code>SIGINT</code>) or, on Unix, <code>SIGTERM</code> or <code>SIGHUP</code> cancel the run cooperatively so blocks (such as <a href="../external/"><code>std/external</code></a>) can stop child processes cleanly; running nodes end <code>cancelled</code> and the exit code is <code>1</code>. A second <code>Ctrl-C</code> exits immediately with code <code>130</code>, for a block that ignores the cancel.</li>
 <li><strong>Output format:</strong> prints one line per node in topological order (<code>&lt;node&gt; &lt;status&gt;[ (cached)] &lt;ms&gt;ms[: &lt;detail&gt;]</code>), followed by a run summary line with the ULID run ID and per-status counts.</li>
 <li><strong><code>runs/&lt;run-id&gt;/config.json</code>:</strong> <span class="md-badge md-badge--new">New in v0.2.0</span> written in store metadata for every completed run (including failed, cancelled, and skipped runs; omitted only if <code>Runtime::run</code> itself returns an error and produces no run ID). Records <code>{"v":1,"pipeline":"&lt;name&gt;","blocks":{…},"env":{…}}</code>, where <code>blocks</code> is serialized as written in the YAML (<code>${env:…}</code> and <code>${secret:…}</code> stay literal) and <code>env</code> records the resolved string values of <code>${env:NAME}</code> variables referenced in block <code>with:</code> strings (always present on new runs, even <code>{}</code>; variables used only in <code>store.path</code>, <code>lineage[*].with</code>, or unused in <code>with:</code> are omitted; <code>${secret:…}</code> is never recorded, and <code>MALLOPS_SECRET_*</code> names are excluded with a <code>warning:</code> on stderr). Write errors log a <code>warning:</code> on stderr and never fail the run.</li>
 <li><strong><code>runs/latest.json</code>:</strong> updated in store metadata only when every node succeeds and <code>0</code> nodes are skipped. If any node is skipped (for example, a failed quality gate with <code>on_fail: skip</code>), the CLI prints <code>latest.json not updated: &lt;N&gt; skipped</code> and exits <code>0</code>. If any node fails or is cancelled, <code>runs/latest.json</code> is not updated and the CLI exits <code>1</code>.</li>

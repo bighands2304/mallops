@@ -122,7 +122,7 @@ The `explanation` artifact payload is a single file, `metrics.json`, containing 
 mapping `"baseline"`, `"<feature>.importance_mean"`, and `"<feature>.importance_std"` to finite
 `f64` values with keys sorted lexicographically. Because it uses the same flat `kind: metrics`
 layout as [`std/evaluate`](evaluate.md), lineage sinks such as [`MlflowSink`](lineage.md#mlflow)
-log the baseline and every feature's importance automatically (MlflowSink drops keys it cannot log, such as those containing `=`, which one-hot columns `<col>=<cat>` produce):
+log the baseline and every feature's importance automatically (one-hot keys `<col>=<cat>` are logged as `<col>_<cat>`, see [Keys](lineage.md#mlflow)):
 
 ```json
 {

@@ -423,8 +423,8 @@ fn value(list: &[Value], key: &str) -> Option<Value> {
 #[tokio::test]
 async fn lineage_mlflow_logs_params_and_metrics_of_a_real_run() {
     let m = mock(Mode::Normal).await;
-    let with = json!({"lr": 0.1, "opt": {"name": "sgd"}, "bad:key": 1});
-    let json = br#"{"acc":0.9,"n":3,"note":"x","bad:name":1}"#.to_vec();
+    let with = json!({"lr": 0.1, "opt": {"name": "sgd"}, "a//b": 1});
+    let json = br#"{"acc":0.9,"n":3,"note":"x","a//b":1}"#.to_vec();
     run_pipeline(
         &m.uri,
         vec![metrics_block("t/train", json)],
@@ -433,7 +433,7 @@ async fn lineage_mlflow_logs_params_and_metrics_of_a_real_run() {
     .await;
 
     let params = entities(&m, "r2", "params");
-    assert_eq!(params.len(), 2, "{params:?}"); // `bad:key` is dropped
+    assert_eq!(params.len(), 2, "{params:?}"); // `a//b` is dropped
     assert_eq!(value(&params, "lr"), Some(json!("0.1")));
     assert_eq!(value(&params, "opt.name"), Some(json!("sgd")));
 
@@ -458,6 +458,34 @@ async fn lineage_mlflow_logs_params_and_metrics_of_a_real_run() {
         (&last.2["run_id"], &last.2["status"]),
         (&json!("r1"), &json!("FINISHED"))
     );
+}
+
+#[tokio::test]
+async fn lineage_mlflow_maps_invalid_key_characters_to_underscores() {
+    init_logs();
+    let m = mock(Mode::Normal).await;
+    run_pipeline(
+        &m.uri,
+        vec![metrics_block(
+            "t/train",
+            br#"{"c=x.importance_mean":1,"c=x.importance_std":2}"#.to_vec(),
+        )],
+        vec![("train", "t/train", vec![], json!({"a=b": 1}))],
+    )
+    .await;
+    let nested = entities(&m, "r2", "metrics");
+    assert_eq!(value(&nested, "c_x.importance_mean"), Some(json!(1.0)));
+    assert_eq!(value(&nested, "c_x.importance_std"), Some(json!(2.0)));
+    let params = entities(&m, "r2", "params");
+    assert_eq!(value(&params, "a_b"), Some(json!("1")));
+    let parent = entities(&m, "r1", "metrics");
+    assert_eq!(
+        value(&parent, "train.c_x.importance_mean"),
+        Some(json!(1.0))
+    );
+    assert_eq!(value(&parent, "train.c_x.importance_std"), Some(json!(2.0)));
+    let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+    assert!(!logged.contains("keys dropped"), "{logged}");
 }
 
 #[tokio::test]
@@ -648,7 +676,7 @@ async fn lineage_mlflow_logs_run_params_on_the_parent_run() {
     let m = mock(Mode::Normal).await;
     let params = vec![
         ("env.A".to_owned(), "1".to_owned()),
-        ("bad:key".into(), "2".into()),
+        ("a//b".into(), "2".into()),
     ];
     run_pipeline_with(
         &m.uri,
@@ -658,7 +686,7 @@ async fn lineage_mlflow_logs_run_params_on_the_parent_run() {
     )
     .await;
     let parent = entities(&m, "r1", "params");
-    assert_eq!(parent.len(), 1, "{parent:?}"); // `bad:key` is dropped
+    assert_eq!(parent.len(), 1, "{parent:?}"); // `a//b` is dropped
     assert_eq!(value(&parent, "env.A"), Some(json!("1")));
     let nested = entities(&m, "r2", "params");
     assert!(value(&nested, "env.A").is_none(), "{nested:?}");
@@ -693,7 +721,7 @@ async fn lineage_mlflow_counts_dropped_keys_apart_from_failed_deliveries() {
     run_pipeline(
         &m.uri,
         vec![metrics_block("t/train", br#"{"acc":1}"#.to_vec())],
-        vec![("train", "t/train", vec![], json!({"ok": 1, "bad:key": 2}))],
+        vec![("train", "t/train", vec![], json!({"ok": 1, "a//b": 2}))],
     )
     .await;
     let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();

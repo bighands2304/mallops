@@ -18,7 +18,8 @@
 //! `order_by`. `step_size`: an integer for an int64 `order_by`, `<n>d` for a date, `<n>{s,min,h,d}`
 //! for a timestamp (no months or years: variable length).
 //!
-//! ponytail: the transform is replayed on the whole history at every step, O(horizon · rows); fine
+//! ponytail: the transform is replayed on the growing `history + forecasts` batch at every step,
+//! O(horizon · (rows + horizon · series)) (quadratic in `horizon`, bounded by `MAX_HORIZON`); fine
 //! for edge-sized histories, keep only the last `required_rows` per series if it gets slow.
 
 use std::sync::Arc;
@@ -47,7 +48,7 @@ use crate::ingest::{
 };
 use crate::package::Package;
 use crate::predict_batch::feature_rows;
-use crate::predictor::{PredictInput, PredictorRegistry, parse_outputs};
+use crate::predictor::{PredictInput, PredictorRegistry, parse_outputs, resolve_for_block};
 use crate::preprocess::transform::FittedTransform;
 
 const PACKAGE: &str = "package";
@@ -57,6 +58,8 @@ const FORECAST: &str = "forecast";
 const STEP: &str = "step";
 const PREDICTION: &str = "prediction";
 const DAY_MS: i64 = 86_400_000;
+/// Upper bound on `with.horizon` (the recursive replay is quadratic in `horizon`).
+const MAX_HORIZON: usize = 10_000;
 
 /// `step_size`: a plain count (int64 `order_by`) or `n` units of `unit_ms` milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,8 +85,10 @@ impl Config {
             ));
         }
         let raw: Self = parse_config(config)?;
-        if raw.horizon == 0 {
-            return Err(Error::Config("horizon must be >= 1".into()));
+        if !(1..=MAX_HORIZON).contains(&raw.horizon) {
+            return Err(Error::Config(format!(
+                "horizon must be between 1 and {MAX_HORIZON}"
+            )));
         }
         let bad = || {
             Error::Config(format!(
@@ -362,13 +367,7 @@ impl Block for PredictForecast {
             let (horizon, step_size) = Config::parse(ctx.config())?;
             let package = inputs.get(PACKAGE)?;
             let history = inputs.get(HISTORY)?;
-            let flavor = package
-                .manifest()
-                .flavor
-                .clone()
-                .ok_or_else(|| Error::Runtime("package artifact has no `flavor`".into()))?;
-            // The pipeline is trusted at run time (ADR-0007 D7): code-executing flavors allowed.
-            let predictor = self.predictors.get(&flavor, true)?;
+            let predictor = resolve_for_block(&self.predictors, package)?;
 
             let dir = ctx
                 .store()
@@ -387,16 +386,11 @@ impl Block for PredictForecast {
             )
             .await?;
             let model = Arc::new(pkg.model().manifest().clone());
-            let transform = pkg
-                .transform()
-                .map(|(_, d)| FittedTransform::from_dir(&d).map(Arc::new))
-                .transpose()?
-                .ok_or_else(|| {
-                    Error::Runtime(
-                        "predict.forecast needs a package trained with lag/window/diff steps"
-                            .into(),
-                    )
-                })?;
+            let transform = pkg.load_transform()?.map(Arc::new).ok_or_else(|| {
+                Error::Runtime(
+                    "predict.forecast needs a package trained with lag/window/diff steps".into(),
+                )
+            })?;
             let t = Arc::clone(&transform);
             let plan = Arc::new(blocking(move || prepare(&t, &batch, step_size)).await?);
             let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
@@ -1119,6 +1113,7 @@ mod tests {
             json!({ "horizon": 1 }),
             json!({ "step_size": 1 }),
             json!({ "horizon": 0, "step_size": 1 }),
+            json!({ "horizon": MAX_HORIZON + 1, "step_size": 1 }),
             json!({ "horizon": 1, "step_size": 0 }),
             json!({ "horizon": 1, "step_size": 1.5 }),
             json!({ "horizon": 1, "step_size": "5" }),
@@ -1142,6 +1137,10 @@ mod tests {
             let c = Config::parse(&json!({ "horizon": 7, "step_size": ok })).unwrap();
             assert_eq!(c, (7, want));
         }
+        assert_eq!(
+            Config::parse(&json!({ "horizon": MAX_HORIZON, "step_size": 1 })).unwrap(),
+            (MAX_HORIZON, StepSize::Count(1))
+        );
         // runtime fit of step_size to the order_by type, overflow checked
         let ts = DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()));
         assert_eq!(

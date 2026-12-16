@@ -62,7 +62,7 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 
 | Field | Type | Default | Meaning |
 |---|---|---|---|
-| `horizon` | integer (`>= 1`) | required | Number of future steps (`H`) to forecast per series. |
+| `horizon` | integer (`1..=10000`) | required | Number of future steps (`H`) to forecast per series. |
 | `step_size` | positive integer or duration string | required | Step used to advance `order_by` at each forecast period: positive integer (`> 0`) for `int64`, `"<n>d"` for `date32`, or `"<n><unit>"` with `unit` in `s`, `min`, `h`, `d` for `timestamp` (`n >= 1`). |
 
 - **`order_by` and `group_by` are not configured in `with:`** — they are read directly from the
@@ -73,7 +73,7 @@ Unknown fields are rejected (`deny_unknown_fields`). `validate_config` uses the 
 Validation rules (`validate_config`):
 
 - Unknown fields anywhere in `with:` are rejected (`deny_unknown_fields`).
-- `horizon < 1` is rejected (`Error::Config`).
+- `horizon` outside `1..=10000` is rejected (`Error::Config`).
 - `step_size` shape is checked at validation time: must be a positive integer (`> 0`) or a string
   matching `<n><unit>` with `n >= 1` and `unit` in `s | min | h | d` (`Error::Config`). Variable-length
   calendar units (months, years) are rejected. Compatibility between `step_size` and the actual
@@ -213,7 +213,7 @@ Output manifest fields:
 
 | Situation | Error |
 |---|---|
-| Unknown field, `horizon < 1`, invalid `step_size` syntax or unit (including months/years), `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
+| Unknown field, `horizon` outside `1..=10000`, invalid `step_size` syntax or unit (including months/years), `${secret:` in config | `Error::Config` (in `mallops validate`, aggregated into `Error::Validation` under `blocks.<id>.with`) |
 | Missing predictor for package `flavor` (including when no `predict-*` feature is enabled) | `Error::Config` |
 | `Package::load`: missing package artifact or wrong kind/format | `Error::Config` |
 | `Package::load`: store corruption or tampering detected by `store.verify(id)` | `Error::Store` |
@@ -246,5 +246,6 @@ Output manifest fields:
   [`mallops serve`](serve.md) with history rows + a `target: null` row remains possible.
 - **Point forecasts only:** probabilistic forecasts and prediction intervals are out of scope for
   v1.
-- **In-memory `O(H · N)` replay:** `history` is loaded in memory and `FittedTransform::apply_batch`
-  is re-applied to the accumulated history at each step.
+- **In-memory `O(H · (N + H · G))` replay:** `history` is loaded in memory and
+  `FittedTransform::apply_batch` is re-applied to the growing `history + forecasts` batch at each
+  step (`H` = `horizon`, capped at `10_000`; `N` = history rows; `G` = number of series).

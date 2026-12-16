@@ -66,9 +66,9 @@ impl Block for DeployDocker {
         Box::pin(async move {
             let cfg: Common = ctx.config_as()?;
             self.validate_config(ctx.config())?;
-            preflight(&self.launcher, &cfg, ctx, "std/deploy.docker")?;
+            let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.docker")?;
             let package = inputs.get("package")?.id().to_string();
-            outcome(&deploy(&self.launcher, &cfg, &package, ctx).await?)
+            outcome(&deploy(&self.launcher, &state_dir, &cfg, &package, ctx).await?)
         })
     }
 }
@@ -227,9 +227,15 @@ async fn remove_owned(container: &str, label: &str) -> Result<bool, Error> {
     }
 }
 
-async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Result<Record, Error> {
+async fn deploy(
+    l: &Launcher,
+    state_dir: &Path,
+    cfg: &Common,
+    package: &str,
+    ctx: &Context,
+) -> Result<Record, Error> {
     let image = cfg.image.as_deref().unwrap_or_default();
-    let label = owner_label(&l.state_dir);
+    let label = owner_label(state_dir);
     let container = container_name(&cfg.name, &label);
     let probe = probe_addr(&cfg.host, cfg.port);
     let want = cfg.record("docker", package);
@@ -238,7 +244,7 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
         .as_deref()
         .ok_or_else(|| Error::Config("std/deploy.docker needs `store: { kind: local }`".into()))?;
 
-    if let Some(old) = read_record(&l.state_dir, &cfg.name)? {
+    if let Some(old) = read_record(state_dir, &cfg.name)? {
         let same = old.same_config(&want)
             && matches!(inspect(&container).await?, Some((l, true)) if l == label)
             && health(&probe)
@@ -248,14 +254,14 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
             return Ok(old);
         }
         // Whatever the old target was; removes the record, so a failed start leaves none.
-        super::stop(&l.state_dir, &cfg.name).await?;
+        super::stop(state_dir, &cfg.name).await?;
     }
     // A leftover of a failed earlier start (no record) is cleaned, a foreign one refused.
     remove_owned(&container, &label).await?;
 
-    std::fs::create_dir_all(&l.state_dir)
-        .map_err(|e| Error::Runtime(format!("{}: {e}", l.state_dir.display())))?;
-    let pipeline = state_file(&l.state_dir, &cfg.name, "pipeline.yaml");
+    std::fs::create_dir_all(state_dir)
+        .map_err(|e| Error::Runtime(format!("{}: {e}", state_dir.display())))?;
+    let pipeline = state_file(state_dir, &cfg.name, "pipeline.yaml");
     std::fs::write(&pipeline, PIPELINE)
         .map_err(|e| Error::Runtime(format!("{}: {e}", pipeline.display())))?;
     let bin: Option<PathBuf> = cfg
@@ -310,7 +316,7 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
         container: Some(container.clone()),
         ..want
     };
-    if let Err(e) = write_record(&l.state_dir, &record) {
+    if let Err(e) = write_record(state_dir, &record) {
         let _ = remove_owned(&container, &label).await;
         return Err(e);
     }

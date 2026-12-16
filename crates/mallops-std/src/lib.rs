@@ -205,7 +205,9 @@ pub(crate) async fn enqueue_and_drain<M>(
 /// `{` or `:`.
 #[cfg(any(
     feature = "_ingest", // ingest-*, preprocess-tabular, join, validate, evaluate, predict-*, train-smartcore
-    feature = "external"
+    feature = "external",
+    feature = "deploy-local",
+    feature = "deploy-docker"
 ))]
 pub(crate) fn has_secret_ref(value: &impl serde::Serialize) -> bool {
     serde_json::to_string(value).is_ok_and(|json| json.contains("${secret:"))

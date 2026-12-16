@@ -220,19 +220,20 @@ fn hash_watch_files(files: &[PathBuf]) -> Result<Digest, Error> {
     let mut hasher = blake3::Hasher::new();
     hasher.update(b"mallops/external/watch_files/v1");
     for path in files.iter().collect::<BTreeSet<_>>() {
-        let meta = std::fs::metadata(path).map_err(io_err(path))?;
+        let mut file = std::fs::File::open(path).map_err(io_err(path))?;
+        let meta = file.metadata().map_err(io_err(path))?;
         if !meta.is_file() {
             return Err(Error::Runtime(format!(
                 "watch_files: {} is not a regular file",
                 path.display()
             )));
         }
-        let bytes = std::fs::read(path).map_err(io_err(path))?;
         let name = path.as_os_str().as_encoded_bytes();
         hasher.update(&(name.len() as u64).to_le_bytes());
         hasher.update(name);
-        hasher.update(&(bytes.len() as u64).to_le_bytes());
-        hasher.update(&bytes);
+        hasher.update(&meta.len().to_le_bytes());
+        // Streamed: a large watched file is never held in memory.
+        hasher.update_reader(&mut file).map_err(io_err(path))?;
     }
     Ok(Digest::from_bytes(*hasher.finalize().as_bytes()))
 }

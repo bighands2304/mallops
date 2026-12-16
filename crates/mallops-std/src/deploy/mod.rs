@@ -40,9 +40,9 @@ pub struct Launcher {
     pub program: PathBuf,
     /// Arguments placed before `serve` (e.g. `-f <abs pipeline>`).
     pub args: Vec<String>,
-    /// Directory of the per-machine state (`<name>.json`, `<name>.log`), absolute. Empty = the
+    /// Directory of the per-machine state (`<name>.json`, `<name>.log`), absolute. `None` = the
     /// host has no pipeline: deploy blocks fail when run.
-    pub state_dir: PathBuf,
+    pub state_dir: Option<PathBuf>,
     /// Absolute directory of the local artifact store (`None` for other store kinds).
     pub store_dir: Option<PathBuf>,
 }
@@ -53,7 +53,7 @@ impl Launcher {
     pub fn new(
         program: PathBuf,
         args: Vec<String>,
-        state_dir: PathBuf,
+        state_dir: Option<PathBuf>,
         store_dir: Option<PathBuf>,
     ) -> Self {
         Self {
@@ -136,6 +136,7 @@ pub(crate) struct Common {
     pub(crate) mallops_bin: Option<String>,
 }
 
+// ponytail: duplicated on purpose (same default as `serve`); no public core API for it.
 fn default_host() -> String {
     "127.0.0.1".into()
 }
@@ -166,7 +167,7 @@ impl Common {
     /// Parses and checks a block config (`validate_config`); secrets only via
     /// `auth_token_secret`, never inline.
     pub(crate) fn parse(config: &serde_json::Value) -> Result<Self, Error> {
-        if config.to_string().contains("${secret:") {
+        if crate::has_secret_ref(config) {
             return Err(Error::Config(
                 "`${secret:...}` is not supported in deploy config: use `auth_token_secret`".into(),
             ));
@@ -239,22 +240,23 @@ pub(crate) fn probe_addr(host: &str, port: u16) -> String {
     format!("{}:{port}", bracket(host))
 }
 
-/// Fails fast, before anything is started: the host has a state directory and the token exists.
+/// Fails fast, before anything is started: the host has a state directory (returned) and the
+/// token exists.
 pub(crate) fn preflight(
     l: &Launcher,
     cfg: &Common,
     ctx: &Context,
     block: &str,
-) -> Result<(), Error> {
-    if l.state_dir.as_os_str().is_empty() {
+) -> Result<PathBuf, Error> {
+    let Some(state_dir) = l.state_dir.clone() else {
         return Err(Error::Runtime(format!(
             "{block} needs a pipeline file to locate its state"
         )));
-    }
+    };
     if let Some(name) = &cfg.auth_token_secret {
         ctx.secret(name)?;
     }
-    Ok(())
+    Ok(state_dir)
 }
 
 /// The `deployment` output (the record as JSON).
@@ -270,12 +272,16 @@ pub(crate) fn outcome(record: &Record) -> Result<BlockOutcome, Error> {
     ))
 }
 
-/// Writes `<state_dir>/<name>.json`.
+/// Writes `<state_dir>/<name>.json` atomically (temp file + rename): a crash never leaves a
+/// truncated record, which would block `gc --delete` and `deploy stop`.
 pub(crate) fn write_record(state_dir: &Path, record: &Record) -> Result<(), Error> {
     let path = state_file(state_dir, &record.name, "json");
     let bytes = serde_json::to_vec_pretty(record)
         .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
-    std::fs::write(&path, bytes).map_err(|e| Error::Runtime(format!("{}: {e}", path.display())))
+    let tmp = state_file(state_dir, &record.name, "json.tmp");
+    std::fs::write(&tmp, bytes)
+        .and_then(|()| std::fs::rename(&tmp, &path))
+        .map_err(|e| Error::Runtime(format!("{}: {e}", path.display())))
 }
 
 /// Polls `GET /ready` until it reports `package`, for at most `timeout_secs`. `alive` runs before
@@ -404,6 +410,31 @@ mod tests {
             image: None,
             mallops_bin: None,
         }
+    }
+
+    #[test]
+    fn record_write_is_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = |package: &str| Record {
+            target: "local".into(),
+            name: "a".into(),
+            package: package.into(),
+            endpoint: "http://x".into(),
+            pid: None,
+            container: None,
+            image: None,
+            auth_token_secret: None,
+            trust_unsafe_flavors: false,
+        };
+        write_record(dir.path(), &record("p1")).unwrap();
+        // The staging file cannot be created: the write fails and the old record stays intact.
+        std::fs::create_dir(state_file(dir.path(), "a", "json.tmp")).unwrap();
+        assert!(write_record(dir.path(), &record("p2")).is_err());
+        assert_eq!(read_record(dir.path(), "a").unwrap().unwrap().package, "p1");
+        std::fs::remove_dir(state_file(dir.path(), "a", "json.tmp")).unwrap();
+        write_record(dir.path(), &record("p2")).unwrap();
+        assert_eq!(read_record(dir.path(), "a").unwrap().unwrap().package, "p2");
+        assert!(!state_file(dir.path(), "a", "json.tmp").exists());
     }
 
     #[test]

@@ -240,9 +240,9 @@ Every `POST /predict` request passes through the following layers in order:
 1. **Metadata logging** (`tracing::info!`)
 2. **Request timeout** (`--timeout`, returns `504`)
 3. **Bearer authentication** (when configured, returns `401` before reading the body)
-4. **Concurrency permit** (`--max-concurrency`, returns `503` if saturated; held until response completion)
+4. **Concurrency permit** (`--max-concurrency`, returns `503` if saturated; held until the computation ends, even after a `504`)
 5. **Body size limit** (`--max-body-bytes`, returns `413`)
-6. **JSON decode, transform, and prediction**
+6. **JSON decode, transform, and prediction** (on a blocking thread, so the probes stay responsive)
 
 #### Status codes
 
@@ -252,11 +252,11 @@ All error responses — including `400` and `413` — are returned as JSON `{"er
 |---|---|
 | `200 OK` | Prediction succeeded (JSON object for single input, JSON array for batch input, `[]` for empty batch). |
 | `400 Bad Request` | Malformed JSON, payload is neither an object nor an array of objects, or fitted transform validation failed (`apply_json`). |
-| `401 Unauthorized` | Missing `Authorization` header, scheme other than `Bearer`, or invalid token. Includes `WWW-Authenticate: Bearer` and a generic error message. |
+| `401 Unauthorized` | Missing `Authorization` header, scheme other than `Bearer` (case-insensitive), or invalid token. Includes `WWW-Authenticate: Bearer` and a generic error message. |
 | `413 Payload Too Large` | Request body exceeds `--max-body-bytes` (default 10 MiB). |
 | `500 Internal Server Error` | Predictor runtime error, or predictor returned non-JSON bytes (`PredictInput::Bytes`; the detail `"non-JSON prediction"` goes to the `warn` log only). The client always receives `{"error":"prediction failed"}`; the request body is never echoed. |
 | `503 Service Unavailable` | Concurrency limit (`--max-concurrency`, default 64) reached, or initial package not yet loaded (`{"error":"package not loaded"}` <!-- md:since 0.2.0 -->). |
-| `504 Gateway Timeout` | Request exceeded `--timeout` (default 30 s). |
+| `504 Gateway Timeout` | Request exceeded `--timeout` (default 30 s). The computation goes on and keeps its concurrency permit until it ends. |
 
 ## gRPC endpoint
 
@@ -354,6 +354,7 @@ metadata on gRPC `mallops.v1.Predictor/Predict`.
   whitespace-only token fails with `Error::Config`.
 - The server hashes the token with BLAKE3 on load and retains only the `blake3::Hash` digest (not
   the raw `Secret`), comparing incoming tokens in constant time via `blake3::Hash` equality.
+- The scheme is case-insensitive (RFC 7235): `bearer <token>` is accepted too.
 - Missing credentials, non-`Bearer` scheme, and wrong token all return `401 Unauthorized` (with
   `WWW-Authenticate: Bearer` on HTTP) or `UNAUTHENTICATED` (on gRPC) with the same generic error
   message.
@@ -459,11 +460,11 @@ kill -HUP <pid>
 
 ## Known limitations
 
-- **Non-preemptive timeout for synchronous predictors:** `SmartcorePredictor` evaluates in-process
-  within a single poll, so `tokio::time::timeout` cannot preempt it mid-computation. If a large
-  batch exceeds `--timeout`, the `504` is sent only after the computation finishes, and CPU-heavy
-  batches can occupy a Tokio worker thread. Bound batch size with `--max-body-bytes` (per request)
-  and `--max-batch-size` (when dynamic batching is enabled).
+- **Timeout does not stop the computation:** JSON decode, transform, and prediction run on a
+  blocking thread, so the `504` is sent on time and the probes stay responsive, but the
+  computation runs to the end. It keeps its concurrency permit until then, so while
+  `--max-concurrency` timed-out computations are still running, new requests get `503`. Bound the
+  work per request with `--max-body-bytes` (and `--max-batch-size` with dynamic batching).
 - **Single in-flight prediction with dynamic batching:** when `--max-batch-size > 1`, the batcher
   dispatches `predict_batch` sequentially (at most one prediction task in flight at a time, with
   the queue bounded by `--max-concurrency`).

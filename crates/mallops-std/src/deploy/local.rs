@@ -3,6 +3,7 @@
 // ponytail: the Unix-only implementation is cfg-gated below; the rest is unused elsewhere.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use mallops_core::{
@@ -61,20 +62,26 @@ impl Block for DeployLocal {
         Box::pin(async move {
             let cfg: Common = ctx.config_as()?;
             cfg.check()?;
-            preflight(&self.launcher, &cfg, ctx, "std/deploy.local")?;
+            let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.local")?;
             let package = inputs.get("package")?.id().to_string();
-            outcome(&deploy(&self.launcher, &cfg, &package, ctx).await?)
+            outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
         })
     }
 }
 
 #[cfg(unix)]
-async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Result<Record, Error> {
+async fn deploy(
+    l: &Launcher,
+    state_dir: &Path,
+    cfg: &Common,
+    package: &str,
+    ctx: &Context,
+) -> Result<Record, Error> {
     use std::process::Stdio;
 
     let probe = probe_addr(&cfg.host, cfg.port);
     let want = cfg.record("local", package);
-    if let Some(old) = read_record(&l.state_dir, &cfg.name)? {
+    if let Some(old) = read_record(state_dir, &cfg.name)? {
         // Same settings, same live process: nothing to do.
         let h = health(&probe).await;
         let same = old.same_config(&want)
@@ -84,12 +91,12 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
             return Ok(old);
         }
         // Whatever the old target was; removes the record, so a failed start leaves none.
-        super::stop(&l.state_dir, &cfg.name).await?;
+        super::stop(state_dir, &cfg.name).await?;
     }
 
-    std::fs::create_dir_all(&l.state_dir)
-        .map_err(|e| Error::Runtime(format!("{}: {e}", l.state_dir.display())))?;
-    let log_path = state_file(&l.state_dir, &cfg.name, "log");
+    std::fs::create_dir_all(state_dir)
+        .map_err(|e| Error::Runtime(format!("{}: {e}", state_dir.display())))?;
+    let log_path = state_file(state_dir, &cfg.name, "log");
     let log = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -170,7 +177,7 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
         pid: Some(pid),
         ..want
     };
-    if let Err(e) = write_record(&l.state_dir, &record) {
+    if let Err(e) = write_record(state_dir, &record) {
         kill_group(pid, nix::sys::signal::Signal::SIGKILL);
         reap(child).await;
         return Err(e);
@@ -181,7 +188,7 @@ async fn deploy(l: &Launcher, cfg: &Common, package: &str, ctx: &Context) -> Res
 }
 
 #[cfg(not(unix))]
-async fn deploy(_: &Launcher, _: &Common, _: &str, _: &Context) -> Result<Record, Error> {
+async fn deploy(_: &Launcher, _: &Path, _: &Common, _: &str, _: &Context) -> Result<Record, Error> {
     Err(Error::Runtime(
         "std/deploy.local is supported on Unix only".into(),
     ))

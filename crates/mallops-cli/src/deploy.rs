@@ -28,7 +28,7 @@ pub(crate) fn state_dir(file: &Path) -> anyhow::Result<PathBuf> {
 pub(crate) fn launcher(pipeline: Option<(&Path, &PipelineConfig)>) -> anyhow::Result<Launcher> {
     let program = std::env::current_exe().context("cannot locate the mallops binary")?;
     let Some((file, cfg)) = pipeline else {
-        return Ok(Launcher::new(program, vec![], PathBuf::new(), None));
+        return Ok(Launcher::new(program, vec![], None, None));
     };
     let file = std::path::absolute(file)?;
     let store_dir = (cfg.store.kind == "local")
@@ -37,7 +37,7 @@ pub(crate) fn launcher(pipeline: Option<(&Path, &PipelineConfig)>) -> anyhow::Re
     Ok(Launcher::new(
         program,
         vec!["-f".into(), file.to_string_lossy().into_owned()],
-        state_dir(&file)?,
+        Some(state_dir(&file)?),
         store_dir,
     ))
 }

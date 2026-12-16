@@ -2,10 +2,13 @@
 //!
 //! Both inputs are read into memory (like the other Arrow v0.1 blocks). Null keys never match (SQL
 //! semantics) and are ignored by `validate`. Output row order is deterministic (`left` order, then
-//! `right` order for many-to-many matches), so the output `ArtifactId` is stable and cacheable.
+//! `right` order for many-to-many matches; many-to-many output rows are uncapped, use `validate` to
+//! guard against duplicate keys), so the output `ArtifactId` is stable and cacheable.
 
+use std::borrow::Borrow;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
@@ -140,21 +143,64 @@ impl Config {
     }
 }
 
-/// Hashable key value for the supported join key types.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-enum Key {
+/// Hashable key value borrowed from an Arrow key column.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Key<'a> {
     I64(i64),
-    Str(String),
+    Str(&'a str),
     Bool(bool),
 }
 
-impl fmt::Display for Key {
+impl fmt::Display for Key<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::I64(v) => write!(f, "{v}"),
             Self::Str(s) => write!(f, "{s:?}"),
             Self::Bool(b) => write!(f, "{b}"),
         }
+    }
+}
+
+/// Composite join key for one row: stored inline for the common single-key case.
+#[derive(Debug)]
+enum RowKey<'a> {
+    One(Key<'a>),
+    Many(Box<[Key<'a>]>),
+}
+
+impl<'a> RowKey<'a> {
+    fn from_slice(keys: &[Key<'a>]) -> Self {
+        match keys {
+            [k] => Self::One(*k),
+            ks => Self::Many(ks.into()),
+        }
+    }
+
+    fn as_slice(&self) -> &[Key<'a>] {
+        match self {
+            Self::One(k) => std::slice::from_ref(k),
+            Self::Many(ks) => ks,
+        }
+    }
+}
+
+impl PartialEq for RowKey<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Eq for RowKey<'_> {}
+
+impl Hash for RowKey<'_> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_slice().hash(state);
+    }
+}
+
+impl<'a> Borrow<[Key<'a>]> for RowKey<'a> {
+    fn borrow(&self) -> &[Key<'a>] {
+        self.as_slice()
     }
 }
 
@@ -165,16 +211,16 @@ fn is_supported_key_type(dt: &DataType) -> bool {
     ) || matches!(dt, DataType::Timestamp(TimeUnit::Millisecond, Some(tz)) if &**tz == "UTC")
 }
 
-/// Extracts the key tuple for `row`; returns `None` if any key column is null at `row`.
-fn extract_key(cols: &[&ArrayRef], row: usize) -> Option<Vec<Key>> {
-    let mut key = Vec::new();
+/// Fills `out` with the key tuple for `row`; returns `false` if any key column is null.
+fn fill_key<'a>(cols: &[&'a ArrayRef], row: usize, out: &mut Vec<Key<'a>>) -> bool {
+    out.clear();
     for col in cols {
         if col.is_null(row) {
-            return None;
+            return false;
         }
         let value = match col.data_type() {
             DataType::Int64 => Key::I64(col.as_primitive::<Int64Type>().value(row)),
-            DataType::Utf8 => Key::Str(col.as_string::<i32>().value(row).to_owned()),
+            DataType::Utf8 => Key::Str(col.as_string::<i32>().value(row)),
             DataType::Boolean => Key::Bool(col.as_boolean().value(row)),
             DataType::Date32 => Key::I64(i64::from(col.as_primitive::<Date32Type>().value(row))),
             DataType::Timestamp(TimeUnit::Millisecond, Some(tz)) if &**tz == "UTC" => {
@@ -182,15 +228,15 @@ fn extract_key(cols: &[&ArrayRef], row: usize) -> Option<Vec<Key>> {
             }
             _ => {
                 debug_assert!(false, "key type checked by is_supported_key_type");
-                return None;
+                return false;
             }
         };
-        key.push(value);
+        out.push(value);
     }
-    Some(key)
+    true
 }
 
-fn format_key(names: &[&str], values: &[Key]) -> String {
+fn format_key(names: &[&str], values: &[Key<'_>]) -> String {
     names
         .iter()
         .zip(values)
@@ -283,29 +329,34 @@ fn join_batches(
     let right_key_cols: Vec<&ArrayRef> =
         right_key_indices.iter().map(|&i| right.column(i)).collect();
     let right_key_names: Vec<&str> = cfg.on.iter().map(|kp| kp.right.as_str()).collect();
-    let mut map: HashMap<Vec<Key>, Vec<u32>> = HashMap::new();
+    let mut map: HashMap<RowKey<'_>, Vec<u32>> = HashMap::new();
+    let mut key_buf: Vec<Key<'_>> = Vec::with_capacity(cfg.on.len());
     for r in 0..right.num_rows() {
         if r & CANCEL_MASK == 0 && cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         let r_idx = u32::try_from(r)
             .map_err(|_| Error::Runtime("right input exceeds u32::MAX rows".into()))?;
-        let Some(key) = extract_key(&right_key_cols, r) else {
+        if !fill_key(&right_key_cols, r, &mut key_buf) {
             continue;
-        };
-        if cfg.validate.is_some() && map.contains_key(&key) {
-            return Err(Error::Runtime(format!(
-                "duplicate key in `right` on {}",
-                format_key(&right_key_names, &key)
-            )));
         }
-        map.entry(key).or_default().push(r_idx);
+        if let Some(rows) = map.get_mut(key_buf.as_slice()) {
+            if cfg.validate.is_some() {
+                return Err(Error::Runtime(format!(
+                    "duplicate key in `right` on {}",
+                    format_key(&right_key_names, &key_buf)
+                )));
+            }
+            rows.push(r_idx);
+        } else {
+            map.insert(RowKey::from_slice(&key_buf), vec![r_idx]);
+        }
     }
 
     // Probe phase: preserve left row order, then right row order for matches.
     let left_key_cols: Vec<&ArrayRef> = left_key_indices.iter().map(|&i| left.column(i)).collect();
     let left_key_names: Vec<&str> = cfg.on.iter().map(|kp| kp.left.as_str()).collect();
-    let mut seen_left: HashSet<Vec<Key>> = HashSet::new();
+    let mut seen_left: HashSet<RowKey<'_>> = HashSet::new();
     let mut left_indices: Vec<u32> = Vec::new();
     let mut right_indices: Vec<Option<u32>> = Vec::new();
 
@@ -315,15 +366,19 @@ fn join_batches(
         }
         let l_idx = u32::try_from(l)
             .map_err(|_| Error::Runtime("left input exceeds u32::MAX rows".into()))?;
-        let key = extract_key(&left_key_cols, l);
-        if let Some(ref k) = key {
-            if cfg.validate == Some(Validate::OneToOne) && !seen_left.insert(k.clone()) {
-                return Err(Error::Runtime(format!(
-                    "duplicate key in `left` on {}",
-                    format_key(&left_key_names, k)
-                )));
+        if fill_key(&left_key_cols, l, &mut key_buf) {
+            if cfg.validate == Some(Validate::OneToOne) {
+                if seen_left.contains(key_buf.as_slice()) {
+                    return Err(Error::Runtime(format!(
+                        "duplicate key in `left` on {}",
+                        format_key(&left_key_names, &key_buf)
+                    )));
+                }
+                seen_left.insert(RowKey::from_slice(&key_buf));
             }
-            if let Some(matches) = map.get(k) {
+            if let Some(matches) = map.get(key_buf.as_slice()) {
+                // Many-to-many matches have no cap on output rows: each left row emits every
+                // matching right row (use `validate: many_to_one` or `one_to_one` to prevent explosions).
                 for &r_idx in matches {
                     left_indices.push(l_idx);
                     right_indices.push(Some(r_idx));

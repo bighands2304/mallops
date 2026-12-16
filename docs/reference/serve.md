@@ -108,8 +108,8 @@ serve:
   ```
   If the initial load fails, the server shuts down and the CLI exits with an error.
 - Graceful shutdown is triggered by `Ctrl-C` (`SIGINT`) on all platforms and `SIGTERM` on Unix.
-  In-flight requests finish before the server drops the active `LoadedPredictor` (terminating any
-  external Python worker) and removes its temporary package directory. If `SIGTERM` (or `SIGINT`)
+  In-flight requests, and the computations of requests that already timed out, finish before the
+  server drops the active `LoadedPredictor` (terminating any external Python worker) and removes its temporary package directory. If `SIGTERM` (or `SIGINT`)
   arrives while the initial package is still loading, the process waits for the initial load to
   finish before exiting.
 
@@ -240,9 +240,9 @@ Every `POST /predict` request passes through the following layers in order:
 1. **Metadata logging** (`tracing::info!`)
 2. **Request timeout** (`--timeout`, returns `504`)
 3. **Bearer authentication** (when configured, returns `401` before reading the body)
-4. **Concurrency permit** (`--max-concurrency`, returns `503` if saturated; held until the computation ends, even after a `504`)
+4. **Concurrency permit** (`--max-concurrency`, returns `503` if saturated; held until response completion)
 5. **Body size limit** (`--max-body-bytes`, returns `413`)
-6. **JSON decode, transform, and prediction** (on a blocking thread, so the probes stay responsive)
+6. **JSON decode, transform, and prediction**
 
 #### Status codes
 
@@ -256,7 +256,7 @@ All error responses — including `400` and `413` — are returned as JSON `{"er
 | `413 Payload Too Large` | Request body exceeds `--max-body-bytes` (default 10 MiB). |
 | `500 Internal Server Error` | Predictor runtime error, or predictor returned non-JSON bytes (`PredictInput::Bytes`; the detail `"non-JSON prediction"` goes to the `warn` log only). The client always receives `{"error":"prediction failed"}`; the request body is never echoed. |
 | `503 Service Unavailable` | Concurrency limit (`--max-concurrency`, default 64) reached, or initial package not yet loaded (`{"error":"package not loaded"}` <!-- md:since 0.2.0 -->). |
-| `504 Gateway Timeout` | Request exceeded `--timeout` (default 30 s). The computation goes on and keeps its concurrency permit until it ends. |
+| `504 Gateway Timeout` | Request exceeded `--timeout` (default 30 s); the computation goes on (see [Known limitations](#known-limitations)). |
 
 ## gRPC endpoint
 
@@ -304,10 +304,10 @@ and `Watch`) for both the empty service name `""` (used by Kubernetes gRPC probe
 |---|---|
 | `OK` | Prediction succeeded. |
 | `INVALID_ARGUMENT` | Malformed JSON, payload is neither an object nor an array of objects, or fitted transform validation failed (`apply_json`). |
-| `UNAUTHENTICATED` | Missing `authorization` metadata, scheme other than `Bearer`, or invalid token. |
+| `UNAUTHENTICATED` | Missing `authorization` metadata, scheme other than `Bearer` (case-insensitive), or invalid token. |
 | `OUT_OF_RANGE` | Encoded protobuf message exceeds `--max-body-bytes` (default 10 MiB; covers the JSON payload plus a few bytes of protobuf framing). |
 | `UNAVAILABLE` | Concurrency limit (`--max-concurrency`, default 64) reached, or initial package not yet loaded. |
-| `DEADLINE_EXCEEDED` | Request exceeded server `--timeout` (default 30 s) or the client's `grpc-timeout` deadline (enforced by `tonic` in addition to the server timeout). |
+| `DEADLINE_EXCEEDED` | Request exceeded server `--timeout` (default 30 s) or the client's `grpc-timeout` deadline (enforced by `tonic` in addition to the server timeout); the computation goes on (see [Known limitations](#known-limitations)). |
 | `INTERNAL` | Predictor runtime error or non-JSON prediction. Returns a generic error message; the request payload is never echoed. |
 
 ### Calling with `grpcurl`
@@ -354,7 +354,6 @@ metadata on gRPC `mallops.v1.Predictor/Predict`.
   whitespace-only token fails with `Error::Config`.
 - The server hashes the token with BLAKE3 on load and retains only the `blake3::Hash` digest (not
   the raw `Secret`), comparing incoming tokens in constant time via `blake3::Hash` equality.
-- The scheme is case-insensitive (RFC 7235): `bearer <token>` is accepted too.
 - Missing credentials, non-`Bearer` scheme, and wrong token all return `401 Unauthorized` (with
   `WWW-Authenticate: Bearer` on HTTP) or `UNAUTHENTICATED` (on gRPC) with the same generic error
   message.
@@ -460,11 +459,11 @@ kill -HUP <pid>
 
 ## Known limitations
 
-- **Timeout does not stop the computation:** JSON decode, transform, and prediction run on a
-  blocking thread, so the `504` is sent on time and the probes stay responsive, but the
-  computation runs to the end. It keeps its concurrency permit until then, so while
-  `--max-concurrency` timed-out computations are still running, new requests get `503`. Bound the
-  work per request with `--max-body-bytes` (and `--max-batch-size` with dynamic batching).
+- **Timeout does not stop the computation:** a `504` (or `DEADLINE_EXCEEDED`) is sent on time,
+  but the computation runs to the end and keeps its concurrency permit until then: while
+  `--max-concurrency` timed-out computations are still running, new requests get `503`, and a
+  shutdown waits for them. Bound the work per request with `--max-body-bytes` (and
+  `--max-batch-size` with dynamic batching).
 - **Single in-flight prediction with dynamic batching:** when `--max-batch-size > 1`, the batcher
   dispatches `predict_batch` sequentially (at most one prediction task in flight at a time, with
   the queue bounded by `--max-concurrency`).
@@ -475,8 +474,10 @@ kill -HUP <pid>
   the batch queue counts against each request's `--timeout` budget. Setting `--max-batch-delay-ms`
   greater than or equal to `--timeout` is rejected at startup (`Error::Config`).
 - **Serialized external worker:** `ExternalPythonPredictor` serializes requests through an async
-  mutex. Request timeouts work asynchronously on I/O, but timing out drops the request and kills
-  the Python worker process, which restarts automatically on the next request.
+  mutex. The server `--timeout` does not kill the Python worker: after the `504` the call goes on
+  until the worker replies (the worker is kept) or the predictor's own 30 s timeout expires (the
+  worker is killed and restarts on the next request). Requests queued behind it wait for the
+  worker, and time out the same way.
 - **Reverse proxy required in production:** `mallops serve` speaks plain HTTP/1.1 (or plaintext
   HTTP/2 / h2c with `--transport grpc`) without TLS, connection caps, or header-read timeouts.
   Deploy behind a reverse proxy (e.g. Envoy, nginx, Caddy) for TLS termination, connection limits,
@@ -525,10 +526,11 @@ server.run(listener, shutdown_signal).await?;
   `LoadedPredictor`.
 - **`Server::handle(&self) -> ServeHandle`:** returns a cheaply `Clone`able handle for hot-swaps.
 - **`Server::run(self, listener, shutdown)`:** serves HTTP/1.1 on `listener` until `shutdown`
-  resolves, drains in-flight requests, and drops the active state (predictor + temporary directory).
+  resolves, drains in-flight requests, waits for the computations still running (timed-out ones
+  included), and drops the active state (predictor + temporary directory).
 - **`Server::run_grpc(self, listener, shutdown)`** <!-- md:since 0.2.0 --> (`serve-grpc` feature):
   serves gRPC (`mallops.v1.Predictor` and `grpc.health.v1.Health`) on `listener` until `shutdown`
-  resolves, drains in-flight requests, and drops the active state.
+  resolves, then shuts down like `Server::run`.
 - **`ServeHandle::swap(&self, store, id, predictors) -> Result<bool, Error>`:** atomically replaces
   the active package. Returns `Ok(false)` when `id` is already active, `Ok(true)` on a successful
   swap, or `Err` (logging a `warn` and leaving the active package unchanged).

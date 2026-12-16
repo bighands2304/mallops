@@ -730,17 +730,10 @@ fn read_stored_manifest(artifact_dir: &Path, id: ArtifactId) -> Result<Manifest,
             id,
             reason: format!("malformed manifest.json: {err}"),
         })?;
-    if manifest.schema_version != Manifest::SCHEMA_VERSION {
-        return Err(StoreError::Corrupted {
-            id,
-            reason: format!(
-                "unsupported manifest schema_version {}, expected {}",
-                manifest.schema_version,
-                Manifest::SCHEMA_VERSION
-            ),
-        }
-        .into());
-    }
+    payload::check_schema(&manifest).map_err(|err| StoreError::Corrupted {
+        id,
+        reason: err.to_string(),
+    })?;
     Ok(manifest)
 }
 
@@ -1189,6 +1182,21 @@ mod tests {
         assert!(
             matches!(err, Error::Store(StoreError::Corrupted { .. })),
             "expected Corrupted on malformed manifest verify, got {err:?}"
+        );
+
+        // A stored manifest with an unsupported schema_version is Corrupted, not a valid artifact.
+        let mut future = sample_manifest();
+        future.schema_version = Manifest::SCHEMA_VERSION + 1;
+        fs::write(
+            dir.join(MANIFEST_FILE),
+            serde_json::to_vec(&future).unwrap(),
+        )
+        .unwrap();
+        let err = store.get(&id).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Store(StoreError::Corrupted { reason, .. })
+                if reason == "unsupported manifest schema_version 2, expected 1"),
+            "expected Corrupted on unsupported schema_version, got {err:?}"
         );
     }
 

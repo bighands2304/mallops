@@ -108,19 +108,29 @@ impl PayloadEntry<'_> {
     /// [`StoreError::InvalidPayload`] if the file changed since collection, [`StoreError::Io`]
     /// on read failures.
     pub async fn read(&self) -> Result<Vec<u8>, Error> {
-        let mut file = match self {
+        let file = match self {
             Self::Bytes(bytes) => return Ok(bytes.to_vec()),
             // ponytail: open + fstat run inline (cheap); only the read goes to a blocking thread.
             Self::File { .. } => self.open_verified()?,
         };
-        tokio::task::spawn_blocking(move || {
-            let mut buf = Vec::new();
-            file.read_to_end(&mut buf).map(|_| buf)
-        })
-        .await
-        .map_err(|e| StoreError::Backend(e.to_string()))?
-        .map_err(|e| StoreError::Io(e).into())
+        tokio::task::spawn_blocking(move || read_file(file))
+            .await
+            .map_err(|e| StoreError::Backend(e.to_string()))?
     }
+
+    /// Blocking [`read`](Self::read).
+    pub(crate) fn read_blocking(&self) -> Result<Vec<u8>, Error> {
+        match self {
+            Self::Bytes(bytes) => Ok(bytes.to_vec()),
+            Self::File { .. } => read_file(self.open_verified()?),
+        }
+    }
+}
+
+fn read_file(mut file: fs::File) -> Result<Vec<u8>, Error> {
+    let mut buf = Vec::new();
+    file.read_to_end(&mut buf).map_err(StoreError::from)?;
+    Ok(buf)
 }
 
 /// Rejects a manifest whose `schema_version` is not supported; every store's `put` calls it first.
@@ -129,13 +139,7 @@ impl PayloadEntry<'_> {
 ///
 /// [`Error::UnsupportedSchemaVersion`] unless `schema_version` is [`Manifest::SCHEMA_VERSION`].
 pub fn check_schema(manifest: &Manifest) -> Result<(), Error> {
-    if manifest.schema_version != Manifest::SCHEMA_VERSION {
-        return Err(Error::UnsupportedSchemaVersion {
-            found: manifest.schema_version,
-            expected: Manifest::SCHEMA_VERSION,
-        });
-    }
-    Ok(())
+    manifest.check_schema()
 }
 
 /// A single filesystem entry produced by [`walk_files`].

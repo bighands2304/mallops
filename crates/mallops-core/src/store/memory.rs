@@ -1,7 +1,6 @@
 //! In-memory [`ArtifactStore`] for tests and ephemeral runs.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::SystemTime;
@@ -48,18 +47,7 @@ fn read_all(payload: PayloadSource<'_>) -> Result<Files, Error> {
 fn read_entries(entries: BTreeMap<RelPath, PayloadEntry<'_>>) -> Result<Files, Error> {
     entries
         .into_iter()
-        .map(|(path, entry)| {
-            let bytes = match entry {
-                PayloadEntry::File { .. } => {
-                    let mut file = entry.open_verified()?;
-                    let mut buf = Vec::new();
-                    file.read_to_end(&mut buf).map_err(StoreError::from)?;
-                    buf
-                }
-                PayloadEntry::Bytes(b) => b.to_vec(),
-            };
-            Ok((path, bytes))
-        })
+        .map(|(path, entry)| Ok((path, entry.read_blocking()?)))
         .collect()
 }
 

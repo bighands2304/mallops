@@ -281,12 +281,7 @@ impl ArtifactId {
     /// does not equal [`Manifest::SCHEMA_VERSION`], or [`Error::InvalidPath`] if
     /// `files` contains duplicate [`RelPath`] entries.
     pub fn compute(manifest: &Manifest, files: &[PayloadFile]) -> Result<Self, Error> {
-        if manifest.schema_version != Manifest::SCHEMA_VERSION {
-            return Err(Error::UnsupportedSchemaVersion {
-                found: manifest.schema_version,
-                expected: Manifest::SCHEMA_VERSION,
-            });
-        }
+        manifest.check_schema()?;
 
         let mut sorted: Vec<&PayloadFile> = files.iter().collect();
         sorted.sort_by(|a, b| a.path.as_str().as_bytes().cmp(b.path.as_str().as_bytes()));
@@ -674,6 +669,17 @@ pub struct Manifest {
 impl Manifest {
     /// Current manifest schema version (`1`).
     pub const SCHEMA_VERSION: u32 = 1;
+
+    /// [`Error::UnsupportedSchemaVersion`] unless `schema_version` is [`Self::SCHEMA_VERSION`].
+    pub(crate) fn check_schema(&self) -> Result<(), Error> {
+        if self.schema_version != Self::SCHEMA_VERSION {
+            return Err(Error::UnsupportedSchemaVersion {
+                found: self.schema_version,
+                expected: Self::SCHEMA_VERSION,
+            });
+        }
+        Ok(())
+    }
 
     /// Creates a new [`Manifest`] with [`Manifest::SCHEMA_VERSION`], `kind`, and `format`.
     #[must_use]

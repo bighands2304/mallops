@@ -122,7 +122,9 @@ All three blocks have `version: "0.1.0"` and `Stage::Evaluate`:
     sent. Each entry is either a string or an object with a `name` (the `{ "name", "type" }` form
     written by `std/train.smartcore`). A missing column, or an empty array, fails with
     `Error::Runtime`.
-  - Otherwise, every column in the `test` Parquet schema except the target/label column is sent.
+  - If `io_schema.input` is absent, every column in the `test` Parquet schema except the
+    target/label column is sent. A present but malformed `input` (not an array, or an element
+    without a name) fails with `Error::Runtime`.
   - Supported Arrow feature column types are `Int64`, `Float64`, `Boolean`, and `Utf8`. Nulls are
     encoded as JSON `null`; non-finite `Float64` values (`NaN`, `±inf`) are also encoded as JSON
     `null` (leaving handling to the predictor). Any other Arrow type (including `Date32` and `Timestamp`) fails with

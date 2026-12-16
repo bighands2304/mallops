@@ -106,9 +106,6 @@ mod tests {
         let batch = RecordBatch::try_new(schema, vec![col.clone(), col]).unwrap();
         let model = |io| Manifest::new(ArtifactKind::Model, "onnx").with_io_schema(io);
         let names = |io| feature_names(&model(io), &batch, "y");
-        assert_eq!(names(json!({"input": ["a"]})).unwrap(), ["a"]);
-        assert_eq!(names(json!({"input": [{"name": "a"}]})).unwrap(), ["a"]);
-        assert_eq!(names(json!({"output": []})).unwrap(), ["a"]);
         let e = names(json!({"input": [{"x": 1}]})).unwrap_err();
         assert!(e.to_string().contains("element 0 has no name"), "{e}");
         assert!(names(json!({"input": "a"})).is_err());

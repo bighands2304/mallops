@@ -123,7 +123,10 @@ fn mock_worker(args: &[String]) {
         if req["input"] == "flood" {
             // More than MAX_LINE (64 MiB) bytes and no newline.
             let mut out = std::io::stdout().lock();
-            let _ = out.write_all(&vec![b'x'; (64 << 20) + 1]);
+            let chunk = [b'x'; 64 << 10];
+            for _ in 0..=1024 {
+                let _ = out.write_all(&chunk);
+            }
             let _ = out.flush();
             continue;
         }

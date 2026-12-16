@@ -407,20 +407,7 @@ pub(crate) struct TestSet {
 }
 
 pub(crate) fn resolve_target(target: Option<&str>, manifest: &Manifest) -> Result<String, Error> {
-    let meta = manifest
-        .metadata
-        .get("target")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty());
-    match (target, meta) {
-        (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
-            "with.target `{c}` differs from the test set's metadata target `{m}`"
-        ))),
-        (Some(t), _) | (None, Some(t)) => Ok(t.to_owned()),
-        (None, None) => Err(Error::Runtime(
-            "target column not specified in `with.target` or test set manifest metadata".into(),
-        )),
-    }
+    crate::ingest::resolve_target(target, manifest, "test set")
 }
 
 pub(crate) fn load_test_set(

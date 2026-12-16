@@ -45,7 +45,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::has_secret_ref;
-use crate::ingest::{Column, ColumnType, DATA_FILE, blocking, parse_config, read_parquet_batch};
+use crate::ingest::{
+    Column, ColumnType, DATA_FILE, blocking, meta_target, parse_config, read_parquet_batch,
+    resolve_target,
+};
 use crate::smartcore_model::{
     ALL_FLAVORS, Algorithm, FRAMEWORK_VERSION, MODEL_FILE, MODEL_SCHEMA_VERSION,
     MODEL_SCHEMA_VERSION_2, ModelClasses, ModelPayload, MulticlassLogisticPayload, NativeModel,
@@ -497,27 +500,6 @@ impl Block for TrainSmartcore {
                     .await?;
             Ok(BlockOutcome::Produced(drafts))
         })
-    }
-}
-
-fn meta_target(manifest: &Manifest) -> Option<&str> {
-    manifest
-        .metadata
-        .get("target")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-}
-
-fn resolve_target(cfg: &TrainSmartcoreConfig, manifest: &Manifest) -> Result<String, Error> {
-    match (cfg.target.as_deref(), meta_target(manifest)) {
-        (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
-            "with.target `{c}` differs from the input's metadata target `{m}`"
-        ))),
-        (Some(c), _) => Ok(c.to_owned()),
-        (None, Some(m)) => Ok(m.to_owned()),
-        (None, None) => Err(Error::Runtime(
-            "target column not specified in `with.target` or input manifest metadata".into(),
-        )),
     }
 }
 
@@ -1090,7 +1072,11 @@ fn execute_blocking(
         // No target: a target declared by the input is only kept out of the features.
         meta_target(train_manifest).map(str::to_owned)
     } else {
-        Some(resolve_target(&cfg, train_manifest)?)
+        Some(resolve_target(
+            cfg.target.as_deref(),
+            train_manifest,
+            "input",
+        )?)
     };
     let batch = read_parquet_batch(&in_file, &cancel)?;
     let schema = batch.schema();

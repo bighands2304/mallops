@@ -58,6 +58,19 @@ pub(crate) enum ColumnType {
 }
 
 impl ColumnType {
+    /// Canonical lowercase name as accepted in `with.schema` (`bool`, `int64`, ...).
+    #[cfg(feature = "validate")]
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Int64 => "int64",
+            Self::Float64 => "float64",
+            Self::String => "string",
+            Self::Date32 => "date32",
+            Self::Timestamp => "timestamp",
+        }
+    }
+
     pub(crate) fn data_type(self) -> DataType {
         match self {
             Self::Bool => DataType::Boolean,
@@ -70,7 +83,11 @@ impl ColumnType {
     }
 
     /// Inverse of [`Self::data_type`]; `None` for types outside the supported subset.
-    #[cfg(any(feature = "preprocess-tabular", feature = "train-smartcore"))]
+    #[cfg(any(
+        feature = "preprocess-tabular",
+        feature = "train-smartcore",
+        feature = "validate"
+    ))]
     pub(crate) fn from_data_type(dt: &DataType) -> Option<Self> {
         Some(match dt {
             DataType::Boolean => Self::Bool,
@@ -310,6 +327,36 @@ pub(crate) fn schema_mismatch<S: AsRef<str>>(want: &[S], found: &[S]) -> Error {
     ))
 }
 
+/// Non-empty `metadata.target` string of `manifest`, if present.
+#[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
+pub(crate) fn meta_target(manifest: &Manifest) -> Option<&str> {
+    manifest
+        .metadata
+        .get("target")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// Resolves the target column from `with.target` and `manifest.metadata["target"]`, failing if
+/// both are set and disagree or if neither is set; `what` labels the artifact in errors
+/// (e.g. `"input"` or `"test set"`).
+#[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
+pub(crate) fn resolve_target(
+    target: Option<&str>,
+    manifest: &Manifest,
+    what: &str,
+) -> Result<String, Error> {
+    match (target, meta_target(manifest)) {
+        (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
+            "with.target `{c}` differs from the {what}'s metadata target `{m}`"
+        ))),
+        (Some(t), _) | (None, Some(t)) => Ok(t.to_owned()),
+        (None, None) => Err(Error::Runtime(format!(
+            "target column not specified in `with.target` or {what} manifest metadata"
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -343,6 +390,52 @@ mod tests {
         );
         let bad = parse_config::<Vec<Column>>(&serde_json::json!([{"name": "x", "type": "int"}]));
         assert!(matches!(bad, Err(Error::Config(_))));
+    }
+
+    #[cfg(feature = "validate")]
+    #[test]
+    fn ingest_column_type_name_matches_serde_and_round_trips() {
+        for ty in [
+            ColumnType::Bool,
+            ColumnType::Int64,
+            ColumnType::Float64,
+            ColumnType::String,
+            ColumnType::Date32,
+            ColumnType::Timestamp,
+        ] {
+            assert_eq!(
+                serde_json::to_value(ty).unwrap(),
+                serde_json::json!(ty.name())
+            );
+            assert_eq!(ColumnType::from_data_type(&ty.data_type()), Some(ty));
+        }
+    }
+
+    #[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
+    #[test]
+    fn ingest_resolve_target_matches_overrides_and_errors() {
+        let bare = Manifest::new(ArtifactKind::Features, "parquet");
+        let with_y = bare
+            .clone()
+            .with_metadata_entry("target", serde_json::json!("y"));
+        let with_empty = bare
+            .clone()
+            .with_metadata_entry("target", serde_json::json!(""));
+
+        assert_eq!(resolve_target(Some("y"), &bare, "input").unwrap(), "y");
+        assert_eq!(resolve_target(None, &with_y, "input").unwrap(), "y");
+        assert_eq!(resolve_target(Some("y"), &with_y, "input").unwrap(), "y");
+
+        let diff = resolve_target(Some("x"), &with_y, "test set").unwrap_err();
+        assert_eq!(
+            diff.to_string(),
+            "runtime error: with.target `x` differs from the test set's metadata target `y`"
+        );
+        let missing = resolve_target(None, &with_empty, "input").unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "runtime error: target column not specified in `with.target` or input manifest metadata"
+        );
     }
 
     #[cfg(feature = "_read_parquet")]

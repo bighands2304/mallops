@@ -3,11 +3,13 @@
 //! artifacts as metrics (MLflow REST 2.0).
 //!
 //! Best effort: `record` never waits for the network except on `RunFinished`, which drains the
-//! queue within `2 × timeout_secs`. Delivery failures are logged, never returned. If the drain
+//! queue within `2 × timeout_secs`. Delivery failures and events dropped on a full queue are logged
+//! (the first one) and counted, never returned. If the drain
 //! expires the parent run stays `RUNNING` in MLflow.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -16,7 +18,7 @@ use mallops_core::{
     Secret, Status, Timestamp,
 };
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Client, Url, redirect};
+use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -48,6 +50,8 @@ struct Target {
 pub struct MlflowSink {
     /// Taken by the first `record`, which spawns it.
     worker: Mutex<Option<Worker>>,
+    /// Failed deliveries and events dropped on a full queue since the last drain.
+    failed: Arc<AtomicU64>,
     timeout: Duration,
     tx: OnceLock<mpsc::Sender<Msg>>,
 }
@@ -115,23 +119,10 @@ impl MlflowSink {
         timeout_secs: u64,
     ) -> Result<Self, Error> {
         let base = Self::check_config(tracking_uri, experiment, timeout_secs, token.is_some())?;
-        let auth = token
-            .map(|k| {
-                let mut v =
-                    HeaderValue::from_str(&format!("Bearer {}", k.expose())).map_err(|_| {
-                        Error::Config("`token_secret` is not a valid header value".into())
-                    })?;
-                v.set_sensitive(true);
-                Ok::<_, Error>(v)
-            })
-            .transpose()?;
-        crate::install_tls();
+        let auth = crate::bearer(token, "token_secret")?;
         let timeout = Duration::from_secs(timeout_secs);
-        let client = Client::builder()
-            .timeout(timeout)
-            .redirect(redirect::Policy::none())
-            .build()
-            .map_err(|_| Error::Config("cannot build the HTTP client".into()))?;
+        let client = crate::http_client(timeout)?;
+        let failed = Arc::<AtomicU64>::default();
         let worker = Worker {
             target: Target { client, base, auth },
             store,
@@ -141,11 +132,12 @@ impl MlflowSink {
             run_params: Vec::new(),
             experiment_id: None,
             runs: HashMap::new(),
-            failed: 0,
-            dropped: 0,
+            failed: Arc::clone(&failed),
+            dropped: Dropped::default(),
         };
         Ok(Self {
             worker: Mutex::new(Some(worker)),
+            failed,
             timeout,
             tx: OnceLock::new(),
         })
@@ -178,27 +170,12 @@ impl LineageSink for MlflowSink {
     fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
             let tx = self.sender();
-            let event = Box::new(event.clone());
-            if !matches!(*event, LineageEvent::RunFinished { .. }) {
-                return tx.try_send(Msg::Event(event)).map_err(|e| {
-                    Error::Runtime(match e {
-                        mpsc::error::TrySendError::Full(_) => "mlflow queue is full".into(),
-                        mpsc::error::TrySendError::Closed(_) => "mlflow worker stopped".into(),
-                    })
-                });
-            }
-            let (done_tx, done_rx) = oneshot::channel();
-            let drained = tokio::time::timeout(self.timeout.saturating_mul(2), async {
-                tx.send(Msg::Event(event)).await.ok()?;
-                tx.send(Msg::Flush(done_tx)).await.ok()?;
-                done_rx.await.ok()
-            })
-            .await;
-            if !matches!(drained, Ok(Some(()))) {
-                tracing::warn!(
-                    "mlflow: {} events may be undelivered",
-                    tx.max_capacity() - tx.capacity()
-                );
+            let msg = Msg::Event(Box::new(event.clone()));
+            if matches!(event, LineageEvent::RunFinished { .. }) {
+                let (f, t) = (&self.failed, self.timeout);
+                crate::enqueue_and_drain("mlflow", tx, f, t, msg, Msg::Flush).await;
+            } else {
+                crate::try_enqueue("mlflow", tx, &self.failed, msg);
             }
             Ok(())
         })
@@ -244,10 +221,10 @@ struct Worker {
     run_params: Vec<(String, String)>,
     /// Emptied on `RunFinished`.
     runs: HashMap<RunId, RunState>,
-    /// Failed deliveries since the last drain.
-    failed: u64,
-    /// Params and metrics with a name MLflow rejects, since the last drain.
-    dropped: u64,
+    /// Failed deliveries and events dropped on a full queue since the last drain.
+    failed: Arc<AtomicU64>,
+    /// Params and metrics not sent, since the last drain.
+    dropped: Dropped,
 }
 
 impl Worker {
@@ -255,28 +232,27 @@ impl Worker {
         while let Some(msg) = rx.recv().await {
             match msg {
                 Msg::Event(event) => {
-                    if let Err(why) = self.handle(*event).await {
-                        if self.failed == 0 {
-                            tracing::warn!(
-                                "mlflow: delivery failed ({}); further failures are only counted",
-                                why.what
-                            );
-                        }
-                        self.failed += 1;
+                    if let Err(why) = self.handle(*event).await
+                        && self.failed.fetch_add(1, Ordering::Relaxed) == 0
+                    {
+                        tracing::warn!(
+                            "mlflow: delivery failed ({}); further failures are only counted",
+                            why.what
+                        );
                     }
                 }
                 Msg::Flush(done) => {
-                    if self.failed > 0 {
-                        tracing::warn!("mlflow: {} events failed to deliver", self.failed);
+                    let failed = self.failed.swap(0, Ordering::Relaxed);
+                    if failed > 0 {
+                        tracing::warn!("mlflow: {failed} events failed to deliver");
                     }
-                    if self.dropped > 0 {
-                        tracing::warn!(
-                            "mlflow: {} keys dropped (invalid MLflow names)",
-                            self.dropped
-                        );
+                    let Dropped { invalid, duplicate } = std::mem::take(&mut self.dropped);
+                    if invalid > 0 {
+                        tracing::warn!("mlflow: {invalid} keys dropped (invalid MLflow names)");
                     }
-                    self.failed = 0;
-                    self.dropped = 0;
+                    if duplicate > 0 {
+                        tracing::warn!("mlflow: {duplicate} keys dropped (duplicate names)");
+                    }
                     let _ = done.send(());
                 }
             }
@@ -315,7 +291,7 @@ impl Worker {
                     self.run_params.clone(),
                     |key, value| json!({"key": key, "value": truncate(value, MAX_PARAM_VALUE)}),
                 );
-                self.dropped += dropped;
+                self.dropped.add(dropped);
                 for chunk in params.chunks(MAX_PARAMS_PER_BATCH) {
                     self.log_batch(&parent, chunk, &[], &[]).await?;
                 }
@@ -352,7 +328,7 @@ impl Worker {
                     .create_run(&experiment, &node, ms(timestamp), tags)
                     .await?;
                 let (params, dropped) = flatten(self.params.get(&node));
-                self.dropped += dropped;
+                self.dropped.add(dropped);
                 self.run_state(run)?.nodes.insert(
                     node,
                     NodeState {
@@ -403,7 +379,7 @@ impl Worker {
                     )]
                 };
                 let (metrics, dropped) = metric_entities(&metrics, ms(timestamp), "");
-                self.dropped += dropped;
+                self.dropped.add(dropped);
                 let logged = self.log_metrics(&run_id, &metrics, &tags).await;
                 self.update_run(&run_id, status, timestamp).await?;
                 logged
@@ -422,7 +398,7 @@ impl Worker {
                     let (m, dropped) =
                         metric_entities(&n.metrics, ms(timestamp), &format!("{node}."));
                     metrics.extend(m);
-                    self.dropped += dropped;
+                    self.dropped.add(dropped);
                 }
                 let logged = self.log_metrics(&state.parent, &metrics, &[]).await;
                 self.update_run(&state.parent, status, timestamp).await?;
@@ -653,32 +629,49 @@ fn read_metrics_file(file: &std::path::Path) -> Vec<(String, f64)> {
     }
 }
 
+/// Params and metrics not sent: names MLflow rejects, and repeats of a name already sent.
+#[derive(Debug, Default)]
+struct Dropped {
+    invalid: u64,
+    duplicate: u64,
+}
+
+impl Dropped {
+    fn add(&mut self, other: Self) {
+        self.invalid += other.invalid;
+        self.duplicate += other.duplicate;
+    }
+}
+
 /// Entities for the entries whose key MLflow accepts once every character it rejects is
 /// mapped to `_` (first occurrence of a mapped key wins), and how many were dropped (still
-/// invalid or duplicate key).
+/// invalid, or duplicate key).
 fn keep_valid<V>(
     items: impl IntoIterator<Item = (String, V)>,
     entity: impl Fn(String, V) -> Value,
-) -> (Vec<Value>, u64) {
+) -> (Vec<Value>, Dropped) {
     let mut seen = HashSet::new();
-    let mut dropped = 0;
+    let mut dropped = Dropped::default();
     let entities = items
         .into_iter()
         .filter_map(|(key, v)| {
             let key = map_key(&key);
-            if valid_key(&key) && seen.insert(key.clone()) {
-                Some(entity(key, v))
-            } else {
-                dropped += 1;
+            if !valid_key(&key) {
+                dropped.invalid += 1;
                 None
+            } else if !seen.insert(key.clone()) {
+                dropped.duplicate += 1;
+                None
+            } else {
+                Some(entity(key, v))
             }
         })
         .collect();
     (entities, dropped)
 }
 
-/// MLflow metric entities named `<prefix><name>`, and how many names were dropped.
-fn metric_entities(metrics: &[(String, f64)], at_ms: i64, prefix: &str) -> (Vec<Value>, u64) {
+/// MLflow metric entities named `<prefix><name>`, and the names dropped.
+fn metric_entities(metrics: &[(String, f64)], at_ms: i64, prefix: &str) -> (Vec<Value>, Dropped) {
     keep_valid(
         metrics.iter().map(|(n, v)| (format!("{prefix}{n}"), *v)),
         |key, value| json!({"key": key, "value": value, "timestamp": at_ms, "step": 0}),
@@ -687,7 +680,7 @@ fn metric_entities(metrics: &[(String, f64)], at_ms: i64, prefix: &str) -> (Vec<
 
 /// The `with:` of a node as MLflow param entities (`a.b` for nested mappings; strings as they
 /// are, anything else as JSON; values cut to the MLflow 1.x limit), and how many were dropped.
-fn flatten(with: Option<&Value>) -> (Vec<Value>, u64) {
+fn flatten(with: Option<&Value>) -> (Vec<Value>, Dropped) {
     fn walk(prefix: &str, v: &Value, out: &mut Vec<(String, String)>) {
         match v {
             Value::Object(map) => {
@@ -797,14 +790,14 @@ mod tests {
         let keys: Vec<_> = out.iter().map(|e| e["key"].as_str().unwrap()).collect();
         assert_eq!(keys, ["c_x.importance_mean", "a_b", "__"]);
         assert_eq!(out[1]["value"], 2); // the first one wins
-        assert_eq!(dropped, 2);
+        assert_eq!((dropped.invalid, dropped.duplicate), (1, 1));
     }
 
     #[test]
     fn params_are_flattened_truncated_filtered_and_deduplicated() {
         let with = json!({"a": {"b": 1, "c": "x"}, "a.b": 9, "bad//key": 2, "list": [1, 2], "long": "y".repeat(600)});
         let (params, dropped) = flatten(Some(&with));
-        assert_eq!(dropped, 2); // the invalid name and the second `a.b`
+        assert_eq!((dropped.invalid, dropped.duplicate), (1, 1)); // `bad//key` and the second `a.b`
         let get = |k: &str| {
             params
                 .iter()

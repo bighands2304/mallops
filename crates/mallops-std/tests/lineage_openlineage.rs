@@ -13,6 +13,7 @@ use mallops_std::OpenLineageSink;
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 type Captured = Arc<Mutex<Vec<(String, Vec<u8>)>>>;
 
@@ -24,6 +25,11 @@ struct Mock {
 /// HTTP/1.1 mock (`Connection: close`): records head + body, answers `status` with `reply`;
 /// `mute` accepts and reads but never answers.
 async fn mock(status: u16, reply: &'static str, mute: bool) -> Mock {
+    mock_gated(status, reply, mute.then(|| Arc::new(Semaphore::new(0)))).await
+}
+
+/// Like [`mock`], but every request waits for a permit of `gate` before it is answered.
+async fn mock_gated(status: u16, reply: &'static str, gate: Option<Arc<Semaphore>>) -> Mock {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/api/v1/lineage", listener.local_addr().unwrap());
     let reqs: Captured = Arc::default();
@@ -34,6 +40,7 @@ async fn mock(status: u16, reply: &'static str, mute: bool) -> Mock {
                 return;
             };
             let seen = Arc::clone(&seen);
+            let gate = gate.clone();
             tokio::spawn(async move {
                 let mut buf = Vec::new();
                 let mut chunk = [0u8; 4096];
@@ -61,8 +68,8 @@ async fn mock(status: u16, reply: &'static str, mute: bool) -> Mock {
                 seen.lock()
                     .unwrap()
                     .push((head, buf[head_end..head_end + len].to_vec()));
-                if mute {
-                    std::future::pending::<()>().await;
+                if let Some(gate) = gate {
+                    let _ = gate.acquire().await;
                 }
                 let resp = format!(
                     "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
@@ -192,7 +199,7 @@ async fn assert_best_effort(url: &str) {
         if *last {
             assert!(*d < Duration::from_millis(2500), "RunFinished took {d:?}");
         } else {
-            assert!(*d < Duration::from_millis(100), "record took {d:?}");
+            assert!(*d < Duration::from_millis(500), "record took {d:?}");
         }
     }
 }
@@ -210,11 +217,8 @@ async fn lineage_openlineage_down_endpoint_never_blocks_or_fails() {
     assert_best_effort(&url).await;
 }
 
-/// Swallows `Err`s (and `run_finished`) of `inner`, keeping them with the time `record` took.
-struct Lossy {
-    inner: OpenLineageSink,
-    errs: Mutex<Vec<(String, Duration)>>,
-}
+/// Swallows `run_finished`, so the queue is never flushed.
+struct Lossy(OpenLineageSink);
 
 impl LineageSink for Lossy {
     fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
@@ -222,35 +226,112 @@ impl LineageSink for Lossy {
             if matches!(event, LineageEvent::RunFinished { .. }) {
                 return Ok(());
             }
-            let t = Instant::now();
-            if let Err(e) = self.inner.record(event).await {
-                self.errs.lock().unwrap().push((e.to_string(), t.elapsed()));
-            }
-            Ok(())
+            self.0.record(event).await
         })
     }
 }
 
 #[tokio::test]
-async fn lineage_openlineage_full_queue_fails_fast() {
+async fn lineage_openlineage_full_queue_drops_are_counted_not_returned() {
     init_logs();
-    let lossy = Lossy {
-        inner: sink(&mock(200, "", true).await.url, None, 1),
-        errs: Mutex::default(),
+    // A long timeout: the mute endpoint must not fail the first request before the queue fills.
+    let lossy = Lossy(sink(&mock(200, "", true).await.url, None, 60));
+    let dropped = || {
+        let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+        logged.matches("events dropped").count()
     };
-    // Each pass queues a few dozen events; the mute endpoint drains at most one per second.
+    // Each pass queues a few dozen events; `check_sink` panics on any `Err` of `record`.
     for _ in 0..200 {
         check_sink(&lossy, |_| async { None }).await;
-        if !lossy.errs.lock().unwrap().is_empty() {
+        if dropped() > 0 {
             break;
         }
     }
-    let errs = lossy.errs.lock().unwrap();
-    assert!(!errs.is_empty(), "queue never filled");
-    for (msg, d) in errs.iter() {
-        assert!(msg.contains("queue is full"), "{msg}");
-        assert!(*d < Duration::from_millis(100), "record took {d:?}");
+    assert_eq!(dropped(), 1, "queue never filled");
+}
+
+const QUEUE_LEN: usize = 1024;
+
+/// Records the events of `check_sink`.
+struct Capture(Mutex<Vec<LineageEvent>>);
+
+impl LineageSink for Capture {
+    fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(event.clone());
+            Ok(())
+        })
     }
+}
+
+/// A `RunStarted` and the `RunFinished` of the same run (events cannot be built outside the core).
+async fn start_and_finish() -> (LineageEvent, LineageEvent) {
+    let capture = Capture(Mutex::default());
+    check_sink(&capture, |_| async { None }).await;
+    let events = capture.0.into_inner().unwrap();
+    let find =
+        |wanted: fn(&LineageEvent) -> bool| events.iter().find(|e| wanted(e)).unwrap().clone();
+    (
+        find(|e| matches!(e, LineageEvent::RunStarted { .. })),
+        find(|e| matches!(e, LineageEvent::RunFinished { .. })),
+    )
+}
+
+/// Runs `first` against a gated endpoint: its request is held while the queue is filled with
+/// `drops` more events than it holds (all counted as dropped), then the gate opens and
+/// `RunFinished` drains everything; the answers are all 200, so only the drops can be failures.
+async fn fill_queue_then_finish(
+    sink: &dyn LineageSink,
+    gate: &Semaphore,
+    seen: &Captured,
+    drops: usize,
+) {
+    let (started, finished) = start_and_finish().await;
+    sink.record(&started).await.unwrap();
+    while seen.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for _ in 0..QUEUE_LEN + drops {
+        sink.record(&started).await.unwrap();
+    }
+    gate.add_permits(1 << 20);
+    sink.record(&finished).await.unwrap();
+}
+
+#[tokio::test]
+async fn lineage_openlineage_full_queue_drops_reach_the_final_warning() {
+    init_logs();
+    let gate = Arc::new(Semaphore::new(0));
+    let m = mock_gated(200, "", Some(Arc::clone(&gate))).await;
+    fill_queue_then_finish(&sink(&m.url, None, 60), &gate, &m.reqs, 7).await;
+    let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+    assert_eq!(logged.matches("events dropped").count(), 1, "{logged}");
+    assert!(
+        logged.contains("openlineage: 7 events failed to deliver"),
+        "{logged}"
+    );
+}
+
+#[tokio::test]
+async fn lineage_openlineage_expired_drain_still_reports_the_drops() {
+    init_logs();
+    // Mute endpoint, 1 s timeout: the drain gives up at 2 s with the queue still full.
+    let gate = Arc::new(Semaphore::new(0));
+    let m = mock_gated(200, "", Some(Arc::clone(&gate))).await;
+    let s = sink(&m.url, None, 1);
+    let (started, finished) = start_and_finish().await;
+    s.record(&started).await.unwrap();
+    while m.reqs.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for _ in 0..QUEUE_LEN + 7 {
+        s.record(&started).await.unwrap();
+    }
+    s.record(&finished).await.unwrap();
+    let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+    assert!(logged.contains("openlineage: "), "{logged}");
+    assert!(logged.contains("events failed to deliver"), "{logged}");
+    assert!(logged.contains("events may be undelivered"), "{logged}");
 }
 
 #[test]

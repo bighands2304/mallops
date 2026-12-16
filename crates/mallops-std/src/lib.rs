@@ -129,16 +129,8 @@ pub(crate) fn check_http_url(
 /// Whether any string (key or value) in `value` contains `${secret:`; JSON never escapes `$`,
 /// `{` or `:`.
 #[cfg(any(
-    feature = "_ingest", // ingest-*, preprocess-tabular, join, validate and ingest-remote
-    feature = "preprocess-tabular",
-    feature = "deploy-local",
-    feature = "deploy-docker",
-    feature = "external",
-    feature = "train-smartcore",
-    feature = "evaluate",
-    feature = "predict-batch",
-    feature = "validate",
-    feature = "join"
+    feature = "_ingest", // ingest-*, preprocess-tabular, join, validate, evaluate, predict-*, train-smartcore
+    feature = "external"
 ))]
 pub(crate) fn has_secret_ref(value: &impl serde::Serialize) -> bool {
     serde_json::to_string(value).is_ok_and(|json| json.contains("${secret:"))

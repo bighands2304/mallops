@@ -228,13 +228,13 @@ impl Worker {
         while let Some(msg) = rx.recv().await {
             match msg {
                 Msg::Event(event) => {
-                    if let Err(why) = self.handle(*event).await {
-                        if self.failed.fetch_add(1, Ordering::Relaxed) == 0 {
-                            tracing::warn!(
-                                "mlflow: delivery failed ({}); further failures are only counted",
-                                why.what
-                            );
-                        }
+                    if let Err(why) = self.handle(*event).await
+                        && self.failed.fetch_add(1, Ordering::Relaxed) == 0
+                    {
+                        tracing::warn!(
+                            "mlflow: delivery failed ({}); further failures are only counted",
+                            why.what
+                        );
                     }
                 }
                 Msg::Flush(done) => {

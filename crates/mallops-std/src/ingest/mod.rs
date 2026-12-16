@@ -163,13 +163,21 @@ pub(crate) fn read_parquet_batch(path: &Path, cancel: &CancelToken) -> Result<Re
         .map_err(|e| Error::Runtime(format!("cannot read {}: {e}", path.display())))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| err(&e))?;
     let schema = builder.schema().clone();
-    let reader = builder.build().map_err(|e| err(&e))?;
-    let mut batches = Vec::new();
+    // One batch holding every row: no per-batch copies to concatenate, so the peak is 1x the data.
+    let rows = usize::try_from(builder.metadata().file_metadata().num_rows()).unwrap_or(0);
+    let reader = builder
+        .with_batch_size(rows.max(1))
+        .build()
+        .map_err(|e| err(&e))?;
+    let mut batches = Vec::with_capacity(1);
     for batch in reader {
         if cancel.is_cancelled() {
             return Err(Error::Cancelled);
         }
         batches.push(batch.map_err(|e| err(&e))?);
+    }
+    if batches.len() == 1 {
+        return Ok(batches.remove(0));
     }
     concat_batches(&schema, &batches).map_err(|e| err(&e))
 }
@@ -279,10 +287,31 @@ pub(crate) fn dataset_outcome(file: PathBuf, port: &str) -> BlockOutcome {
 }
 
 /// Parses a block `with:` config into `T` (serde), mapping errors to [`Error::Config`].
+///
+/// Rejects `${secret:...}`: secrets come only from `ctx.secret()`.
 pub(crate) fn parse_config<T: serde::de::DeserializeOwned>(
     config: &serde_json::Value,
 ) -> Result<T, Error> {
+    if crate::has_secret_ref(config) {
+        return Err(Error::Config(
+            "`${secret:...}` is not supported in block config".into(),
+        ));
+    }
     T::deserialize(config).map_err(|e| Error::Config(e.to_string()))
+}
+
+/// `Context::config_as` with the same checks as [`parse_config`].
+pub(crate) fn context_config<T: serde::de::DeserializeOwned>(ctx: &Context) -> Result<T, Error> {
+    parse_config(ctx.config())
+}
+
+/// "schema mismatch" error for an expected/found column list.
+pub(crate) fn schema_mismatch(want: &[String], found: &[String]) -> Error {
+    Error::Runtime(format!(
+        "schema mismatch: expected [{}], found [{}]",
+        want.join(", "),
+        found.join(", "),
+    ))
 }
 
 #[cfg(test)]
@@ -318,6 +347,37 @@ mod tests {
         );
         let bad = parse_config::<Vec<Column>>(&serde_json::json!([{"name": "x", "type": "int"}]));
         assert!(matches!(bad, Err(Error::Config(_))));
+    }
+
+    #[cfg(feature = "_read_parquet")]
+    #[test]
+    fn ingest_read_parquet_batch_multi_row_group_is_one_batch_with_all_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.parquet");
+        let ids: Vec<i64> = (0..7).collect();
+        let b = RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(ids)) as arrow_array::ArrayRef,
+        )])
+        .unwrap();
+        let props = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(2))
+            .build();
+        let mut w =
+            ArrowWriter::try_new(File::create(&path).unwrap(), b.schema(), Some(props)).unwrap();
+        w.write(&b).unwrap();
+        w.close().unwrap();
+        let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap();
+        assert_eq!(meta.metadata().num_row_groups(), 4);
+        let cancel = CancelSource::new().token();
+        assert_eq!(read_parquet_batch(&path, &cancel).unwrap(), b);
+    }
+
+    #[test]
+    fn ingest_parse_config_rejects_secret_refs() {
+        let err = parse_config::<serde_json::Value>(&serde_json::json!({"path": "${secret:x}"}))
+            .unwrap_err();
+        assert!(err.to_string().contains("${secret:"), "{err}");
     }
 
     #[test]

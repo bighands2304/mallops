@@ -143,6 +143,8 @@ fragment (`#...`) are rejected with `Error::Config`; the rejection message never
   `Authorization` HTTP header (for example `Bearer <token>` or `Basic <base64>`). The secret value
   never enters `with:` config, cache keys, lineage, or error messages. `auth_secret` is allowed
   only with `https://` (rejected with `Error::Config` on `http://`, cloud URLs, or local paths).
+  A `${secret:...}` reference anywhere in the config is rejected with `Error::Config`. HTTP
+  redirects are followed, but the `Authorization` header is not sent to another origin.
 - **Cloud object stores (`s3://`, `gs://`, `az://`):** credentials come only from the environment
   and the `object_store` provider chain (`AWS_*`, `GOOGLE_*`, `AZURE_STORAGE_*`, or instance /
   workload identity), with no extra YAML fields — identical to

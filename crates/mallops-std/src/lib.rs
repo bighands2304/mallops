@@ -129,6 +129,10 @@ pub(crate) fn check_http_url(
 /// Whether any string (key or value) in `value` contains `${secret:`; JSON never escapes `$`,
 /// `{` or `:`.
 #[cfg(any(
+    feature = "_ingest", // ingest-*, preprocess-tabular, join, validate and ingest-remote
+    feature = "preprocess-tabular",
+    feature = "deploy-local",
+    feature = "deploy-docker",
     feature = "external",
     feature = "train-smartcore",
     feature = "evaluate",

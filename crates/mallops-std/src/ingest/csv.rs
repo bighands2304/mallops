@@ -18,8 +18,9 @@ use serde::Deserialize;
 
 use super::normalize::Normalize;
 use super::{
-    Column, ColumnType, DATA_FILE, OUTPUT, blocking, cache_policy, dataset_outcome, dataset_port,
-    local_file, parse_config, source, write_parquet,
+    Column, ColumnType, DATA_FILE, OUTPUT, Source, blocking, cache_policy, context_config,
+    dataset_outcome, dataset_port, local_file, parse_config, schema_mismatch, source,
+    write_parquet,
 };
 
 fn default_delimiter() -> char {
@@ -50,13 +51,17 @@ struct CsvConfig {
 }
 
 impl CsvConfig {
-    fn check(self) -> Result<Self, Error> {
+    fn source(&self) -> Result<Source, Error> {
         source(
             &self.path,
             self.auth_secret.as_deref(),
             self.max_bytes,
             self.timeout_secs,
-        )?;
+        )
+    }
+
+    fn check(self) -> Result<Self, Error> {
+        self.source()?;
         if self.timestamp_format.is_some()
             && !self
                 .schema
@@ -169,16 +174,12 @@ fn parse_columns(
 }
 
 fn check_header_names(expected: &[Column], header: &Schema) -> Result<(), Error> {
-    let found: Vec<&str> = header.fields().iter().map(|f| f.name().as_str()).collect();
-    let want: Vec<&str> = expected.iter().map(|c| c.name.as_str()).collect();
+    let found: Vec<String> = header.fields().iter().map(|f| f.name().clone()).collect();
+    let want: Vec<String> = expected.iter().map(|c| c.name.clone()).collect();
     if found == want {
         return Ok(());
     }
-    Err(Error::Runtime(format!(
-        "schema mismatch: expected [{}], found [{}]",
-        want.join(", "),
-        found.join(", "),
-    )))
+    Err(schema_mismatch(&want, &found))
 }
 
 fn read_and_write_csv(
@@ -276,17 +277,8 @@ impl Block for IngestCsv {
 
     fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
         Box::pin(async move {
-            let cfg = ctx.config_as::<CsvConfig>()?.check()?;
-            cache_policy(
-                ctx,
-                source(
-                    &cfg.path,
-                    cfg.auth_secret.as_deref(),
-                    cfg.max_bytes,
-                    cfg.timeout_secs,
-                )?,
-            )
-            .await
+            let cfg = context_config::<CsvConfig>(ctx)?.check()?;
+            cache_policy(ctx, cfg.source()?).await
         })
     }
 
@@ -299,17 +291,8 @@ impl Block for IngestCsv {
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let cfg = ctx.config_as::<CsvConfig>()?.check()?;
-            let file = local_file(
-                ctx,
-                source(
-                    &cfg.path,
-                    cfg.auth_secret.as_deref(),
-                    cfg.max_bytes,
-                    cfg.timeout_secs,
-                )?,
-            )
-            .await?;
+            let cfg = context_config::<CsvConfig>(ctx)?.check()?;
+            let file = local_file(ctx, cfg.source()?).await?;
             let out = ctx.workdir().join(DATA_FILE);
             let cancel = ctx.cancel().clone();
             blocking(move || read_and_write_csv(&cfg, &file, &out, &cancel)).await?;
@@ -320,6 +303,14 @@ impl Block for IngestCsv {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ingest_csv_rejects_secret_refs_in_config() {
+        let err = IngestCsv::new()
+            .validate_config(&serde_json::json!({"path": "a.csv", "auth_secret": "${secret:x}"}))
+            .unwrap_err();
+        assert!(err.to_string().contains("${secret:"), "{err}");
+    }
+
     use std::fmt::Write as _;
 
     use ::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;

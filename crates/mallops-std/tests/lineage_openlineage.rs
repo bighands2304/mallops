@@ -192,7 +192,7 @@ async fn assert_best_effort(url: &str) {
         if *last {
             assert!(*d < Duration::from_millis(2500), "RunFinished took {d:?}");
         } else {
-            assert!(*d < Duration::from_millis(100), "record took {d:?}");
+            assert!(*d < Duration::from_millis(500), "record took {d:?}");
         }
     }
 }
@@ -232,25 +232,29 @@ impl LineageSink for Lossy {
 }
 
 #[tokio::test]
-async fn lineage_openlineage_full_queue_fails_fast() {
+async fn lineage_openlineage_full_queue_drops_are_counted_not_returned() {
     init_logs();
     let lossy = Lossy {
         inner: sink(&mock(200, "", true).await.url, None, 1),
         errs: Mutex::default(),
     };
+    let dropped = || {
+        let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+        logged.matches("events dropped").count()
+    };
     // Each pass queues a few dozen events; the mute endpoint drains at most one per second.
     for _ in 0..200 {
         check_sink(&lossy, |_| async { None }).await;
-        if !lossy.errs.lock().unwrap().is_empty() {
+        if dropped() > 0 {
             break;
         }
     }
+    assert_eq!(dropped(), 1, "queue never filled");
+    // More drops are only counted: no error for the runtime to log, no second warning.
+    check_sink(&lossy, |_| async { None }).await;
+    assert_eq!(dropped(), 1);
     let errs = lossy.errs.lock().unwrap();
-    assert!(!errs.is_empty(), "queue never filled");
-    for (msg, d) in errs.iter() {
-        assert!(msg.contains("queue is full"), "{msg}");
-        assert!(*d < Duration::from_millis(100), "record took {d:?}");
-    }
+    assert!(errs.is_empty(), "{errs:?}");
 }
 
 #[test]

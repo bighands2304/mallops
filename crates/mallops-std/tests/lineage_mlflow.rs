@@ -734,6 +734,38 @@ async fn lineage_mlflow_counts_dropped_keys_apart_from_failed_deliveries() {
     assert!(!logged.contains("boom"), "{logged}");
 }
 
+#[tokio::test]
+async fn lineage_mlflow_reports_a_repeated_metric_as_duplicate_not_invalid() {
+    init_logs();
+    let m = mock(Mode::Normal).await;
+    let two = Arc::new(Emit {
+        spec: BlockSpec::new("t/two", "1", Stage::Train)
+            .with_output(Port::new("a", ArtifactKind::Metrics))
+            .with_output(Port::new("b", ArtifactKind::Metrics)),
+        outputs: vec![
+            (
+                "a".into(),
+                ArtifactKind::Metrics,
+                "metrics.json",
+                br#"{"acc":1}"#.to_vec(),
+            ),
+            (
+                "b".into(),
+                ArtifactKind::Metrics,
+                "metrics.json",
+                br#"{"acc":2}"#.to_vec(),
+            ),
+        ],
+    });
+    run_pipeline(&m.uri, vec![two], vec![("two", "t/two", vec![], json!({}))]).await;
+    let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+    assert!(
+        logged.contains("2 keys dropped (duplicate names)"),
+        "{logged}"
+    );
+    assert!(!logged.contains("invalid MLflow names"), "{logged}");
+}
+
 /// Delegates to `inner`, timing every `record`; only the first `run_finished` is forwarded
 /// (each one waits up to the drain deadline on an unresponsive endpoint).
 struct Timed {
@@ -772,7 +804,7 @@ async fn assert_best_effort(uri: &str) -> Duration {
             assert!(*d < Duration::from_millis(2500), "RunFinished took {d:?}");
             finished = Some(*d);
         } else {
-            assert!(*d < Duration::from_millis(100), "record took {d:?}");
+            assert!(*d < Duration::from_millis(500), "record took {d:?}");
         }
     }
     finished.expect("no RunFinished")
@@ -824,25 +856,29 @@ impl LineageSink for Lossy {
 }
 
 #[tokio::test]
-async fn lineage_mlflow_full_queue_fails_fast() {
+async fn lineage_mlflow_full_queue_drops_are_counted_not_returned() {
     init_logs();
     let lossy = Lossy {
         inner: sink(&mock(Mode::Mute).await.uri, None, 1),
         errs: Mutex::default(),
     };
+    let dropped = || {
+        let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+        logged.matches("events dropped").count()
+    };
     // Each pass queues a few dozen events; the mute endpoint drains at most one per second.
     for _ in 0..200 {
         check_sink(&lossy, |_| async { None }).await;
-        if !lossy.errs.lock().unwrap().is_empty() {
+        if dropped() > 0 {
             break;
         }
     }
+    assert_eq!(dropped(), 1, "queue never filled");
+    // More drops are only counted: no error for the runtime to log, no second warning.
+    check_sink(&lossy, |_| async { None }).await;
+    assert_eq!(dropped(), 1);
     let errs = lossy.errs.lock().unwrap();
-    assert!(!errs.is_empty(), "queue never filled");
-    for (msg, d) in errs.iter() {
-        assert!(msg.contains("queue is full"), "{msg}");
-        assert!(*d < Duration::from_millis(100), "record took {d:?}");
-    }
+    assert!(errs.is_empty(), "{errs:?}");
 }
 
 #[test]

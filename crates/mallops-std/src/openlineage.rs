@@ -2,7 +2,8 @@
 //! OpenLineage 2-0-2 `RunEvent` POSTed to the configured endpoint (e.g. Marquez).
 //!
 //! Best effort: `record` never waits for the network except on `RunFinished`, which drains the
-//! queue within `2 × timeout_secs`. Delivery failures are logged, never returned.
+//! queue within `2 × timeout_secs`. Delivery failures and events dropped on a full queue are logged
+//! (the first one) and counted, never returned.
 
 use std::fmt;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +12,7 @@ use std::time::Duration;
 
 use mallops_core::{BoxFuture, Error, LineageEvent, LineageSink, Secret};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
-use reqwest::{Client, Url, redirect};
+use reqwest::{Client, Url};
 use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 
@@ -95,23 +96,9 @@ impl OpenLineageSink {
         timeout_secs: u64,
     ) -> Result<Self, Error> {
         let url = Self::check_config(url, namespace, timeout_secs, api_key.is_some())?;
-        let auth = api_key
-            .map(|k| {
-                let mut v =
-                    HeaderValue::from_str(&format!("Bearer {}", k.expose())).map_err(|_| {
-                        Error::Config("`api_key_secret` is not a valid header value".into())
-                    })?;
-                v.set_sensitive(true);
-                Ok::<_, Error>(v)
-            })
-            .transpose()?;
-        crate::install_tls();
+        let auth = crate::bearer(api_key, "api_key_secret")?;
         let timeout = Duration::from_secs(timeout_secs);
-        let client = Client::builder()
-            .timeout(timeout)
-            .redirect(redirect::Policy::none())
-            .build()
-            .map_err(|_| Error::Config("cannot build the HTTP client".into()))?;
+        let client = crate::http_client(timeout)?;
         Ok(Self {
             target: Arc::new(Target { client, url, auth }),
             failed: Arc::default(),
@@ -217,28 +204,17 @@ impl LineageSink for OpenLineageSink {
             };
             let body = serde_json::to_vec(&ol)
                 .map_err(|e| Error::Runtime(format!("cannot serialize lineage event: {e}")))?;
+            let flush = (v["event"] == "run_finished").then_some(Msg::Flush);
             let tx = self.sender();
-            if v["event"] != "run_finished" {
-                return tx.try_send(Msg::Event(body)).map_err(|e| {
-                    Error::Runtime(match e {
-                        mpsc::error::TrySendError::Full(_) => "openlineage queue is full".into(),
-                        mpsc::error::TrySendError::Closed(_) => "openlineage worker stopped".into(),
-                    })
-                });
-            }
-            let (done_tx, done_rx) = oneshot::channel();
-            let drained = tokio::time::timeout(self.timeout.saturating_mul(2), async {
-                tx.send(Msg::Event(body)).await.ok()?;
-                tx.send(Msg::Flush(done_tx)).await.ok()?;
-                done_rx.await.ok()
-            })
+            crate::enqueue(
+                "openlineage",
+                tx,
+                &self.failed,
+                self.timeout,
+                Msg::Event(body),
+                flush,
+            )
             .await;
-            if !matches!(drained, Ok(Some(()))) {
-                tracing::warn!(
-                    "openlineage: {} events may be undelivered",
-                    tx.max_capacity() - tx.capacity()
-                );
-            }
             Ok(())
         })
     }

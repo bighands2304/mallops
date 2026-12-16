@@ -126,6 +126,74 @@ pub(crate) fn check_http_url(
     Ok(url)
 }
 
+/// `Authorization: Bearer` header (marked sensitive) of an optional token; `key` names the option.
+#[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
+pub(crate) fn bearer(
+    token: Option<&mallops_core::Secret>,
+    key: &str,
+) -> Result<Option<reqwest::header::HeaderValue>, Error> {
+    token
+        .map(|k| {
+            let mut v =
+                reqwest::header::HeaderValue::from_str(&format!("Bearer {}", k.expose()))
+                    .map_err(|_| Error::Config(format!("`{key}` is not a valid header value")))?;
+            v.set_sensitive(true);
+            Ok(v)
+        })
+        .transpose()
+}
+
+/// HTTP client of a lineage sink: per-request `timeout`, never follows redirects.
+#[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
+pub(crate) fn http_client(timeout: std::time::Duration) -> Result<reqwest::Client, Error> {
+    install_tls();
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(|_| Error::Config("cannot build the HTTP client".into()))
+}
+
+/// Hands `msg` to the worker of a lineage sink; always `Ok` (best effort, never returns a delivery
+/// failure).
+///
+/// Without `flush`, `msg` is queued without waiting; a full queue or a stopped worker drops it,
+/// counts it in `failed` (the worker reports and resets the count at the next flush) and logs only
+/// the first failure. With `flush` (the last event of a run) it waits for `msg` and the flush
+/// marker to be processed, for at most `2 × timeout`.
+#[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
+pub(crate) async fn enqueue<M>(
+    sink: &str,
+    tx: &tokio::sync::mpsc::Sender<M>,
+    failed: &std::sync::atomic::AtomicU64,
+    timeout: std::time::Duration,
+    msg: M,
+    flush: Option<impl FnOnce(tokio::sync::oneshot::Sender<()>) -> M>,
+) {
+    use std::sync::atomic::Ordering;
+    let Some(flush) = flush else {
+        if tx.try_send(msg).is_err() && failed.fetch_add(1, Ordering::Relaxed) == 0 {
+            tracing::warn!(
+                "{sink}: queue full or worker stopped, events dropped; further drops are only counted"
+            );
+        }
+        return;
+    };
+    let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+    let drained = tokio::time::timeout(timeout.saturating_mul(2), async {
+        tx.send(msg).await.ok()?;
+        tx.send(flush(done_tx)).await.ok()?;
+        done_rx.await.ok()
+    })
+    .await;
+    if !matches!(drained, Ok(Some(()))) {
+        tracing::warn!(
+            "{sink}: {} events may be undelivered",
+            tx.max_capacity() - tx.capacity()
+        );
+    }
+}
+
 /// Whether any string (key or value) in `value` contains `${secret:`; JSON never escapes `$`,
 /// `{` or `:`.
 #[cfg(any(
@@ -213,6 +281,21 @@ mod tests {
     use mallops_core::{BlockRef, BlockRegistry, Error};
 
     use super::register_std;
+
+    #[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
+    #[tokio::test]
+    async fn enqueue_counts_drops_on_a_full_queue() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::Duration;
+
+        let (tx, _rx) = tokio::sync::mpsc::channel(1);
+        let failed = AtomicU64::default();
+        for _ in 0..4 {
+            let none: Option<fn(_) -> u8> = None;
+            super::enqueue("t", &tx, &failed, Duration::from_secs(1), 0u8, none).await;
+        }
+        assert_eq!(failed.load(Ordering::Relaxed), 3); // one queued, three dropped
+    }
 
     #[test]
     fn register_std_only_enabled() {

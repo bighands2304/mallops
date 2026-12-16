@@ -153,8 +153,9 @@ The mapping is 1:1 and stateless: each mallops event becomes one OpenLineage eve
 ### Delivery: best effort
 
 - `record` never waits for the network: the event is serialized and queued (bounded queue of 1024) to a worker
-  that sends one `POST` per event, with no retry. A full queue or a failed `POST` is a `tracing::warn!` (the first
-  error is logged, the rest are counted in the final warning; only the HTTP status or error kind, never a body).
+  that sends one `POST` per event, with no retry. A failed `POST` or an event dropped on a full queue is never an error
+  of `record`: the first one is logged as a `tracing::warn!`, all are counted in the final warning (only the HTTP
+  status or error kind, never a body).
 - On `run_finished` the sink waits for the queue to drain, for at most twice `timeout_secs`; if it expires, a warning
   says how many events may be undelivered. The run is never failed.
 - Events can therefore be lost: on Ctrl-C, when the endpoint is down or slow, or when `Runtime::run` returns `Err`
@@ -231,14 +232,14 @@ are sent in milliseconds since the epoch.
   that are still invalid (longer than 250 characters, empty `/` segments, `.` or `..` segments) are dropped; dropped
   names are counted apart from failed deliveries (one warning at the end of the run). The store, the lineage events and
   the other sinks keep the original names.
-- **Limits**: `mallops.inputs` and `mallops.outputs` are truncated to 5000 characters; `metrics.json` is read only up to 1 MiB; non-numeric
+- **Limits**: `mallops.inputs` and `mallops.outputs` are truncated to 5000 characters; a `metrics.json` larger than 1 MiB is ignored (the whole artifact is still fetched from the store first); non-numeric
   or non-finite values are skipped.
 
 ### Delivery: best effort
 
 - `record` never waits for the network: requests are queued (bounded queue of 1024) to a sequential worker, with
-  no retry. A full queue or a failed request is a `tracing::warn!` (the first error is logged, the rest are counted;
-  never a body, URL or token). An event of a run whose MLflow run could not be created is skipped and counted.
+  no retry. A failed request or an event dropped on a full queue is never an error of `record`: the first one is
+  logged as a `tracing::warn!`, all are counted in the final warning (never a body, URL or token). An event of a run whose MLflow run could not be created is skipped and counted.
 - On `run_finished` the sink waits for the queue to drain, for at most twice `timeout_secs`. If it expires, the parent
   run **stays `RUNNING`** in MLflow and some events are lost; the mallops run is never failed.
 - Events can also be lost on Ctrl-C or when the server is down or slow. Use the `json` or `sqlite` sink for a

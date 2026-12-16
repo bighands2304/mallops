@@ -1330,7 +1330,7 @@ mod tests {
         let n = models::register(store.as_ref(), "m", &pid, None)
             .await
             .unwrap();
-        models::promote(store.as_ref(), "m", n, models::Stage::Production)
+        models::promote(store.as_ref(), "m", n, models::ModelStage::Production)
             .await
             .unwrap();
         n
@@ -1482,7 +1482,7 @@ mod tests {
         let n = models::register(store.as_ref(), "m", &pid, None)
             .await
             .unwrap();
-        models::promote(store.as_ref(), "m", n, models::Stage::Production)
+        models::promote(store.as_ref(), "m", n, models::ModelStage::Production)
             .await
             .unwrap();
         let s = gate_run_in(&store, baseline(json!({}))).await;

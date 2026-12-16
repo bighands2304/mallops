@@ -32,7 +32,7 @@ const DOC_VERSION: u32 = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
-pub enum Stage {
+pub enum ModelStage {
     /// Candidate under validation; several versions may be in staging.
     Staging,
     /// Served version; at most one per model (promoting another archives the previous one).
@@ -41,7 +41,7 @@ pub enum Stage {
     Archived,
 }
 
-impl fmt::Display for Stage {
+impl fmt::Display for ModelStage {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Staging => "staging",
@@ -51,7 +51,7 @@ impl fmt::Display for Stage {
     }
 }
 
-impl FromStr for Stage {
+impl FromStr for ModelStage {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self, Error> {
@@ -79,7 +79,7 @@ pub struct Version {
     /// Registration time (RFC 3339, UTC).
     pub registered_at: String,
     /// Current stage after replaying the transitions; `None` if never promoted.
-    pub stage: Option<Stage>,
+    pub stage: Option<ModelStage>,
     /// Replay step of the last stage change, implicit archiving included.
     changed: usize,
 }
@@ -91,7 +91,7 @@ pub struct Transition {
     /// Version moved.
     pub version: u64,
     /// Stage it was moved to.
-    pub stage: Stage,
+    pub stage: ModelStage,
     /// When (RFC 3339, UTC, millisecond precision).
     pub at: String,
 }
@@ -115,7 +115,7 @@ impl Model {
     pub fn production(&self) -> Option<&Version> {
         self.versions
             .iter()
-            .find(|v| v.stage == Some(Stage::Production))
+            .find(|v| v.stage == Some(ModelStage::Production))
     }
 
     /// Resolves `selector`: a number selects that version, otherwise a stage selects the version
@@ -129,7 +129,7 @@ impl Model {
         if let Ok(n) = selector.parse::<u64>() {
             return Ok(self.versions.iter().find(|v| v.number == n));
         }
-        let stage: Stage = selector.parse()?;
+        let stage: ModelStage = selector.parse()?;
         Ok(self
             .versions
             .iter()
@@ -150,7 +150,7 @@ struct VersionDoc {
 struct StageDoc {
     v: u32,
     version: u64,
-    stage: Stage,
+    stage: ModelStage,
 }
 
 /// `registry/<name>`, after checking `name` against `[a-z0-9]([a-z0-9._-]{0,62}[a-z0-9])?`.
@@ -236,13 +236,6 @@ fn transition_of(dir: &RelPath, key: &RelPath) -> Option<Ulid> {
     Ulid::from_string(stem).ok()
 }
 
-fn rfc3339(time: SystemTime) -> Result<String, Error> {
-    serde_json::to_value(Timestamp::new(time))
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_owned))
-        .ok_or_else(|| Error::Runtime("cannot format timestamp".to_owned()))
-}
-
 /// Registers `package` as the next version of model `name` and returns its number.
 ///
 /// `run` is the run that produced the package, when known.
@@ -274,7 +267,7 @@ pub async fn register(
         v: DOC_VERSION,
         package: *package,
         run: run.map(|r| r.to_string()),
-        registered_at: rfc3339(SystemTime::now())?,
+        registered_at: Timestamp::new(SystemTime::now()).to_rfc3339()?,
     };
     let bytes = doc_bytes(&doc)?;
     if !store.put_meta_if_absent(&key, &bytes).await? {
@@ -295,7 +288,7 @@ pub async fn promote(
     store: &dyn ArtifactStore,
     name: &str,
     version: u64,
-    stage: Stage,
+    stage: ModelStage,
 ) -> Result<(), Error> {
     let dir = model_dir(name)?;
     let keys = store.list_meta(&dir).await?;
@@ -372,14 +365,14 @@ pub async fn load(store: &dyn ArtifactStore, name: &str) -> Result<Option<Model>
         for v in versions.values_mut() {
             if v.number == t.version {
                 (v.stage, v.changed) = (Some(t.stage), step);
-            } else if t.stage == Stage::Production && v.stage == Some(Stage::Production) {
-                (v.stage, v.changed) = (Some(Stage::Archived), step);
+            } else if t.stage == ModelStage::Production && v.stage == Some(ModelStage::Production) {
+                (v.stage, v.changed) = (Some(ModelStage::Archived), step);
             }
         }
         history.push(Transition {
             version: t.version,
             stage: t.stage,
-            at: rfc3339(u.datetime())?,
+            at: Timestamp::new(u.datetime()).to_rfc3339()?,
         });
     }
     Ok(Some(Model {
@@ -435,7 +428,7 @@ mod tests {
         format!(r#"{{"v":1,"package":"{package}","run":null,"registered_at":"x"}}"#)
     }
 
-    fn stage_of(m: &Model, n: u64) -> Option<Stage> {
+    fn stage_of(m: &Model, n: u64) -> Option<ModelStage> {
         m.versions.iter().find(|v| v.number == n).unwrap().stage
     }
 
@@ -460,35 +453,38 @@ mod tests {
         assert!(m.production().is_none());
 
         // Four promotes in (usually) the same millisecond keep their order.
-        promote(&store, "churn", 1, Stage::Production)
+        promote(&store, "churn", 1, ModelStage::Production)
             .await
             .unwrap();
-        promote(&store, "churn", 2, Stage::Staging).await.unwrap();
-        promote(&store, "churn", 2, Stage::Production)
+        promote(&store, "churn", 2, ModelStage::Staging)
+            .await
+            .unwrap();
+        promote(&store, "churn", 2, ModelStage::Production)
             .await
             .unwrap();
         let m = load(&store, "churn").await.unwrap().unwrap();
         assert_eq!(m.production().unwrap().package, p2);
-        assert_eq!(stage_of(&m, 1), Some(Stage::Archived));
+        assert_eq!(stage_of(&m, 1), Some(ModelStage::Archived));
         assert_eq!(m.resolve("archived").unwrap().unwrap().number, 1);
 
         // Rollback is one promote.
-        promote(&store, "churn", 1, Stage::Production)
+        promote(&store, "churn", 1, ModelStage::Production)
             .await
             .unwrap();
         let m = load(&store, "churn").await.unwrap().unwrap();
-        let order: Vec<(u64, Stage)> = m.history.iter().map(|t| (t.version, t.stage)).collect();
+        let order: Vec<(u64, ModelStage)> =
+            m.history.iter().map(|t| (t.version, t.stage)).collect();
         assert_eq!(
             order,
             [
-                (1, Stage::Production),
-                (2, Stage::Staging),
-                (2, Stage::Production),
-                (1, Stage::Production)
+                (1, ModelStage::Production),
+                (2, ModelStage::Staging),
+                (2, ModelStage::Production),
+                (1, ModelStage::Production)
             ]
         );
         assert_eq!(m.production().unwrap().number, 1);
-        assert_eq!(stage_of(&m, 2), Some(Stage::Archived));
+        assert_eq!(stage_of(&m, 2), Some(ModelStage::Archived));
         assert_eq!(m.resolve("production").unwrap().unwrap().number, 1);
         assert_eq!(m.resolve("2").unwrap().unwrap().package, p2);
         assert!(m.resolve("staging").unwrap().is_none());
@@ -504,17 +500,21 @@ mod tests {
         for _ in 0..3 {
             register(&store, "m", &p, None).await.unwrap();
         }
-        promote(&store, "m", 1, Stage::Archived).await.unwrap();
-        promote(&store, "m", 2, Stage::Production).await.unwrap();
-        promote(&store, "m", 3, Stage::Production).await.unwrap();
+        promote(&store, "m", 1, ModelStage::Archived).await.unwrap();
+        promote(&store, "m", 2, ModelStage::Production)
+            .await
+            .unwrap();
+        promote(&store, "m", 3, ModelStage::Production)
+            .await
+            .unwrap();
         assert_eq!(resolved(&store, "archived").await, Some(2));
 
-        promote(&store, "m", 2, Stage::Staging).await.unwrap();
-        promote(&store, "m", 1, Stage::Staging).await.unwrap();
+        promote(&store, "m", 2, ModelStage::Staging).await.unwrap();
+        promote(&store, "m", 1, ModelStage::Staging).await.unwrap();
         assert_eq!(resolved(&store, "staging").await, Some(1));
 
         // Demoting production leaves no production.
-        promote(&store, "m", 3, Stage::Staging).await.unwrap();
+        promote(&store, "m", 3, ModelStage::Staging).await.unwrap();
         assert_eq!(resolved(&store, "staging").await, Some(3));
         assert!(
             load(&store, "m")
@@ -540,9 +540,11 @@ mod tests {
             )
             .await
             .unwrap();
-        promote(&store, "m", 1, Stage::Production).await.unwrap();
+        promote(&store, "m", 1, ModelStage::Production)
+            .await
+            .unwrap();
         let m = load(&store, "m").await.unwrap().unwrap();
-        assert_eq!(m.history.last().unwrap().stage, Stage::Production);
+        assert_eq!(m.history.last().unwrap().stage, ModelStage::Production);
         assert_eq!(m.production().unwrap().number, 1);
     }
 
@@ -704,12 +706,12 @@ mod tests {
         }
         assert!(load(&store, "nope").await.unwrap().is_none());
         assert!(matches!(
-            promote(&store, "nope", 1, Stage::Staging).await,
+            promote(&store, "nope", 1, ModelStage::Staging).await,
             Err(Error::Config(_))
         ));
         register(&store, "m", &p, None).await.unwrap();
         assert!(matches!(
-            promote(&store, "m", 2, Stage::Staging).await,
+            promote(&store, "m", 2, ModelStage::Staging).await,
             Err(Error::Config(_))
         ));
         let missing = ArtifactId::from_bytes([7; 32]);
@@ -728,7 +730,7 @@ mod tests {
             register(&store, "m", &blob, None).await,
             Err(Error::Config(_))
         ));
-        assert!("bogus".parse::<Stage>().is_err());
+        assert!("bogus".parse::<ModelStage>().is_err());
     }
 
     #[tokio::test]
@@ -786,7 +788,7 @@ mod tests {
         for want in 1..=11 {
             assert_eq!(register(&store, "m.v-1_x", &p, None).await.unwrap(), want);
         }
-        promote(&store, "m.v-1_x", 11, Stage::Production)
+        promote(&store, "m.v-1_x", 11, ModelStage::Production)
             .await
             .unwrap();
         let m = load(&store, "m.v-1_x").await.unwrap().unwrap();

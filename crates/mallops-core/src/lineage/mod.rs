@@ -2,6 +2,7 @@
 //!
 //! Blocks never see lineage: the runtime is the only producer.
 
+#[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 
 use std::collections::HashMap;
@@ -37,6 +38,15 @@ impl Timestamp {
     #[must_use]
     pub fn system_time(&self) -> SystemTime {
         self.0
+    }
+
+    /// The RFC 3339 UTC form with millisecond precision, as the lineage events write it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] when the year is outside `0000..=9999`.
+    pub fn to_rfc3339(&self) -> Result<String, Error> {
+        format_rfc3339_millis(self.0).map_err(Error::Runtime)
     }
 }
 
@@ -94,7 +104,7 @@ fn format_rfc3339_millis(time: SystemTime) -> Result<String, String> {
 
 impl Serialize for Timestamp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let formatted = format_rfc3339_millis(self.0).map_err(serde::ser::Error::custom)?;
+        let formatted = self.to_rfc3339().map_err(serde::ser::Error::custom)?;
         serializer.serialize_str(&formatted)
     }
 }
@@ -260,6 +270,9 @@ pub struct JsonSink {
     store: Arc<dyn ArtifactStore>,
     // ponytail: single sink-wide lock serializes writes across different runs too;
     // split into per-run locks if multi-run throughput ever requires it.
+    // ponytail: a run's events are freed only by its `RunFinished`; if the caller drops the
+    // future of `Runtime::run` (timeout, `select!`) they stay until the sink is dropped, so a
+    // long-lived shared sink should be recreated (or dropped) after an aborted run.
     runs: Mutex<HashMap<RunId, Vec<LineageEvent>>>,
 }
 
@@ -328,6 +341,18 @@ mod tests {
     use super::*;
     use crate::{Artifact, LocalStore, Manifest, MemoryStore, PayloadSource};
     use serde_json::json;
+
+    #[test]
+    fn timestamp_to_rfc3339_formats_millis_and_rejects_out_of_range() {
+        let t = Timestamp::new(UNIX_EPOCH + Duration::from_millis(1_700_000_000_123));
+        assert_eq!(t.to_rfc3339().unwrap(), "2023-11-14T22:13:20.123Z");
+        assert_eq!(
+            serde_json::to_value(t).unwrap(),
+            json!("2023-11-14T22:13:20.123Z")
+        );
+        let far = Timestamp::new(UNIX_EPOCH + Duration::from_secs(300_000_000_000));
+        assert!(matches!(far.to_rfc3339(), Err(Error::Runtime(_))));
+    }
 
     async fn read_lineage_doc(store: &dyn ArtifactStore, run: RunId) -> Option<serde_json::Value> {
         let path = RelPath::parse(&format!("runs/{run}/lineage.json")).unwrap();

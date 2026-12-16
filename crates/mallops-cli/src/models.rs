@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::Context as _;
 use clap::Subcommand;
 use mallops_core::config::PipelineConfig;
-use mallops_core::models::{self, Stage};
+use mallops_core::models::{self, ModelStage};
 use mallops_core::{ArtifactId, ArtifactKind, ArtifactStore, RelPath, RunId};
 
 use crate::run::{
@@ -89,7 +89,7 @@ async fn dispatch(store: &dyn ArtifactStore, cfg: &PipelineConfig, cmd: Cmd) -> 
             version,
             stage,
         } => {
-            let stage: Stage = stage.parse()?;
+            let stage: ModelStage = stage.parse()?;
             models::promote(store, &name, version, stage).await?;
             println!("{name}: version {version} -> {stage}");
         }

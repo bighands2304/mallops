@@ -89,14 +89,6 @@ fn retained(run: &Run, rank: usize, args: &Args, cutoff: &str) -> bool {
         || args.older_than.is_some() && run.started_at.as_str() >= cutoff
 }
 
-/// RFC 3339 form of `t`, as the lineage events write timestamps.
-fn rfc3339(t: SystemTime) -> anyhow::Result<String> {
-    serde_json::to_value(Timestamp::new(t))?
-        .as_str()
-        .map(str::to_owned)
-        .context("cannot format a timestamp")
-}
-
 /// The artifacts that must not be deleted, and what could not be read to know them.
 #[derive(Default)]
 struct Roots {
@@ -159,11 +151,12 @@ async fn sweep(
     }
     runs.sort_by(|a, b| (&b.started_at, &b.id).cmp(&(&a.started_at, &a.id)));
     let cutoff = match args.older_than {
-        Some(d) => rfc3339(
+        Some(d) => Timestamp::new(
             SystemTime::now()
                 .checked_sub(d)
                 .unwrap_or(SystemTime::UNIX_EPOCH),
-        )?,
+        )
+        .to_rfc3339()?,
         None => String::new(),
     };
     let mut kept_runs = 0;

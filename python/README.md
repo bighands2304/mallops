@@ -1,7 +1,6 @@
 # mallops (Python SDK)
 
-Pure-Python helper for the mallops `std/external` CLI contract v1
-: a block is a decorated function.
+Pure-Python helper for the mallops `std/external` CLI contract v1: a block is a decorated function.
 
 ```python
 import mallops.external as m

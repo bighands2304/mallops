@@ -3,7 +3,7 @@
 #[allow(dead_code)] // only part of the shared helpers is used here
 mod common;
 
-use common::{WorkDir, read_json, run_cli, stderr, stdout};
+use common::{WorkDir, csv_shift as csv, ok, read_json, run_cli, stderr, stdout};
 
 const PIPELINE: &str = r#"version: 1
 name: models-e2e
@@ -22,25 +22,6 @@ blocks:
     in: { model: model.model, preprocess: features.transform }
 serve: { package: package.package }
 "#;
-
-fn csv(shift: f64) -> String {
-    let mut s = String::from("x1,x2,y\n");
-    for i in 0..40 {
-        let y = i % 2;
-        s += &format!(
-            "{},{},{y}\n",
-            f64::from(y) * 2.0 + f64::from(i) / 40.0 + shift,
-            f64::from(i % 7) / 7.0
-        );
-    }
-    s
-}
-
-fn ok(wd: &WorkDir, args: &[&str]) -> String {
-    let out = run_cli(wd.path(), args);
-    assert!(out.status.success(), "{args:?}: {}", stderr(&out));
-    stdout(&out)
-}
 
 /// Runs the pipeline on `data` and returns `(run, dataset, package)` from `runs/latest.json`.
 fn run(wd: &WorkDir, data: &str) -> (String, String, String) {

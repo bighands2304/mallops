@@ -599,4 +599,63 @@ mod tests {
         }));
         assert!(!format!("{store:?}").contains("s3cr3t"));
     }
+
+    #[tokio::test]
+    async fn ingest_remote_http_redirect_to_another_origin_drops_authorization() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let target = serve(b"hello".to_vec()).await;
+        let redirector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let raddr = redirector.local_addr().unwrap();
+        let location = target.url("/x");
+        let first_hop = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let seen = std::sync::Arc::clone(&first_hop);
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = redirector.accept().await else {
+                    return;
+                };
+                let location = location.clone();
+                let seen = std::sync::Arc::clone(&seen);
+                tokio::spawn(async move {
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                        match sock.read(&mut buf).await {
+                            Ok(0) | Err(_) => return,
+                            Ok(n) => head.extend_from_slice(&buf[..n]),
+                        }
+                    }
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&head).to_lowercase());
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let remote = parse(&format!("http://{raddr}/f.txt"), None, Some(10), Some(10)).unwrap();
+        let auth = HeaderValue::from_static("Bearer s3cr3t-token");
+        let (store, key) = open_remote(&remote, Some(auth)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("source");
+        fetch(&*store, &key, &dest, 10).await.unwrap();
+        assert_eq!(std::fs::read(dest).unwrap(), b"hello");
+        assert!(
+            first_hop
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|r| r.contains("authorization: bearer s3cr3t-token")),
+            "Authorization was not sent to the first hop"
+        );
+        let reqs = target.requests.lock().unwrap();
+        assert!(!reqs.is_empty(), "the redirect was not followed");
+        assert!(
+            reqs.iter()
+                .all(|r| !r.to_lowercase().contains("authorization")),
+            "Authorization reached another origin: {reqs:?}"
+        );
+    }
 }

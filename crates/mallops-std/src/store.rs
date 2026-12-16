@@ -336,17 +336,15 @@ pub(crate) fn open(
             }
             Arc::new(b.build().map_err(|_| cloud_config())?)
         }
-        _ => return Err(unsupported_scheme()),
+        _ => {
+            return Err(Error::Config(
+                "invalid store URL: unsupported scheme: use memory://, or s3:// gs:// az:// with \
+                 the store-s3 / store-gcs / store-azure feature"
+                    .to_owned(),
+            ));
+        }
     };
     Ok((store, prefix))
-}
-
-fn unsupported_scheme() -> Error {
-    Error::Config(
-        "invalid store URL: unsupported scheme: use memory://, or s3:// gs:// az:// with the \
-         store-s3 / store-gcs / store-azure feature"
-            .to_owned(),
-    )
 }
 
 #[cfg(any(feature = "store-s3", feature = "store-gcs", feature = "store-azure"))]

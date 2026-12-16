@@ -82,6 +82,8 @@ Both blocks have `version: "0.2.0"` <!-- md:changed 0.2.0 --> (was `0.1.0`: the 
 
 ## Configuration (`with:`)
 
+A `${secret:...}` reference anywhere in `with:` is rejected with `Error::Config` (secrets come only from `auth_secret`).
+
 Unknown fields anywhere in `with:` (including inside `schema` entries) are rejected
 (`deny_unknown_fields`). `validate_config` uses the same parser as `run`, so `mallops validate`
 catches configuration errors before execution.
@@ -143,6 +145,7 @@ fragment (`#...`) are rejected with `Error::Config`; the rejection message never
   `Authorization` HTTP header (for example `Bearer <token>` or `Basic <base64>`). The secret value
   never enters `with:` config, cache keys, lineage, or error messages. `auth_secret` is allowed
   only with `https://` (rejected with `Error::Config` on `http://`, cloud URLs, or local paths).
+  HTTP redirects are followed, but the `Authorization` header is not sent to another origin.
 - **Cloud object stores (`s3://`, `gs://`, `az://`):** credentials come only from the environment
   and the `object_store` provider chain (`AWS_*`, `GOOGLE_*`, `AZURE_STORAGE_*`, or instance /
   workload identity), with no extra YAML fields — identical to
@@ -246,6 +249,7 @@ If the source file is missing, unreadable, or fails to download when computing t
 | Situation | Error |
 |---|---|
 | Missing `path`, unknown field in `with:` or `schema`, unsupported `schema` type, (CSV) `timestamp_format` that is empty, not a valid strftime pattern, or set without a `timestamp` column in `schema`, (CSV) `delimiter` that is non-ASCII, multi-character, `\n`, `\r`, or `"`, `auth_secret` / `max_bytes` / `timeout_secs` used with a local path, `auth_secret` used with a non-`https://` URL, `max_bytes` or `timeout_secs` equal to `0`, malformed or disallowed URL (`memory://`, empty host or bucket, invalid host, bucket or path characters, `.` / `..` / empty path segments, empty object key, `@`, query, or fragment), or URL scheme whose Cargo feature (`ingest-remote`, `store-s3`, `store-gcs`, `store-azure`) is not enabled | `Error::Config` (caught by `mallops validate`) |
+| `${secret:...}` anywhere in `with:` | `Error::Config` (caught by `mallops validate`) |
 | Missing secret named by `auth_secret` | `Error::Secret` |
 | `auth_secret` value that is not a valid HTTP header value, or missing / wrong cloud credentials (checked when the download starts, not by `mallops validate`) | `Error::Config` at run time |
 | Missing or unreadable source file, failed remote download, missing `Content-Length`, download exceeding `max_bytes`, or total download time exceeding `timeout_secs` (during `cache_policy` or `run`) | `Error::Runtime` |

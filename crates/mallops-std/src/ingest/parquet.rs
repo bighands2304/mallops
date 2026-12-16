@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use super::normalize::{Normalize, normalize_schema};
 use super::{
-    Column, DATA_FILE, OUTPUT, blocking, cache_policy, dataset_outcome, dataset_port, local_file,
-    parse_config, source, write_parquet,
+    Column, DATA_FILE, OUTPUT, Source, blocking, cache_policy, dataset_outcome, dataset_port,
+    local_file, parse_config, schema_mismatch, source, write_parquet,
 };
 
 #[derive(Debug, Deserialize)]
@@ -27,6 +27,17 @@ struct Config {
     max_bytes: Option<u64>,
     /// Total download timeout of a URL source in seconds (default 300).
     timeout_secs: Option<u64>,
+}
+
+impl Config {
+    fn source(&self) -> Result<Source, Error> {
+        source(
+            &self.path,
+            self.auth_secret.as_deref(),
+            self.max_bytes,
+            self.timeout_secs,
+        )
+    }
 }
 
 /// Checks that `actual` has exactly the `expected` column names and types, in order
@@ -44,11 +55,7 @@ fn check_schema(expected: &[Column], actual: &Schema) -> Result<(), Error> {
     if want == found {
         return Ok(());
     }
-    Err(Error::Runtime(format!(
-        "schema mismatch: expected [{}], found [{}]",
-        want.join(", "),
-        found.join(", "),
-    )))
+    Err(schema_mismatch(&want, &found))
 }
 
 /// `std/ingest.parquet` block.
@@ -70,28 +77,13 @@ impl Block for IngestParquet {
 
     fn validate_config(&self, config: &serde_json::Value) -> Result<(), Error> {
         let cfg = parse_config::<Config>(config)?;
-        source(
-            &cfg.path,
-            cfg.auth_secret.as_deref(),
-            cfg.max_bytes,
-            cfg.timeout_secs,
-        )
-        .map(|_| ())
+        cfg.source().map(|_| ())
     }
 
     fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
         Box::pin(async move {
-            let cfg: Config = ctx.config_as()?;
-            cache_policy(
-                ctx,
-                source(
-                    &cfg.path,
-                    cfg.auth_secret.as_deref(),
-                    cfg.max_bytes,
-                    cfg.timeout_secs,
-                )?,
-            )
-            .await
+            let cfg: Config = parse_config(ctx.config())?;
+            cache_policy(ctx, cfg.source()?).await
         })
     }
 
@@ -104,17 +96,8 @@ impl Block for IngestParquet {
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let cfg: Config = ctx.config_as()?;
-            let path = local_file(
-                ctx,
-                source(
-                    &cfg.path,
-                    cfg.auth_secret.as_deref(),
-                    cfg.max_bytes,
-                    cfg.timeout_secs,
-                )?,
-            )
-            .await?;
+            let cfg: Config = parse_config(ctx.config())?;
+            let path = local_file(ctx, cfg.source()?).await?;
             let out = ctx.workdir().join(DATA_FILE);
             let cancel = ctx.cancel().clone();
             blocking(move || {

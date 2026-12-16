@@ -5,7 +5,7 @@ artifact into an active inference component that answers prediction requests. `m
 strictly model-agnostic and free of machine learning dependencies; consumers pick a `Predictor` by
 the artifact's `flavor` via a local `PredictorRegistry`.
 
-In v0.1, the minimal contract lives in `mallops-std` (shared by `evaluate` and `serve`) before its
+In v0.1, the minimal contract lives in `mallops-std` (shared by `evaluate`, `explain.permutation`, `predict.batch`, `predict.forecast`, and `serve`) before its
 promotion to `mallops-core` ahead of 1.0.
 
 See [SPEC FR-SRV-3](../SPEC.md#310-model-serving) and [ARCHITECTURE §7 Serving](../ARCHITECTURE.md#7-serving).

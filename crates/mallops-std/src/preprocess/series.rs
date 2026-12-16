@@ -779,8 +779,9 @@ mod tests {
             order_by: "t".into(),
             group_by: None,
         };
-        let err = apply_window(&w, None, &b).unwrap_err().to_string();
-        assert!(err.contains("overflows"), "{err}");
+        let err = apply_window(&w, None, &b).unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+        assert!(err.to_string().contains("overflows"), "{err}");
         let b = batch_xt(vec![f64::MAX, -f64::MAX, 0.0]);
         let d = DiffStep {
             column: "x".into(),
@@ -789,8 +790,9 @@ mod tests {
             order_by: "t".into(),
             group_by: None,
         };
-        let err = apply_diff(&d, None, &b).unwrap_err().to_string();
-        assert!(err.contains("overflows"), "{err}");
+        let err = apply_diff(&d, None, &b).unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+        assert!(err.to_string().contains("overflows"), "{err}");
     }
 
     fn batch_xt(x: Vec<f64>) -> RecordBatch {

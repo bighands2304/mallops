@@ -35,14 +35,8 @@ pub(crate) fn filter(step: &FilterStep, batch: &RecordBatch) -> Result<RecordBat
     let col = batch.column(idx);
 
     let predicate = match step.op {
-        FilterOp::IsNull => col.nulls().map_or_else(
-            || BooleanArray::from(vec![false; col.len()]),
-            |n| BooleanArray::new(!n.inner(), None),
-        ),
-        FilterOp::NotNull => col.nulls().map_or_else(
-            || BooleanArray::from(vec![true; col.len()]),
-            |n| BooleanArray::new(n.inner().clone(), None),
-        ),
+        FilterOp::IsNull => BooleanArray::from_iter((0..col.len()).map(|i| Some(col.is_null(i)))),
+        FilterOp::NotNull => BooleanArray::from_iter((0..col.len()).map(|i| Some(col.is_valid(i)))),
         FilterOp::Eq => compare_column(&step.column, col, cmp::eq, step.value.as_ref())?,
         FilterOp::Ne => compare_column(&step.column, col, cmp::neq, step.value.as_ref())?,
         FilterOp::Lt => compare_column(&step.column, col, cmp::lt, step.value.as_ref())?,
@@ -372,6 +366,7 @@ fn to_utf8(name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
 }
 
 /// Largest dense `one_hot` output (rows x categories f64 cells, about 1 GiB).
+// ponytail: checked at fit only (train rows); apply on a larger batch is not re-checked.
 const ONE_HOT_MAX_CELLS: usize = 1 << 27;
 
 fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {
@@ -395,7 +390,7 @@ fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<Fi
             let cells = categories
                 .values()
                 .map(Vec::len)
-                .fold(0_usize, usize::saturating_add)
+                .sum::<usize>()
                 .saturating_mul(train.num_rows());
             if cells > ONE_HOT_MAX_CELLS {
                 return Err(Error::Runtime(format!(
@@ -1715,24 +1710,33 @@ mod tests {
     }
 
     #[test]
-    fn preprocess_steps_one_hot_over_cell_limit_fails_at_fit() {
-        // 2^14 rows x 2^14 + 1 distinct categories > 2^27 cells.
-        let n = 1_i64 << 14;
-        let cats: Vec<String> = (0..=n).map(|i| format!("c{i}")).collect();
-        let rows: Vec<&str> = cats.iter().take(n as usize).map(String::as_str).collect();
-        let mut vals = rows.clone();
-        vals[0] = cats[n as usize].as_str();
-        let train = batch(&[("c", Arc::new(StringArray::from(vals)))]);
-        let step = Step::Encode(EncodeStep {
+    fn preprocess_steps_one_hot_cell_limit_sums_columns_and_is_exact() {
+        // 2^13 rows; columns `a` and `b` are all-distinct: (2^13 + 2^13) x 2^13 = 2^27 cells.
+        // Each column alone is 2^26: only the sum over columns reaches the limit.
+        let n = 1_usize << 13;
+        let distinct = |p: &str| StringArray::from_iter_values((0..n).map(|i| format!("{p}{i}")));
+        let one_hot = Step::Encode(EncodeStep {
             method: EncodeMethod::OneHot,
             columns: None,
         });
-        let err = fit(&step, "y", &train).unwrap_err().to_string();
-        assert!(err.contains("ordinal") && err.contains("columns"), "{err}");
-        let ord = Step::Encode(EncodeStep {
-            method: EncodeMethod::Ordinal,
-            columns: None,
-        });
-        assert!(fit(&ord, "y", &train).is_ok());
+        let two = batch(&[
+            ("a", Arc::new(distinct("a"))),
+            ("b", Arc::new(distinct("b"))),
+        ]);
+        assert!(
+            fit(&one_hot, "y", &two).is_ok(),
+            "exactly 2^27 cells is allowed"
+        );
+
+        // A third single-category column makes it 2^27 + 2^13 cells.
+        let three = batch(&[
+            ("a", Arc::new(distinct("a"))),
+            ("b", Arc::new(distinct("b"))),
+            ("k", Arc::new(StringArray::from_iter_values(vec!["k"; n]))),
+        ]);
+        let err = fit(&one_hot, "y", &three).unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("ordinal") && msg.contains("columns"), "{msg}");
     }
 }

@@ -1,6 +1,6 @@
 //! Local filesystem-backed [`ArtifactStore`] implementation.
 //!
-//! Layout under the canonicalized store root (default [`LocalStore::DEFAULT_ROOT`]):
+//! Layout under the canonicalized store root:
 //! - `artifacts/<artifact-id>/manifest.json` — canonical JSON manifest (`0444` on Unix)
 //! - `artifacts/<artifact-id>/payload/…` — read-only payload files (`0444` files / `0555` dirs on Unix)
 //! - `meta/<rel-path>` — mutable auxiliary metadata (cache entries, run lineage, etc.)
@@ -40,9 +40,6 @@ pub struct LocalStore {
 }
 
 impl LocalStore {
-    /// Default on-disk root directory (`./.mallops`).
-    pub const DEFAULT_ROOT: &'static str = "./.mallops";
-
     /// Opens or initializes a [`LocalStore`] at `root`.
     ///
     /// Creates `root` (and any missing parent directories) if it does not exist,
@@ -72,15 +69,6 @@ impl LocalStore {
             },
             root: canonical,
         })
-    }
-
-    /// Opens or initializes a [`LocalStore`] at [`LocalStore::DEFAULT_ROOT`] (`./.mallops`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Store`] if the default root directory cannot be created or canonicalized.
-    pub fn open_default() -> Result<Self, Error> {
-        Self::new(Self::DEFAULT_ROOT)
     }
 
     /// Returns the canonicalized root directory of this store.

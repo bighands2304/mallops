@@ -1093,77 +1093,6 @@ mod tests {
         }
     }
 
-    /// The hand-written `Manifest::canonical_json` replaced in #160, kept verbatim as the
-    /// reference of the equivalence test.
-    fn legacy_canonical_json(m: &Manifest) -> Vec<u8> {
-        let mut out = String::new();
-        out.push('{');
-
-        let mut first = true;
-        let mut push_key = |out: &mut String, key: &str| {
-            if !first {
-                out.push(',');
-            }
-            first = false;
-            write_json_string(out, key);
-            out.push(':');
-        };
-
-        if let Some(ref flavor) = m.flavor {
-            push_key(&mut out, "flavor");
-            write_json_string(&mut out, flavor);
-        }
-
-        push_key(&mut out, "format");
-        write_json_string(&mut out, &m.format);
-
-        let io_schema = if io_schema_absent(&m.io_schema) {
-            None
-        } else {
-            m.io_schema.as_ref()
-        };
-        if let Some(io_schema) = io_schema {
-            push_key(&mut out, "io_schema");
-            write_canonical_value(&mut out, io_schema);
-        }
-
-        push_key(&mut out, "kind");
-        write_json_string(&mut out, m.kind.as_str());
-
-        push_key(&mut out, "metadata");
-        out.push('{');
-        for (idx, (key, val)) in m.metadata.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            write_json_string(&mut out, key);
-            out.push(':');
-            write_canonical_value(&mut out, val);
-        }
-        out.push('}');
-
-        push_key(&mut out, "parents");
-        let mut sorted_parents = m.parents.clone();
-        sorted_parents.sort();
-        sorted_parents.dedup();
-        out.push('[');
-        for (idx, parent) in sorted_parents.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            out.push('"');
-            let _ = write!(out, "{parent}");
-            out.push('"');
-        }
-        out.push(']');
-
-        push_key(&mut out, "schema_version");
-        let _ = write!(out, "{}", m.schema_version);
-
-        out.push('}');
-        out.into_bytes()
-    }
-
     /// Manifests covering every branch of the canonical encoding: all kinds, `flavor`
     /// absent/present, `io_schema` absent/`null`/object, empty/unsorted/duplicate `parents`,
     /// and metadata with unicode, escapes and numbers of every `serde_json` representation.
@@ -1231,12 +1160,18 @@ mod tests {
         out
     }
 
+    /// Byte-equal to the hand-written encoder replaced in #160 (checked over this matrix before
+    /// it was removed); now pinned against the serde representation and the golden vectors.
     #[test]
-    fn canonical_json_matches_legacy_encoder() {
+    fn canonical_json_matches_serde_over_matrix() {
         for manifest in canonical_matrix() {
+            let mut normalized = manifest.clone();
+            normalized.parents.sort();
+            normalized.parents.dedup();
+            let via_serde = canonical_json(&serde_json::to_value(&normalized).unwrap());
             assert_eq!(
                 String::from_utf8(manifest.canonical_json()).unwrap(),
-                String::from_utf8(legacy_canonical_json(&manifest)).unwrap(),
+                String::from_utf8(via_serde).unwrap(),
                 "{manifest:?}"
             );
         }

@@ -499,8 +499,18 @@ async fn run_node(
     emit(&env.sinks, &started).await;
     let span = tracing::info_span!("node", id = %node.id, block = %node.block.spec().id);
     let start = Instant::now();
-    let result = execute(&node, inputs, workdir, &env).instrument(span).await;
+    let result = execute(&node, inputs, workdir.clone(), &env)
+        .instrument(span)
+        .await;
     let duration = start.elapsed();
+    // The outputs are committed (or the node failed): free its disk now, not at the end of the
+    // run. Best effort, off the async thread; the run tree removal is the fallback.
+    let removed = tokio::task::spawn_blocking(move || std::fs::remove_dir_all(&workdir)).await;
+    if let Ok(Err(e)) = removed
+        && e.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(node = %node.id, error = %e, "cannot remove node workdir");
+    }
     let summary = match result {
         Ok((outputs, None, cached)) => {
             let mut summary = finished(Status::Succeeded, duration, outputs, None);
@@ -632,11 +642,13 @@ mod tests {
         running: AtomicUsize,
         peak: AtomicUsize,
         started: Notify,
+        workdirs: std::sync::Mutex<Vec<PathBuf>>,
     }
 
     /// Test block whose behavior is picked by `with: {"mode": ...}`:
     /// `ok` (default), `fail`, `panic`, `skip`, `skip_out` (skipped, still provides `out`),
-    /// `barrier`, `wait_cancel`, `file` / `dir` (payload written in `ctx.workdir()`).
+    /// `barrier`, `wait_cancel`, `file` / `dir` (payload written in `ctx.workdir()`),
+    /// `workdirs_gone` (fails if the workdir of an earlier block still exists).
     struct TestBlock {
         spec: BlockSpec,
         probe: Arc<Probe>,
@@ -655,6 +667,12 @@ mod tests {
             Box::pin(async move {
                 let p = &self.probe;
                 p.calls.fetch_add(1, Ordering::SeqCst);
+                let earlier = {
+                    let mut dirs = p.workdirs.lock().unwrap();
+                    let earlier = dirs.clone();
+                    dirs.push(ctx.workdir().to_path_buf());
+                    earlier
+                };
                 let now = p.running.fetch_add(1, Ordering::SeqCst) + 1;
                 p.peak.fetch_max(now, Ordering::SeqCst);
                 for _ in 0..10 {
@@ -692,6 +710,9 @@ mod tests {
                         reason: "gate closed".into(),
                         outputs: OutputDrafts::new(),
                     }),
+                    "workdirs_gone" if earlier.iter().any(|d| d.exists()) => {
+                        Err(Error::Runtime("an earlier node workdir still exists".into()))
+                    }
                     "bad_kind" => Ok(BlockOutcome::Produced(bad_drafts("out"))),
                     "bad_port" => Ok(BlockOutcome::Produced(bad_drafts("bogus"))),
                     "wait_cancel" => {
@@ -952,6 +973,18 @@ mod tests {
         assert!(source.manifest().parents.is_empty());
         // The per-run workdir is removed at the end of the run.
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn runtime_removes_node_workdir_once_the_node_finishes() {
+        let probe = Arc::new(Probe::default());
+        let mut b = PipelineBuilder::new("t");
+        node(&mut b, "a", "src", "file", &[]);
+        node(&mut b, "b", "one", "workdirs_gone", &[("a", "a.out")]);
+        let p = b.build(&registry(&probe)).unwrap();
+        let s = run(&runtime(Arc::new(MemoryStore::new()), 1), &p).await;
+        assert!(s.is_success(), "{:?}", s.nodes["b"].error);
+        assert_eq!(probe.workdirs.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

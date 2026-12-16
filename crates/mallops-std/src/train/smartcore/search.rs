@@ -16,13 +16,13 @@ use crate::smartcore_model::{Algorithm, Task, native::Matrix};
 
 const DEFAULT_FOLDS: usize = 5;
 
-/// Largest accepted `search.grid` (product of the value counts), checked before any candidate is
-/// built.
-const MAX_CANDIDATES: usize = 10_000;
-
 fn default_folds() -> usize {
     DEFAULT_FOLDS
 }
+
+/// Largest accepted `search.grid` (product of the value counts), checked before any candidate is
+/// built.
+const MAX_CANDIDATES: usize = 10_000;
 
 /// Validated `with.search`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]

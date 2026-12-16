@@ -88,32 +88,11 @@ pub(crate) enum RidgeSolver {
     Svd,
 }
 
-fn default_alpha() -> f64 {
-    DEFAULT_ALPHA
-}
-
-fn default_l1_ratio() -> f64 {
-    DEFAULT_L1_RATIO
-}
-
-fn default_tol() -> f64 {
-    DEFAULT_TOL
-}
-
-fn default_max_iter() -> usize {
-    DEFAULT_MAX_ITER
-}
-
-fn default_normalize() -> bool {
-    DEFAULT_NORMALIZE
-}
-
 /// Hyperparameters for logistic regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct LogisticHyperparameters {
     /// L2 regularization strength (`>= 0.0`, default `1.0`).
-    #[serde(default = "default_alpha")]
     pub(crate) alpha: f64,
 }
 
@@ -127,25 +106,21 @@ impl Default for LogisticHyperparameters {
 
 /// Hyperparameters for linear regression.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct LinearHyperparameters {
     /// Matrix decomposition solver (`svd` or `qr`, default `svd`).
-    #[serde(default)]
     pub(crate) solver: LinearSolver,
 }
 
 /// Hyperparameters for ridge regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct RidgeHyperparameters {
     /// L2 regularization strength (`>= 0.0`, default `1.0`).
-    #[serde(default = "default_alpha")]
     pub(crate) alpha: f64,
     /// Matrix decomposition solver (`cholesky` or `svd`, default `cholesky`).
-    #[serde(default)]
     pub(crate) solver: RidgeSolver,
     /// Normalize features before fitting (default `true`).
-    #[serde(default = "default_normalize")]
     pub(crate) normalize: bool,
 }
 
@@ -161,19 +136,15 @@ impl Default for RidgeHyperparameters {
 
 /// Hyperparameters for lasso regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct LassoHyperparameters {
     /// L1 regularization strength (`>= 0.0`, default `1.0`).
-    #[serde(default = "default_alpha")]
     pub(crate) alpha: f64,
     /// Normalize features before fitting (default `true`).
-    #[serde(default = "default_normalize")]
     pub(crate) normalize: bool,
     /// Optimization stopping tolerance (`> 0.0`, default `1e-4`).
-    #[serde(default = "default_tol")]
     pub(crate) tol: f64,
     /// Maximum optimizer iterations (`> 0`, default `1000`).
-    #[serde(default = "default_max_iter")]
     pub(crate) max_iter: usize,
 }
 
@@ -190,22 +161,17 @@ impl Default for LassoHyperparameters {
 
 /// Hyperparameters for elastic net regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct ElasticNetHyperparameters {
     /// Regularization strength (`>= 0.0`, default `1.0`).
-    #[serde(default = "default_alpha")]
     pub(crate) alpha: f64,
     /// Mixing parameter between L2 (`0.0`) and L1 (`1.0`) penalty (`0.0..=1.0`, default `0.5`).
-    #[serde(default = "default_l1_ratio")]
     pub(crate) l1_ratio: f64,
     /// Normalize features before fitting (default `true`).
-    #[serde(default = "default_normalize")]
     pub(crate) normalize: bool,
     /// Optimization stopping tolerance (`> 0.0`, default `1e-4`).
-    #[serde(default = "default_tol")]
     pub(crate) tol: f64,
     /// Maximum optimizer iterations (`> 0`, default `1000`).
-    #[serde(default = "default_max_iter")]
     pub(crate) max_iter: usize,
 }
 

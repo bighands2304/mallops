@@ -26,7 +26,9 @@ use crate::metrics::{
     self, CLASSIFICATION_METRICS, CLUSTERING_METRICS, LOWER_IS_BETTER, Label, Metrics,
     REGRESSION_METRICS,
 };
-use crate::predictor::{PredictInput, Predictions, PredictorRegistry, parse_outputs};
+use crate::predictor::{
+    PredictInput, Predictions, PredictorRegistry, parse_outputs, resolve_for_block,
+};
 use crate::rows::{Col, feature_names, rows};
 
 const MODEL: &str = "model";
@@ -109,12 +111,11 @@ impl Gate {
     fn check(&self, value: f64, prod: Option<Prod>) -> Result<(), String> {
         let tol = self.max_regression.unwrap_or(0.0);
         let regressed = prod.filter(|&(_, p)| {
-            let ok = if self.lower_is_better() {
-                value <= p + tol
+            if self.lower_is_better() {
+                value > p + tol
             } else {
-                value >= p - tol
-            };
-            !ok
+                value < p - tol
+            }
         });
         let passed = !value.is_nan()
             && self.min.is_none_or(|m| value >= m)
@@ -537,10 +538,6 @@ impl Block for Evaluate {
             let model = inputs.get(MODEL)?;
             let test = inputs.get(TEST)?;
             let model_manifest = model.manifest().clone();
-            let flavor = model_manifest
-                .flavor
-                .clone()
-                .ok_or_else(|| Error::Runtime("model artifact has no `flavor`".into()))?;
             let truth_col = match self.task {
                 Task::Clustering => cfg
                     .label
@@ -551,9 +548,8 @@ impl Block for Evaluate {
                 }
             };
 
-            // The pipeline is trusted at run time (ADR-0007 D7): code-executing flavors allowed.
             // Resolved before the fetches so an unsupported flavor fails without copying data.
-            let predictor = self.predictors.get(&flavor, true)?;
+            let predictor = resolve_for_block(&self.predictors, model)?;
 
             let model_dir = ctx.workdir().join(MODEL);
             let test_dir = ctx.workdir().join(TEST);
@@ -581,6 +577,8 @@ impl Block for Evaluate {
             let verdict = match &cfg.gate {
                 None => None,
                 Some(g) => {
+                    // Error::Config (not Runtime): the configured gate metric cannot be computed
+                    // for this model/test contract (same convention as `with.features` / `keep_columns`).
                     let v = *scored.values.get(&g.metric).ok_or_else(|| {
                         Error::Config(format!(
                             "gate metric `{}` is not available for this run (e.g. `roc_auc` needs `probability` and both classes)",

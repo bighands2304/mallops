@@ -156,6 +156,23 @@ pub fn register_std_predictors(registry: &mut PredictorRegistry) -> Result<(), E
     Ok(())
 }
 
+/// Resolves the predictor for `artifact`'s `flavor` under a block's trusted-pipeline policy
+/// (ADR-0007 D7: code-executing flavors are allowed).
+#[cfg(any(feature = "evaluate", feature = "predict-batch"))]
+pub(crate) fn resolve_for_block(
+    registry: &PredictorRegistry,
+    artifact: &Artifact,
+) -> Result<Arc<dyn Predictor>, Error> {
+    let flavor = artifact.manifest().flavor.as_deref().ok_or_else(|| {
+        Error::Runtime(format!(
+            "{} artifact has no `flavor`",
+            artifact.manifest().kind
+        ))
+    })?;
+    // The pipeline is trusted at run time (ADR-0007 D7): code-executing flavors allowed.
+    registry.get(flavor, true)
+}
+
 /// Reads one prediction input as a feature row in `features` order: a JSON object with exactly
 /// those keys, each a finite number or a boolean (`true` = `1.0`); anything else is an
 /// [`Error::Runtime`].

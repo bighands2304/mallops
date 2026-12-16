@@ -31,7 +31,9 @@ use serde_json::{Value, json};
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch, write_parquet};
 use crate::package::Package;
-use crate::predictor::{PredictInput, Predictions, PredictorRegistry, parse_outputs};
+use crate::predictor::{
+    PredictInput, Predictions, PredictorRegistry, parse_outputs, resolve_for_block,
+};
 #[cfg(feature = "preprocess-tabular")]
 use crate::preprocess::transform::FittedTransform;
 use crate::rows::{feature_names, rows};
@@ -195,14 +197,8 @@ impl Block for PredictBatch {
             let cfg = Config::parse(ctx.config())?;
             let package = inputs.get(PACKAGE)?;
             let data = inputs.get(DATA)?;
-            let flavor = package
-                .manifest()
-                .flavor
-                .clone()
-                .ok_or_else(|| Error::Runtime("package artifact has no `flavor`".into()))?;
-            // The pipeline is trusted at run time (ADR-0007 D7): code-executing flavors allowed.
             // Resolved before the fetches so an unsupported flavor fails without copying data.
-            let predictor = self.predictors.get(&flavor, true)?;
+            let predictor = resolve_for_block(&self.predictors, package)?;
 
             let data_dir = ctx
                 .store()
@@ -247,12 +243,7 @@ impl Block for PredictBatch {
                 .map(|(_, d)| FittedTransform::from_dir(&d))
                 .transpose()?;
             #[cfg(not(feature = "preprocess-tabular"))]
-            if pkg.transform().is_some() {
-                return Err(Error::Config(format!(
-                    "package {} has a transform: build mallops-std with the `preprocess-tabular` feature",
-                    package.id()
-                )));
-            }
+            pkg.ensure_no_transform(&package.id())?;
             let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
 
             let b = batch.clone(); // cheap: columns are Arc-ed

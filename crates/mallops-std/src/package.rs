@@ -24,10 +24,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 const MODEL: &str = "model";
+/// Pipeline-facing input port name; inside the package (`package.json` and subdir) it is `transform`.
 const PREPROCESS: &str = "preprocess";
 const METRICS: &str = "metrics";
 const PACKAGE: &str = "package";
-/// Subdirectory names inside the package (`path` in `package.json`).
+/// Subdirectory name inside the package (`path` and field in `package.json`, matching `ArtifactKind::Transform`).
 const TRANSFORM_DIR: &str = "transform";
 /// Descriptor file at the root of the package.
 const DESCRIPTOR: &str = "package.json";
@@ -116,6 +117,9 @@ impl Package {
         id: &ArtifactId,
         dest: &Path,
     ) -> Result<Self, Error> {
+        // ponytail: `verify` hashes the stored payload and `fetch` reads/copies it a second time,
+        // leaving a small TOCTOU window between the two reads. Acceptable while stores are
+        // user-owned; switch to hashing the materialized `dest` once core exposes a dir-hash helper.
         match store.verify(id).await {
             Err(Error::Store(StoreError::NotFound(_))) => {
                 return Err(Error::Config(format!("artifact {id} not found")));
@@ -202,6 +206,20 @@ impl Package {
     #[must_use]
     pub fn io_schema(&self) -> Option<&Value> {
         self.io_schema.as_ref()
+    }
+
+    /// Rejects a package that bundles a transform when built without `preprocess-tabular`.
+    #[cfg(all(
+        not(feature = "preprocess-tabular"),
+        any(feature = "predict-batch", feature = "serve-http")
+    ))]
+    pub(crate) fn ensure_no_transform(&self, id: &ArtifactId) -> Result<(), Error> {
+        if self.transform().is_some() {
+            return Err(Error::Config(format!(
+                "package {id} has a transform: build mallops-std with the `preprocess-tabular` feature"
+            )));
+        }
+        Ok(())
     }
 }
 

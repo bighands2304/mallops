@@ -24,7 +24,9 @@ use crate::evaluate::{Task, TestSet, load_test_set, resolve_target, score};
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config};
 use crate::metrics::{CLASSIFICATION_METRICS, LOWER_IS_BETTER, Label, REGRESSION_METRICS};
-use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry, parse_outputs};
+use crate::predictor::{
+    LoadedPredictor, PredictInput, PredictorRegistry, parse_outputs, resolve_for_block,
+};
 use crate::rng::SplitMix64;
 
 const MODEL: &str = "model";
@@ -153,20 +155,20 @@ fn mean_std(v: &[f64]) -> (f64, f64) {
     (mean, var.sqrt())
 }
 
-/// Scores `rows` with the loaded model; `positive` fixes the positive class of a binary task.
+/// Scores `inputs` with the loaded model; `positive` fixes the positive class of a binary task.
 async fn score_rows(
     model: &dyn LoadedPredictor,
     set: &TestSet,
-    rows: Vec<Value>,
+    inputs: Vec<PredictInput>,
     metric: &str,
     positive: Option<&Label>,
 ) -> Result<(f64, Option<Label>), Error> {
-    let n = rows.len();
-    let outputs = model
-        .predict_batch(rows.into_iter().map(PredictInput::Json).collect())
-        .await?;
+    let n = inputs.len();
+    let outputs = model.predict_batch(inputs).await?;
     let pred = parse_outputs(outputs, n)?;
     let scored = score(&set.truth, positive, &pred)?;
+    // Error::Config (not Runtime): the configured metric cannot be computed for this model/test
+    // contract (same convention as `with.features` / `keep_columns`).
     let value = scored.values.get(metric).copied().ok_or_else(|| {
         Error::Config(format!(
             "metric `{metric}` is not available for this run (e.g. `roc_auc` needs `probability` and both classes)"
@@ -197,14 +199,9 @@ impl Block for ExplainPermutation {
             let model = inputs.get(MODEL)?;
             let test = inputs.get(TEST)?;
             let model_manifest = model.manifest().clone();
-            let flavor = model_manifest
-                .flavor
-                .clone()
-                .ok_or_else(|| Error::Runtime("model artifact has no `flavor`".into()))?;
             let target = resolve_target(cfg.raw.target.as_deref(), test.manifest())?;
 
-            // The pipeline is trusted at run time (ADR-0007 D7), as in evaluate.
-            let predictor = self.predictors.get(&flavor, true)?;
+            let predictor = resolve_for_block(&self.predictors, model)?;
             let model_dir = ctx
                 .store()
                 .fetch(&model.id(), &ctx.workdir().join(MODEL))
@@ -246,7 +243,7 @@ impl Block for ExplainPermutation {
             let (baseline, positive) = score_rows(
                 loaded.as_ref(),
                 &set,
-                set.rows.clone(),
+                set.rows.iter().cloned().map(PredictInput::Json).collect(),
                 &cfg.raw.metric,
                 cfg.positive.as_ref(),
             )
@@ -255,25 +252,34 @@ impl Block for ExplainPermutation {
             let lower_is_better = LOWER_IS_BETTER.contains(&cfg.raw.metric.as_str());
             let mut values = BTreeMap::from([("baseline".to_owned(), baseline)]);
             let mut means: BTreeMap<&str, f64> = BTreeMap::new();
-            let mut work = set.rows.clone();
+            // ponytail: `LoadedPredictor::predict_batch` takes owned JSON rows, so each repeat
+            // clones `set.rows` with one column overwritten; a typed/borrowed predictor path would
+            // avoid the per-repeat deep copy.
             for feature in &features {
-                let mut column: Vec<Value> = set.rows.iter().map(|r| r[feature].clone()).collect();
+                let mut perm: Vec<usize> = (0..rows).collect();
                 let mut rng = SplitMix64::new(feature_seed(cfg.raw.seed, feature));
                 let mut drops = Vec::with_capacity(cfg.raw.n_repeats);
                 for _ in 0..cfg.raw.n_repeats {
-                    for i in (1..rows).rev() {
-                        column.swap(i, rng.gen_range(i + 1));
-                    }
-                    for (row, v) in work.iter_mut().zip(&column) {
-                        row[feature] = v.clone();
-                    }
                     if ctx.cancel().is_cancelled() {
                         return Err(Error::Cancelled);
                     }
+                    for i in (1..rows).rev() {
+                        perm.swap(i, rng.gen_range(i + 1));
+                    }
+                    let inputs = set
+                        .rows
+                        .iter()
+                        .zip(&perm)
+                        .map(|(row, &src)| {
+                            let mut r = row.clone();
+                            r[feature] = set.rows[src][feature].clone();
+                            PredictInput::Json(r)
+                        })
+                        .collect();
                     let (permuted, _) = score_rows(
                         loaded.as_ref(),
                         &set,
-                        work.clone(),
+                        inputs,
                         &cfg.raw.metric,
                         positive.as_ref(),
                     )
@@ -287,9 +293,6 @@ impl Block for ExplainPermutation {
                     } else {
                         baseline - permuted
                     });
-                }
-                for (row, orig) in work.iter_mut().zip(&set.rows) {
-                    row[feature] = orig[feature].clone();
                 }
                 let (mean, std) = mean_std(&drops);
                 if !mean.is_finite() || !std.is_finite() {
@@ -614,6 +617,9 @@ mod tests {
         assert_eq!(all[0], all[1]);
         assert_eq!(ids[0], ids[1]);
         assert_ne!(ids[0], ids[2]);
+        // Golden value for seed = 7, n_repeats = 3 (drops = [20.0, 23.25, 22.5]);
+        // pins the cross-repeat Fisher-Yates state so cache keys stay stable across refactors.
+        assert!((all[0]["a.importance_mean"] - 263.0 / 12.0).abs() < 1e-12);
     }
 
     #[tokio::test]

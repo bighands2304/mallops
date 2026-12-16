@@ -617,6 +617,9 @@ mod tests {
         assert_eq!(all[0], all[1]);
         assert_eq!(ids[0], ids[1]);
         assert_ne!(ids[0], ids[2]);
+        // Golden value for seed = 7, n_repeats = 3 (drops = [20.0, 23.25, 22.5]);
+        // pins the cross-repeat Fisher-Yates state so cache keys stay stable across refactors.
+        assert!((all[0]["a.importance_mean"] - 263.0 / 12.0).abs() < 1e-12);
     }
 
     #[tokio::test]

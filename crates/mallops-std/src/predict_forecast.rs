@@ -1118,7 +1118,7 @@ mod tests {
             json!({ "horizon": 1 }),
             json!({ "step_size": 1 }),
             json!({ "horizon": 0, "step_size": 1 }),
-            json!({ "horizon": MAX_HORIZON + 1, "step_size": 1 }),
+            json!({ "horizon": 10_001, "step_size": 1 }),
             json!({ "horizon": 1, "step_size": 0 }),
             json!({ "horizon": 1, "step_size": 1.5 }),
             json!({ "horizon": 1, "step_size": "5" }),
@@ -1143,8 +1143,8 @@ mod tests {
             assert_eq!(c, (7, want));
         }
         assert_eq!(
-            Config::parse(&json!({ "horizon": MAX_HORIZON, "step_size": 1 })).unwrap(),
-            (MAX_HORIZON, StepSize::Count(1))
+            Config::parse(&json!({ "horizon": 10_000, "step_size": 1 })).unwrap(),
+            (10_000, StepSize::Count(1))
         );
         // runtime fit of step_size to the order_by type, overflow checked
         let ts = DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()));

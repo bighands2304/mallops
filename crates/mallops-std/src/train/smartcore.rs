@@ -49,7 +49,7 @@ use crate::ingest::{Column, ColumnType, DATA_FILE, blocking, parse_config, read_
 use crate::smartcore_model::{
     ALL_FLAVORS, Algorithm, FRAMEWORK_VERSION, MODEL_FILE, MODEL_SCHEMA_VERSION,
     MODEL_SCHEMA_VERSION_2, ModelClasses, ModelPayload, MulticlassLogisticPayload, NativeModel,
-    Task, native::Matrix,
+    Task, linear_value, logistic_logits, logistic_probability, native::Matrix,
 };
 use search::SearchConfig;
 
@@ -569,11 +569,12 @@ fn cast_finite_f64(col: &arrow_array::ArrayRef, role: &str, name: &str) -> Resul
 /// Encodes `values` as indices into their sorted distinct values (the classes).
 fn encode_classes<T: Ord + Clone>(values: impl Iterator<Item = T>) -> (Vec<u32>, Vec<T>) {
     let collected: Vec<T> = values.collect();
+    // Only the distinct classes are cloned.
     let classes: Vec<T> = collected
         .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>()
+        .collect::<BTreeSet<&T>>()
         .into_iter()
+        .cloned()
         .collect();
     let y = collected
         .iter()
@@ -751,68 +752,34 @@ impl FittedModel for LinearFitted {
     fn predict(&self, x: &Matrix) -> Result<Vec<f64>, Error> {
         let (nrows, nfeatures) = x.shape();
         let mut out = Vec::with_capacity(nrows);
-        match self {
-            Self::LogisticBinary {
-                intercept,
-                coefficients,
-                classes,
-            } => {
-                for r in 0..nrows {
-                    let z = (0..nfeatures)
-                        .fold(*intercept, |acc, j| acc + coefficients[j] * *x.get((r, j)));
-                    let p = 1.0 / (1.0 + (-z).exp());
-                    if !p.is_finite() {
-                        return Err(Error::Runtime(
-                            "prediction produced non-finite probability".into(),
-                        ));
-                    }
-                    let class = if p >= DEFAULT_THRESHOLD {
-                        classes[1]
-                    } else {
-                        classes[0]
-                    };
-                    out.push(f64::from(class));
-                }
+        let mut row = vec![0.0; nfeatures];
+        for r in 0..nrows {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v = *x.get((r, j));
             }
-            Self::LogisticMulticlass {
-                intercepts,
-                coefficients_by_class,
-                classes,
-            } => {
-                for r in 0..nrows {
-                    let mut best = 0;
-                    let mut best_z = f64::NEG_INFINITY;
-                    for (c, (&b, coefs)) in intercepts.iter().zip(coefficients_by_class).enumerate()
-                    {
-                        let z = (0..nfeatures).fold(b, |acc, j| acc + coefs[j] * *x.get((r, j)));
-                        if !z.is_finite() {
-                            return Err(Error::Runtime(
-                                "prediction produced non-finite logit".into(),
-                            ));
-                        }
-                        if z > best_z {
-                            best_z = z;
-                            best = c;
-                        }
-                    }
-                    out.push(f64::from(classes[best]));
+            // The same pure rules as the predictor (`smartcore_model`), so CV and serving agree.
+            out.push(match self {
+                Self::LogisticBinary {
+                    intercept,
+                    coefficients,
+                    classes,
+                } => {
+                    let p = logistic_probability(*intercept, coefficients, &row)?;
+                    f64::from(classes[usize::from(p >= DEFAULT_THRESHOLD)])
                 }
-            }
-            Self::Regression {
-                intercept,
-                coefficients,
-            } => {
-                for r in 0..nrows {
-                    let y = (0..nfeatures)
-                        .fold(*intercept, |acc, j| acc + coefficients[j] * *x.get((r, j)));
-                    if !y.is_finite() {
-                        return Err(Error::Runtime(
-                            "prediction produced non-finite value".into(),
-                        ));
-                    }
-                    out.push(y);
+                Self::LogisticMulticlass {
+                    intercepts,
+                    coefficients_by_class,
+                    classes,
+                } => {
+                    let (_, best) = logistic_logits(intercepts, coefficients_by_class, &row)?;
+                    f64::from(classes[best])
                 }
-            }
+                Self::Regression {
+                    intercept,
+                    coefficients,
+                } => linear_value(*intercept, coefficients, &row)?,
+            });
         }
         Ok(out)
     }

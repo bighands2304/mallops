@@ -40,7 +40,8 @@ use serde_json::{Map, Number, Value, json};
 use crate::smartcore_model::{
     ALL_FLAVORS, Algorithm, FLAVOR_LINEAR, FLAVOR_LOGISTIC, FRAMEWORK_VERSION, MODEL_FILE,
     MODEL_SCHEMA_VERSION, MODEL_SCHEMA_VERSION_2, ModelClasses, ModelPayload,
-    MulticlassLogisticPayload, NativeModel, Task, native::Matrix,
+    MulticlassLogisticPayload, NativeModel, Task, linear_value, logistic_logits,
+    logistic_probability, native::Matrix,
 };
 
 use super::{
@@ -574,11 +575,7 @@ impl LoadedSmartcore {
                 classes,
                 threshold,
             } => {
-                let z = coefficients
-                    .iter()
-                    .zip(&row)
-                    .fold(*intercept, |z, (c, x)| z + c * x);
-                let p = 1.0 / (1.0 + (-z).exp());
+                let p = logistic_probability(*intercept, coefficients, &row)?;
                 let prob = Number::from_f64(p).ok_or_else(|| {
                     Error::Runtime("prediction produced non-finite probability".into())
                 })?;
@@ -598,22 +595,8 @@ impl LoadedSmartcore {
                 classes,
                 class_keys,
             } => {
-                let mut logits = Vec::with_capacity(intercepts.len());
-                let mut best = 0;
-                let mut max_z = f64::NEG_INFINITY;
-                for (c, (&b, coefs)) in intercepts.iter().zip(coefficients_by_class).enumerate() {
-                    let z = coefs.iter().zip(&row).fold(b, |acc, (w, x)| acc + w * x);
-                    if !z.is_finite() {
-                        return Err(Error::Runtime(
-                            "prediction produced non-finite logit".into(),
-                        ));
-                    }
-                    if z > max_z {
-                        max_z = z;
-                        best = c;
-                    }
-                    logits.push(z);
-                }
+                let (logits, best) = logistic_logits(intercepts, coefficients_by_class, &row)?;
+                let max_z = logits[best];
                 let exps: Vec<f64> = logits.iter().map(|&z| (z - max_z).exp()).collect();
                 let sum_exp: f64 = exps.iter().sum();
                 if !sum_exp.is_finite() || sum_exp == 0.0 {
@@ -638,10 +621,7 @@ impl LoadedSmartcore {
                 intercept,
                 coefficients,
             } => {
-                let z = coefficients
-                    .iter()
-                    .zip(&row)
-                    .fold(*intercept, |z, (c, x)| z + c * x);
+                let z = linear_value(*intercept, coefficients, &row)?;
                 let pred = Number::from_f64(z)
                     .ok_or_else(|| Error::Runtime("prediction produced non-finite value".into()))?;
                 Ok(PredictInput::Json(json!({

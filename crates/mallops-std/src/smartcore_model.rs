@@ -10,6 +10,7 @@
 
 use std::fmt;
 
+use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 
 /// File name of the JSON model payload inside the output artifact.
@@ -20,6 +21,71 @@ pub(crate) const FRAMEWORK_VERSION: &str = "0.7";
 pub(crate) const MODEL_SCHEMA_VERSION: u32 = 1;
 /// Schema version of [`MulticlassLogisticPayload`] and [`NativeModel`].
 pub(crate) const MODEL_SCHEMA_VERSION_2: u32 = 2;
+
+/// `intercept + coefficients · row`.
+fn dot(intercept: f64, coefficients: &[f64], row: &[f64]) -> f64 {
+    coefficients
+        .iter()
+        .zip(row)
+        .fold(intercept, |z, (c, x)| z + c * x)
+}
+
+/// Linear-regression prediction for one row, shared by the CV scoring of `train.smartcore` and
+/// the predictor so both apply the same rule.
+pub(crate) fn linear_value(
+    intercept: f64,
+    coefficients: &[f64],
+    row: &[f64],
+) -> Result<f64, Error> {
+    let y = dot(intercept, coefficients, row);
+    if y.is_finite() {
+        Ok(y)
+    } else {
+        Err(Error::Runtime(
+            "prediction produced non-finite value".into(),
+        ))
+    }
+}
+
+/// Binary logistic probability of the positive class for one row.
+pub(crate) fn logistic_probability(
+    intercept: f64,
+    coefficients: &[f64],
+    row: &[f64],
+) -> Result<f64, Error> {
+    let p = 1.0 / (1.0 + (-dot(intercept, coefficients, row)).exp());
+    if p.is_finite() {
+        Ok(p)
+    } else {
+        Err(Error::Runtime(
+            "prediction produced non-finite probability".into(),
+        ))
+    }
+}
+
+/// Multiclass logistic logits for one row and the index of the largest (the first on ties).
+pub(crate) fn logistic_logits(
+    intercepts: &[f64],
+    coefficients_by_class: &[Vec<f64>],
+    row: &[f64],
+) -> Result<(Vec<f64>, usize), Error> {
+    let mut logits = Vec::with_capacity(intercepts.len());
+    let (mut best, mut max_z) = (0, f64::NEG_INFINITY);
+    for (c, (&b, coefs)) in intercepts.iter().zip(coefficients_by_class).enumerate() {
+        let z = dot(b, coefs, row);
+        if !z.is_finite() {
+            return Err(Error::Runtime(
+                "prediction produced non-finite logit".into(),
+            ));
+        }
+        if z > max_z {
+            max_z = z;
+            best = c;
+        }
+        logits.push(z);
+    }
+    Ok((logits, best))
+}
 
 /// Logistic regression (binary v1, multiclass v2).
 pub(crate) const FLAVOR_LOGISTIC: &str = "smartcore-logistic";
@@ -246,4 +312,20 @@ pub(crate) mod native {
     pub(crate) type Bnb = BernoulliNB<f64, u32, Matrix, Vec<u32>>;
     /// `kmeans` (cluster id `u32`).
     pub(crate) type Km = KMeans<f64, u32, Matrix, Vec<u32>>;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_linear_rules() {
+        assert_eq!(linear_value(1.0, &[2.0, 3.0], &[1.0, 1.0]).unwrap(), 6.0);
+        assert!(linear_value(f64::INFINITY, &[], &[]).is_err());
+        assert_eq!(logistic_probability(0.0, &[1.0], &[0.0]).unwrap(), 0.5);
+        // Argmax keeps the first of equal logits and rejects a non-finite one.
+        let (logits, best) = logistic_logits(&[1.0, 1.0], &[vec![0.0], vec![0.0]], &[5.0]).unwrap();
+        assert_eq!((logits, best), (vec![1.0, 1.0], 0));
+        assert!(logistic_logits(&[f64::NAN], &[vec![0.0]], &[0.0]).is_err());
+    }
 }

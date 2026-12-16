@@ -287,7 +287,13 @@ pub struct Server {
     queue_rx: Option<mpsc::Receiver<Entry>>,
     max_batch_size: usize,
     max_batch_delay: Duration,
+    /// How long `run` waits for running computations after the shutdown (`DRAIN_LIMIT`).
+    drain_limit: Duration,
 }
+
+/// Longest wait for running computations at shutdown.
+// ponytail: fixed 30 s, an option if a deployment needs another bound.
+const DRAIN_LIMIT: Duration = Duration::from_secs(30);
 
 impl Server {
     /// Loads package `id` from `store` into a temporary directory owned by the server, gates its
@@ -362,6 +368,7 @@ impl Server {
             queue_rx,
             max_batch_size: opts.max_batch_size,
             max_batch_delay: opts.max_batch_delay,
+            drain_limit: DRAIN_LIMIT,
         })
     }
 
@@ -372,7 +379,7 @@ impl Server {
     }
 
     /// Serves on `listener` until `shutdown` resolves, then finishes the requests in flight and
-    /// waits for the computations still running, timed-out ones included. The package (predictor
+    /// waits (at most 30 s) for the computations still running, timed-out ones included. The package (predictor
     /// and directory) is freed when the last [`ServeHandle`] drops.
     ///
     /// # Errors
@@ -384,7 +391,11 @@ impl Server {
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), Error> {
         self.spawn_batcher();
-        let drained = drain(Arc::clone(&self.guard.permits), self.max_concurrency);
+        let drained = drain(
+            Arc::clone(&self.guard.permits),
+            self.max_concurrency,
+            self.drain_limit,
+        );
         let predict = post(predict)
             .layer(DefaultBodyLimit::max(self.max_body_bytes))
             .layer(from_fn_with_state(self.guard, guard));
@@ -414,7 +425,11 @@ impl Server {
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), Error> {
         self.spawn_batcher();
-        let drained = drain(Arc::clone(&self.guard.permits), self.max_concurrency);
+        let drained = drain(
+            Arc::clone(&self.guard.permits),
+            self.max_concurrency,
+            self.drain_limit,
+        );
         let res = grpc::run(
             self.handle,
             self.guard,
@@ -436,15 +451,19 @@ impl Server {
 }
 
 /// Resolves once all `n` permits are back, i.e. no computation is running: `run` returns only then,
-/// while the runtime is still alive for them.
-async fn drain(permits: Arc<Semaphore>, mut n: usize) {
-    while n > 0 {
-        // `acquire_many` takes a `u32`.
-        let k = u32::try_from(n).unwrap_or(u32::MAX);
-        if let Ok(p) = permits.acquire_many(k).await {
-            p.forget();
-        }
-        n -= k as usize;
+/// while the runtime is still alive for them. After `limit` it warns with the number of
+/// computations still running and returns anyway.
+async fn drain(permits: Arc<Semaphore>, n: usize, limit: Duration) {
+    // `acquire_many` takes a `u32`: more permits than that is not a real configuration.
+    let k = u32::try_from(n).unwrap_or(u32::MAX);
+    if tokio::time::timeout(limit, permits.acquire_many(k))
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            running = n.saturating_sub(permits.available_permits()),
+            "shutdown: computations still running after {limit:?}, not waiting for them"
+        );
     }
 }
 
@@ -1310,6 +1329,42 @@ mod tests {
             "{:?}",
             t0.elapsed()
         );
+    }
+
+    /// A computation longer than the drain limit does not hold the shutdown: it warns and returns.
+    #[tokio::test]
+    async fn serve_http_shutdown_gives_up_after_drain_limit() {
+        global_sink();
+        let logs = Logs::default();
+        let w = logs.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(move || w.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let _guard = tracing::subscriber::set_default(sub);
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let opts = ServeOptions {
+            timeout: Duration::from_millis(100),
+            ..ServeOptions::default()
+        };
+        let mut server = Server::load(store.as_ref(), &id, &predictors(), opts)
+            .await
+            .unwrap();
+        server.drain_limit = Duration::from_millis(200);
+        let s = start(server).await;
+        assert_eq!(post(s.addr, &[], r#"{"sleep_ms": 1500}"#).await.0, 504);
+        let t0 = Instant::now();
+        s.stop.send(()).unwrap();
+        s.task.await.unwrap().unwrap();
+        assert!(
+            t0.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            t0.elapsed()
+        );
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("still running"), "{text}");
     }
 
     /// With batching too, a `504` keeps the permit (in the queued entry) until the batch ends.

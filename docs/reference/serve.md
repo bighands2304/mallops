@@ -240,7 +240,7 @@ Every `POST /predict` request passes through the following layers in order:
 1. **Metadata logging** (`tracing::info!`)
 2. **Request timeout** (`--timeout`, returns `504`)
 3. **Bearer authentication** (when configured, returns `401` before reading the body)
-4. **Concurrency permit** (`--max-concurrency`, returns `503` if saturated; held until response completion)
+4. **Concurrency permit** (`--max-concurrency`, returns `503` if saturated; held until the computation finishes, even after a `504`)
 5. **Body size limit** (`--max-body-bytes`, returns `413`)
 6. **JSON decode, transform, and prediction**
 
@@ -462,7 +462,8 @@ kill -HUP <pid>
 - **Timeout does not stop the computation:** a `504` (or `DEADLINE_EXCEEDED`) is sent on time,
   but the computation runs to the end and keeps its concurrency permit until then: while
   `--max-concurrency` timed-out computations are still running, new requests get `503`, and a
-  shutdown waits for them. Bound the work per request with `--max-body-bytes` (and
+  shutdown waits for them for at most 30 s (then it logs a warning with the number still running
+  and returns). Bound the work per request with `--max-body-bytes` (and
   `--max-batch-size` with dynamic batching).
 - **Single in-flight prediction with dynamic batching:** when `--max-batch-size > 1`, the batcher
   dispatches `predict_batch` sequentially (at most one prediction task in flight at a time, with
@@ -526,7 +527,7 @@ server.run(listener, shutdown_signal).await?;
   `LoadedPredictor`.
 - **`Server::handle(&self) -> ServeHandle`:** returns a cheaply `Clone`able handle for hot-swaps.
 - **`Server::run(self, listener, shutdown)`:** serves HTTP/1.1 on `listener` until `shutdown`
-  resolves, drains in-flight requests, waits for the computations still running (timed-out ones
+  resolves, drains in-flight requests, waits at most 30 s for the computations still running (timed-out ones
   included), and drops the active state (predictor + temporary directory).
 - **`Server::run_grpc(self, listener, shutdown)`** <!-- md:since 0.2.0 --> (`serve-grpc` feature):
   serves gRPC (`mallops.v1.Predictor` and `grpc.health.v1.Health`) on `listener` until `shutdown`

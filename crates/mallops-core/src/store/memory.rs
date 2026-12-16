@@ -80,9 +80,7 @@ fn is_segment_prefix(prefix: &str, path: &str) -> bool {
 
 /// [`Error::InvalidPath`] if `key` is a segment prefix of an existing key or the reverse.
 ///
-/// ponytail: scans every key, so `put_meta` is O(keys) and a long run with `JsonSink` (one
-/// rewrite per event) is quadratic. Fine for tests and throwaway runs; use `BTreeMap::range` if
-/// `MemoryStore` ever holds many keys.
+/// ponytail: O(keys) scan per `put_meta`, fine for tests; use `BTreeMap::range` if keys grow.
 fn check_prefix(meta: &BTreeMap<RelPath, Vec<u8>>, key: &RelPath) -> Result<(), Error> {
     if meta.keys().any(|existing| {
         is_segment_prefix(key.as_str(), existing.as_str())
@@ -133,8 +131,7 @@ impl ArtifactStore for MemoryStore {
         dest: &'a Path,
     ) -> BoxFuture<'a, Result<PathBuf, Error>> {
         Box::pin(async move {
-            // ponytail: clones the whole payload to release the lock before writing; store
-            // `Arc<Files>` if `MemoryStore` ever holds large artifacts.
+            // ponytail: clones the payload to release the lock; use `Arc<Files>` for large artifacts.
             let files = read(&self.artifacts)
                 .get(id)
                 .map(|(_, f, _)| f.clone())

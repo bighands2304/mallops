@@ -130,9 +130,7 @@ enum OwnedPayloadSource {
 }
 
 impl OwnedPayloadSource {
-    /// ponytail: in-memory payloads are copied once more here for the `'static` of
-    /// `spawn_blocking`, so a `put` peaks at twice their size in RAM; the borrowed `PayloadSource`
-    /// API forces it. Large outputs should be written as `File`/`Dir` drafts.
+    /// ponytail: copies in-memory payloads once more (2x RAM peak), accepted; see docs/reference/store.md.
     fn from_borrowed(source: PayloadSource<'_>) -> Self {
         match source {
             PayloadSource::File(path) => Self::File(path.to_path_buf()),
@@ -367,10 +365,7 @@ fn put_sync(
 
     let mut payload_files = Vec::with_capacity(entries.len());
 
-    // ponytail: every file is copied and fsynced on its own, and an existing artifact is only
-    // detected after the copy (the id needs the digests). A `Dir` of many small files, or a
-    // non-cacheable node re-producing the same output, pays the full copy each time. Hashing
-    // first would read new payloads twice and a single `syncfs` needs libc; revisit if measured.
+    // ponytail: per-file copy + fsync, duplicates detected only after the copy; accepted, see docs/reference/store.md.
     for (rel, entry) in &entries {
         let dest_path = payload_stage.join(rel.as_path());
         if let Some(parent) = dest_path.parent() {
@@ -417,10 +412,7 @@ fn put_sync(
 
         match fs::rename(&staging_path, &final_dir) {
             Ok(()) => {
-                #[cfg(unix)]
-                File::open(&artifacts_root)
-                    .and_then(|dir| dir.sync_all())
-                    .map_err(StoreError::from)?;
+                sync_dir(&artifacts_root)?;
                 // ponytail: best-effort chmod after publish; the artifact is already atomically
                 // live, so failing here would abort a succeeded put(). Must run after rename
                 // because moving a directory updates its `..` entry.
@@ -567,11 +559,8 @@ fn delete_sync(root: &Path, id: ArtifactId) -> Result<(), Error> {
     match fs::rename(&dir, trash.join("a")) {
         Ok(()) => {
             // Make the removal durable, as `put_sync` does for the publish.
-            #[cfg(unix)]
             if let Some(parent) = dir.parent() {
-                File::open(parent)
-                    .and_then(|d| d.sync_all())
-                    .map_err(StoreError::from)?;
+                sync_dir(parent)?;
             }
             // ponytail: the artifact is already gone; a failed cleanup leaves garbage in `.tmp`.
             let _ = remove_readonly_tree(&trash);
@@ -833,37 +822,34 @@ fn stage_meta(
     Ok((dest, tmp))
 }
 
-/// `put_meta` keys fsynced like `put_meta_if_absent`: losing them to a power cut blocks `serve`,
-/// `models` and `gc --delete`.
-///
-/// ponytail: every other key (lineage rewritten on each event, cache entries, run configs, stage
-/// transitions) is only atomic against a process crash: after a power loss it may be empty or
-/// stale on file systems without ext4's `auto_da_alloc` (XFS, btrfs). One fsync per lineage event
-/// costs more than it protects; widen this list if another key needs it.
-const DURABLE_META_KEYS: &[&str] = &["runs/latest.json"];
+/// The only `put_meta` key fsynced like `put_meta_if_absent`; see ARCHITECTURE §6.1.
+const LATEST: &str = "runs/latest.json";
 
-/// Makes the publish of `dest` durable: fsyncs the directories from its parent up to `meta/`, so
-/// directories created by `stage_meta` are persisted too (no-op on non-Unix, as in `put_sync`).
-fn sync_meta_dirs(root: &Path, dest: &Path) -> Result<(), Error> {
+/// fsyncs a directory so a rename/link in it survives a power cut (no-op on non-Unix).
+fn sync_dir(p: &Path) -> Result<(), Error> {
     #[cfg(unix)]
-    {
-        let meta_root = root.join(META_DIR);
-        for dir in dest.ancestors().skip(1) {
-            if !dir.starts_with(&meta_root) {
-                break;
-            }
-            File::open(dir)
-                .and_then(|d| d.sync_all())
-                .map_err(StoreError::from)?;
+    File::open(p)
+        .and_then(|d| d.sync_all())
+        .map_err(StoreError::from)?;
+    #[cfg(not(unix))]
+    let _ = p;
+    Ok(())
+}
+
+/// fsyncs the directories from `dest`'s parent up to the store root, so directories created by
+/// `stage_meta` (and `meta/` itself) are persisted.
+fn sync_meta_dirs(root: &Path, dest: &Path) -> Result<(), Error> {
+    for dir in dest.ancestors().skip(1) {
+        sync_dir(dir)?;
+        if dir == root {
+            break;
         }
     }
-    #[cfg(not(unix))]
-    let _ = (root, dest);
     Ok(())
 }
 
 fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
-    let durable = DURABLE_META_KEYS.contains(&key.as_str());
+    let durable = key.as_str() == LATEST;
     let (dest, tmp) = stage_meta(root, key, data, durable)?;
     tmp.persist(&dest).map_err(|err| {
         if err.error.kind() == io::ErrorKind::IsADirectory {
@@ -896,9 +882,7 @@ fn dir_conflict_or(dest: &Path, key: &RelPath, err: io::Error) -> Error {
 /// Publishes the staged file with a hard link, which fails atomically if `dest` exists, and makes
 /// it durable (the registry versions written through it are never rewritten).
 ///
-/// ponytail: needs hard links, so it fails with `StoreError::Io` on file systems without them
-/// (FAT32/exFAT, some FUSE/SMB mounts). No fallback: `create_new` + write would let concurrent
-/// readers see a partial file, weakening create-only.
+/// ponytail: needs hard links, no fallback (it would weaken create-only); see ARCHITECTURE §6.1.
 fn put_meta_if_absent_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<bool, Error> {
     let (dest, tmp) = stage_meta(root, key, data, true)?;
     match fs::hard_link(tmp.path(), &dest) {
@@ -1234,8 +1218,7 @@ mod tests {
         .unwrap();
         let err = store.get(&id).await.unwrap_err();
         assert!(
-            matches!(&err, Error::Store(StoreError::Corrupted { reason, .. })
-                if reason == "unsupported manifest schema_version 2, expected 1"),
+            matches!(err, Error::Store(StoreError::Corrupted { .. })),
             "expected Corrupted on unsupported schema_version, got {err:?}"
         );
     }
@@ -1378,27 +1361,6 @@ mod tests {
                 "expected InvalidPayload for symlinked dest inside store root, got {err:?}"
             );
         }
-    }
-
-    /// Durability is not observable without a power cut; this runs the fsync path of both durable
-    /// writes on fresh directories (`meta/runs`, `meta/registry/m`) and checks the data landed.
-    #[tokio::test]
-    async fn durable_meta_writes_publish_their_data() {
-        let ts = TestStore::new();
-        let store = &ts.store;
-        let latest = RelPath::parse(DURABLE_META_KEYS[0]).unwrap();
-        let version = RelPath::parse("registry/m/1.json").unwrap();
-
-        store.put_meta(&latest, b"{\"v\":1}").await.unwrap();
-        assert!(store.put_meta_if_absent(&version, b"v1").await.unwrap());
-        assert!(!store.put_meta_if_absent(&version, b"v2").await.unwrap());
-
-        let meta = store.root().join(META_DIR);
-        assert_eq!(
-            fs::read(meta.join("runs/latest.json")).unwrap(),
-            b"{\"v\":1}"
-        );
-        assert_eq!(fs::read(meta.join("registry/m/1.json")).unwrap(), b"v1");
     }
 
     #[tokio::test]

@@ -1269,7 +1269,8 @@ mod tests {
         assert!(!text.contains(marker), "payload logged:\n{text}");
     }
 
-    /// One worker thread: a predictor that blocks its thread must not stall `/health`.
+    /// One worker thread: a predictor that blocks its thread must not stall `/health`. Wall-clock
+    /// waits: the timer and I/O drivers run on the worker, so runtime timers would stall too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
     async fn serve_http_health_during_blocking_prediction() {
         let store = new_store();
@@ -1277,9 +1278,10 @@ mod tests {
         let s = serve(&store, &id, ServeOptions::default()).await;
         let addr = s.addr;
         let slow = tokio::spawn(async move { post(addr, &[], r#"{"block_ms": 2000}"#).await });
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        let h = tokio::time::timeout(Duration::from_secs(1), health(s.addr)).await;
-        assert_eq!(h.expect("/health stalled")["package"], json!(id));
+        std::thread::sleep(Duration::from_millis(300));
+        let t0 = Instant::now();
+        assert_eq!(health(s.addr).await["package"], json!(id));
+        assert!(t0.elapsed() < Duration::from_secs(1), "/health stalled");
         assert_eq!(slow.await.unwrap(), (200, json!({"answer": "A"})));
     }
 

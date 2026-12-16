@@ -14,7 +14,7 @@ Every configuration struct uses strict parsing (`deny_unknown_fields`): unknown 
 | `name` | `string` | — | Yes | Pipeline name. Recorded in `runs/latest.json` and matched by `mallops serve`. |
 | `store` | [`StoreConfig`](#store) | `{ kind: local, path: ./.mallops }` | No | Artifact store backend and location. |
 | `lineage` | [`LineageConfig`](#lineage) | `[{ sink: json }]` | No | `off`, or a list of lineage sinks. |
-| `blocks` | `map<string, BlockConfig>` | — | Yes | Batch DAG nodes keyed by node ID. Duplicate keys are rejected. |
+| `blocks` | `map<string, BlockConfig>` | — | Yes | Batch DAG nodes keyed by node ID, which must match `[A-Za-z0-9_-]+`. Duplicate keys are rejected. |
 | `serve` | [`ServeConfig`](#serve) | omitted | No | Optional serving settings (HTTP or gRPC) read by `mallops serve` (outside the DAG). |
 | `register` <!-- md:since 0.2.0 --> | [`RegisterConfig`](#register) | omitted | No | Optional post-run model registration read by `mallops run` (requires `serve:`). |
 
@@ -94,7 +94,7 @@ lineage:
 
 ## `blocks.<node>`
 
-Each key under `blocks:` defines one node in the batch DAG. Nodes run in topological order (ties broken by node ID), with ready nodes scheduled concurrently up to `--jobs`.
+Each key under `blocks:` defines one node in the batch DAG; the node ID must match `[A-Za-z0-9_-]+`. Nodes run in topological order (ties broken by node ID), with ready nodes scheduled concurrently up to `--jobs`.
 
 | Field | Type | Default | Required | Description |
 |---|---|---|:---:|---|
@@ -283,6 +283,7 @@ serve: { package: package.package }
 | Parse | Duplicate node or port | ``error: config error: mallops.yaml:4:3: blocks: duplicate key `raw` at line 4 column 3`` | Use unique names in `blocks:` and `in:`. |
 | Parse | Missing `${env:NAME}` | ``error: config error: mallops.yaml: block `raw`: missing environment variable `DATA_DIR` `` | Export `DATA_DIR` before running `validate`, `graph`, or `run`. |
 | Parse | Reserved `use:` prefix | ``error: config error: mallops.yaml:4:6: blocks.a: block reference `wasm:x.wasm`: wasm:, grpc: and plugin/ blocks are not supported in v0.1 at line 4 column 6`` | Use a registered `std/*` or `core/*` block (or `std/external`). |
+| Validate | Invalid node id | ``error: blocks.prep.v2: invalid node id `prep.v2`: use only letters, digits, `_` and `-` `` | Rename the key under `blocks:` to match `[A-Za-z0-9_-]+` (`.` is reserved for `<node>.<output>` references). |
 | Validate | Missing required input | `error: blocks.pkg.in.model: required input is not connected` | Wire the required port under `in:`. |
 | Validate | Port kind/format/flavor mismatch | ``error: blocks.pkg.in.model: kind mismatch: `raw.dataset` produces kind `dataset`, formats ["parquet"], flavors [], input `model` accepts kind `model`, formats [], flavors []`` | Connect an output matching the input's `kind`, `formats`, and `flavors`. |
 | Validate | Dependency cycle | ``error: blocks.c: dependency cycle between nodes `c`, `d` `` | Break the cycle so `blocks:` is a DAG. |

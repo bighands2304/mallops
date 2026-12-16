@@ -210,26 +210,28 @@ mallops graph [-f <FILE>] [--format <mermaid|dot>]
 mallops graph
 ```
 
+Mermaid nodes use synthetic ids (`n0`, `n1`, …) in topological order; the label shows the real node id and block, so node names like `end` or `graph` never clash with Mermaid keywords.
+
 ```text
 flowchart TD
-  holdout["holdout<br/>std/ingest.csv"]
-  raw["raw<br/>std/ingest.csv"]
-  validate["validate<br/>std/validate.tabular"]
-  features["features<br/>std/preprocess.tabular"]
-  model["model<br/>std/external"]
-  eval["eval<br/>std/evaluate.classification"]
-  package["package<br/>std/package"]
-  score["score<br/>std/predict.batch"]
-  raw -->|data| validate
-  validate -->|data| features
-  features -->|train| model
-  model -->|model| eval
-  features -->|test| eval
-  eval -->|metrics| package
-  model -->|model| package
-  features -->|preprocess| package
-  holdout -->|data| score
-  package -->|package| score
+  n0["holdout<br/>std/ingest.csv"]
+  n1["raw<br/>std/ingest.csv"]
+  n2["validate<br/>std/validate.tabular"]
+  n3["features<br/>std/preprocess.tabular"]
+  n4["model<br/>std/external"]
+  n5["eval<br/>std/evaluate.classification"]
+  n6["package<br/>std/package"]
+  n7["score<br/>std/predict.batch"]
+  n1 -->|data| n2
+  n2 -->|data| n3
+  n3 -->|train| n4
+  n4 -->|model| n5
+  n3 -->|test| n5
+  n5 -->|metrics| n6
+  n4 -->|model| n6
+  n3 -->|preprocess| n6
+  n0 -->|data| n7
+  n6 -->|package| n7
 ```
 
 Pass `--format dot` for Graphviz DOT output:

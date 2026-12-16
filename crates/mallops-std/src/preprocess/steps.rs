@@ -129,11 +129,10 @@ pub(crate) fn fit(step: &Step, target: &str, train: &RecordBatch) -> Result<Fitt
         Step::Impute(s) => fit_impute(s, target, train),
         Step::Scale(s) => fit_scale(s, target, train),
         Step::Encode(s) => fit_encode(s, target, train),
-        Step::Filter(_) => Err(Error::Config("`filter` is not a fitted step".into())),
-        Step::Split(_) => Err(Error::Config("`split` is not a fitted step".into())),
-        Step::Lag(_) | Step::Window(_) | Step::Diff(_) | Step::Calendar(_) => Err(Error::Config(
-            format!("`{}` is not a fitted step", step.name()),
-        )),
+        _ => Err(Error::Config(format!(
+            "`{}` is not a fitted step",
+            step.name()
+        ))),
     }
 }
 
@@ -366,6 +365,10 @@ fn to_utf8(name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
     }
 }
 
+/// Largest dense `one_hot` output (rows x categories f64 cells, about 1 GiB).
+// ponytail: checked at fit only (train rows); apply on a larger batch is not re-checked.
+const ONE_HOT_MAX_CELLS: usize = 1 << 27;
+
 fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {
     let cols = resolve_columns("encode", step.columns.as_deref(), target, train, is_utf8)?;
     let mut categories = BTreeMap::new();
@@ -383,7 +386,19 @@ fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<Fi
 
     Ok(match step.method {
         EncodeMethod::Ordinal => FittedStep::Ordinal { categories },
-        EncodeMethod::OneHot => FittedStep::OneHot { categories },
+        EncodeMethod::OneHot => {
+            let cells = categories
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+                .saturating_mul(train.num_rows());
+            if cells > ONE_HOT_MAX_CELLS {
+                return Err(Error::Runtime(format!(
+                    "encode: one_hot would build {cells} cells (rows x categories), over the limit of {ONE_HOT_MAX_CELLS}; use `method: ordinal` or restrict `columns`"
+                )));
+            }
+            FittedStep::OneHot { categories }
+        }
     })
 }
 
@@ -393,16 +408,11 @@ pub(super) fn json_as_exact_i64(v: &serde_json::Value) -> Option<i64> {
         return Some(i);
     }
     let f = v.as_f64()?;
-    if f.is_finite() && f.fract() == 0.0 && f >= (i64::MIN as f64) && f < -(i64::MIN as f64) {
-        let i = f as i64;
-        if (i as f64) == f {
-            return Some(i);
-        }
-    }
-    None
+    // The range check makes the cast exact for a whole-number f64.
+    (f.fract() == 0.0 && f >= (i64::MIN as f64) && f < -(i64::MIN as f64)).then_some(f as i64)
 }
 
-fn build_batch(
+pub(super) fn build_batch(
     fields: Vec<Field>,
     arrays: Vec<ArrayRef>,
     num_rows: usize,
@@ -1697,5 +1707,36 @@ mod tests {
             vec![Some(1.0), Some(0.0), Some(0.0)]
         );
         assert_eq!(i64_col(&cur, "y"), vec![Some(0), Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn preprocess_steps_one_hot_cell_limit_sums_columns_and_is_exact() {
+        // 2^13 rows; columns `a` and `b` are all-distinct: (2^13 + 2^13) x 2^13 = 2^27 cells.
+        // Each column alone is 2^26: only the sum over columns reaches the limit.
+        let n = 1_usize << 13;
+        let distinct = |p: &str| StringArray::from_iter_values((0..n).map(|i| format!("{p}{i}")));
+        let one_hot = Step::Encode(EncodeStep {
+            method: EncodeMethod::OneHot,
+            columns: None,
+        });
+        let two = batch(&[
+            ("a", Arc::new(distinct("a"))),
+            ("b", Arc::new(distinct("b"))),
+        ]);
+        assert!(
+            fit(&one_hot, "y", &two).is_ok(),
+            "exactly 2^27 cells is allowed"
+        );
+
+        // A third single-category column makes it 2^27 + 2^13 cells.
+        let three = batch(&[
+            ("a", Arc::new(distinct("a"))),
+            ("b", Arc::new(distinct("b"))),
+            ("k", Arc::new(StringArray::from_iter_values(vec!["k"; n]))),
+        ]);
+        let err = fit(&one_hot, "y", &three).unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("ordinal") && msg.contains("columns"), "{msg}");
     }
 }

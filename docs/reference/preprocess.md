@@ -361,6 +361,8 @@ categories discovered on `train` (sorted lexicographically). Must appear after `
 
 - Under `one_hot`, if a generated `<col>=<category>` column name collides with an existing column or
   another generated column, execution fails with `Error::Runtime`.
+- `one_hot` builds a dense `float64` matrix: fit fails with `Error::Runtime` when training rows × total
+  categories exceeds 2^27 cells (about 1 GiB). Use `method: ordinal` or restrict `columns`.
 
 ## Fitted transform (`transform.json`)
 
@@ -424,7 +426,8 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 | Incompatible column type or value in `filter`, `impute`, `scale`, or `encode` | `Error::Runtime` |
 | All-null column in `impute` (`mean`/`median`) or `scale`; non-finite numeric values (`NaN`, `±inf`) or `f64` range overflow | `Error::Runtime` |
 | Generated `one_hot` column name (`<col>=<category>`) collides with an existing or generated column | `Error::Runtime` |
+| `one_hot` over the size limit at fit (training rows × total categories > 2^27 cells) | `Error::Runtime` |
 | `calendar` with empty or duplicate `parts`, empty `column`, or `column` equal to the `target` (`calendar.column must not be empty`, `calendar.parts must not be empty`, `calendar.parts contains duplicate value <p>`, `calendar.column must not be the target`) | `Error::Config` (caught by `mallops validate`) |
 | `calendar`: a missing `column` (`calendar: missing column '<c>'`), `hour` on a `date32` column (`calendar: hour needs a timestamp column, '<c>' is date`), a source of another type (`calendar: column '<c>' has unsupported type <T>`), or a generated column already present (`calendar: output column '<c>' already exists`) | `Error::Runtime` |
-| `lag`/`window`/`diff`: null in `order_by`/`group_by`, duplicate `order_by` in a series, output column already present, non-numeric or non-finite source for `window`/`diff`, or target source missing at inference | `Error::Runtime` |
+| `lag`/`window`/`diff`: null in `order_by`/`group_by`, duplicate `order_by` in a series, output column already present, non-numeric or non-finite source for `window`/`diff`, a `window`/`diff` result overflowing `f64`, or target source missing at inference | `Error::Runtime` |
 | Cancellation via `ctx.cancel()` | `Error::Cancelled` |

@@ -291,6 +291,16 @@ fn float_values(name: &str, column: &str, array: &ArrayRef) -> Result<Vec<Option
     Ok(values)
 }
 
+/// Errors when an aggregate overflowed to ±inf from finite input.
+fn finite(name: &str, column: &str, col: &[Option<f64>]) -> Result<(), Error> {
+    if col.iter().flatten().any(|v| !v.is_finite()) {
+        return Err(Error::Runtime(format!(
+            "{name}: column '{column}' overflows f64"
+        )));
+    }
+    Ok(())
+}
+
 /// Appends `columns` to `batch`, rejecting names already in its schema.
 pub(super) fn append(
     name: &str,
@@ -365,12 +375,13 @@ pub(super) fn apply_window(
                     }
                 })
             });
-            (
+            finite("window", &step.column, &col)?;
+            Ok((
                 format!("{}_{}{size}", step.column, agg.name()),
                 Arc::new(Float64Array::from(col)) as ArrayRef,
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     append("window", batch, out)
 }
 
@@ -398,12 +409,13 @@ pub(super) fn apply_diff(
                 }
             });
             let suffix = if step.order == 1 { "" } else { "_o2" };
-            (
+            finite("diff", &step.column, &col)?;
+            Ok((
                 format!("{}_diff{p}{suffix}", step.column),
                 Arc::new(Float64Array::from(col)) as ArrayRef,
-            )
+            ))
         })
-        .collect();
+        .collect::<Result<_, Error>>()?;
     append("diff", batch, out)
 }
 
@@ -755,5 +767,40 @@ mod tests {
         };
         let dedup = b.slice(0, 3);
         assert!(msg(apply_window(&w, None, &dedup)).contains("unsupported type"));
+    }
+
+    #[test]
+    fn preprocess_series_window_and_diff_reject_overflow() {
+        let b = batch_xt(vec![f64::MAX, f64::MAX, f64::MAX]);
+        let w = WindowStep {
+            column: "x".into(),
+            size: 2,
+            aggs: vec![WindowAgg::Sum],
+            order_by: "t".into(),
+            group_by: None,
+        };
+        let err = apply_window(&w, None, &b).unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+        assert!(err.to_string().contains("overflows"), "{err}");
+        let b = batch_xt(vec![f64::MAX, -f64::MAX, 0.0]);
+        let d = DiffStep {
+            column: "x".into(),
+            periods: vec![1],
+            order: 1,
+            order_by: "t".into(),
+            group_by: None,
+        };
+        let err = apply_diff(&d, None, &b).unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+        assert!(err.to_string().contains("overflows"), "{err}");
+    }
+
+    fn batch_xt(x: Vec<f64>) -> RecordBatch {
+        let t: Vec<i64> = (0..x.len() as i64).collect();
+        RecordBatch::try_from_iter([
+            ("x", Arc::new(Float64Array::from(x)) as ArrayRef),
+            ("t", Arc::new(Int64Array::from(t)) as ArrayRef),
+        ])
+        .unwrap()
     }
 }

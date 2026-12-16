@@ -301,8 +301,9 @@ preferred name.
 
 1. **Manifest:** `kind` must be `ArtifactKind::Model` and `flavor` must be `"onnx"` (`Error::Config`
    otherwise).
-2. **Feature schema (`io_schema.input`):** required and non-empty list of `{ "name", "type" }`
-   entries specifying the input feature names in column order (`Error::Runtime` if absent or empty).
+2. **Feature schema (`io_schema.input`):** required and non-empty list of feature names in column
+   order, each a `{ "name", "type" }` object or a plain string (`Error::Runtime` if absent, empty or
+   an element has no name). One parser serves every predictor and `std/evaluate.*`/`std/predict.batch`.
 3. **Single 2-D tensor input:** the ONNX graph must declare **exactly one** input tensor of shape
    `[N, F]` with element type `f32` or `f64`, where `F` equals `io_schema.input.len()`. Any other
    input count, rank, element type, or feature-count mismatch fails with `Error::Runtime`. The
@@ -324,7 +325,7 @@ preferred name.
 | Model type | ONNX graph outputs | Output JSON | Notes |
 |---|---|---|---|
 | Regression | 1 float tensor `[N]` or `[N, 1]` | `{"prediction": <f64>}` | Non-finite predictions (`NaN`, `±inf`) fail with `Error::Runtime`. |
-| Binary classification | 2 tensors: labels `[N]` (`int64` or `string`) and probabilities `[N, 2]` (float) | `{"prediction": <label>, "probability": <f64>}` | `probability` is `p[1]` (class index 1). `prediction` preserves label type (number for `int64`, string for `string`). |
+| Binary classification | 2 tensors: labels `[N]` (`int64` or `string`) and probabilities `[N, 2]` (float) | `{"prediction": <label>, "probability": <f64>}` | `probability` is `p[1]` (class index 1). `prediction` preserves label type (number for `int64`, string for `string`). If the scores node is known not to emit probabilities (an `ai.onnx.ml` classifier with `post_transform` `NONE` and, for tree ensembles, negative weights; linear and SVM classifiers with `NONE`), `probability` is replaced by `"scores": [<f64>, ...]` in every row; this is decided once at load. |
 | Multiclass classification | 2 tensors: labels `[N]` (`int64` or `string`) and probabilities `[N, C]` (`C > 2`, float) | `{"prediction": <label>, "probabilities": {<class_str>: <f64>, ...}}` | `probabilities` is an object keyed by the string form of each class label, matching `SmartcorePredictor`. |
 
 `N` is the batch dimension and `C` must be a fixed number `>= 2`. Any other output layout (other
@@ -357,8 +358,8 @@ ranks or shapes, `ZipMap` sequence-of-maps outputs, more than 2 outputs) fails a
 - **Tree ensemble attributes:** `TreeEnsembleRegressor` takes `aggregate_function` `SUM` or
   `AVERAGE` only (`MIN`/`MAX` are rejected) and `post_transform` `NONE`. A binary
   `TreeEnsembleClassifier` (one score per row, as `skl2onnx` writes it) matches onnxruntime for
-  `NONE` (random forests; with negative leaf weights the score is a margin and `probability` is the
-  raw score, as onnxruntime) and `LOGISTIC` with negative leaf weights (gradient boosting). `SOFTMAX`,
+  `NONE` (random forests; with negative leaf weights the score is a margin, reported as `scores`
+  rather than `probability`) and `LOGISTIC` with negative leaf weights (gradient boosting). `SOFTMAX`,
   and `LOGISTIC` with only non-negative leaf weights, are rejected at `load`: onnxruntime's labels
   disagree with its own probabilities there.
 - **Security (`tract` is not a sandbox):** `onnx` does not execute arbitrary code on load
@@ -409,7 +410,8 @@ The worker child process is spawned with an isolated environment and working dir
   - `PATH` (plus `SYSTEMROOT` on Windows).
   - `MALLOPS_MODEL_FILE`: absolute path to the resolved model file.
   - `MALLOPS_FEATURES`: JSON array string of feature names extracted in order from
-    `artifact.manifest().io_schema.input[*].name` (omitted if empty or absent).
+    `artifact.manifest().io_schema.input[*].name` (omitted if empty or absent). Above 100 KiB `load`
+    fails with a clear `Error::Runtime` (Linux caps one environment string at 128 KiB).
 - **`sys.path` hygiene:** on startup, `worker.py` purges `''` (the cwd) and the absolute payload path from
   `sys.path` before any other imports. This prevents untrusted payload files from shadowing standard Python
   modules (such as a malicious `json.py` or `pickle.py`).

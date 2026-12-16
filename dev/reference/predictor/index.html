@@ -2569,9 +2569,9 @@ before accepting a model:</p>
 <li><strong>k-means:</strong> <code>k &gt;= 2</code>, <code>size</code> of length <code>k</code>, and <code>k</code> finite centroids of length
      <code>features.len()</code>.</li>
 <li><strong>Runtime panic isolation &amp; blocking pool:</strong> all native predictions execute inside
-   <code>std::panic::catch_unwind</code>, mapping any panic from <code>smartcore</code> to <code>Error::Runtime</code>. Native
-   <code>predict_batch</code> runs on <code>tokio::task::spawn_blocking</code> so CPU-bound inference does not block
-   async worker threads.</li>
+   <code>std::panic::catch_unwind</code>, mapping any panic from <code>smartcore</code> to <code>Error::Runtime</code>. <code>predict</code>
+   and <code>predict_batch</code> of every flavor run on <code>tokio::task::spawn_blocking</code>, so CPU-bound inference
+   does not block async worker threads.</li>
 </ol>
 <h3 id="input-and-output-shapes">Input and output shapes<a class="headerlink" href="#input-and-output-shapes" title="Permanent link">&para;</a></h3>
 <ul>
@@ -2647,8 +2647,9 @@ preferred name.</p>
 <ol>
 <li><strong>Manifest:</strong> <code>kind</code> must be <code>ArtifactKind::Model</code> and <code>flavor</code> must be <code>"onnx"</code> (<code>Error::Config</code>
    otherwise).</li>
-<li><strong>Feature schema (<code>io_schema.input</code>):</strong> required and non-empty list of <code>{ "name", "type" }</code>
-   entries specifying the input feature names in column order (<code>Error::Runtime</code> if absent or empty).</li>
+<li><strong>Feature schema (<code>io_schema.input</code>):</strong> required and non-empty list of feature names in column
+   order, each a <code>{ "name", "type" }</code> object or a plain string (<code>Error::Runtime</code> if absent, empty or
+   an element has no name). One parser serves every predictor and <code>std/evaluate.*</code>/<code>std/predict.batch</code>.</li>
 <li><strong>Single 2-D tensor input:</strong> the ONNX graph must declare <strong>exactly one</strong> input tensor of shape
    <code>[N, F]</code> with element type <code>f32</code> or <code>f64</code>, where <code>F</code> equals <code>io_schema.input.len()</code>. Any other
    input count, rank, element type, or feature-count mismatch fails with <code>Error::Runtime</code>. The
@@ -2657,7 +2658,8 @@ preferred name.</p>
 <li><strong>Structural validation and panic isolation:</strong> every <code>ai.onnx.ml</code> tree ensemble is structurally
    validated before constructing the <code>tract</code> operator (see <a href="#limitations-and-security">Limitations and security</a>).
    Both model loading/optimization and inference run inside <code>std::panic::catch_unwind</code>, mapping any
-   panic from <code>tract</code> to <code>Error::Runtime</code>.</li>
+   panic from <code>tract</code> to <code>Error::Runtime</code>. Inference (<code>predict</code> and <code>predict_batch</code>) runs on
+   <code>tokio::task::spawn_blocking</code>, so it does not block async worker threads.</li>
 </ol>
 <h3 id="input-and-output-shapes_1">Input and output shapes<a class="headerlink" href="#input-and-output-shapes_1" title="Permanent link">&para;</a></h3>
 <ul>
@@ -2687,19 +2689,21 @@ preferred name.</p>
 <td>Binary classification</td>
 <td>2 tensors: labels <code>[N]</code> (<code>int64</code> or <code>string</code>) and probabilities <code>[N, 2]</code> (float)</td>
 <td><code>{"prediction": &lt;label&gt;, "probability": &lt;f64&gt;}</code></td>
-<td><code>probability</code> is <code>p[1]</code> (class index 1). <code>prediction</code> preserves label type (number for <code>int64</code>, string for <code>string</code>).</td>
+<td><code>probability</code> is <code>p[1]</code> (class index 1). <code>prediction</code> preserves label type (number for <code>int64</code>, string for <code>string</code>). If the scores node is known not to emit probabilities (an <code>ai.onnx.ml</code> classifier with <code>post_transform</code> <code>NONE</code> and, for tree ensembles, negative weights; linear and SVM classifiers with <code>NONE</code>), <code>probability</code> is replaced by <code>"scores": [&lt;f64&gt;, ...]</code> in every row; this is decided once at load.</td>
 </tr>
 <tr>
 <td>Multiclass classification</td>
 <td>2 tensors: labels <code>[N]</code> (<code>int64</code> or <code>string</code>) and probabilities <code>[N, C]</code> (<code>C &gt; 2</code>, float)</td>
 <td><code>{"prediction": &lt;label&gt;, "probabilities": {&lt;class_str&gt;: &lt;f64&gt;, ...}}</code></td>
-<td><code>probabilities</code> is an object keyed by the string form of each class label, matching <code>SmartcorePredictor</code>.</td>
+<td><code>probabilities</code> is an object keyed by the string form of each class label, matching <code>SmartcorePredictor</code>. As in the binary case, a scores node known not to emit probabilities gets <code>"scores": [&lt;f64&gt;, ...]</code> instead.</td>
 </tr>
 </tbody>
 </table>
 <p><code>N</code> is the batch dimension and <code>C</code> must be a fixed number <code>&gt;= 2</code>. Any other output layout (other
 ranks or shapes, <code>ZipMap</code> sequence-of-maps outputs, more than 2 outputs) fails at <code>load</code> with
-<code>Error::Runtime</code>; a graph with a <code>ZipMap</code> node gets the hint to export with <code>zipmap=False</code>.</p>
+<code>Error::Runtime</code>; a graph with a <code>ZipMap</code> node gets the hint to export with <code>zipmap=False</code>.
+The class labels and the probabilities-or-scores decision come from the node producing the scores
+output, looking through the <code>Identity</code>/<code>Cast</code> nodes skl2onnx adds after a classifier.</p>
 <h3 id="supported-operators">Supported operators<a class="headerlink" href="#supported-operators" title="Permanent link">&para;</a></h3>
 <ul>
 <li><strong>Standard ONNX (<code>ai.onnx</code>):</strong> all operators supported by <code>tract-onnx</code> <code>0.23</code>.</li>
@@ -2726,8 +2730,8 @@ ranks or shapes, <code>ZipMap</code> sequence-of-maps outputs, more than 2 outpu
 <li><strong>Tree ensemble attributes:</strong> <code>TreeEnsembleRegressor</code> takes <code>aggregate_function</code> <code>SUM</code> or
   <code>AVERAGE</code> only (<code>MIN</code>/<code>MAX</code> are rejected) and <code>post_transform</code> <code>NONE</code>. A binary
   <code>TreeEnsembleClassifier</code> (one score per row, as <code>skl2onnx</code> writes it) matches onnxruntime for
-  <code>NONE</code> (random forests; with negative leaf weights the score is a margin and <code>probability</code> is the
-  raw score, as onnxruntime) and <code>LOGISTIC</code> with negative leaf weights (gradient boosting). <code>SOFTMAX</code>,
+  <code>NONE</code> (random forests; with negative leaf weights the score is a margin, reported as <code>scores</code>
+  rather than <code>probability</code>) and <code>LOGISTIC</code> with negative leaf weights (gradient boosting). <code>SOFTMAX</code>,
   and <code>LOGISTIC</code> with only non-negative leaf weights, are rejected at <code>load</code>: onnxruntime's labels
   disagree with its own probabilities there.</li>
 <li><strong>Security (<code>tract</code> is not a sandbox):</strong> <code>onnx</code> does not execute arbitrary code on load
@@ -2773,7 +2777,9 @@ protocol v1 over stdin/stdout.</p>
 <li><code>PATH</code> (plus <code>SYSTEMROOT</code> on Windows).</li>
 <li><code>MALLOPS_MODEL_FILE</code>: absolute path to the resolved model file.</li>
 <li><code>MALLOPS_FEATURES</code>: JSON array string of feature names extracted in order from
-    <code>artifact.manifest().io_schema.input[*].name</code> (omitted if empty or absent).</li>
+    <code>artifact.manifest().io_schema.input</code> (plain strings or <code>{ "name", "type" }</code> objects; omitted if
+    empty or absent). Above 100 KiB <code>load</code> fails with a clear <code>Error::Runtime</code> (Linux caps one
+    environment string at 128 KiB).</li>
 <li><strong><code>sys.path</code> hygiene:</strong> on startup, <code>worker.py</code> purges <code>''</code> (the cwd) and the absolute payload path from
   <code>sys.path</code> before any other imports. This prevents untrusted payload files from shadowing standard Python
   modules (such as a malicious <code>json.py</code> or <code>pickle.py</code>).</li>
@@ -2970,6 +2976,21 @@ protocol v1 over stdin/stdout.</p>
 <td>Missing or empty <code>io_schema.input</code> (<code>OnnxPredictor</code>)</td>
 <td><code>Error::Runtime</code></td>
 <td>descriptive message requiring non-empty <code>io_schema.input</code> feature names</td>
+</tr>
+<tr>
+<td>Malformed <code>io_schema.input</code> (not a list, or an element without a name)</td>
+<td><code>Error::Runtime</code></td>
+<td><code>"io_schema.input must be a list of names or {"name", "type"}"</code> / <code>"io_schema.input element &lt;i&gt; has no name"</code></td>
+</tr>
+<tr>
+<td>Feature value too large for an <code>f32</code> ONNX input</td>
+<td><code>Error::Runtime</code></td>
+<td><code>"onnx: a feature value overflows f32"</code></td>
+</tr>
+<tr>
+<td><code>MALLOPS_FEATURES</code> above 100 KiB (<code>ExternalPythonPredictor</code>)</td>
+<td><code>Error::Runtime</code></td>
+<td><code>"io_schema.input is too large for MALLOPS_FEATURES (&lt;n&gt; bytes, limit 102400)"</code>, before the worker is spawned</td>
 </tr>
 <tr>
 <td>Ambiguous payload directory in onnx/external predictor</td>

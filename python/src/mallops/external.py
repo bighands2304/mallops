@@ -66,12 +66,21 @@ class Output:
     def to_json(self) -> dict[str, Any]:
         """Returns the ``outputs.json`` entry for this output.
 
+        An absolute ``path`` inside the current working directory is made relative to
+        it; one outside raises :class:`ValueError`.
+
         Returns:
             The entry with a POSIX ``path``; keys set to ``None`` are omitted, because
             mallops rejects ``"metadata": null``.
+
+        Raises:
+            ValueError: If ``path`` is absolute and outside the current working directory.
         """
+        path = Path(self.path)
+        if path.is_absolute():
+            path = path.relative_to(Path.cwd())
         entry = {
-            "path": Path(self.path).as_posix(),
+            "path": path.as_posix(),
             "kind": self.kind,
             "format": self.format,
             "flavor": self.flavor,

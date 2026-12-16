@@ -101,6 +101,28 @@ class BlockTests(unittest.TestCase):
         entry = self.outputs(wd)["outputs"]["d"]
         self.assertEqual((entry["io_schema"], entry["metadata"]), ({"a": 1}, {"n": 2}))
 
+    def test_output_absolute_path_is_made_relative(self):
+        body = (
+            "from pathlib import Path; "
+            "d = (Path.cwd() / ctx.out('model')).resolve(); "
+            "return {'model': m.Output(d, kind='model', format='pickle'), "
+            "'str_out': m.Output(str(Path.cwd() / 'out' / 's'), kind='dataset', format='csv')}"
+        )
+        proc, wd = self.run_block(body)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        outputs = self.outputs(wd)["outputs"]
+        self.assertEqual(outputs["model"]["path"], "out/model")
+        self.assertEqual(outputs["str_out"]["path"], "out/s")
+
+        outside = (
+            "from pathlib import Path; "
+            "return {'x': m.Output(Path.cwd().parent / 'outside', kind='dataset', format='csv')}"
+        )
+        proc, wd = self.run_block(outside)
+        self.assertEqual(proc.returncode, 1)
+        self.assertIn("ValueError", proc.stderr)
+        self.assertFalse((wd / "outputs.json").exists())
+
     def test_context_and_inputs(self):
         inputs = {"d": {"id": "abc", "path": "inputs/d", "manifest": {"kind": "dataset"}}}
         body = (

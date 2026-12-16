@@ -266,24 +266,35 @@ pub(crate) fn model_file(dir: &Path, preferred: &str) -> Result<std::path::PathB
         })
 }
 
-/// Names in `io_schema.input` (`[{"name", "type"}, …]`); empty without one.
-#[cfg(any(feature = "predict-external", feature = "predict-onnx"))]
-pub(crate) fn feature_names(io_schema: Option<&serde_json::Value>) -> Result<Vec<String>, Error> {
+/// Names in `io_schema.input` (strings, or `{"name", "type"}` objects), `None` when the manifest
+/// declares no input. The single parser: a malformed `input` is an error, not "no input".
+#[cfg(any(
+    feature = "predict-external",
+    feature = "predict-onnx",
+    feature = "evaluate",
+    feature = "predict-batch",
+    all(feature = "serve-http", feature = "preprocess-tabular")
+))]
+pub(crate) fn feature_names(
+    io_schema: Option<&serde_json::Value>,
+) -> Result<Option<Vec<String>>, Error> {
     let Some(input) = io_schema.and_then(|s| s.get("input")) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    let bad = || Error::Runtime("io_schema.input must be a list of {\"name\", \"type\"}".into());
+    let bad = |why: String| Error::Runtime(format!("io_schema.input {why}"));
     input
         .as_array()
-        .ok_or_else(bad)?
+        .ok_or_else(|| bad("must be a list of names or {\"name\", \"type\"}".into()))?
         .iter()
-        .map(|f| {
-            f.get("name")
-                .and_then(serde_json::Value::as_str)
+        .enumerate()
+        .map(|(i, f)| {
+            f.as_str()
+                .or_else(|| f.get("name")?.as_str())
                 .map(str::to_owned)
+                .ok_or_else(|| bad(format!("element {i} has no name")))
         })
-        .collect::<Option<_>>()
-        .ok_or_else(bad)
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// Predictions parsed from the predictor's outputs.

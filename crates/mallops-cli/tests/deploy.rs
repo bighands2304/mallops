@@ -7,12 +7,11 @@ mod common;
 
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{
-    WorkDir, csv, deploy_pipeline, deploy_record as record, free_port, http, run_cli, stderr,
-    stdout,
+    WorkDir, alive, csv, deploy_pipeline, deploy_record as record, free_port, http, run_cli,
+    stderr, stdout, wait_until,
 };
 use serde_json::Value;
 
@@ -39,23 +38,6 @@ fn get(addr: &str, path: &str) -> Value {
     );
     assert!(res.starts_with("HTTP/1.1 200"), "GET {path} is not 200");
     serde_json::from_str(res.split_once("\r\n\r\n").unwrap().1).unwrap()
-}
-
-fn alive(pid: u64) -> bool {
-    Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success()
-}
-
-fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(15);
-    while !ok() {
-        assert!(Instant::now() < end, "timed out: {what}");
-        std::thread::sleep(Duration::from_millis(100));
-    }
 }
 
 #[test]
@@ -112,12 +94,19 @@ fn deploy_local_run_redeploy_stop() {
     let pid2 = rec2["pid"].as_u64().unwrap();
     assert_ne!(pid2, pid);
     assert_ne!(rec2["package"], rec["package"]);
-    wait_until("old server exit", || !alive(pid));
+    assert!(
+        wait_until(Duration::from_secs(15), || !alive(pid)),
+        "timed out: old server exit"
+    );
     assert_eq!(get(&addr, "/health")["pid"].as_u64(), Some(pid2));
 
     let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    wait_until("port closed", || TcpStream::connect(&addr).is_err());
+    assert!(
+        wait_until(Duration::from_secs(15), || TcpStream::connect(&addr)
+            .is_err()),
+        "timed out: port closed"
+    );
     assert!(!wd.path().join(".mallops-deploy/t.json").exists());
 
     let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
@@ -167,5 +156,8 @@ fn deploy_local_failed_redeploy_leaves_no_record() {
     let out = run_cli(wd.path(), &["run"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(!wd.path().join(".mallops-deploy/t.json").exists());
-    wait_until("old server exit", || !alive(pid));
+    assert!(
+        wait_until(Duration::from_secs(15), || !alive(pid)),
+        "timed out: old server exit"
+    );
 }

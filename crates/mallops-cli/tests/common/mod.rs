@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -96,6 +97,14 @@ pub fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// Runs the CLI in `wd`, asserting exit code 0, and returns stdout.
+#[allow(dead_code)] // used by gc.rs and models.rs
+pub fn ok(wd: &WorkDir, args: &[&str]) -> String {
+    let out = run_cli(wd.path(), args);
+    assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    stdout(&out)
+}
+
 #[allow(dead_code)] // used by ingest.rs
 pub fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).expect("json file must exist")).unwrap()
@@ -134,7 +143,6 @@ pub fn spawn_serve(cwd: &Path) -> (std::process::Child, String, String) {
 #[allow(dead_code)] // used by serve.rs
 pub fn http(addr: &str, req: &str) -> String {
     use std::io::{Read as _, Write as _};
-    use std::time::Duration;
 
     let mut s = std::net::TcpStream::connect(addr).unwrap();
     s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
@@ -144,22 +152,54 @@ pub fn http(addr: &str, req: &str) -> String {
     res
 }
 
-/// Training data of the deploy tests; `extra` adds a row (another package).
-#[allow(dead_code)] // used by deploy*.rs
-pub fn csv(extra: bool) -> String {
+/// Synthetic binary-classification CSV whose `x1` column is offset by `shift`.
+#[allow(dead_code)] // used by gc.rs, models.rs and deploy*.rs
+pub fn csv_shift(shift: f64) -> String {
     let mut s = String::from("x1,x2,y\n");
     for i in 0..40 {
         let y = i % 2;
         s += &format!(
             "{},{},{y}\n",
-            f64::from(y) * 2.0 + f64::from(i) / 40.0,
+            f64::from(y) * 2.0 + f64::from(i) / 40.0 + shift,
             f64::from(i % 7) / 7.0
         );
     }
+    s
+}
+
+/// Training data of the deploy tests; `extra` adds a row (another package).
+#[allow(dead_code)] // used by deploy*.rs
+pub fn csv(extra: bool) -> String {
+    let mut s = csv_shift(0.0);
     if extra {
         s += "0.5,0.5,1\n";
     }
     s
+}
+
+/// Polls `cond` every 50 ms until it holds or `limit` elapses.
+#[allow(dead_code)] // used by ctrl_c.rs and deploy.rs
+pub fn wait_until(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cond()
+}
+
+/// Returns whether process `pid` exists (`kill -0`).
+#[cfg(unix)]
+#[allow(dead_code)] // used by ctrl_c.rs and deploy.rs
+pub fn alive(pid: impl std::fmt::Display) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
 }
 
 /// A TCP port nobody listens on (right now).

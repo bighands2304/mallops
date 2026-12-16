@@ -6,7 +6,7 @@ mod common;
 use std::collections::BTreeSet;
 use std::fs;
 
-use common::{WorkDir, read_json, run_cli, stderr, stdout};
+use common::{WorkDir, csv_shift as csv, ok, read_json, run_cli, stderr};
 
 fn pipeline_seed(lineage: &str, seed: u32) -> String {
     format!(
@@ -33,25 +33,6 @@ serve: {{ package: package.package }}
 
 fn pipeline(lineage: &str) -> String {
     pipeline_seed(lineage, 1)
-}
-
-fn csv(shift: f64) -> String {
-    let mut s = String::from("x1,x2,y\n");
-    for i in 0..40 {
-        let y = i % 2;
-        s += &format!(
-            "{},{},{y}\n",
-            f64::from(y) * 2.0 + f64::from(i) / 40.0 + shift,
-            f64::from(i % 7) / 7.0
-        );
-    }
-    s
-}
-
-fn ok(wd: &WorkDir, args: &[&str]) -> String {
-    let out = run_cli(wd.path(), args);
-    assert!(out.status.success(), "{args:?}: {}", stderr(&out));
-    stdout(&out)
 }
 
 /// `gc --grace 0s --delete` plus `extra`.

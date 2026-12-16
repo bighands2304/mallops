@@ -110,7 +110,8 @@ blocks:
 
 ## Configuration (`with:`)
 
-Unknown fields anywhere in `with:` or inside any step are rejected (`deny_unknown_fields`).
+Unknown fields anywhere in `with:` or inside any step are rejected (`deny_unknown_fields`), as is
+a `${secret:...}` reference anywhere in `with:`.
 `validate_config` uses the same parser as `run`, so `mallops validate` catches configuration errors
 before execution.
 
@@ -409,7 +410,7 @@ The `transform` output is a single compact, deterministic JSON file (`v: 1`):
 
 | Situation | Error |
 |---|---|
-| Unknown field in `with:` or any step, or empty `target` | `Error::Config` (caught by `mallops validate`) |
+| Unknown field in `with:` or any step, `${secret:...}` anywhere in `with:`, or empty `target` | `Error::Config` (caught by `mallops validate`) |
 | Missing or duplicate `split`, `split.seed` together with `split.by` or missing without it, or `split.test`/`split.validation` outside `(0, 1)` or `test + validation >= 1` | `Error::Config` (caught by `mallops validate`) |
 | Stateful step (`impute`, `scale`, `encode`) placed before `split` | `Error::Config` (caught by `mallops validate`) |
 | `lag`, `window` or `diff` after `split`, or with a `split` without `by`; empty, zero or duplicate `lags`/`periods`/`aggs`; `size` below 1 (2 with `std`); `order` not 1 or 2; empty `column`/`order_by`; `column` equal to `order_by` or `group_by` (empty, with duplicates, or containing either) | `Error::Config` (caught by `mallops validate`) |

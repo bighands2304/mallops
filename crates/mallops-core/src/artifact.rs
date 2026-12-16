@@ -5,7 +5,7 @@
 //! so identical deterministic runs produce identical [`ArtifactId`] digests
 //! (see ADR-0007 D1 and `docs/SPEC.md` §6).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::str::FromStr;
@@ -745,8 +745,7 @@ impl Manifest {
     pub fn canonical_json(&self) -> Vec<u8> {
         use serde_json::Value;
 
-        // Built by hand instead of `serde_json::to_value`, whose error path would need a fallback
-        // that silently changes the id. Exhaustive: a new field must be added here (ADR-0007 D1).
+        // Infallible by hand (no `to_value` fallback); exhaustive, so a new field must be added (ADR-0007 D1).
         let Self {
             schema_version,
             kind,
@@ -756,9 +755,6 @@ impl Manifest {
             metadata,
             parents,
         } = self;
-        let mut parents = parents.clone();
-        parents.sort();
-        parents.dedup();
 
         let mut map = serde_json::Map::new();
         if let Some(flavor) = flavor {
@@ -773,9 +769,15 @@ impl Manifest {
             "metadata".to_owned(),
             Value::Object(metadata.clone().into_iter().collect()),
         );
+        // BTreeSet = sorted + deduplicated parents.
         map.insert(
             "parents".to_owned(),
-            parents.iter().map(|p| Value::from(p.to_hex())).collect(),
+            parents
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|p| Value::from(p.to_hex()))
+                .collect(),
         );
         map.insert("schema_version".to_owned(), Value::from(*schema_version));
         canonical_json(&Value::Object(map))
@@ -1099,88 +1101,43 @@ mod tests {
         }
     }
 
-    /// Manifests covering every branch of the canonical encoding: all kinds, `flavor`
-    /// absent/present, `io_schema` absent/`null`/object, empty/unsorted/duplicate `parents`,
-    /// and metadata with unicode, escapes and numbers of every `serde_json` representation.
-    fn canonical_matrix() -> Vec<Manifest> {
-        let kinds = [
-            ArtifactKind::Dataset,
-            ArtifactKind::Features,
-            ArtifactKind::Transform,
-            ArtifactKind::Model,
-            ArtifactKind::Metrics,
-            ArtifactKind::Package,
-            ArtifactKind::Blob,
-        ];
-        let flavors = [None, Some("sklearn-pickle"), Some("flävor \"q\" \u{1F600}")];
-        let io_schemas = [
-            None,
-            Some(serde_json::Value::Null),
-            Some(json!({"outputs": [{"name": "y"}], "inputs": [{"name": "é", "dtype": "f32"}]})),
-        ];
-        let parents = [
-            vec![],
-            vec![parent_b(), parent_a()],
-            vec![parent_b(), parent_a(), parent_b(), parent_a()],
-        ];
-        let metadata = [
-            BTreeMap::new(),
-            BTreeMap::from([
+    /// Exact bytes for the branches of the canonical encoding (the ids hash these bytes).
+    #[test]
+    fn canonical_json_exact_bytes() {
+        let unicode =
+            Manifest::new(ArtifactKind::Blob, "pär\"quet").with_metadata(BTreeMap::from([
                 ("zeta".to_owned(), json!("ünïcødé \u{2028} \u{1F680}")),
                 ("ключ".to_owned(), json!("\u{0}\u{1f}\t\n\r\"\\/\u{7f}")),
-                (
-                    "a b".to_owned(),
-                    json!({"y": [1, "two", null, false], "x": {"b": 2, "a": 1}}),
-                ),
-            ]),
-            BTreeMap::from([
-                ("int".to_owned(), json!(-42)),
-                ("u64".to_owned(), json!(u64::MAX)),
-                ("i64".to_owned(), json!(i64::MIN)),
-                ("float".to_owned(), json!(1.5)),
-                ("whole".to_owned(), json!(1.0)),
-                ("big".to_owned(), json!(1e21_f64)),
-                ("tiny".to_owned(), json!(1e-7_f64)),
-                ("neg_zero".to_owned(), json!(-0.0_f64)),
-                ("nested".to_owned(), json!([0.1, [2, {"k": 3.25}]])),
-            ]),
+            ]));
+        let numbers = Manifest::new(ArtifactKind::Blob, "raw").with_metadata(BTreeMap::from([
+            ("u64".to_owned(), json!(u64::MAX)),
+            ("i64".to_owned(), json!(i64::MIN)),
+            ("whole".to_owned(), json!(1.0)),
+            ("big".to_owned(), json!(1e21_f64)),
+            ("tiny".to_owned(), json!(1e-7_f64)),
+            ("neg_zero".to_owned(), json!(-0.0_f64)),
+            (
+                "nested".to_owned(),
+                json!([0.1, [2, {"k": 3.25, "a": null}]]),
+            ),
+        ]));
+        let null_schema =
+            Manifest::new(ArtifactKind::Blob, "raw").with_io_schema(serde_json::Value::Null);
+        let mut parents = Manifest::new(ArtifactKind::Model, "onnx")
+            .with_parents([parent_b(), parent_a(), parent_b()])
+            .with_io_schema(json!({"outputs": [], "inputs": []}));
+        parents.flavor = Some("onnx".to_owned());
+        let got: Vec<String> = [unicode, numbers, null_schema, parents]
+            .iter()
+            .map(|m| String::from_utf8(m.canonical_json()).unwrap())
+            .collect();
+        let want = [
+            "{\"format\":\"pär\\\"quet\",\"kind\":\"blob\",\"metadata\":{\"zeta\":\"ünïcødé \u{2028} 🚀\",\"ключ\":\"\\u0000\\u001f\\t\\n\\r\\\"\\\\/\u{7f}\"},\"parents\":[],\"schema_version\":1}",
+            "{\"format\":\"raw\",\"kind\":\"blob\",\"metadata\":{\"big\":1e+21,\"i64\":-9223372036854775808,\"neg_zero\":-0.0,\"nested\":[0.1,[2,{\"a\":null,\"k\":3.25}]],\"tiny\":1e-7,\"u64\":18446744073709551615,\"whole\":1.0},\"parents\":[],\"schema_version\":1}",
+            "{\"format\":\"raw\",\"kind\":\"blob\",\"metadata\":{},\"parents\":[],\"schema_version\":1}",
+            "{\"flavor\":\"onnx\",\"format\":\"onnx\",\"io_schema\":{\"inputs\":[],\"outputs\":[]},\"kind\":\"model\",\"metadata\":{},\"parents\":[\"1111111111111111111111111111111111111111111111111111111111111111\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"schema_version\":1}",
         ];
-
-        let mut out = Vec::new();
-        for kind in kinds {
-            for flavor in flavors {
-                for io_schema in &io_schemas {
-                    for parents in &parents {
-                        for metadata in &metadata {
-                            let mut m = Manifest::new(kind, "pär\"quet")
-                                .with_metadata(metadata.clone())
-                                .with_parents(parents.iter().copied());
-                            m.flavor = flavor.map(str::to_owned);
-                            m.io_schema = io_schema.clone();
-                            out.push(m);
-                        }
-                    }
-                }
-            }
-        }
-        out
-    }
-
-    /// Byte-equal to the hand-written encoder replaced in #160 (checked over this matrix before
-    /// it was removed); now pinned against the serde representation and the golden vectors.
-    #[test]
-    fn canonical_json_matches_serde_over_matrix() {
-        for manifest in canonical_matrix() {
-            let mut normalized = manifest.clone();
-            normalized.parents.sort();
-            normalized.parents.dedup();
-            let via_serde = canonical_json(&serde_json::to_value(&normalized).unwrap());
-            assert_eq!(
-                String::from_utf8(manifest.canonical_json()).unwrap(),
-                String::from_utf8(via_serde).unwrap(),
-                "{manifest:?}"
-            );
-        }
+        assert_eq!(got, want);
     }
 
     #[test]

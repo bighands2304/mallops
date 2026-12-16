@@ -553,7 +553,7 @@ mod tests {
         for bad in ["prep.v2", "a b", ""] {
             let p = pipe(vec![(bad, node("t/src", &[]))], None);
             let path = format!("blocks.{bad}");
-            assert_eq!(paths(&p), [path.clone()], "id `{bad}`");
+            assert_eq!(paths(&p), std::slice::from_ref(&path), "id `{bad}`");
             assert!(msg(&p, &path).contains("invalid node id"), "id `{bad}`");
         }
         let p = pipe(vec![("Prep_1-b", node("t/src", &[]))], None);

@@ -1882,7 +1882,7 @@ See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-4</a>.</p>
 mapping <code>"baseline"</code>, <code>"&lt;feature&gt;.importance_mean"</code>, and <code>"&lt;feature&gt;.importance_std"</code> to finite
 <code>f64</code> values with keys sorted lexicographically. Because it uses the same flat <code>kind: metrics</code>
 layout as <a href="../evaluate/"><code>std/evaluate</code></a>, lineage sinks such as <a href="../lineage/#mlflow"><code>MlflowSink</code></a>
-log the baseline and every feature's importance automatically (MlflowSink drops keys it cannot log, such as those containing <code>=</code>, which one-hot columns <code>&lt;col&gt;=&lt;cat&gt;</code> produce):</p>
+log the baseline and every feature's importance automatically (one-hot keys <code>&lt;col&gt;=&lt;cat&gt;</code> are logged as <code>&lt;col&gt;_&lt;cat&gt;</code>, see <a href="../lineage/#mlflow">Keys</a>):</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"age.importance_mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.142</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"age.importance_std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.018</span><span class="p">,</span>

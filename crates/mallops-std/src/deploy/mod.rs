@@ -242,17 +242,15 @@ pub(crate) fn probe_addr(host: &str, port: u16) -> String {
 
 /// Fails fast, before anything is started: the host has a state directory (returned) and the
 /// token exists.
-pub(crate) fn preflight(
-    l: &Launcher,
+pub(crate) fn preflight<'a>(
+    l: &'a Launcher,
     cfg: &Common,
     ctx: &Context,
     block: &str,
-) -> Result<PathBuf, Error> {
-    let Some(state_dir) = l.state_dir.clone() else {
-        return Err(Error::Runtime(format!(
-            "{block} needs a pipeline file to locate its state"
-        )));
-    };
+) -> Result<&'a Path, Error> {
+    let state_dir = l.state_dir.as_deref().ok_or_else(|| {
+        Error::Runtime(format!("{block} needs a pipeline file to locate its state"))
+    })?;
     if let Some(name) = &cfg.auth_token_secret {
         ctx.secret(name)?;
     }
@@ -272,16 +270,20 @@ pub(crate) fn outcome(record: &Record) -> Result<BlockOutcome, Error> {
     ))
 }
 
-/// Writes `<state_dir>/<name>.json` atomically (temp file + rename): a crash never leaves a
-/// truncated record, which would block `gc --delete` and `deploy stop`.
+/// Writes `<state_dir>/<name>.json` atomically (temp file + rename): a process crash never
+/// leaves a truncated record, which would block `gc --delete` and `deploy stop` (no fsync: not
+/// power-loss safe).
 pub(crate) fn write_record(state_dir: &Path, record: &Record) -> Result<(), Error> {
     let path = state_file(state_dir, &record.name, "json");
     let bytes = serde_json::to_vec_pretty(record)
         .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
     let tmp = state_file(state_dir, &record.name, "json.tmp");
-    std::fs::write(&tmp, bytes)
-        .and_then(|()| std::fs::rename(&tmp, &path))
-        .map_err(|e| Error::Runtime(format!("{}: {e}", path.display())))
+    let fail = |p: &Path, e: std::io::Error| Error::Runtime(format!("{}: {e}", p.display()));
+    std::fs::write(&tmp, bytes).map_err(|e| fail(&tmp, e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        fail(&path, e)
+    })
 }
 
 /// Polls `GET /ready` until it reports `package`, for at most `timeout_secs`. `alive` runs before
@@ -397,6 +399,8 @@ pub async fn stop(state_dir: &Path, name: &str) -> Result<String, Error> {
 
 #[cfg(test)]
 mod tests {
+    use mallops_core::{CancelSource, MemorySecretProvider, MemoryStore, RunId};
+
     use super::*;
 
     fn common(name: &str, port: u16) -> Common {
@@ -415,26 +419,46 @@ mod tests {
     #[test]
     fn record_write_is_atomic() {
         let dir = tempfile::tempdir().unwrap();
-        let record = |package: &str| Record {
-            target: "local".into(),
-            name: "a".into(),
-            package: package.into(),
-            endpoint: "http://x".into(),
-            pid: None,
-            container: None,
-            image: None,
-            auth_token_secret: None,
-            trust_unsafe_flavors: false,
-        };
+        let record = |p: &str| common("a", 80).record("local", p);
+        let tmp = state_file(dir.path(), "a", "json.tmp");
         write_record(dir.path(), &record("p1")).unwrap();
         // The staging file cannot be created: the write fails and the old record stays intact.
-        std::fs::create_dir(state_file(dir.path(), "a", "json.tmp")).unwrap();
-        assert!(write_record(dir.path(), &record("p2")).is_err());
+        std::fs::create_dir(&tmp).unwrap();
+        let e = write_record(dir.path(), &record("p2")).unwrap_err();
+        assert!(e.to_string().contains("a.json.tmp"), "{e}");
         assert_eq!(read_record(dir.path(), "a").unwrap().unwrap().package, "p1");
-        std::fs::remove_dir(state_file(dir.path(), "a", "json.tmp")).unwrap();
+        std::fs::remove_dir(&tmp).unwrap();
+        // A truncated staging file left by an earlier crash is overwritten cleanly.
+        std::fs::write(&tmp, b"{\"na").unwrap();
         write_record(dir.path(), &record("p2")).unwrap();
         assert_eq!(read_record(dir.path(), "a").unwrap().unwrap().package, "p2");
-        assert!(!state_file(dir.path(), "a", "json.tmp").exists());
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn preflight_needs_a_state_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::new(
+            RunId::new(),
+            dir.path().to_path_buf(),
+            Arc::new(MemoryStore::new()),
+            serde_json::Value::Null,
+            CancelSource::new().token(),
+            Arc::new(MemorySecretProvider::default()),
+        );
+        let cfg = common("a", 80);
+        let launcher = |state_dir| Launcher::new("p".into(), vec![], state_dir, None);
+        let none = launcher(None);
+        let e = preflight(&none, &cfg, &ctx, "std/deploy.local").unwrap_err();
+        assert!(
+            matches!(&e, Error::Runtime(m) if m.contains("needs a pipeline file")),
+            "{e}"
+        );
+        let some = launcher(Some(dir.path().to_path_buf()));
+        assert_eq!(
+            preflight(&some, &cfg, &ctx, "std/deploy.local").unwrap(),
+            dir.path()
+        );
     }
 
     #[test]
@@ -455,6 +479,11 @@ mod tests {
         }
         assert!(ok(serde_json::json!({"name": "a", "ready_timeout_secs": 0})).is_err());
         assert!(ok(serde_json::json!({"name": "${secret:X}"})).is_err());
+        let e = ok(serde_json::json!({"name": "a", "host": "${secret:X}"})).unwrap_err();
+        assert!(
+            matches!(&e, Error::Config(m) if m.contains("auth_token_secret")),
+            "{e}"
+        );
     }
 
     #[test]

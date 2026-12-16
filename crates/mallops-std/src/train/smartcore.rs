@@ -44,16 +44,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::has_secret_ref;
-use crate::ingest::{
-    Column, ColumnType, DATA_FILE, blocking, meta_target, parse_config, read_parquet_batch,
-    resolve_target,
-};
+use crate::ingest::{Column, ColumnType, DATA_FILE, blocking, parse_config, read_parquet_batch};
 use crate::smartcore_model::{
     ALL_FLAVORS, Algorithm, FRAMEWORK_VERSION, MODEL_FILE, MODEL_SCHEMA_VERSION,
     MODEL_SCHEMA_VERSION_2, ModelClasses, ModelPayload, MulticlassLogisticPayload, NativeModel,
     Task, linear_value, logistic_logits, logistic_probability, native::Matrix,
 };
+use crate::{has_secret_ref, meta_target, resolve_target};
 use search::SearchConfig;
 
 /// Required input port: training features Parquet.

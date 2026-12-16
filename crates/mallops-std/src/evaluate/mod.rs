@@ -407,7 +407,7 @@ pub(crate) struct TestSet {
 }
 
 pub(crate) fn resolve_target(target: Option<&str>, manifest: &Manifest) -> Result<String, Error> {
-    crate::ingest::resolve_target(target, manifest, "test set")
+    crate::resolve_target(target, manifest, "test set")
 }
 
 pub(crate) fn load_test_set(

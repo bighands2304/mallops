@@ -327,36 +327,6 @@ pub(crate) fn schema_mismatch<S: AsRef<str>>(want: &[S], found: &[S]) -> Error {
     ))
 }
 
-/// Non-empty `metadata.target` string of `manifest`, if present.
-#[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
-pub(crate) fn meta_target(manifest: &Manifest) -> Option<&str> {
-    manifest
-        .metadata
-        .get("target")
-        .and_then(serde_json::Value::as_str)
-        .filter(|s| !s.is_empty())
-}
-
-/// Resolves the target column from `with.target` and `manifest.metadata["target"]`, failing if
-/// both are set and disagree or if neither is set; `what` labels the artifact in errors
-/// (e.g. `"input"` or `"test set"`).
-#[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
-pub(crate) fn resolve_target(
-    target: Option<&str>,
-    manifest: &Manifest,
-    what: &str,
-) -> Result<String, Error> {
-    match (target, meta_target(manifest)) {
-        (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
-            "with.target `{c}` differs from the {what}'s metadata target `{m}`"
-        ))),
-        (Some(t), _) | (None, Some(t)) => Ok(t.to_owned()),
-        (None, None) => Err(Error::Runtime(format!(
-            "target column not specified in `with.target` or {what} manifest metadata"
-        ))),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -409,33 +379,6 @@ mod tests {
             );
             assert_eq!(ColumnType::from_data_type(&ty.data_type()), Some(ty));
         }
-    }
-
-    #[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
-    #[test]
-    fn ingest_resolve_target_matches_overrides_and_errors() {
-        let bare = Manifest::new(ArtifactKind::Features, "parquet");
-        let with_y = bare
-            .clone()
-            .with_metadata_entry("target", serde_json::json!("y"));
-        let with_empty = bare
-            .clone()
-            .with_metadata_entry("target", serde_json::json!(""));
-
-        assert_eq!(resolve_target(Some("y"), &bare, "input").unwrap(), "y");
-        assert_eq!(resolve_target(None, &with_y, "input").unwrap(), "y");
-        assert_eq!(resolve_target(Some("y"), &with_y, "input").unwrap(), "y");
-
-        let diff = resolve_target(Some("x"), &with_y, "test set").unwrap_err();
-        assert_eq!(
-            diff.to_string(),
-            "runtime error: with.target `x` differs from the test set's metadata target `y`"
-        );
-        let missing = resolve_target(None, &with_empty, "input").unwrap_err();
-        assert_eq!(
-            missing.to_string(),
-            "runtime error: target column not specified in `with.target` or input manifest metadata"
-        );
     }
 
     #[cfg(feature = "_read_parquet")]

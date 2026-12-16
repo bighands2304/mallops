@@ -64,8 +64,8 @@ impl Svc {
             .metadata()
             .get("authorization")
             .and_then(|v| v.to_str().ok());
-        let _permit = self.guard.check(bearer)?;
-        let value = answer(&self.handle, &req.into_inner().json).await?;
+        let permit = Arc::new(self.guard.check(bearer)?);
+        let value = answer(&self.handle, req.into_inner().json.into(), permit).await?;
         serde_json::to_vec(&value).map_err(|e| internal(Error::Runtime(e.to_string())))
     }
 }

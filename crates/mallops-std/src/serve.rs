@@ -9,7 +9,8 @@
 //! Endpoints:
 //! - `GET /health` → `200 {"status":"ok","package":ID,"flavor":F,"pid":PID}` (`pid` is the server's process id; `package` and `flavor` are
 //!   `null` until the first package is loaded); no auth, timeout or concurrency limit, so a
-//!   liveness probe never gets `503` from a busy server.
+//!   liveness probe never gets `503` from a busy server. `/predict` parses, transforms and
+//!   predicts on blocking threads, so a CPU-bound predictor does not stall the probes.
 //! - `GET /ready` → `503 {"status":"loading"}` until the first package is loaded, then
 //!   `200 {"status":"ready","package":ID,"flavor":F}` (also during a hot swap); same exemptions
 //!   as `/health`.
@@ -19,7 +20,8 @@
 //!   predictor. Errors are `{"error": msg}`: `400` bad JSON or transform input, `401` missing or
 //!   wrong `Authorization: Bearer` token, `413` body over [`ServeOptions::max_body_bytes`], `503`
 //!   concurrency limit reached or no package loaded yet, `504` timeout, `500` predictor failure
-//!   (generic message).
+//!   (generic message). A `504` does not stop the computation: the request keeps its
+//!   concurrency slot until the computation ends.
 //!
 //! Dynamic batching ([`ServeOptions::max_batch_size`] > 1): `/predict` rows are queued and one
 //! task calls the predictor once per batch (flushed at `max_batch_size` rows or
@@ -40,7 +42,7 @@ use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::Router;
+use axum::{Extension, Router};
 use axum::body::{Bytes, HttpBody};
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Request, State};
@@ -52,7 +54,8 @@ use axum::routing::{get, post};
 use mallops_core::Manifest;
 use mallops_core::{ArtifactId, ArtifactStore, Error, Secret};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Semaphore, SemaphorePermit, mpsc, oneshot, watch};
+use tokio::runtime::Handle;
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
 
 #[cfg(feature = "preprocess-tabular")]
@@ -179,7 +182,15 @@ struct Entry {
     state: Arc<LoadedState>,
     inputs: Vec<PredictInput>,
     reply: oneshot::Sender<Result<Vec<PredictInput>, Error>>,
+    /// Held until the entry is answered or skipped, even if its caller timed out.
+    _permit: Permit,
 }
+
+/// A `/predict` concurrency slot. Shared so that the work outliving a timed-out request (a
+/// blocking thread, an entry in the batch queue) keeps it until that work ends: otherwise a `504`
+/// would free the slot while the computation goes on, and the limit would no longer bound CPU and
+/// memory.
+type Permit = Arc<OwnedSemaphorePermit>;
 
 /// State shared by the server and its [`ServeHandle`]s.
 struct Shared {
@@ -265,7 +276,7 @@ impl ServeHandle {
 /// Limits of `/predict`, outside the swapped state.
 struct Guard {
     timeout: Duration,
-    permits: Semaphore,
+    permits: Arc<Semaphore>,
     /// BLAKE3 of the token: `Hash` equality is constant-time.
     token: Option<blake3::Hash>,
 }
@@ -346,7 +357,7 @@ impl Server {
             })),
             guard: Arc::new(Guard {
                 timeout: opts.timeout,
-                permits: Semaphore::new(opts.max_concurrency),
+                permits: Arc::new(Semaphore::new(opts.max_concurrency)),
                 token,
             }),
             max_body_bytes: opts.max_body_bytes,
@@ -443,8 +454,8 @@ struct ReqBytes(usize);
 async fn guard(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Response {
     let start = Instant::now();
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
-    // ponytail: the timeout is not preemptive for predictors that compute synchronously inside
-    // their future (smartcore); spawn_blocking with the permit moved in if CPU-heavy models need it.
+    // The timeout drops the request, not its computation: that goes on on a blocking thread
+    // (or in the batch queue) with the permit, see `Permit`.
     let resp = match tokio::time::timeout(g.timeout, admit(&g, req, next)).await {
         Ok(r) => r,
         Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "request timed out"),
@@ -461,12 +472,12 @@ async fn guard(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Respons
     resp
 }
 
-async fn admit(g: &Guard, req: Request, next: Next) -> Response {
+async fn admit(g: &Guard, mut req: Request, next: Next) -> Response {
     let bearer = req
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    let _permit = match g.check(bearer) {
+    let permit = match g.check(bearer) {
         Ok(p) => p,
         Err((status, msg)) => {
             let mut r = error(status, &msg);
@@ -477,21 +488,26 @@ async fn admit(g: &Guard, req: Request, next: Next) -> Response {
             return r;
         }
     };
+    // Handed to `predict`, which moves it into the work that may outlive the request.
+    req.extensions_mut().insert(Arc::new(permit));
     next.run(req).await
 }
 
 impl Guard {
     /// Auth (`bearer` = the `Authorization` value) then a concurrency permit, for both transports.
-    fn check(&self, bearer: Option<&str>) -> Result<SemaphorePermit<'_>, Fail> {
+    fn check(&self, bearer: Option<&str>) -> Result<OwnedSemaphorePermit, Fail> {
+        // The scheme is case-insensitive (RFC 7235).
         if let Some(want) = &self.token
             && !bearer
-                .and_then(|v| v.strip_prefix("Bearer "))
-                .is_some_and(|t| blake3::hash(t.as_bytes()) == *want)
+                .and_then(|v| v.split_once(' '))
+                .is_some_and(|(scheme, t)| {
+                    scheme.eq_ignore_ascii_case("bearer") && blake3::hash(t.as_bytes()) == *want
+                })
         {
             let msg = "missing or invalid bearer token";
             return Err((StatusCode::UNAUTHORIZED, msg.into()));
         }
-        self.permits.try_acquire().map_err(|_| {
+        Arc::clone(&self.permits).try_acquire_owned().map_err(|_| {
             let msg = "too many concurrent requests";
             (StatusCode::SERVICE_UNAVAILABLE, msg.into())
         })
@@ -520,50 +536,49 @@ async fn ready(State(h): State<ServeHandle>) -> Response {
     }
 }
 
-async fn predict(State(h): State<ServeHandle>, body: Result<Bytes, BytesRejection>) -> Response {
+async fn predict(
+    State(h): State<ServeHandle>,
+    Extension(permit): Extension<Permit>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
     let body = match body {
         Ok(b) => b,
         Err(r) => return error(r.status(), &r.body_text()),
     };
-    let mut resp = match answer(&h, &body).await {
+    let len = body.len();
+    let mut resp = match answer(&h, body, permit).await {
         Ok(v) => axum::Json(v).into_response(),
         Err((status, msg)) => error(status, &msg),
     };
-    resp.extensions_mut().insert(ReqBytes(body.len()));
+    resp.extensions_mut().insert(ReqBytes(len));
     resp
 }
 
-async fn answer(h: &ServeHandle, body: &[u8]) -> Result<Value, Fail> {
+/// The shared `/predict` logic of both transports; `permit` is moved into the work that may
+/// outlive the request.
+async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, Fail> {
     let state = h.current().ok_or_else(|| {
         (
             StatusCode::SERVICE_UNAVAILABLE,
             "package not loaded".to_owned(),
         )
     })?;
-    // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
-    // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")))?;
-    let (rows, single) = match value {
-        Value::Object(_) => (vec![value], true),
-        Value::Array(items) if items.iter().all(Value::is_object) => (items, false),
-        _ => {
-            let msg = "expected a JSON object or an array of objects";
-            return Err((StatusCode::BAD_REQUEST, msg.into()));
-        }
-    };
-    if rows.is_empty() {
+    let st = Arc::clone(&state);
+    let parsed = off(Arc::clone(&permit), move || parse(&st, &body))
+        .await
+        .map_err(internal)??;
+    let Some((inputs, single)) = parsed else {
         return Ok(json!([]));
-    }
-    let inputs = state.inputs(rows)?;
+    };
     let outputs = match &h.0.queue {
-        None => predict_rows(&state, inputs).await,
+        None => predict_off(state, inputs, permit).await,
         Some(queue) => {
             let (reply, rx) = oneshot::channel();
             let entry = Entry {
                 state,
                 inputs,
                 reply,
+                _permit: permit,
             };
             let stopped = || Error::Runtime("batcher stopped".into());
             match queue.send(entry).await {
@@ -585,6 +600,53 @@ async fn answer(h: &ServeHandle, body: &[u8]) -> Result<Value, Fail> {
     } else {
         Value::Array(values)
     })
+}
+
+/// The predictor inputs of a `/predict` body and whether it was a single object; `None` for an
+/// empty array.
+fn parse(state: &LoadedState, body: &[u8]) -> Result<Option<(Vec<PredictInput>, bool)>, Fail> {
+    // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
+    // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")))?;
+    let (rows, single) = match value {
+        Value::Object(_) => (vec![value], true),
+        Value::Array(items) if items.iter().all(Value::is_object) => (items, false),
+        _ => {
+            let msg = "expected a JSON object or an array of objects";
+            return Err((StatusCode::BAD_REQUEST, msg.into()));
+        }
+    };
+    if rows.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((state.inputs(rows)?, single)))
+}
+
+/// Runs `f` on a blocking thread and drops `hold` (a [`Permit`]) only when `f` returns: CPU-bound
+/// work (JSON, transform, synchronous predictors) does not stall the runtime's workers, so the
+/// probes and the timeouts keep running.
+async fn off<T: Send + 'static>(
+    hold: impl Send + 'static,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(move || {
+        let _hold = hold;
+        f()
+    })
+    .await
+    .map_err(|e| Error::Runtime(format!("prediction task: {e}")))
+}
+
+/// [`predict_rows`] through [`off`]; the async predictor is driven there by
+/// [`Handle::block_on`].
+async fn predict_off(
+    state: Arc<LoadedState>,
+    inputs: Vec<PredictInput>,
+    hold: impl Send + 'static,
+) -> Result<Vec<PredictInput>, Error> {
+    let rt = Handle::current();
+    off(hold, move || rt.block_on(predict_rows(&state, inputs))).await?
 }
 
 /// One predictor call; checks that it returns one output per input.
@@ -636,7 +698,8 @@ async fn batch_loop(mut rx: mpsc::Receiver<Entry>, max_rows: usize, max_delay: D
     }
 }
 
-/// Runs `batch` (all entries share a state) and answers each caller with its own rows.
+/// Runs `batch` (all entries share a state) and answers each caller with its own rows. The
+/// entries, and so their permits, live until their predictor call ends.
 async fn flush(mut batch: Vec<Entry>) {
     // Callers that already gave up (timeout) are skipped.
     batch.retain(|e| !e.reply.is_closed());
@@ -645,14 +708,14 @@ async fn flush(mut batch: Vec<Entry>) {
     }
     if batch.len() == 1 {
         let e = batch.remove(0);
-        let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
+        let _ = e.reply.send(predict_off(e.state, e.inputs, ()).await);
         return;
     }
     let state = Arc::clone(&batch[0].state);
     // ponytail: the rows are cloned to keep them for the one-by-one retry; avoid it if profiling
     // shows the copy matters.
     let all: Vec<PredictInput> = batch.iter().flat_map(|e| e.inputs.clone()).collect();
-    match predict_rows(&state, all).await {
+    match predict_off(state, all, ()).await {
         Ok(mut outputs) => {
             for e in batch {
                 let _ = e.reply.send(Ok(outputs.drain(..e.inputs.len()).collect()));
@@ -663,7 +726,7 @@ async fn flush(mut batch: Vec<Entry>) {
             tracing::debug!(error = %err, requests = batch.len(), "batch failed, retrying one by one");
             for e in batch {
                 if !e.reply.is_closed() {
-                    let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
+                    let _ = e.reply.send(predict_off(e.state, e.inputs, ()).await);
                 }
             }
         }
@@ -715,7 +778,8 @@ mod tests {
     }
 
     /// Answers `{"answer": <model payload>}`, read from disk at predict time (after sleeping the
-    /// row's `sleep_ms`), so a removed package dir fails the request; `fail` makes it error. A
+    /// row's `sleep_ms`, or blocking the thread for its `block_ms` like a CPU-bound predictor), so
+    /// a removed package dir fails the request; `fail` makes it error. A
     /// row's `id` is echoed back; `predict_batch` calls are counted.
     struct MockLoaded(PathBuf, Arc<AtomicUsize>);
 
@@ -727,6 +791,9 @@ mod tests {
                 };
                 if let Some(ms) = row.get("sleep_ms").and_then(Value::as_u64) {
                     tokio::time::sleep(Duration::from_millis(ms)).await;
+                }
+                if let Some(ms) = row.get("block_ms").and_then(Value::as_u64) {
+                    std::thread::sleep(Duration::from_millis(ms));
                 }
                 if row.get("fail").is_some() {
                     return Err(Error::Runtime("mock failure".into()));
@@ -1124,6 +1191,7 @@ mod tests {
             &[("Authorization", "Bearer wrong")][..],
             &[("Authorization", "Basic s3cret")][..],
             &[("Authorization", "Bearer ")][..],
+            &[("Authorization", "Bearer")][..],
         ] {
             let (status, head, body) = call(s.addr, "POST", "/predict", headers, "{}").await;
             assert_eq!(status, 401, "{headers:?}");
@@ -1139,6 +1207,12 @@ mod tests {
         let body = json!({ "note": marker }).to_string();
         let (status, v) = post(s.addr, &ok, &body).await;
         assert_eq!((status, v), (200, json!({"answer": "A"})));
+        // the scheme is case-insensitive
+        for scheme in ["bearer", "BEARER"] {
+            let auth = format!("{scheme} s3cret");
+            let (status, v) = post(s.addr, &[("Authorization", &auth)], "{}").await;
+            assert_eq!((status, v), (200, json!({"answer": "A"})), "{scheme}");
+        }
         // 400s carry the payload in serde/transform errors: still not logged
         let (status, v) = post(s.addr, &ok, &format!("{{\"{marker}\": ")).await;
         assert_eq!(status, 400);
@@ -1152,9 +1226,15 @@ mod tests {
         assert_eq!(status, 413);
         assert!(v["error"].is_string());
 
-        // timeout
-        let (status, v) = post(s.addr, &ok, r#"{"sleep_ms": 2000}"#).await;
+        // timeout; the computation goes on and keeps the only permit
+        let (status, v) = post(s.addr, &ok, r#"{"sleep_ms": 1000}"#).await;
         assert_eq!(status, 504, "{v}");
+        let (status, v) = post(s.addr, &ok, "{}").await;
+        assert_eq!(status, 503, "{v}");
+        // ... until it ends
+        while post(s.addr, &ok, "{}").await.0 == 503 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
 
         // concurrency: one slow request holds the only permit
         let addr = s.addr;
@@ -1187,6 +1267,20 @@ mod tests {
             assert!(text.contains(want), "missing {want} in logs:\n{text}");
         }
         assert!(!text.contains(marker), "payload logged:\n{text}");
+    }
+
+    /// One worker thread: a predictor that blocks its thread must not stall `/health`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn serve_http_health_during_blocking_prediction() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let s = serve(&store, &id, ServeOptions::default()).await;
+        let addr = s.addr;
+        let slow = tokio::spawn(async move { post(addr, &[], r#"{"block_ms": 2000}"#).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let h = tokio::time::timeout(Duration::from_secs(1), health(s.addr)).await;
+        assert_eq!(h.expect("/health stalled")["package"], json!(id));
+        assert_eq!(slow.await.unwrap(), (200, json!({"answer": "A"})));
     }
 
     #[tokio::test]
@@ -1527,6 +1621,7 @@ mod tests {
                     state: Arc::clone(&state),
                     inputs,
                     reply,
+                    _permit: Arc::new(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
                 },
                 rx,
             )
@@ -1819,11 +1914,17 @@ mod tests {
                 predict(s.addr, ok, &big).await.unwrap_err().0,
                 Code::OutOfRange
             );
-            // timeout
-            let (code, _) = predict(s.addr, ok, r#"{"sleep_ms": 2000}"#)
+            // timeout; the computation goes on and keeps the only permit
+            let (code, _) = predict(s.addr, ok, r#"{"sleep_ms": 1000}"#)
                 .await
                 .unwrap_err();
             assert_eq!(code, Code::DeadlineExceeded);
+            let (code, _) = predict(s.addr, ok, "{}").await.unwrap_err();
+            assert_eq!(code, Code::Unavailable);
+            // ... until it ends
+            while predict(s.addr, ok, "{}").await.is_err() {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
             // concurrency: one slow request holds the only permit
             let addr = s.addr;
             let slow = tokio::spawn(async move { predict(addr, ok, r#"{"sleep_ms": 200}"#).await });

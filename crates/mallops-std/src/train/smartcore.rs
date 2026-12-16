@@ -824,6 +824,25 @@ impl FittedModel for LinearFitted {
     }
 }
 
+fn values_target<'a>(y: &'a Target, algorithm: &str) -> Result<&'a Vec<f64>, Error> {
+    match y {
+        Target::Values(v) => Ok(v),
+        _ => Err(Error::Runtime(format!(
+            "internal error: {algorithm} requires numeric target"
+        ))),
+    }
+}
+
+/// A fitted single-output regression (`coef` is `nfeatures x 1`), checked finite.
+fn regression(intercept: f64, coef: &Matrix, nfeatures: usize) -> Result<LinearFitted, Error> {
+    let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef.get((j, 0))).collect();
+    check_finite_params(intercept, &coefficients)?;
+    Ok(LinearFitted::Regression {
+        intercept,
+        coefficients,
+    })
+}
+
 fn fit_linear_model(
     algorithm: &AlgorithmConfig,
     x: &Matrix,
@@ -886,11 +905,7 @@ fn fit_linear_model(
             }
         }
         AlgorithmConfig::Linear(hp) => {
-            let Target::Values(y_val) = y else {
-                return Err(Error::Runtime(
-                    "internal error: linear_regression requires numeric target".into(),
-                ));
-            };
+            let y_val = values_target(y, "linear_regression")?;
             if nrows < nfeatures + 1 {
                 return Err(Error::Runtime(format!(
                     "linear_regression requires at least n_features + 1 rows ({}), got {nrows}",
@@ -903,21 +918,10 @@ fn fit_linear_model(
             };
             let params = LinearRegressionParameters::default().with_solver(solver);
             let fitted = LinearRegression::fit(x, y_val, params).map_err(map_smartcore_err)?;
-            let intercept = *fitted.intercept();
-            let coef_mat = fitted.coefficients();
-            let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
-            check_finite_params(intercept, &coefficients)?;
-            Ok(LinearFitted::Regression {
-                intercept,
-                coefficients,
-            })
+            regression(*fitted.intercept(), fitted.coefficients(), nfeatures)
         }
         AlgorithmConfig::Ridge(hp) => {
-            let Target::Values(y_val) = y else {
-                return Err(Error::Runtime(
-                    "internal error: ridge requires numeric target".into(),
-                ));
-            };
+            let y_val = values_target(y, "ridge")?;
             let solver = match hp.solver {
                 RidgeSolver::Cholesky => RidgeRegressionSolverName::Cholesky,
                 RidgeSolver::Svd => RidgeRegressionSolverName::SVD,
@@ -927,42 +931,20 @@ fn fit_linear_model(
                 .with_solver(solver)
                 .with_normalize(hp.normalize);
             let fitted = RidgeRegression::fit(x, y_val, params).map_err(map_smartcore_err)?;
-            let intercept = *fitted.intercept();
-            let coef_mat = fitted.coefficients();
-            let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
-            check_finite_params(intercept, &coefficients)?;
-            Ok(LinearFitted::Regression {
-                intercept,
-                coefficients,
-            })
+            regression(*fitted.intercept(), fitted.coefficients(), nfeatures)
         }
         AlgorithmConfig::Lasso(hp) => {
-            let Target::Values(y_val) = y else {
-                return Err(Error::Runtime(
-                    "internal error: lasso requires numeric target".into(),
-                ));
-            };
+            let y_val = values_target(y, "lasso")?;
             let params = LassoParameters::default()
                 .with_alpha(hp.alpha)
                 .with_normalize(hp.normalize)
                 .with_tol(hp.tol)
                 .with_max_iter(hp.max_iter);
             let fitted = Lasso::fit(x, y_val, params).map_err(map_smartcore_err)?;
-            let intercept = *fitted.intercept();
-            let coef_mat = fitted.coefficients();
-            let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
-            check_finite_params(intercept, &coefficients)?;
-            Ok(LinearFitted::Regression {
-                intercept,
-                coefficients,
-            })
+            regression(*fitted.intercept(), fitted.coefficients(), nfeatures)
         }
         AlgorithmConfig::ElasticNet(hp) => {
-            let Target::Values(y_val) = y else {
-                return Err(Error::Runtime(
-                    "internal error: elastic_net requires numeric target".into(),
-                ));
-            };
+            let y_val = values_target(y, "elastic_net")?;
             let params = ElasticNetParameters::default()
                 .with_alpha(hp.alpha)
                 .with_l1_ratio(hp.l1_ratio)
@@ -970,14 +952,7 @@ fn fit_linear_model(
                 .with_tol(hp.tol)
                 .with_max_iter(hp.max_iter);
             let fitted = ElasticNet::fit(x, y_val, params).map_err(map_smartcore_err)?;
-            let intercept = *fitted.intercept();
-            let coef_mat = fitted.coefficients();
-            let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
-            check_finite_params(intercept, &coefficients)?;
-            Ok(LinearFitted::Regression {
-                intercept,
-                coefficients,
-            })
+            regression(*fitted.intercept(), fitted.coefficients(), nfeatures)
         }
         other => Err(Error::Runtime(format!(
             "internal error: `{}` is not a linear-family algorithm",

@@ -247,6 +247,7 @@ fn validate_non_neg_f64(name: &str, v: &mut f64) -> Result<(), Error> {
             "hyperparameters.{name} must be a finite number >= 0, got {v}"
         )));
     }
+    // `-0.0 == 0.0`: not a no-op, it canonicalizes `-0.0` so cache keys and metadata are stable.
     if *v == 0.0 {
         *v = 0.0;
     }
@@ -317,6 +318,7 @@ fn parse_algorithm(
                     hp.l1_ratio
                 )));
             }
+            // Canonicalize `-0.0`, see `validate_non_neg_f64`.
             if hp.l1_ratio == 0.0 {
                 hp.l1_ratio = 0.0;
             }

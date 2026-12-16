@@ -319,6 +319,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn all_flavors_matches_algorithm_flavors() {
+        use Algorithm::*;
+        let all = [
+            LogisticRegression,
+            LinearRegression,
+            Ridge,
+            Lasso,
+            ElasticNet,
+            DecisionTreeClassifier,
+            DecisionTreeRegressor,
+            RandomForestClassifier,
+            RandomForestRegressor,
+            ExtraTreesRegressor,
+            XgboostRegressor,
+            KnnClassifier,
+            KnnRegressor,
+            GaussianNb,
+            BernoulliNb,
+            Kmeans,
+        ];
+        let mut flavors: Vec<&str> = all.iter().map(|a| a.flavor()).collect();
+        flavors.sort_unstable();
+        flavors.dedup();
+        let mut listed = ALL_FLAVORS.to_vec();
+        listed.sort_unstable();
+        assert_eq!(flavors, listed);
+    }
+
+    #[test]
     fn shared_linear_rules() {
         assert_eq!(linear_value(1.0, &[2.0, 3.0], &[1.0, 1.0]).unwrap(), 6.0);
         assert!(linear_value(f64::INFINITY, &[], &[]).is_err());

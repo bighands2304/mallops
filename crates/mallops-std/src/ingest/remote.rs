@@ -599,4 +599,41 @@ mod tests {
         }));
         assert!(!format!("{store:?}").contains("s3cr3t"));
     }
+
+    #[tokio::test]
+    async fn ingest_remote_http_redirect_to_another_origin_drops_authorization() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        let target = serve(b"hello".to_vec()).await;
+        let redirector = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let raddr = redirector.local_addr().unwrap();
+        let location = target.url("/x");
+        tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = redirector.accept().await else {
+                    return;
+                };
+                let location = location.clone();
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        let remote = parse(&format!("http://{raddr}/f.txt"), None, Some(10), Some(10)).unwrap();
+        let auth = HeaderValue::from_static("Bearer s3cr3t-token");
+        let (store, key) = open_remote(&remote, Some(auth)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let _ = fetch(&*store, &key, &dir.path().join("source"), 10).await;
+        let reqs = target.requests.lock().unwrap();
+        assert!(!reqs.is_empty(), "the redirect was not followed");
+        assert!(
+            reqs.iter()
+                .all(|r| !r.to_lowercase().contains("authorization")),
+            "Authorization reached another origin: {reqs:?}"
+        );
+    }
 }

@@ -44,7 +44,8 @@ use crate::smartcore_model::{
 };
 
 use super::{
-    LoadedPredictor, PredictInput, Predictor, class_key, expect_model, feature_row, number,
+    LoadedPredictor, PredictInput, Predictor, blocking, class_key, expect_model, feature_row,
+    number,
 };
 
 mod cluster;
@@ -105,33 +106,33 @@ impl Predictor for SmartcorePredictor {
             let bytes = std::fs::read(&model_path)
                 .map_err(|e| Error::Runtime(format!("{}: {e}", model_path.display())))?;
             if flavor != FLAVOR_LOGISTIC && flavor != FLAVOR_LINEAR {
-                return load_native(flavor, parse(&bytes)?);
+                return load_native(flavor, parse(serde_json::from_slice(&bytes))?);
             }
             let loaded = if flavor == FLAVOR_LOGISTIC {
                 // One parse: the version is read off the same value the payload comes from.
-                let doc: Value = parse(&bytes)?;
-                match doc
-                    .get("v")
+                let doc: Value = parse(serde_json::from_slice(&bytes))?;
+                let v = doc.get("v");
+                match v
                     .and_then(Value::as_u64)
                     .and_then(|v| u32::try_from(v).ok())
                 {
                     Some(MODEL_SCHEMA_VERSION) => {
-                        LoadedSmartcore::from_payload(flavor, parse_value(doc)?)?
+                        LoadedSmartcore::from_payload(flavor, parse(serde_json::from_value(doc))?)?
                     }
-                    Some(MODEL_SCHEMA_VERSION_2) => {
-                        LoadedSmartcore::from_multiclass_logistic(parse_value(doc)?)?
-                    }
-                    v => {
+                    Some(MODEL_SCHEMA_VERSION_2) => LoadedSmartcore::from_multiclass_logistic(
+                        parse(serde_json::from_value(doc))?,
+                    )?,
+                    _ => {
                         return Err(bad(format!(
                             "unsupported model schema version {}, expected {MODEL_SCHEMA_VERSION} or {MODEL_SCHEMA_VERSION_2}",
-                            v.map_or_else(|| "(missing)".to_owned(), |v| v.to_string())
+                            v.map_or_else(|| "(missing)".to_owned(), Value::to_string)
                         )));
                     }
                 }
             } else {
-                LoadedSmartcore::from_payload(flavor, parse(&bytes)?)?
+                LoadedSmartcore::from_payload(flavor, parse(serde_json::from_slice(&bytes))?)?
             };
-            Ok(Box::new(loaded) as Box<dyn LoadedPredictor>)
+            Ok(Box::new(Arc::new(loaded)) as Box<dyn LoadedPredictor>)
         })
     }
 }
@@ -160,14 +161,9 @@ struct LoadedSmartcore {
     kind: LoadedKind,
 }
 
-/// Deserializes `model.json` bytes.
-fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
-    serde_json::from_slice(bytes).map_err(|e| bad(format!("invalid {MODEL_FILE}: {e}")))
-}
-
-/// Deserializes an already parsed `model.json`.
-fn parse_value<T: DeserializeOwned>(doc: Value) -> Result<T, Error> {
-    serde_json::from_value(doc).map_err(|e| bad(format!("invalid {MODEL_FILE}: {e}")))
+/// Maps a `model.json` deserialization result.
+fn parse<T>(r: serde_json::Result<T>) -> Result<T, Error> {
+    r.map_err(|e| bad(format!("invalid {MODEL_FILE}: {e}")))
 }
 
 fn bad(msg: impl Into<String>) -> Error {
@@ -377,7 +373,8 @@ impl LoadedPredictor for LoadedNative {
     fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
         Box::pin(async move {
             let rows = feature_row(&self.features, input)?;
-            let raw = predict_rows(self.model.as_ref(), rows, self.features.len())?;
+            let (model, n_features) = (Arc::clone(&self.model), self.features.len());
+            let raw = blocking(move || predict_rows(model.as_ref(), rows, n_features)).await?;
             self.outputs(raw)?
                 .pop()
                 .ok_or_else(|| bad("model returned no prediction"))
@@ -396,12 +393,8 @@ impl LoadedPredictor for LoadedNative {
             for input in inputs {
                 rows.extend(feature_row(&self.features, input)?);
             }
-            let model = Arc::clone(&self.model);
-            let n_features = self.features.len();
-            let raw =
-                tokio::task::spawn_blocking(move || predict_rows(model.as_ref(), rows, n_features))
-                    .await
-                    .map_err(|e| bad(format!("blocking task failed: {e}")))??;
+            let (model, n_features) = (Arc::clone(&self.model), self.features.len());
+            let raw = blocking(move || predict_rows(model.as_ref(), rows, n_features)).await?;
             self.outputs(raw)
         })
     }
@@ -659,16 +652,20 @@ impl LoadedSmartcore {
     }
 }
 
-impl LoadedPredictor for LoadedSmartcore {
+impl LoadedPredictor for Arc<LoadedSmartcore> {
     fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
-        Box::pin(async move { self.predict_sync(input) })
+        let this = Arc::clone(self);
+        Box::pin(blocking(move || this.predict_sync(input)))
     }
 
     fn predict_batch(
         &self,
         inputs: Vec<PredictInput>,
     ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
-        Box::pin(async move { inputs.into_iter().map(|i| self.predict_sync(i)).collect() })
+        let this = Arc::clone(self);
+        Box::pin(blocking(move || {
+            inputs.into_iter().map(|i| this.predict_sync(i)).collect()
+        }))
     }
 }
 
@@ -705,11 +702,8 @@ mod tests {
         assert!(matches!(r, Err(Error::Runtime(_))), "{r:?}");
     }
 
-    #[tokio::test]
-    async fn smartcore_predictor_native_dispatch() {
-        let predictor = SmartcorePredictor::new();
-        let art = model_artifact(Some(FLAVOR_KMEANS));
-        let valid = json!({
+    fn kmeans_json() -> Value {
+        json!({
             "v": 2,
             "algorithm": "kmeans",
             "features": ["x1"],
@@ -719,7 +713,31 @@ mod tests {
                 "centroids": [[0.0], [10.0]],
                 "_phantom_tx": null, "_phantom_ty": null, "_phantom_x": null, "_phantom_y": null,
             },
-        });
+        })
+    }
+
+    #[test]
+    fn smartcore_predictor_predicts_off_the_runtime() {
+        let p = SmartcorePredictor::new();
+        for (flavor, model, input) in [
+            (
+                FLAVOR_LOGISTIC,
+                valid_logistic_json(),
+                json!({"x1": 1.0, "flag": true}),
+            ),
+            (FLAVOR_KMEANS, kmeans_json(), json!({"x1": 1.0})),
+        ] {
+            let (art, dir) = (model_artifact(Some(flavor)), write_model(&model));
+            let load = p.load(&art, dir.path());
+            crate::predictor::assert_predicts_off_the_runtime(load, PredictInput::Json(input));
+        }
+    }
+
+    #[tokio::test]
+    async fn smartcore_predictor_native_dispatch() {
+        let predictor = SmartcorePredictor::new();
+        let art = model_artifact(Some(FLAVOR_KMEANS));
+        let valid = kmeans_json();
         // A valid wrapper reaches its family and loads.
         let dir = write_model(&valid);
         let r = predictor.load(&art, dir.path()).await.map(drop);
@@ -1026,6 +1044,15 @@ mod tests {
             let r = predictor.load(&log_art, dir.path()).await.map(drop);
             assert!(matches!(r, Err(Error::Runtime(_))), "mc case {i}: {r:?}");
         }
+        // A present but non-integer version is shown as is, not as "(missing)".
+        let mut m = valid_logistic_json();
+        m["v"] = json!("1");
+        let dir = write_model(&m);
+        let e = predictor.load(&log_art, dir.path()).await.map(drop);
+        assert!(
+            matches!(&e, Err(Error::Runtime(m)) if m.contains(r#"version "1""#)),
+            "{e:?}"
+        );
 
         // Non-finite intercept / coefficient in multiclass logistic.
         let base = MulticlassLogisticPayload {

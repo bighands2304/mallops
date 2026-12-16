@@ -768,22 +768,28 @@ mod tests {
     }
 
     #[test]
-    fn grid_over_the_limit_fails_in_parse_without_building_candidates() {
-        // 4 x 50 x 50 = 10 000 is accepted by the limit check; 4 x 50 x 51 is not.
-        let vals = |n: usize| (0..n).map(|i| json!(i)).collect::<Vec<_>>();
-        let over = json!({"grid": {"a": vals(4), "b": vals(50), "c": vals(51)}, "metric": "rmse"});
-        let err = super::SearchConfig::parse(&over, crate::smartcore_model::Algorithm::Ridge, None)
-            .unwrap_err();
-        assert!(
-            matches!(&err, Error::Config(m) if m.contains("10000 combinations")),
-            "{err}"
-        );
-        // A product overflowing usize is rejected too, not wrapped.
-        let huge = json!({"grid": (0..30).map(|i| (format!("k{i}"), Value::from(vals(100)))).collect::<serde_json::Map<_, _>>(), "metric": "rmse"});
-        assert!(
-            super::SearchConfig::parse(&huge, crate::smartcore_model::Algorithm::Ridge, None)
-                .is_err()
-        );
+    fn grid_limit_is_exact_and_overflow_is_rejected() {
+        use crate::smartcore_model::Algorithm::Ridge;
+        let parse = |grid: Value| {
+            super::SearchConfig::parse(&json!({"grid": grid, "metric": "rmse"}), Ridge, None)
+        };
+        let vals = |n: usize| (1..=n).map(|i| json!(i as f64)).collect::<Vec<_>>();
+        assert!(parse(json!({"alpha": vals(10_000)})).is_ok());
+        for grid in [
+            json!({"alpha": vals(10_001)}),
+            // 2^64 wraps to 0 with wrapping_mul: the limit check must not see that.
+            Value::Object(
+                (0..64)
+                    .map(|i| (format!("k{i}"), Value::from(vals(2))))
+                    .collect(),
+            ),
+        ] {
+            let err = parse(grid).unwrap_err();
+            assert!(
+                matches!(&err, Error::Config(m) if m.contains("10000 combinations")),
+                "{err}"
+            );
+        }
     }
 
     #[test]

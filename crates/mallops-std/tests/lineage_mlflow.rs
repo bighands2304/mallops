@@ -17,6 +17,7 @@ use mallops_std::MlflowSink;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
+use tokio::sync::Semaphore;
 
 /// Path of the MLflow API behind the tracking-URI prefix of the mock.
 const PREFIX: &str = "/prefix/mlflow/api/2.0/mlflow/";
@@ -35,6 +36,8 @@ enum Mode {
     Normal,
     /// Accepts and reads but never answers.
     Mute,
+    /// Like `Normal`, but every request waits for a permit of the gate.
+    Gated(Arc<Semaphore>),
     /// Answers every request with this status and body.
     Fail(u16, &'static str),
     /// The experiment exists (`7`).
@@ -110,6 +113,9 @@ async fn mock(mode: Mode) -> Mock {
                     r#"{"error_code":"RESOURCE_DOES_NOT_EXIST","message":"nope"}"#.to_owned(),
                 );
                 let mut location = String::new();
+                if let Mode::Gated(gate) = &mode {
+                    let _ = gate.acquire().await;
+                }
                 let (status, reply) = match &mode {
                     Mode::Mute => std::future::pending().await,
                     Mode::Fail(status, reply) => (*status, (*reply).to_owned()),
@@ -834,11 +840,8 @@ async fn lineage_mlflow_drain_waits_up_to_twice_the_timeout() {
     );
 }
 
-/// Swallows `Err`s (and `run_finished`) of `inner`, keeping them with the time `record` took.
-struct Lossy {
-    inner: MlflowSink,
-    errs: Mutex<Vec<(String, Duration)>>,
-}
+/// Swallows `run_finished`, so the queue is never flushed.
+struct Lossy(MlflowSink);
 
 impl LineageSink for Lossy {
     fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
@@ -846,11 +849,7 @@ impl LineageSink for Lossy {
             if matches!(event, LineageEvent::RunFinished { .. }) {
                 return Ok(());
             }
-            let t = Instant::now();
-            if let Err(e) = self.inner.record(event).await {
-                self.errs.lock().unwrap().push((e.to_string(), t.elapsed()));
-            }
-            Ok(())
+            self.0.record(event).await
         })
     }
 }
@@ -858,15 +857,13 @@ impl LineageSink for Lossy {
 #[tokio::test]
 async fn lineage_mlflow_full_queue_drops_are_counted_not_returned() {
     init_logs();
-    let lossy = Lossy {
-        inner: sink(&mock(Mode::Mute).await.uri, None, 1),
-        errs: Mutex::default(),
-    };
+    // A long timeout: the mute endpoint must not fail the first request before the queue fills.
+    let lossy = Lossy(sink(&mock(Mode::Mute).await.uri, None, 60));
     let dropped = || {
         let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
         logged.matches("events dropped").count()
     };
-    // Each pass queues a few dozen events; the mute endpoint drains at most one per second.
+    // Each pass queues a few dozen events; `check_sink` panics on any `Err` of `record`.
     for _ in 0..200 {
         check_sink(&lossy, |_| async { None }).await;
         if dropped() > 0 {
@@ -874,11 +871,68 @@ async fn lineage_mlflow_full_queue_drops_are_counted_not_returned() {
         }
     }
     assert_eq!(dropped(), 1, "queue never filled");
-    // More drops are only counted: no error for the runtime to log, no second warning.
-    check_sink(&lossy, |_| async { None }).await;
-    assert_eq!(dropped(), 1);
-    let errs = lossy.errs.lock().unwrap();
-    assert!(errs.is_empty(), "{errs:?}");
+}
+
+const QUEUE_LEN: usize = 1024;
+
+/// Records the events of `check_sink`.
+struct Capture(Mutex<Vec<LineageEvent>>);
+
+impl LineageSink for Capture {
+    fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
+        Box::pin(async move {
+            self.0.lock().unwrap().push(event.clone());
+            Ok(())
+        })
+    }
+}
+
+/// A `RunStarted` and the `RunFinished` of the same run (events cannot be built outside the core).
+async fn start_and_finish() -> (LineageEvent, LineageEvent) {
+    let capture = Capture(Mutex::default());
+    check_sink(&capture, |_| async { None }).await;
+    let events = capture.0.into_inner().unwrap();
+    let find =
+        |wanted: fn(&LineageEvent) -> bool| events.iter().find(|e| wanted(e)).unwrap().clone();
+    (
+        find(|e| matches!(e, LineageEvent::RunStarted { .. })),
+        find(|e| matches!(e, LineageEvent::RunFinished { .. })),
+    )
+}
+
+/// Runs `first` against a gated endpoint: its request is held while the queue is filled with
+/// `drops` more events than it holds (all counted as dropped), then the gate opens and
+/// `RunFinished` drains everything; the answers are all 200, so only the drops can be failures.
+async fn fill_queue_then_finish(
+    sink: &dyn LineageSink,
+    gate: &Semaphore,
+    seen: &Captured,
+    drops: usize,
+) {
+    let (started, finished) = start_and_finish().await;
+    sink.record(&started).await.unwrap();
+    while seen.lock().unwrap().is_empty() {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    for _ in 0..QUEUE_LEN + drops {
+        sink.record(&started).await.unwrap();
+    }
+    gate.add_permits(1 << 20);
+    sink.record(&finished).await.unwrap();
+}
+
+#[tokio::test]
+async fn lineage_mlflow_full_queue_drops_reach_the_final_warning() {
+    init_logs();
+    let gate = Arc::new(Semaphore::new(0));
+    let m = mock(Mode::Gated(Arc::clone(&gate))).await;
+    fill_queue_then_finish(&sink(&m.uri, None, 60), &gate, &m.reqs, 7).await;
+    let logged = String::from_utf8(LOG.with(|l| l.borrow().clone())).unwrap();
+    assert_eq!(logged.matches("events dropped").count(), 1, "{logged}");
+    assert!(
+        logged.contains("mlflow: 7 events failed to deliver"),
+        "{logged}"
+    );
 }
 
 #[test]

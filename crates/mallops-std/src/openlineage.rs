@@ -39,7 +39,7 @@ struct Target {
 /// One tokio runtime per sink: the worker is spawned on the runtime of the first `record`.
 pub struct OpenLineageSink {
     target: Arc<Target>,
-    /// Failed POSTs since the last drain.
+    /// Failed POSTs and events dropped on a full queue since the last drain.
     failed: Arc<AtomicU64>,
     namespace: String,
     pipeline: String,
@@ -204,17 +204,14 @@ impl LineageSink for OpenLineageSink {
             };
             let body = serde_json::to_vec(&ol)
                 .map_err(|e| Error::Runtime(format!("cannot serialize lineage event: {e}")))?;
-            let flush = (v["event"] == "run_finished").then_some(Msg::Flush);
             let tx = self.sender();
-            crate::enqueue(
-                "openlineage",
-                tx,
-                &self.failed,
-                self.timeout,
-                Msg::Event(body),
-                flush,
-            )
-            .await;
+            let msg = Msg::Event(body);
+            if v["event"] == "run_finished" {
+                let (f, t) = (&self.failed, self.timeout);
+                crate::enqueue_and_drain("openlineage", tx, f, t, msg, Msg::Flush).await;
+            } else {
+                crate::try_enqueue("openlineage", tx, &self.failed, msg);
+            }
             Ok(())
         })
     }

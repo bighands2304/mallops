@@ -169,10 +169,14 @@ impl MlflowSink {
 impl LineageSink for MlflowSink {
     fn record<'a>(&'a self, event: &'a LineageEvent) -> BoxFuture<'a, Result<(), Error>> {
         Box::pin(async move {
-            let flush = matches!(event, LineageEvent::RunFinished { .. }).then_some(Msg::Flush);
             let tx = self.sender();
             let msg = Msg::Event(Box::new(event.clone()));
-            crate::enqueue("mlflow", tx, &self.failed, self.timeout, msg, flush).await;
+            if matches!(event, LineageEvent::RunFinished { .. }) {
+                let (f, t) = (&self.failed, self.timeout);
+                crate::enqueue_and_drain("mlflow", tx, f, t, msg, Msg::Flush).await;
+            } else {
+                crate::try_enqueue("mlflow", tx, &self.failed, msg);
+            }
             Ok(())
         })
     }
@@ -626,7 +630,7 @@ fn read_metrics_file(file: &std::path::Path) -> Vec<(String, f64)> {
 }
 
 /// Params and metrics not sent: names MLflow rejects, and repeats of a name already sent.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 struct Dropped {
     invalid: u64,
     duplicate: u64,
@@ -654,12 +658,13 @@ fn keep_valid<V>(
             let key = map_key(&key);
             if !valid_key(&key) {
                 dropped.invalid += 1;
+                None
             } else if !seen.insert(key.clone()) {
                 dropped.duplicate += 1;
+                None
             } else {
-                return Some(entity(key, v));
+                Some(entity(key, v))
             }
-            None
         })
         .collect();
     (entities, dropped)
@@ -785,26 +790,14 @@ mod tests {
         let keys: Vec<_> = out.iter().map(|e| e["key"].as_str().unwrap()).collect();
         assert_eq!(keys, ["c_x.importance_mean", "a_b", "__"]);
         assert_eq!(out[1]["value"], 2); // the first one wins
-        assert_eq!(
-            dropped,
-            Dropped {
-                invalid: 1,
-                duplicate: 1
-            }
-        );
+        assert_eq!((dropped.invalid, dropped.duplicate), (1, 1));
     }
 
     #[test]
     fn params_are_flattened_truncated_filtered_and_deduplicated() {
         let with = json!({"a": {"b": 1, "c": "x"}, "a.b": 9, "bad//key": 2, "list": [1, 2], "long": "y".repeat(600)});
         let (params, dropped) = flatten(Some(&with));
-        assert_eq!(
-            dropped,
-            Dropped {
-                invalid: 1,
-                duplicate: 1
-            }
-        ); // `a//b` and the second `a.b`
+        assert_eq!((dropped.invalid, dropped.duplicate), (1, 1)); // `bad//key` and the second `a.b`
         let get = |k: &str| {
             params
                 .iter()

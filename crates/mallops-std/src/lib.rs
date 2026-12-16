@@ -154,31 +154,34 @@ pub(crate) fn http_client(timeout: std::time::Duration) -> Result<reqwest::Clien
         .map_err(|_| Error::Config("cannot build the HTTP client".into()))
 }
 
-/// Hands `msg` to the worker of a lineage sink; always `Ok` (best effort, never returns a delivery
-/// failure).
-///
-/// Without `flush`, `msg` is queued without waiting; a full queue or a stopped worker drops it,
-/// counts it in `failed` (the worker reports and resets the count at the next flush) and logs only
-/// the first failure. With `flush` (the last event of a run) it waits for `msg` and the flush
-/// marker to be processed, for at most `2 × timeout`.
+/// Queues `msg` without waiting; a full queue or a stopped worker drops it, counts it in `failed`
+/// and logs only the first drop.
 #[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
-pub(crate) async fn enqueue<M>(
+pub(crate) fn try_enqueue<M>(
+    sink: &str,
+    tx: &tokio::sync::mpsc::Sender<M>,
+    failed: &std::sync::atomic::AtomicU64,
+    msg: M,
+) {
+    use std::sync::atomic::Ordering;
+    if tx.try_send(msg).is_err() && failed.fetch_add(1, Ordering::Relaxed) == 0 {
+        tracing::warn!(
+            "{sink}: queue full or worker stopped, events dropped; further drops are only counted"
+        );
+    }
+}
+
+/// Queues `msg` and the flush marker, waiting at most `2 × timeout` for the worker to process
+/// both; if it does not, reports the failures counted so far, since the worker will not.
+#[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
+pub(crate) async fn enqueue_and_drain<M>(
     sink: &str,
     tx: &tokio::sync::mpsc::Sender<M>,
     failed: &std::sync::atomic::AtomicU64,
     timeout: std::time::Duration,
     msg: M,
-    flush: Option<impl FnOnce(tokio::sync::oneshot::Sender<()>) -> M>,
+    flush: impl FnOnce(tokio::sync::oneshot::Sender<()>) -> M,
 ) {
-    use std::sync::atomic::Ordering;
-    let Some(flush) = flush else {
-        if tx.try_send(msg).is_err() && failed.fetch_add(1, Ordering::Relaxed) == 0 {
-            tracing::warn!(
-                "{sink}: queue full or worker stopped, events dropped; further drops are only counted"
-            );
-        }
-        return;
-    };
     let (done_tx, done_rx) = tokio::sync::oneshot::channel();
     let drained = tokio::time::timeout(timeout.saturating_mul(2), async {
         tx.send(msg).await.ok()?;
@@ -187,6 +190,10 @@ pub(crate) async fn enqueue<M>(
     })
     .await;
     if !matches!(drained, Ok(Some(()))) {
+        let n = failed.swap(0, std::sync::atomic::Ordering::Relaxed);
+        if n > 0 {
+            tracing::warn!("{sink}: {n} events failed to deliver");
+        }
         tracing::warn!(
             "{sink}: {} events may be undelivered",
             tx.max_capacity() - tx.capacity()
@@ -284,17 +291,29 @@ mod tests {
 
     #[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
     #[tokio::test]
-    async fn enqueue_counts_drops_on_a_full_queue() {
+    async fn try_enqueue_counts_drops_on_a_full_queue() {
         use std::sync::atomic::{AtomicU64, Ordering};
-        use std::time::Duration;
 
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         let failed = AtomicU64::default();
         for _ in 0..4 {
-            let none: Option<fn(_) -> u8> = None;
-            super::enqueue("t", &tx, &failed, Duration::from_secs(1), 0u8, none).await;
+            super::try_enqueue("t", &tx, &failed, 0u8);
         }
         assert_eq!(failed.load(Ordering::Relaxed), 3); // one queued, three dropped
+    }
+
+    #[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
+    #[tokio::test]
+    async fn enqueue_and_drain_reports_and_resets_the_count_when_the_worker_is_gone() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::Duration;
+
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        drop(rx);
+        let failed = AtomicU64::new(3);
+        let flush = |_: tokio::sync::oneshot::Sender<()>| 0u8;
+        super::enqueue_and_drain("t", &tx, &failed, Duration::from_secs(1), 0u8, flush).await;
+        assert_eq!(failed.load(Ordering::Relaxed), 0);
     }
 
     #[test]

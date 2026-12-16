@@ -157,7 +157,7 @@ The mapping is 1:1 and stateless: each mallops event becomes one OpenLineage eve
   of `record`: the first one is logged as a `tracing::warn!`, all are counted in the final warning (only the HTTP
   status or error kind, never a body).
 - On `run_finished` the sink waits for the queue to drain, for at most twice `timeout_secs`; if it expires, a warning
-  says how many events may be undelivered. The run is never failed.
+  says how many events may be undelivered (preceded by the failed and dropped count, if any). The run is never failed.
 - Events can therefore be lost: on Ctrl-C, when the endpoint is down or slow, or when `Runtime::run` returns `Err`
   before `run_finished`. Use the `json` or `sqlite` sink for a complete local record.
 - The worker is a task spawned lazily, at the first event, on the tokio runtime of the caller; do not reuse a sink on a
@@ -230,7 +230,7 @@ are sent in milliseconds since the epoch.
   character outside `A-Za-z0-9_-. /` replaced by `_` (one `_` per character, also non-ASCII), so the one-hot column
   `contract=month` is logged as `contract_month`. Names that collide after the mapping keep the first one, and names
   that are still invalid (longer than 250 characters, empty `/` segments, `.` or `..` segments) are dropped; dropped
-  names are counted apart from failed deliveries (one warning at the end of the run). The store, the lineage events and
+  names are counted apart from failed deliveries (at the end of the run, one warning for the names still invalid and one for the duplicates, which also covers a repeated metric name). The store, the lineage events and
   the other sinks keep the original names.
 - **Limits**: `mallops.inputs` and `mallops.outputs` are truncated to 5000 characters; a `metrics.json` larger than 1 MiB is ignored (the whole artifact is still fetched from the store first); non-numeric
   or non-finite values are skipped.

@@ -737,72 +737,42 @@ impl Manifest {
     /// `parents` sorted lexicographically and deduplicated.
     #[must_use]
     pub fn canonical_json(&self) -> Vec<u8> {
-        let mut out = String::new();
-        out.push('{');
+        use serde_json::Value;
 
-        let mut first = true;
-        let mut push_key = |out: &mut String, key: &str| {
-            if !first {
-                out.push(',');
-            }
-            first = false;
-            write_json_string(out, key);
-            out.push(':');
-        };
+        // Built by hand instead of `serde_json::to_value`, whose error path would need a fallback
+        // that silently changes the id. Exhaustive: a new field must be added here (ADR-0007 D1).
+        let Self {
+            schema_version,
+            kind,
+            format,
+            flavor,
+            io_schema,
+            metadata,
+            parents,
+        } = self;
+        let mut parents = parents.clone();
+        parents.sort();
+        parents.dedup();
 
-        if let Some(ref flavor) = self.flavor {
-            push_key(&mut out, "flavor");
-            write_json_string(&mut out, flavor);
+        let mut map = serde_json::Map::new();
+        if let Some(flavor) = flavor {
+            map.insert("flavor".to_owned(), Value::from(flavor.as_str()));
         }
-
-        push_key(&mut out, "format");
-        write_json_string(&mut out, &self.format);
-
-        let io_schema = if io_schema_absent(&self.io_schema) {
-            None
-        } else {
-            self.io_schema.as_ref()
-        };
-        if let Some(io_schema) = io_schema {
-            push_key(&mut out, "io_schema");
-            write_canonical_value(&mut out, io_schema);
+        map.insert("format".to_owned(), Value::from(format.as_str()));
+        if let Some(io_schema) = io_schema.as_ref().filter(|v| !v.is_null()) {
+            map.insert("io_schema".to_owned(), io_schema.clone());
         }
-
-        push_key(&mut out, "kind");
-        write_json_string(&mut out, self.kind.as_str());
-
-        push_key(&mut out, "metadata");
-        out.push('{');
-        for (idx, (key, val)) in self.metadata.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            write_json_string(&mut out, key);
-            out.push(':');
-            write_canonical_value(&mut out, val);
-        }
-        out.push('}');
-
-        push_key(&mut out, "parents");
-        let mut sorted_parents = self.parents.clone();
-        sorted_parents.sort();
-        sorted_parents.dedup();
-        out.push('[');
-        for (idx, parent) in sorted_parents.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            out.push('"');
-            let _ = write!(out, "{parent}");
-            out.push('"');
-        }
-        out.push(']');
-
-        push_key(&mut out, "schema_version");
-        let _ = write!(out, "{}", self.schema_version);
-
-        out.push('}');
-        out.into_bytes()
+        map.insert("kind".to_owned(), Value::from(kind.as_str()));
+        map.insert(
+            "metadata".to_owned(),
+            Value::Object(metadata.clone().into_iter().collect()),
+        );
+        map.insert(
+            "parents".to_owned(),
+            parents.iter().map(|p| Value::from(p.to_hex())).collect(),
+        );
+        map.insert("schema_version".to_owned(), Value::from(*schema_version));
+        canonical_json(&Value::Object(map))
     }
 }
 
@@ -1120,6 +1090,155 @@ mod tests {
                 serde_json::from_slice(&minimal.canonical_json()).unwrap();
             let serde_minimal = serde_json::to_value(&minimal).unwrap();
             assert_eq!(canonical_minimal, serde_minimal);
+        }
+    }
+
+    /// The hand-written `Manifest::canonical_json` replaced in #160, kept verbatim as the
+    /// reference of the equivalence test.
+    fn legacy_canonical_json(m: &Manifest) -> Vec<u8> {
+        let mut out = String::new();
+        out.push('{');
+
+        let mut first = true;
+        let mut push_key = |out: &mut String, key: &str| {
+            if !first {
+                out.push(',');
+            }
+            first = false;
+            write_json_string(out, key);
+            out.push(':');
+        };
+
+        if let Some(ref flavor) = m.flavor {
+            push_key(&mut out, "flavor");
+            write_json_string(&mut out, flavor);
+        }
+
+        push_key(&mut out, "format");
+        write_json_string(&mut out, &m.format);
+
+        let io_schema = if io_schema_absent(&m.io_schema) {
+            None
+        } else {
+            m.io_schema.as_ref()
+        };
+        if let Some(io_schema) = io_schema {
+            push_key(&mut out, "io_schema");
+            write_canonical_value(&mut out, io_schema);
+        }
+
+        push_key(&mut out, "kind");
+        write_json_string(&mut out, m.kind.as_str());
+
+        push_key(&mut out, "metadata");
+        out.push('{');
+        for (idx, (key, val)) in m.metadata.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            write_json_string(&mut out, key);
+            out.push(':');
+            write_canonical_value(&mut out, val);
+        }
+        out.push('}');
+
+        push_key(&mut out, "parents");
+        let mut sorted_parents = m.parents.clone();
+        sorted_parents.sort();
+        sorted_parents.dedup();
+        out.push('[');
+        for (idx, parent) in sorted_parents.iter().enumerate() {
+            if idx > 0 {
+                out.push(',');
+            }
+            out.push('"');
+            let _ = write!(out, "{parent}");
+            out.push('"');
+        }
+        out.push(']');
+
+        push_key(&mut out, "schema_version");
+        let _ = write!(out, "{}", m.schema_version);
+
+        out.push('}');
+        out.into_bytes()
+    }
+
+    /// Manifests covering every branch of the canonical encoding: all kinds, `flavor`
+    /// absent/present, `io_schema` absent/`null`/object, empty/unsorted/duplicate `parents`,
+    /// and metadata with unicode, escapes and numbers of every `serde_json` representation.
+    fn canonical_matrix() -> Vec<Manifest> {
+        let kinds = [
+            ArtifactKind::Dataset,
+            ArtifactKind::Features,
+            ArtifactKind::Transform,
+            ArtifactKind::Model,
+            ArtifactKind::Metrics,
+            ArtifactKind::Package,
+            ArtifactKind::Blob,
+        ];
+        let flavors = [None, Some("sklearn-pickle"), Some("flävor \"q\" \u{1F600}")];
+        let io_schemas = [
+            None,
+            Some(serde_json::Value::Null),
+            Some(json!({"outputs": [{"name": "y"}], "inputs": [{"name": "é", "dtype": "f32"}]})),
+        ];
+        let parents = [
+            vec![],
+            vec![parent_b(), parent_a()],
+            vec![parent_b(), parent_a(), parent_b(), parent_a()],
+        ];
+        let metadata = [
+            BTreeMap::new(),
+            BTreeMap::from([
+                ("zeta".to_owned(), json!("ünïcødé \u{2028} \u{1F680}")),
+                ("ключ".to_owned(), json!("\u{0}\u{1f}\t\n\r\"\\/\u{7f}")),
+                (
+                    "a b".to_owned(),
+                    json!({"y": [1, "two", null, false], "x": {"b": 2, "a": 1}}),
+                ),
+            ]),
+            BTreeMap::from([
+                ("int".to_owned(), json!(-42)),
+                ("u64".to_owned(), json!(u64::MAX)),
+                ("i64".to_owned(), json!(i64::MIN)),
+                ("float".to_owned(), json!(1.5)),
+                ("whole".to_owned(), json!(1.0)),
+                ("big".to_owned(), json!(1e21_f64)),
+                ("tiny".to_owned(), json!(1e-7_f64)),
+                ("neg_zero".to_owned(), json!(-0.0_f64)),
+                ("nested".to_owned(), json!([0.1, [2, {"k": 3.25}]])),
+            ]),
+        ];
+
+        let mut out = Vec::new();
+        for kind in kinds {
+            for flavor in flavors {
+                for io_schema in &io_schemas {
+                    for parents in &parents {
+                        for metadata in &metadata {
+                            let mut m = Manifest::new(kind, "pär\"quet")
+                                .with_metadata(metadata.clone())
+                                .with_parents(parents.iter().copied());
+                            m.flavor = flavor.map(str::to_owned);
+                            m.io_schema = io_schema.clone();
+                            out.push(m);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn canonical_json_matches_legacy_encoder() {
+        for manifest in canonical_matrix() {
+            assert_eq!(
+                String::from_utf8(manifest.canonical_json()).unwrap(),
+                String::from_utf8(legacy_canonical_json(&manifest)).unwrap(),
+                "{manifest:?}"
+            );
         }
     }
 

@@ -34,7 +34,6 @@ use std::sync::Arc;
 use ::smartcore::error::Failed;
 use ::smartcore::linalg::basic::matrix::DenseMatrix;
 use mallops_core::{Artifact, BoxFuture, Error};
-use serde::Deserialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Map, Number, Value, json};
 
@@ -106,38 +105,31 @@ impl Predictor for SmartcorePredictor {
             let bytes = std::fs::read(&model_path)
                 .map_err(|e| Error::Runtime(format!("{}: {e}", model_path.display())))?;
             if flavor != FLAVOR_LOGISTIC && flavor != FLAVOR_LINEAR {
-                let model: NativeModel = serde_json::from_slice(&bytes)
-                    .map_err(|e| Error::Runtime(format!("invalid {MODEL_FILE}: {e}")))?;
-                return load_native(flavor, model);
+                return load_native(flavor, parse(&bytes)?);
             }
             let loaded = if flavor == FLAVOR_LOGISTIC {
-                #[derive(Deserialize)]
-                struct SchemaVersion {
-                    v: u32,
-                }
-                let version: SchemaVersion = serde_json::from_slice(&bytes)
-                    .map_err(|e| Error::Runtime(format!("invalid {MODEL_FILE}: {e}")))?;
-                match version.v {
-                    MODEL_SCHEMA_VERSION => {
-                        let payload: ModelPayload = serde_json::from_slice(&bytes)
-                            .map_err(|e| Error::Runtime(format!("invalid {MODEL_FILE}: {e}")))?;
-                        LoadedSmartcore::from_payload(flavor, payload)?
+                // One parse: the version is read off the same value the payload comes from.
+                let doc: Value = parse(&bytes)?;
+                match doc
+                    .get("v")
+                    .and_then(Value::as_u64)
+                    .and_then(|v| u32::try_from(v).ok())
+                {
+                    Some(MODEL_SCHEMA_VERSION) => {
+                        LoadedSmartcore::from_payload(flavor, parse_value(doc)?)?
                     }
-                    MODEL_SCHEMA_VERSION_2 => {
-                        let payload: MulticlassLogisticPayload = serde_json::from_slice(&bytes)
-                            .map_err(|e| Error::Runtime(format!("invalid {MODEL_FILE}: {e}")))?;
-                        LoadedSmartcore::from_multiclass_logistic(payload)?
+                    Some(MODEL_SCHEMA_VERSION_2) => {
+                        LoadedSmartcore::from_multiclass_logistic(parse_value(doc)?)?
                     }
                     v => {
                         return Err(bad(format!(
-                            "unsupported model schema version {v}, expected {MODEL_SCHEMA_VERSION} or {MODEL_SCHEMA_VERSION_2}"
+                            "unsupported model schema version {}, expected {MODEL_SCHEMA_VERSION} or {MODEL_SCHEMA_VERSION_2}",
+                            v.map_or_else(|| "(missing)".to_owned(), |v| v.to_string())
                         )));
                     }
                 }
             } else {
-                let payload: ModelPayload = serde_json::from_slice(&bytes)
-                    .map_err(|e| Error::Runtime(format!("invalid {MODEL_FILE}: {e}")))?;
-                LoadedSmartcore::from_payload(flavor, payload)?
+                LoadedSmartcore::from_payload(flavor, parse(&bytes)?)?
             };
             Ok(Box::new(loaded) as Box<dyn LoadedPredictor>)
         })
@@ -166,6 +158,16 @@ enum LoadedKind {
 struct LoadedSmartcore {
     features: Vec<String>,
     kind: LoadedKind,
+}
+
+/// Deserializes `model.json` bytes.
+fn parse<T: DeserializeOwned>(bytes: &[u8]) -> Result<T, Error> {
+    serde_json::from_slice(bytes).map_err(|e| bad(format!("invalid {MODEL_FILE}: {e}")))
+}
+
+/// Deserializes an already parsed `model.json`.
+fn parse_value<T: DeserializeOwned>(doc: Value) -> Result<T, Error> {
+    serde_json::from_value(doc).map_err(|e| bad(format!("invalid {MODEL_FILE}: {e}")))
 }
 
 fn bad(msg: impl Into<String>) -> Error {

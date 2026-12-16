@@ -1901,8 +1901,9 @@ The package ships type hints (<code>py.typed</code>), so mypy, pyright or ty che
 </tr>
 </tbody>
 </table>
-<p>The function returns a dict <code>port -&gt; m.Output</code>. Paths are written to <code>outputs.json</code> as given
-(<code>/</code> separators); mallops validates them as usual (<a href="../../reference/external/#outputsjson"><code>RelPath</code> rules</a>).</p>
+<p>The function returns a dict <code>port -&gt; m.Output</code>. Paths are written to <code>outputs.json</code> with <code>/</code>
+separators; an absolute path inside the workdir is made relative to it, and one outside raises
+<code>ValueError</code>. mallops validates them as usual (<a href="../../reference/external/#outputsjson"><code>RelPath</code> rules</a>).</p>
 <p>If the function raises, the traceback goes to stderr and the process exits with status 1, which
 mallops reports as an error with the tail of stderr. <code>outputs.json</code> is written only when the
 function returns, and mallops reads it only after a zero exit. A <code>protocol_version</code> other than 1

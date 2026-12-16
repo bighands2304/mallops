@@ -110,5 +110,5 @@ block version hit the cache; changing join semantics requires bumping `BlockSpec
 - **Many-to-many multiplies rows (no output-row cap):** every `left` row is paired with every
   matching `right` row and there is no hard limit on output rows, so unintended duplicate keys on
   both sides can exhaust memory instead of failing early. Set `validate: many_to_one` (or
-  `one_to_one`) to reject duplicate keys before probing.
+  `one_to_one`) to reject duplicate keys before materializing the output.
 - **No `right`/`outer` joins and no as-of (nearest-time) joins.**

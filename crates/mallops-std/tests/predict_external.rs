@@ -34,6 +34,7 @@ const TESTS: &[(&str, fn())] = tests![
     external_predictor_protocol_worker_error_keeps_worker,
     external_predictor_protocol_timeout_restarts,
     external_predictor_protocol_restart_after_crash,
+    external_predictor_protocol_overlong_line_restarts,
     external_predictor_protocol_invalid_reply_restarts,
     external_predictor_protocol_dropped_request_restarts,
     external_predictor_protocol_child_killed_on_drop,
@@ -80,7 +81,7 @@ fn main() {
 /// `--heartbeat <file>` (rewritten every 20 ms while alive).
 ///
 /// In `ok` mode the input picks the behavior: `"sleep"`, `"crash"`, `"fail"` (ok:false),
-/// `"pid"`, `"env"`, `"garbage"` (non-JSON line), `"wrong-id"`; anything else is echoed.
+/// `"pid"`, `"env"`, `"garbage"` (non-JSON line), `"flood"` (endless line), `"wrong-id"`; anything else is echoed.
 fn mock_worker(args: &[String]) {
     if let [_, flag, path, ..] = args
         && flag == "--heartbeat"
@@ -119,6 +120,16 @@ fn mock_worker(args: &[String]) {
     for line in std::io::stdin().lock().lines() {
         let req: Value = serde_json::from_str(&line.unwrap()).unwrap();
         let id = req["id"].as_u64().unwrap();
+        if req["input"] == "flood" {
+            // More than MAX_LINE (64 MiB) bytes and no newline.
+            let mut out = std::io::stdout().lock();
+            let chunk = [b'x'; 64 << 10];
+            for _ in 0..=1024 {
+                let _ = out.write_all(&chunk);
+            }
+            let _ = out.flush();
+            continue;
+        }
         let reply = if req["type"] == "predict" {
             match req["input"].as_str() {
                 Some("garbage") => {
@@ -481,6 +492,17 @@ fn external_predictor_protocol_restart_after_crash() {
             loaded.predict(j(json!(5))).await.unwrap(),
             j(json!({"echo": 5}))
         );
+        assert_ne!(pid(&*loaded).await, before);
+    });
+}
+
+fn external_predictor_protocol_overlong_line_restarts() {
+    block_on(async {
+        let dir = payload();
+        let loaded = load(&mock("ok", &[]), dir.path()).await;
+        let before = pid(&*loaded).await;
+        let m = runtime_msg(loaded.predict(j(json!("flood"))).await);
+        assert!(m.contains("longer than"), "{m}");
         assert_ne!(pid(&*loaded).await, before);
     });
 }

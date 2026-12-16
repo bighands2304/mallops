@@ -27,6 +27,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const STDERR_TAIL: usize = 4 * 1024;
 /// Longest accepted protocol line; a longer one is a protocol violation.
 const MAX_LINE: u64 = 64 << 20;
+/// Largest `MALLOPS_FEATURES` value: Linux caps one environment string at 128 KiB (`E2BIG`).
+const MAX_FEATURES_ENV: usize = 100 << 10;
 /// How long to wait for the stderr reader after the worker dies, to report its last words.
 const STDERR_DRAIN: Duration = Duration::from_secs(1);
 
@@ -98,7 +100,7 @@ impl Predictor for ExternalPythonPredictor {
             let dir = std::path::absolute(payload_dir)
                 .map_err(|e| Error::Runtime(format!("{}: {e}", payload_dir.display())))?;
             let model = model_file(&dir, "model.pkl")?;
-            let features = feature_names(manifest.io_schema.as_ref())?;
+            let features = feature_names(manifest.io_schema.as_ref())?.unwrap_or_default();
             let spec = WorkerSpec {
                 argv: self.command.clone(),
                 env: worker_env(&model, &features, &|name| std::env::var(name).ok())?,
@@ -136,7 +138,14 @@ fn worker_env(
         .ok_or_else(|| Error::Runtime(format!("non UTF-8 model path {}", model.display())))?;
     env.push(("MALLOPS_MODEL_FILE".into(), model.to_owned()));
     if !features.is_empty() {
-        env.push(("MALLOPS_FEATURES".into(), json!(features).to_string()));
+        let features = json!(features).to_string();
+        if features.len() > MAX_FEATURES_ENV {
+            return Err(Error::Runtime(format!(
+                "io_schema.input is too large for MALLOPS_FEATURES ({} bytes, limit {MAX_FEATURES_ENV})",
+                features.len()
+            )));
+        }
+        env.push(("MALLOPS_FEATURES".into(), features));
     }
     Ok(env)
 }
@@ -391,17 +400,30 @@ mod tests {
 
     #[test]
     fn external_predictor_feature_names_from_io_schema() {
-        assert!(feature_names(None).unwrap().is_empty());
-        assert!(
-            feature_names(Some(&json!({"output": []})))
-                .unwrap()
-                .is_empty()
-        );
-        let schema = json!({"input": [{"name": "a", "type": "f64"}, {"name": "b", "type": "i64"}]});
-        assert_eq!(feature_names(Some(&schema)).unwrap(), ["a", "b"]);
-        for bad in [json!({"input": "a"}), json!({"input": [{"type": "f64"}]})] {
+        assert_eq!(feature_names(None).unwrap(), None);
+        assert_eq!(feature_names(Some(&json!({"output": []}))).unwrap(), None);
+        let objects =
+            json!({"input": [{"name": "a", "type": "f64"}, {"name": "b", "type": "i64"}]});
+        let strings = json!({"input": ["a", "b"]});
+        for schema in [objects, strings] {
+            assert_eq!(feature_names(Some(&schema)).unwrap().unwrap(), ["a", "b"]);
+        }
+        for bad in [
+            json!({"input": "a"}),
+            json!({"input": [{"type": "f64"}]}),
+            json!({"input": ["a", 1]}),
+        ] {
             assert!(matches!(feature_names(Some(&bad)), Err(Error::Runtime(_))));
         }
+    }
+
+    #[test]
+    fn external_predictor_oversized_feature_list_is_a_clear_error() {
+        let lookup = |_: &str| None;
+        let many: Vec<String> = (0..20_000).map(|i| format!("feature_{i}")).collect();
+        let e = worker_env(Path::new("/m.pkl"), &many, &lookup).unwrap_err();
+        assert!(e.to_string().contains("MALLOPS_FEATURES"), "{e}");
+        assert!(worker_env(Path::new("/m.pkl"), &many[..1000], &lookup).is_ok());
     }
 
     #[test]

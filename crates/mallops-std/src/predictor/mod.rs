@@ -266,24 +266,79 @@ pub(crate) fn model_file(dir: &Path, preferred: &str) -> Result<std::path::PathB
         })
 }
 
-/// Names in `io_schema.input` (`[{"name", "type"}, …]`); empty without one.
-#[cfg(any(feature = "predict-external", feature = "predict-onnx"))]
-pub(crate) fn feature_names(io_schema: Option<&serde_json::Value>) -> Result<Vec<String>, Error> {
+/// Runs the CPU-bound `f` on tokio's blocking pool, so a prediction never stalls an async worker.
+#[cfg(any(feature = "predict-onnx", feature = "predict-smartcore"))]
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::Runtime(format!("blocking task failed: {e}")))?
+}
+
+/// Asserts that `predict` and `predict_batch` of the model `load` returns run on tokio's blocking
+/// pool: with its only thread busy, neither can finish on the calling task.
+#[cfg(all(test, any(feature = "predict-onnx", feature = "predict-smartcore")))]
+pub(crate) fn assert_predicts_off_the_runtime(
+    load: BoxFuture<'_, Result<Box<dyn LoadedPredictor>, Error>>,
+    input: PredictInput,
+) {
+    use std::task::{Context, Poll, Waker};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let loaded = load.await.unwrap();
+        for batch in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let gate = tokio::task::spawn_blocking(move || rx.recv());
+            let mut fut: BoxFuture<'_, Result<(), Error>> = if batch {
+                Box::pin(async { loaded.predict_batch(vec![input.clone()]).await.map(drop) })
+            } else {
+                Box::pin(async { loaded.predict(input.clone()).await.map(drop) })
+            };
+            let pending = fut.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert!(
+                matches!(pending, Poll::Pending),
+                "batch={batch}: ran on the caller"
+            );
+            tx.send(()).unwrap();
+            gate.await.unwrap().unwrap();
+            fut.await.unwrap();
+        }
+    });
+}
+
+/// Names in `io_schema.input` (strings, or `{"name", "type"}` objects), `None` when the manifest
+/// declares no input. The single parser: a malformed `input` is an error, not "no input".
+#[cfg(any(
+    feature = "predict-external",
+    feature = "predict-onnx",
+    feature = "evaluate",
+    feature = "predict-batch",
+    all(feature = "serve-http", feature = "preprocess-tabular")
+))]
+pub(crate) fn feature_names(
+    io_schema: Option<&serde_json::Value>,
+) -> Result<Option<Vec<String>>, Error> {
     let Some(input) = io_schema.and_then(|s| s.get("input")) else {
-        return Ok(Vec::new());
+        return Ok(None);
     };
-    let bad = || Error::Runtime("io_schema.input must be a list of {\"name\", \"type\"}".into());
+    let bad = |why: String| Error::Runtime(format!("io_schema.input {why}"));
     input
         .as_array()
-        .ok_or_else(bad)?
+        .ok_or_else(|| bad("must be a list of names or {\"name\", \"type\"}".into()))?
         .iter()
-        .map(|f| {
-            f.get("name")
-                .and_then(serde_json::Value::as_str)
+        .enumerate()
+        .map(|(i, f)| {
+            f.as_str()
+                .or_else(|| f.get("name")?.as_str())
                 .map(str::to_owned)
+                .ok_or_else(|| bad(format!("element {i} has no name")))
         })
-        .collect::<Option<_>>()
-        .ok_or_else(bad)
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// Predictions parsed from the predictor's outputs.

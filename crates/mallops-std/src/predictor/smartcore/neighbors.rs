@@ -115,6 +115,28 @@ fn check_class_labels(labels: &Value, n_classes: usize, what: &str) -> Result<us
     Ok(arr.len())
 }
 
+/// Checks what Gaussian and Bernoulli naive Bayes share: `class_labels`, `class_count` and
+/// `class_priors` of `dist`. Returns the number of classes.
+fn check_nb_classes(dist: &Value, n_classes: usize, name: &str) -> Result<usize, Error> {
+    let n_c = check_class_labels(
+        field(dist, "class_labels")?,
+        n_classes,
+        &format!("{name} `class_labels`"),
+    )?;
+    if !field(dist, "class_count")?
+        .as_array()
+        .is_some_and(|a| a.len() == n_c)
+    {
+        return Err(bad(format!("{name} `class_count` must have {n_c} entries")));
+    }
+    check_finite_array(
+        field(dist, "class_priors")?,
+        n_c,
+        &format!("{name} `class_priors`"),
+    )?;
+    Ok(n_c)
+}
+
 /// Structural validation of `model` (smartcore's serde form of `algorithm`).
 fn validate(
     algorithm: Algorithm,
@@ -158,24 +180,7 @@ fn validate(
         Algorithm::GaussianNb => {
             let n_classes = n_classes.ok_or_else(|| bad("gaussian_nb is missing `classes`"))?;
             let dist = field(field(model, "inner")?, "distribution")?;
-            let n_c = check_class_labels(
-                field(dist, "class_labels")?,
-                n_classes,
-                "gaussian_nb `class_labels`",
-            )?;
-            let counts = field(dist, "class_count")?
-                .as_array()
-                .filter(|a| a.len() == n_c);
-            if counts.is_none() {
-                return Err(bad(format!(
-                    "gaussian_nb `class_count` must have {n_c} entries"
-                )));
-            }
-            check_finite_array(
-                field(dist, "class_priors")?,
-                n_c,
-                "gaussian_nb `class_priors`",
-            )?;
+            let n_c = check_nb_classes(dist, n_classes, "gaussian_nb")?;
             check_finite_matrix(
                 field(dist, "theta")?,
                 n_c,
@@ -187,19 +192,7 @@ fn validate(
         Algorithm::BernoulliNb => {
             let n_classes = n_classes.ok_or_else(|| bad("bernoulli_nb is missing `classes`"))?;
             let dist = field(field(model, "inner")?, "distribution")?;
-            let n_c = check_class_labels(
-                field(dist, "class_labels")?,
-                n_classes,
-                "bernoulli_nb `class_labels`",
-            )?;
-            let counts = field(dist, "class_count")?
-                .as_array()
-                .filter(|a| a.len() == n_c);
-            if counts.is_none() {
-                return Err(bad(format!(
-                    "bernoulli_nb `class_count` must have {n_c} entries"
-                )));
-            }
+            let n_c = check_nb_classes(dist, n_classes, "bernoulli_nb")?;
             let dist_features =
                 usize_value(field(dist, "n_features")?, "bernoulli_nb `n_features`")?;
             if dist_features != n_features {
@@ -207,11 +200,6 @@ fn validate(
                     "bernoulli_nb `n_features` is {dist_features}, expected {n_features}"
                 )));
             }
-            check_finite_array(
-                field(dist, "class_priors")?,
-                n_c,
-                "bernoulli_nb `class_priors`",
-            )?;
             check_finite_matrix(
                 field(dist, "feature_log_prob")?,
                 n_c,

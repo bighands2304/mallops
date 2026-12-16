@@ -130,6 +130,9 @@ enum OwnedPayloadSource {
 }
 
 impl OwnedPayloadSource {
+    /// ponytail: in-memory payloads are copied once more here for the `'static` of
+    /// `spawn_blocking`, so a `put` peaks at twice their size in RAM; the borrowed `PayloadSource`
+    /// API forces it. Large outputs should be written as `File`/`Dir` drafts.
     fn from_borrowed(source: PayloadSource<'_>) -> Self {
         match source {
             PayloadSource::File(path) => Self::File(path.to_path_buf()),
@@ -364,6 +367,10 @@ fn put_sync(
 
     let mut payload_files = Vec::with_capacity(entries.len());
 
+    // ponytail: every file is copied and fsynced on its own, and an existing artifact is only
+    // detected after the copy (the id needs the digests). A `Dir` of many small files, or a
+    // non-cacheable node re-producing the same output, pays the full copy each time. Hashing
+    // first would read new payloads twice and a single `syncfs` needs libc; revisit if measured.
     for (rel, entry) in &entries {
         let dest_path = payload_stage.join(rel.as_path());
         if let Some(parent) = dest_path.parent() {

@@ -2398,25 +2398,26 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
 <h3 id="example_1">Example<a class="headerlink" href="#example_1" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>graph
 </code></pre></div>
+<p>Mermaid nodes use synthetic ids (<code>n0</code>, <code>n1</code>, …) in topological order; the label shows the real node id and block, so node names like <code>end</code> or <code>graph</code> never clash with Mermaid keywords.</p>
 <div class="highlight"><pre><span></span><code>flowchart TD
-  holdout["holdout&lt;br/&gt;std/ingest.csv"]
-  raw["raw&lt;br/&gt;std/ingest.csv"]
-  validate["validate&lt;br/&gt;std/validate.tabular"]
-  features["features&lt;br/&gt;std/preprocess.tabular"]
-  model["model&lt;br/&gt;std/external"]
-  eval["eval&lt;br/&gt;std/evaluate.classification"]
-  package["package&lt;br/&gt;std/package"]
-  score["score&lt;br/&gt;std/predict.batch"]
-  raw --&gt;|data| validate
-  validate --&gt;|data| features
-  features --&gt;|train| model
-  model --&gt;|model| eval
-  features --&gt;|test| eval
-  eval --&gt;|metrics| package
-  model --&gt;|model| package
-  features --&gt;|preprocess| package
-  holdout --&gt;|data| score
-  package --&gt;|package| score
+  n0["holdout&lt;br/&gt;std/ingest.csv"]
+  n1["raw&lt;br/&gt;std/ingest.csv"]
+  n2["validate&lt;br/&gt;std/validate.tabular"]
+  n3["features&lt;br/&gt;std/preprocess.tabular"]
+  n4["model&lt;br/&gt;std/external"]
+  n5["eval&lt;br/&gt;std/evaluate.classification"]
+  n6["package&lt;br/&gt;std/package"]
+  n7["score&lt;br/&gt;std/predict.batch"]
+  n1 --&gt;|data| n2
+  n2 --&gt;|data| n3
+  n3 --&gt;|train| n4
+  n4 --&gt;|model| n5
+  n3 --&gt;|test| n5
+  n5 --&gt;|metrics| n6
+  n4 --&gt;|model| n6
+  n3 --&gt;|preprocess| n6
+  n0 --&gt;|data| n7
+  n6 --&gt;|package| n7
 </code></pre></div>
 <p>Pass <code>--format dot</code> for Graphviz DOT output:</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>graph<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml<span class="w"> </span>--format<span class="w"> </span>dot

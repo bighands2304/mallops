@@ -1952,7 +1952,7 @@
 <td><code>map&lt;string, BlockConfig&gt;</code></td>
 <td>—</td>
 <td style="text-align: center;">Yes</td>
-<td>Batch DAG nodes keyed by node ID. Duplicate keys are rejected.</td>
+<td>Batch DAG nodes keyed by node ID, which must match <code>[A-Za-z0-9_-]+</code>. Duplicate keys are rejected.</td>
 </tr>
 <tr>
 <td><code>serve</code></td>
@@ -2078,7 +2078,7 @@
 </code></pre></div>
 <hr />
 <h2 id="blocksnode"><code>blocks.&lt;node&gt;</code><a class="headerlink" href="#blocksnode" title="Permanent link">&para;</a></h2>
-<p>Each key under <code>blocks:</code> defines one node in the batch DAG. Nodes run in topological order (ties broken by node ID), with ready nodes scheduled concurrently up to <code>--jobs</code>.</p>
+<p>Each key under <code>blocks:</code> defines one node in the batch DAG; the node ID must match <code>[A-Za-z0-9_-]+</code>. Nodes run in topological order (ties broken by node ID), with ready nodes scheduled concurrently up to <code>--jobs</code>.</p>
 <table>
 <thead>
 <tr>
@@ -2400,6 +2400,12 @@
 <td>Reserved <code>use:</code> prefix</td>
 <td><code>error: config error: mallops.yaml:4:6: blocks.a: block reference `wasm:x.wasm`: wasm:, grpc: and plugin/ blocks are not supported in v0.1 at line 4 column 6</code></td>
 <td>Use a registered <code>std/*</code> or <code>core/*</code> block (or <code>std/external</code>).</td>
+</tr>
+<tr>
+<td>Validate</td>
+<td>Invalid node id</td>
+<td><code>error: blocks.prep.v2: invalid node id `prep.v2`: use only letters, digits, `_` and `-`</code></td>
+<td>Rename the key under <code>blocks:</code> to match <code>[A-Za-z0-9_-]+</code> (<code>.</code> is reserved for <code>&lt;node&gt;.&lt;output&gt;</code> references).</td>
 </tr>
 <tr>
 <td>Validate</td>

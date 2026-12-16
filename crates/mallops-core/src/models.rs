@@ -432,6 +432,40 @@ mod tests {
         m.versions.iter().find(|v| v.number == n).unwrap().stage
     }
 
+    fn assert_rfc3339_utc_millis(s: &str) {
+        let parse_digits = |range: std::ops::Range<usize>| -> u32 {
+            let part = s
+                .get(range)
+                .unwrap_or_else(|| panic!("invalid RFC 3339: {s:?}"));
+            assert!(
+                part.bytes().all(|b| b.is_ascii_digit()),
+                "non-digit in RFC 3339: {s:?}"
+            );
+            part.parse().unwrap()
+        };
+        let b = s.as_bytes();
+        assert_eq!(b.len(), 24, "invalid RFC 3339 length: {s:?}");
+        assert_eq!(
+            (b[4], b[7], b[10], b[13], b[16], b[19], b[23]),
+            (b'-', b'-', b'T', b':', b':', b'.', b'Z'),
+            "invalid RFC 3339 separators: {s:?}"
+        );
+        let year = parse_digits(0..4);
+        let month = parse_digits(5..7);
+        let day = parse_digits(8..10);
+        let hour = parse_digits(11..13);
+        let minute = parse_digits(14..16);
+        let second = parse_digits(17..19);
+        let millis = parse_digits(20..23);
+        assert!((1970..=9999).contains(&year), "unexpected year in {s:?}");
+        assert!((1..=12).contains(&month), "invalid month in {s:?}");
+        assert!((1..=31).contains(&day), "invalid day in {s:?}");
+        assert!(hour <= 23, "invalid hour in {s:?}");
+        assert!(minute <= 59, "invalid minute in {s:?}");
+        assert!(second <= 59, "invalid second in {s:?}");
+        assert!(millis <= 999, "invalid millis in {s:?}");
+    }
+
     async fn resolved(store: &dyn ArtifactStore, selector: &str) -> Option<u64> {
         let m = load(store, "m").await.unwrap().unwrap();
         m.resolve(selector).unwrap().map(|v| v.number)
@@ -449,6 +483,7 @@ mod tests {
         assert_eq!(m.versions.len(), 2);
         assert_eq!(m.versions[0].run, Some(run));
         assert_eq!(m.versions[1].run, None);
+        assert_rfc3339_utc_millis(&m.versions[0].registered_at);
         assert!(m.versions.iter().all(|v| v.stage.is_none()));
         assert!(m.production().is_none());
 
@@ -483,6 +518,7 @@ mod tests {
                 (1, ModelStage::Production)
             ]
         );
+        assert_rfc3339_utc_millis(&m.history[0].at);
         assert_eq!(m.production().unwrap().number, 1);
         assert_eq!(stage_of(&m, 2), Some(ModelStage::Archived));
         assert_eq!(m.resolve("production").unwrap().unwrap().number, 1);

@@ -147,9 +147,7 @@ impl Port {
     /// Every format/flavor the output may produce must be accepted.
     #[must_use]
     pub fn accepts(&self, output: &Port) -> bool {
-        let formats: Vec<&str> = output.formats.iter().map(|f| &**f).collect();
-        let flavors: Vec<&str> = output.flavors.iter().map(|f| &**f).collect();
-        self.accepts_parts(output.kind, &formats, &flavors)
+        self.mismatches(output).is_empty()
     }
 
     /// Which of `kind`/`format`/`flavor` make this input reject `output` (empty if it accepts).

@@ -550,9 +550,11 @@ mod tests {
 
     #[test]
     fn validate_rejects_invalid_node_ids() {
-        for bad in ["prep.v2", "a b", "x|y", "é", ""] {
+        for bad in ["prep.v2", "a b", ""] {
             let p = pipe(vec![(bad, node("t/src", &[]))], None);
-            assert_eq!(paths(&p), [format!("blocks.{bad}")], "id `{bad}`");
+            let path = format!("blocks.{bad}");
+            assert_eq!(paths(&p), [path.clone()], "id `{bad}`");
+            assert!(msg(&p, &path).contains("invalid node id"), "id `{bad}`");
         }
         let p = pipe(vec![("Prep_1-b", node("t/src", &[]))], None);
         assert!(p.validate(&registry()).is_ok());

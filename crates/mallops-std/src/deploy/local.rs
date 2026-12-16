@@ -64,7 +64,7 @@ impl Block for DeployLocal {
             cfg.check()?;
             let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.local")?;
             let package = inputs.get("package")?.id().to_string();
-            outcome(&deploy(&self.launcher, &state_dir, &cfg, &package, ctx).await?)
+            outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
         })
     }
 }

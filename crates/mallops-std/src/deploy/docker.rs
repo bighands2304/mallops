@@ -68,7 +68,7 @@ impl Block for DeployDocker {
             self.validate_config(ctx.config())?;
             let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.docker")?;
             let package = inputs.get("package")?.id().to_string();
-            outcome(&deploy(&self.launcher, &state_dir, &cfg, &package, ctx).await?)
+            outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
         })
     }
 }

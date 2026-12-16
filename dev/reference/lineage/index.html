@@ -2180,10 +2180,11 @@ Marquez, as one <code>RunEvent</code> (spec 2-0-2) per <code>POST</code>.</p>
 <h3 id="delivery-best-effort">Delivery: best effort<a class="headerlink" href="#delivery-best-effort" title="Permanent link">&para;</a></h3>
 <ul>
 <li><code>record</code> never waits for the network: the event is serialized and queued (bounded queue of 1024) to a worker
-  that sends one <code>POST</code> per event, with no retry. A full queue or a failed <code>POST</code> is a <code>tracing::warn!</code> (the first
-  error is logged, the rest are counted in the final warning; only the HTTP status or error kind, never a body).</li>
+  that sends one <code>POST</code> per event, with no retry. A failed <code>POST</code> or an event dropped on a full queue is never an error
+  of <code>record</code>: the first one is logged as a <code>tracing::warn!</code>, all are counted in the final warning (only the HTTP
+  status or error kind, never a body).</li>
 <li>On <code>run_finished</code> the sink waits for the queue to drain, for at most twice <code>timeout_secs</code>; if it expires, a warning
-  says how many events may be undelivered. The run is never failed.</li>
+  says how many events may be undelivered (preceded by the failed and dropped count, if any). The run is never failed.</li>
 <li>Events can therefore be lost: on Ctrl-C, when the endpoint is down or slow, or when <code>Runtime::run</code> returns <code>Err</code>
   before <code>run_finished</code>. Use the <code>json</code> or <code>sqlite</code> sink for a complete local record.</li>
 <li>The worker is a task spawned lazily, at the first event, on the tokio runtime of the caller; do not reuse a sink on a
@@ -2301,16 +2302,16 @@ are sent in milliseconds since the epoch.</p>
   character outside <code>A-Za-z0-9_-. /</code> replaced by <code>_</code> (one <code>_</code> per character, also non-ASCII), so the one-hot column
   <code>contract=month</code> is logged as <code>contract_month</code>. Names that collide after the mapping keep the first one, and names
   that are still invalid (longer than 250 characters, empty <code>/</code> segments, <code>.</code> or <code>..</code> segments) are dropped; dropped
-  names are counted apart from failed deliveries (one warning at the end of the run). The store, the lineage events and
+  names are counted apart from failed deliveries (at the end of the run, one warning for the names still invalid and one for the duplicates, which also covers a repeated metric name). The store, the lineage events and
   the other sinks keep the original names.</li>
-<li><strong>Limits</strong>: <code>mallops.inputs</code> and <code>mallops.outputs</code> are truncated to 5000 characters; <code>metrics.json</code> is read only up to 1 MiB; non-numeric
+<li><strong>Limits</strong>: <code>mallops.inputs</code> and <code>mallops.outputs</code> are truncated to 5000 characters; a <code>metrics.json</code> larger than 1 MiB is ignored (the whole artifact is still fetched from the store first); non-numeric
   or non-finite values are skipped.</li>
 </ul>
 <h3 id="delivery-best-effort_1">Delivery: best effort<a class="headerlink" href="#delivery-best-effort_1" title="Permanent link">&para;</a></h3>
 <ul>
 <li><code>record</code> never waits for the network: requests are queued (bounded queue of 1024) to a sequential worker, with
-  no retry. A full queue or a failed request is a <code>tracing::warn!</code> (the first error is logged, the rest are counted;
-  never a body, URL or token). An event of a run whose MLflow run could not be created is skipped and counted.</li>
+  no retry. A failed request or an event dropped on a full queue is never an error of <code>record</code>: the first one is
+  logged as a <code>tracing::warn!</code>, all are counted in the final warning (never a body, URL or token). An event of a run whose MLflow run could not be created is skipped and counted.</li>
 <li>On <code>run_finished</code> the sink waits for the queue to drain, for at most twice <code>timeout_secs</code>. If it expires, the parent
   run <strong>stays <code>RUNNING</code></strong> in MLflow and some events are lost; the mallops run is never failed.</li>
 <li>Events can also be lost on Ctrl-C or when the server is down or slow. Use the <code>json</code> or <code>sqlite</code> sink for a

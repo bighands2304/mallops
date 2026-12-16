@@ -21,6 +21,37 @@ pub(crate) const LATEST_PATH: &str = "runs/latest.json";
 /// Schema version of `runs/latest.json`.
 const LATEST_DOC_VERSION: u32 = 1;
 
+pub(crate) const NO_RUN: &str = "no successful run: run `mallops run` first";
+
+/// Parses the content of `runs/latest.json`, if any.
+pub(crate) fn parse_latest(bytes: Option<&[u8]>) -> anyhow::Result<Option<serde_json::Value>> {
+    bytes
+        .map(serde_json::from_slice)
+        .transpose()
+        .context("cannot parse runs/latest.json")
+}
+
+/// Reads output `reference` of `latest` (parsed `runs/latest.json`) if it belongs to pipeline
+/// `name`.
+pub(crate) fn latest_package(
+    name: &str,
+    reference: &str,
+    latest: Option<&serde_json::Value>,
+) -> anyhow::Result<ArtifactId> {
+    let doc = latest.context(NO_RUN)?;
+    if doc["pipeline"] != name {
+        anyhow::bail!(NO_RUN);
+    }
+    let (block, port) = reference
+        .split_once('.')
+        .with_context(|| format!("invalid serve.package `{reference}`"))?;
+    let id = doc["outputs"][block][port]
+        .as_str()
+        .with_context(|| format!("runs/latest.json has no output `{reference}`"))?;
+    id.parse()
+        .with_context(|| format!("invalid artifact id `{id}` in runs/latest.json"))
+}
+
 enum StoreKind {
     Local,
     Memory,
@@ -67,11 +98,7 @@ enum SinkKind {
 }
 
 /// `with` of sink `sink` as a map (null is empty); keys outside `allowed` are errors.
-fn with_map(
-    sink: &str,
-    with: &serde_json::Value,
-    allowed: &[&str],
-) -> anyhow::Result<serde_json::Map<String, serde_json::Value>> {
+fn with_map(sink: &str, with: &serde_json::Value, allowed: &[&str]) -> anyhow::Result<WithMap> {
     let map = match with {
         serde_json::Value::Null => serde_json::Map::new(),
         serde_json::Value::Object(map) => map.clone(),
@@ -84,36 +111,51 @@ fn with_map(
     Ok(map)
 }
 
+type WithMap = serde_json::Map<String, serde_json::Value>;
+
+/// String option `with.<key>` of sink `sink`, if set.
+fn opt_str(sink: &str, map: &WithMap, key: &str) -> anyhow::Result<Option<String>> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => anyhow::bail!("lineage sink `{sink}`: `{key}` must be a string"),
+    }
+}
+
+/// Secret name `with.<key>` of sink `sink`, if set; never read here, never empty.
+fn secret_name(sink: &str, map: &WithMap, key: &str) -> anyhow::Result<Option<String>> {
+    let name = opt_str(sink, map, key)?;
+    if name.as_deref().is_some_and(|k| k.trim().is_empty()) {
+        anyhow::bail!("lineage sink `{sink}`: `{key}` must not be empty");
+    }
+    Ok(name)
+}
+
+/// `with.timeout_secs` of sink `sink`, default 5.
+fn timeout_secs(sink: &str, map: &WithMap) -> anyhow::Result<u64> {
+    match map.get("timeout_secs") {
+        None => Ok(5),
+        Some(v) => v.as_u64().with_context(|| {
+            format!("lineage sink `{sink}`: `timeout_secs` must be a positive integer")
+        }),
+    }
+}
+
 /// `sink: openlineage` options; unknown keys and invalid values are errors, the secret is not read.
 fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
-    let err = |m: &str| anyhow::anyhow!("lineage sink `openlineage`: {m}");
+    const SINK: &str = "openlineage";
     let map = with_map(
-        "openlineage",
+        SINK,
         with,
         &["url", "namespace", "api_key_secret", "timeout_secs"],
     )?;
-    let string = |key: &str| match map.get(key) {
-        None => Ok(None),
-        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(err(&format!("`{key}` must be a string"))),
-    };
-    let url = string("url")?.ok_or_else(|| err("needs `with.url`"))?;
-    let namespace = string("namespace")?.unwrap_or_else(|| "mallops".into());
-    let api_key_secret = string("api_key_secret")?;
-    if api_key_secret
-        .as_deref()
-        .is_some_and(|k| k.trim().is_empty())
-    {
-        return Err(err("`api_key_secret` must not be empty"));
-    }
-    let timeout_secs = match map.get("timeout_secs") {
-        None => 5,
-        Some(v) => v
-            .as_u64()
-            .ok_or_else(|| err("`timeout_secs` must be a positive integer"))?,
-    };
+    let url =
+        opt_str(SINK, &map, "url")?.context("lineage sink `openlineage`: needs `with.url`")?;
+    let namespace = opt_str(SINK, &map, "namespace")?.unwrap_or_else(|| "mallops".into());
+    let api_key_secret = secret_name(SINK, &map, "api_key_secret")?;
+    let timeout_secs = timeout_secs(SINK, &map)?;
     OpenLineageSink::check_config(&url, &namespace, timeout_secs, api_key_secret.is_some())
-        .map_err(|e| err(&e.to_string()))?;
+        .map_err(|e| anyhow::anyhow!("lineage sink `{SINK}`: {e}"))?;
     Ok(SinkKind::OpenLineage {
         url,
         namespace,
@@ -124,36 +166,24 @@ fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
 
 /// `sink: mlflow` options; unknown keys and invalid values are errors, the secret is not read.
 fn parse_mlflow(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<SinkKind> {
-    let err = |m: &str| anyhow::anyhow!("lineage sink `mlflow`: {m}");
+    const SINK: &str = "mlflow";
     let map = with_map(
-        "mlflow",
+        SINK,
         with,
         &["tracking_uri", "experiment", "token_secret", "timeout_secs"],
     )?;
-    let string = |key: &str| match map.get(key) {
-        None => Ok(None),
-        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
-        Some(_) => Err(err(&format!("`{key}` must be a string"))),
-    };
-    let tracking_uri = string("tracking_uri")?.ok_or_else(|| err("needs `with.tracking_uri`"))?;
-    let experiment = string("experiment")?.unwrap_or_else(|| cfg.name.clone());
-    let token_secret = string("token_secret")?;
-    if token_secret.as_deref().is_some_and(|k| k.trim().is_empty()) {
-        return Err(err("`token_secret` must not be empty"));
-    }
-    let timeout_secs = match map.get("timeout_secs") {
-        None => 5,
-        Some(v) => v
-            .as_u64()
-            .ok_or_else(|| err("`timeout_secs` must be a positive integer"))?,
-    };
+    let tracking_uri = opt_str(SINK, &map, "tracking_uri")?
+        .context("lineage sink `mlflow`: needs `with.tracking_uri`")?;
+    let experiment = opt_str(SINK, &map, "experiment")?.unwrap_or_else(|| cfg.name.clone());
+    let token_secret = secret_name(SINK, &map, "token_secret")?;
+    let timeout_secs = timeout_secs(SINK, &map)?;
     MlflowSink::check_config(
         &tracking_uri,
         &experiment,
         timeout_secs,
         token_secret.is_some(),
     )
-    .map_err(|e| err(&e.to_string()))?;
+    .map_err(|e| anyhow::anyhow!("lineage sink `{SINK}`: {e}"))?;
     Ok(SinkKind::Mlflow {
         tracking_uri,
         experiment,
@@ -365,16 +395,6 @@ fn git_commit(base: &Path) -> Option<String> {
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
 }
 
-fn status_label(status: Status) -> &'static str {
-    match status {
-        Status::Succeeded => "succeeded",
-        Status::Failed => "failed",
-        Status::Skipped => "skipped",
-        Status::Cancelled => "cancelled",
-        _ => "unknown",
-    }
-}
-
 fn print_summary(pipeline: &ValidatedPipeline, summary: &RunSummary) {
     let mut executed = 0usize;
     let mut cached = 0usize;
@@ -394,7 +414,7 @@ fn print_summary(pipeline: &ValidatedPipeline, summary: &RunSummary) {
             Status::Cancelled => cancelled += 1,
             _ => {}
         }
-        let status = status_label(ns.status);
+        let status = ns.status.as_str();
         let cached_tag = if ns.cached { " (cached)" } else { "" };
         let ms = ns.duration.as_millis();
         let err_str = ns.error.as_ref().map(ToString::to_string);
@@ -544,15 +564,30 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
     rt_cfg.lineage = lineage;
     rt_cfg.git_commit = git_commit(base);
 
-    // Ctrl-C cancels the run cooperatively, so blocks can stop their children (e.g. the process
-    // group of `std/external`, which no longer receives the terminal's SIGINT).
+    // Ctrl-C, SIGTERM or SIGHUP cancel the run cooperatively, so blocks can stop their children
+    // (e.g. the process group of `std/external`, which no longer receives the terminal's SIGINT).
+    // Without the handlers those signals would kill `mallops` and orphan that group.
     let cancel = CancelSource::new();
     rt_cfg.cancel = cancel.token();
 
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
+    let (shutdown, mut hangup) = {
+        let _rt = rt.enter();
+        (
+            crate::shutdown_signal().context("cannot install signal handlers")?,
+            crate::Hangup::install().context("cannot install the SIGHUP handler")?,
+        )
+    };
     rt.spawn(async move {
+        tokio::select! {
+            () = shutdown => {}
+            Some(()) = hangup.recv() => {}
+        }
+        cancel.cancel();
+        // A second Ctrl-C force-quits a block that ignores the cancel; the `std/external`
+        // children were already killed by the first one.
         if tokio::signal::ctrl_c().await.is_ok() {
-            cancel.cancel();
+            std::process::exit(130);
         }
     });
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;

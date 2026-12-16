@@ -5,7 +5,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::Path;
 
-use mallops_core::{BlockSpec, Port, Stage, ValidatedPipeline};
+use mallops_core::{BlockSpec, Port, ValidatedPipeline};
 
 use crate::GraphFormat;
 
@@ -127,25 +127,6 @@ fn render_dot(pipeline: &ValidatedPipeline) -> String {
     out
 }
 
-fn stage_name(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Ingest => "ingest",
-        Stage::DataStorage => "data_storage",
-        Stage::Preprocess => "preprocess",
-        Stage::Train => "train",
-        Stage::ModelEngineering => "model_engineering",
-        Stage::Evaluate => "evaluate",
-        Stage::Package => "package",
-        Stage::Version => "version",
-        Stage::Deploy => "deploy",
-        Stage::Serve => "serve",
-        Stage::Monitor => "monitor",
-        Stage::Retrain => "retrain",
-        Stage::Custom => "custom",
-        _ => "custom",
-    }
-}
-
 fn format_ports(ports: &[Port]) -> String {
     if ports.is_empty() {
         return "-".to_owned();
@@ -176,7 +157,7 @@ fn format_blocks_table(specs: &[&BlockSpec]) -> String {
         rows.push([
             spec.id.to_string(),
             spec.version.to_string(),
-            stage_name(spec.stage).to_owned(),
+            spec.stage.as_str().to_owned(),
             format_ports(&spec.inputs),
             format_ports(&spec.outputs),
         ]);
@@ -200,7 +181,7 @@ fn format_blocks_table(specs: &[&BlockSpec]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mallops_core::{ArtifactKind, BlockRef, PipelineBuilder};
+    use mallops_core::{ArtifactKind, BlockRef, PipelineBuilder, Stage};
 
     #[test]
     fn inspect_escape_quotes_dot_and_mermaid() {

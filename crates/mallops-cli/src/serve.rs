@@ -10,9 +10,10 @@ use mallops_core::{ArtifactId, ArtifactStore, EnvSecretProvider, RelPath, Secret
 use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
 use mallops_std::serve::{ServeOptions, Server};
 
-use crate::run::{LATEST_PATH, base_dir, open_existing_store, require_persistent};
-
-const NO_RUN: &str = "no successful run: run `mallops run` first";
+use crate::run::{
+    LATEST_PATH, base_dir, latest_package, open_existing_store, parse_latest, require_persistent,
+};
+use crate::{Hangup, shutdown_signal};
 
 /// Flags of `mallops serve`.
 #[derive(clap::Args, Debug)]
@@ -156,70 +157,6 @@ async fn package_of(source: &Source, store: &dyn ArtifactStore) -> anyhow::Resul
     }
 }
 
-/// Parses the content of `runs/latest.json`, if any.
-pub(crate) fn parse_latest(bytes: Option<&[u8]>) -> anyhow::Result<Option<serde_json::Value>> {
-    bytes
-        .map(serde_json::from_slice)
-        .transpose()
-        .context("cannot parse runs/latest.json")
-}
-
-/// Reads output `reference` of `latest` (parsed `runs/latest.json`) if it belongs to pipeline
-/// `name`.
-pub(crate) fn latest_package(
-    name: &str,
-    reference: &str,
-    latest: Option<&serde_json::Value>,
-) -> anyhow::Result<ArtifactId> {
-    let doc = latest.context(NO_RUN)?;
-    if doc["pipeline"] != name {
-        anyhow::bail!(NO_RUN);
-    }
-    let (block, port) = reference
-        .split_once('.')
-        .with_context(|| format!("invalid serve.package `{reference}`"))?;
-    let id = doc["outputs"][block][port]
-        .as_str()
-        .with_context(|| format!("runs/latest.json has no output `{reference}`"))?;
-    id.parse()
-        .with_context(|| format!("invalid artifact id `{id}` in runs/latest.json"))
-}
-
-/// `SIGHUP` stream; on non-Unix it never fires.
-struct Hangup(#[cfg(unix)] tokio::signal::unix::Signal);
-
-impl Hangup {
-    fn install() -> std::io::Result<Self> {
-        #[cfg(unix)]
-        return tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).map(Self);
-        #[cfg(not(unix))]
-        Ok(Self())
-    }
-
-    async fn recv(&mut self) -> Option<()> {
-        #[cfg(unix)]
-        return self.0.recv().await;
-        #[cfg(not(unix))]
-        std::future::pending().await
-    }
-}
-
-/// Resolves on Ctrl-C or (Unix) SIGTERM; both handlers are installed when this is called.
-fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
-    #[cfg(unix)]
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    Ok(async move {
-        #[cfg(unix)]
-        let term = term.recv();
-        #[cfg(not(unix))]
-        let term = std::future::pending::<Option<()>>();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term => {}
-        }
-    })
-}
-
 /// Runs the server until Ctrl-C / SIGTERM; `SIGHUP` (Unix) re-resolves `runs/latest.json` or
 /// `model:<name>@<selector>`.
 pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
@@ -291,6 +228,7 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::NO_RUN;
     use clap::Parser as _;
 
     const ID_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

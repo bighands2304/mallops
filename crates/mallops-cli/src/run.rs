@@ -122,6 +122,11 @@ fn opt_str(sink: &str, map: &WithMap, key: &str) -> anyhow::Result<Option<String
     }
 }
 
+/// Required string option `with.<key>` of sink `sink`.
+fn req_str(sink: &str, map: &WithMap, key: &str) -> anyhow::Result<String> {
+    opt_str(sink, map, key)?.with_context(|| format!("lineage sink `{sink}`: needs `with.{key}`"))
+}
+
 /// Secret name `with.<key>` of sink `sink`, if set; never read here, never empty.
 fn secret_name(sink: &str, map: &WithMap, key: &str) -> anyhow::Result<Option<String>> {
     let name = opt_str(sink, map, key)?;
@@ -149,8 +154,7 @@ fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
         with,
         &["url", "namespace", "api_key_secret", "timeout_secs"],
     )?;
-    let url =
-        opt_str(SINK, &map, "url")?.context("lineage sink `openlineage`: needs `with.url`")?;
+    let url = req_str(SINK, &map, "url")?;
     let namespace = opt_str(SINK, &map, "namespace")?.unwrap_or_else(|| "mallops".into());
     let api_key_secret = secret_name(SINK, &map, "api_key_secret")?;
     let timeout_secs = timeout_secs(SINK, &map)?;
@@ -172,8 +176,7 @@ fn parse_mlflow(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Resul
         with,
         &["tracking_uri", "experiment", "token_secret", "timeout_secs"],
     )?;
-    let tracking_uri = opt_str(SINK, &map, "tracking_uri")?
-        .context("lineage sink `mlflow`: needs `with.tracking_uri`")?;
+    let tracking_uri = req_str(SINK, &map, "tracking_uri")?;
     let experiment = opt_str(SINK, &map, "experiment")?.unwrap_or_else(|| cfg.name.clone());
     let token_secret = secret_name(SINK, &map, "token_secret")?;
     let timeout_secs = timeout_secs(SINK, &map)?;
@@ -194,11 +197,7 @@ fn parse_mlflow(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Resul
 
 /// Database path of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
 fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
-    let path = match with_map("sqlite", with, &["path"])?.get("path") {
-        None => None,
-        Some(serde_json::Value::String(path)) => Some(path.clone()),
-        Some(_) => anyhow::bail!("lineage sink `sqlite`: `path` must be a string"),
-    };
+    let path = opt_str("sqlite", &with_map("sqlite", with, &["path"])?, "path")?;
     match path {
         Some(path) if path.contains("${secret:") => {
             anyhow::bail!("lineage sink `sqlite`: `path` cannot reference a secret")
@@ -584,8 +583,9 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
             Some(()) = hangup.recv() => {}
         }
         cancel.cancel();
-        // A second Ctrl-C force-quits a block that ignores the cancel; the `std/external`
-        // children were already killed by the first one.
+        // A second Ctrl-C force-quits a block that ignores the cancel. `exit` skips the
+        // `std/external` process-group kill, so if it lands before that kill, children
+        // can be left orphaned.
         if tokio::signal::ctrl_c().await.is_ok() {
             std::process::exit(130);
         }

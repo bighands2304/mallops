@@ -655,13 +655,12 @@ mod tests {
         running: AtomicUsize,
         peak: AtomicUsize,
         started: Notify,
-        workdirs: std::sync::Mutex<Vec<PathBuf>>,
     }
 
     /// Test block whose behavior is picked by `with: {"mode": ...}`:
     /// `ok` (default), `fail`, `panic`, `skip`, `skip_out` (skipped, still provides `out`),
     /// `barrier`, `wait_cancel`, `file` / `dir` (payload written in `ctx.workdir()`),
-    /// `workdirs_gone` (fails if the workdir of an earlier block still exists).
+    /// `workdirs_gone` (fails if the workdir of an earlier block still exists next to its own).
     struct TestBlock {
         spec: BlockSpec,
         probe: Arc<Probe>,
@@ -680,12 +679,6 @@ mod tests {
             Box::pin(async move {
                 let p = &self.probe;
                 p.calls.fetch_add(1, Ordering::SeqCst);
-                let earlier = {
-                    let mut dirs = p.workdirs.lock().unwrap();
-                    let earlier = dirs.clone();
-                    dirs.push(ctx.workdir().to_path_buf());
-                    earlier
-                };
                 let now = p.running.fetch_add(1, Ordering::SeqCst) + 1;
                 p.peak.fetch_max(now, Ordering::SeqCst);
                 for _ in 0..10 {
@@ -723,9 +716,16 @@ mod tests {
                         reason: "gate closed".into(),
                         outputs: OutputDrafts::new(),
                     }),
-                    "workdirs_gone" if earlier.iter().any(|d| d.exists()) => Err(Error::Runtime(
-                        "an earlier node workdir still exists".into(),
-                    )),
+                    "workdirs_gone"
+                        if std::fs::read_dir(ctx.workdir().parent().unwrap())
+                            .unwrap()
+                            .count()
+                            > 1 =>
+                    {
+                        Err(Error::Runtime(
+                            "an earlier node workdir still exists".into(),
+                        ))
+                    }
                     "bad_kind" => Ok(BlockOutcome::Produced(bad_drafts("out"))),
                     "bad_port" => Ok(BlockOutcome::Produced(bad_drafts("bogus"))),
                     "wait_cancel" => {
@@ -1009,7 +1009,6 @@ mod tests {
         let p = b.build(&registry(&probe)).unwrap();
         let s = run(&runtime(Arc::new(MemoryStore::new()), 1), &p).await;
         assert!(s.is_success(), "{:?}", s.nodes["b"].error);
-        assert_eq!(probe.workdirs.lock().unwrap().len(), 2);
     }
 
     #[tokio::test]

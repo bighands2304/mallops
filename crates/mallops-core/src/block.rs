@@ -490,6 +490,29 @@ mod tests {
     use super::*;
     use crate::ArtifactId;
 
+    #[test]
+    fn stage_as_str_names_every_variant() {
+        use Stage::*;
+        let all = [
+            (Ingest, "ingest"),
+            (DataStorage, "data_storage"),
+            (Preprocess, "preprocess"),
+            (Train, "train"),
+            (ModelEngineering, "model_engineering"),
+            (Evaluate, "evaluate"),
+            (Package, "package"),
+            (Version, "version"),
+            (Deploy, "deploy"),
+            (Serve, "serve"),
+            (Monitor, "monitor"),
+            (Retrain, "retrain"),
+            (Custom, "custom"),
+        ];
+        for (stage, name) in all {
+            assert_eq!(stage.as_str(), name);
+        }
+    }
+
     fn manifest(flavor: Option<&str>) -> Manifest {
         let m = Manifest::new(ArtifactKind::Model, "onnx");
         match flavor {

@@ -1818,7 +1818,7 @@ pipeline.</p>
 <tbody>
 <tr>
 <td><code>horizon</code></td>
-<td>integer (<code>&gt;= 1</code>)</td>
+<td>integer (<code>1..=10000</code>)</td>
 <td>required</td>
 <td>Number of future steps (<code>H</code>) to forecast per series.</td>
 </tr>
@@ -1839,7 +1839,7 @@ pipeline.</p>
 <p>Validation rules (<code>validate_config</code>):</p>
 <ul>
 <li>Unknown fields anywhere in <code>with:</code> are rejected (<code>deny_unknown_fields</code>).</li>
-<li><code>horizon &lt; 1</code> is rejected (<code>Error::Config</code>).</li>
+<li><code>horizon</code> outside <code>1..=10000</code> is rejected (<code>Error::Config</code>).</li>
 <li><code>step_size</code> shape is checked at validation time: must be a positive integer (<code>&gt; 0</code>) or a string
   matching <code>&lt;n&gt;&lt;unit&gt;</code> with <code>n &gt;= 1</code> and <code>unit</code> in <code>s | min | h | d</code> (<code>Error::Config</code>). Variable-length
   calendar units (months, years) are rejected. Compatibility between <code>step_size</code> and the actual
@@ -1985,7 +1985,7 @@ following fixed order:</p>
 </thead>
 <tbody>
 <tr>
-<td>Unknown field, <code>horizon &lt; 1</code>, invalid <code>step_size</code> syntax or unit (including months/years), <code>${secret:</code> in config</td>
+<td>Unknown field, <code>horizon</code> outside <code>1..=10000</code>, invalid <code>step_size</code> syntax or unit (including months/years), <code>${secret:</code> in config</td>
 <td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated into <code>Error::Validation</code> under <code>blocks.&lt;id&gt;.with</code>)</td>
 </tr>
 <tr>
@@ -2069,8 +2069,9 @@ following fixed order:</p>
   <a href="../serve/"><code>mallops serve</code></a> with history rows + a <code>target: null</code> row remains possible.</li>
 <li><strong>Point forecasts only:</strong> probabilistic forecasts and prediction intervals are out of scope for
   v1.</li>
-<li><strong>In-memory <code>O(H · N)</code> replay:</strong> <code>history</code> is loaded in memory and <code>FittedTransform::apply_batch</code>
-  is re-applied to the accumulated history at each step.</li>
+<li><strong>In-memory <code>O(H · (N + H · G))</code> replay:</strong> <code>history</code> is loaded in memory and
+  <code>FittedTransform::apply_batch</code> is re-applied to the growing <code>history + forecasts</code> batch at each
+  step (<code>H</code> = <code>horizon</code>, capped at <code>10_000</code>; <code>N</code> = history rows; <code>G</code> = number of series).</li>
 </ul>
 
 

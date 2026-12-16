@@ -27,7 +27,7 @@ use crate::metrics::{
     REGRESSION_METRICS,
 };
 use crate::predictor::{
-    PredictInput, Predictions, PredictorRegistry, load_for_block, parse_outputs,
+    PredictInput, Predictions, PredictorRegistry, parse_outputs, resolve_for_block,
 };
 use crate::rows::{Col, feature_names, rows};
 
@@ -548,16 +548,18 @@ impl Block for Evaluate {
                 }
             };
 
-            // Resolved before fetching `test` so an unsupported flavor fails without copying data.
-            let loaded =
-                load_for_block(ctx, &self.predictors, model, &ctx.workdir().join(MODEL)).await?;
-            let test_dir = ctx
-                .store()
-                .fetch(&test.id(), &ctx.workdir().join(TEST))
-                .await?;
+            // Resolved before the fetches so an unsupported flavor fails without copying data.
+            let predictor = resolve_for_block(&self.predictors, model)?;
+
+            let model_dir = ctx.workdir().join(MODEL);
+            let test_dir = ctx.workdir().join(TEST);
+            let model_dir = ctx.store().fetch(&model.id(), &model_dir).await?;
+            let test_dir = ctx.store().fetch(&test.id(), &test_dir).await?;
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
+
+            let loaded = predictor.load(model, &model_dir).await?;
 
             let (task, cancel) = (self.task, ctx.cancel().clone());
             let (file, col, mm) = (test_dir.join(DATA_FILE), truth_col.clone(), model_manifest);

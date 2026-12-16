@@ -173,23 +173,6 @@ pub(crate) fn resolve_for_block(
     registry.get(flavor, true)
 }
 
-/// Resolves, fetches into `dir`, and loads a model artifact for a DAG block under the
-/// trusted-pipeline policy (ADR-0007 D7).
-#[cfg(feature = "evaluate")]
-pub(crate) async fn load_for_block(
-    ctx: &mallops_core::Context,
-    registry: &PredictorRegistry,
-    model: &Artifact,
-    dir: &Path,
-) -> Result<Box<dyn LoadedPredictor>, Error> {
-    let predictor = resolve_for_block(registry, model)?;
-    let dir = ctx.store().fetch(&model.id(), dir).await?;
-    if ctx.cancel().is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    predictor.load(model, &dir).await
-}
-
 /// Reads one prediction input as a feature row in `features` order: a JSON object with exactly
 /// those keys, each a finite number or a boolean (`true` = `1.0`); anything else is an
 /// [`Error::Runtime`].

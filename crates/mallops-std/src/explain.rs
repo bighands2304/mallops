@@ -25,7 +25,7 @@ use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config};
 use crate::metrics::{CLASSIFICATION_METRICS, LOWER_IS_BETTER, Label, REGRESSION_METRICS};
 use crate::predictor::{
-    LoadedPredictor, PredictInput, PredictorRegistry, load_for_block, parse_outputs,
+    LoadedPredictor, PredictInput, PredictorRegistry, parse_outputs, resolve_for_block,
 };
 use crate::rng::SplitMix64;
 
@@ -201,8 +201,11 @@ impl Block for ExplainPermutation {
             let model_manifest = model.manifest().clone();
             let target = resolve_target(cfg.raw.target.as_deref(), test.manifest())?;
 
-            let loaded =
-                load_for_block(ctx, &self.predictors, model, &ctx.workdir().join(MODEL)).await?;
+            let predictor = resolve_for_block(&self.predictors, model)?;
+            let model_dir = ctx
+                .store()
+                .fetch(&model.id(), &ctx.workdir().join(MODEL))
+                .await?;
             let test_dir = ctx
                 .store()
                 .fetch(&test.id(), &ctx.workdir().join(TEST))
@@ -210,6 +213,7 @@ impl Block for ExplainPermutation {
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
+            let loaded = predictor.load(model, &model_dir).await?;
 
             let (task, cancel) = (cfg.task, ctx.cancel().clone());
             let (file, col) = (test_dir.join(DATA_FILE), target.clone());

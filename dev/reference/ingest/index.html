@@ -2007,6 +2007,7 @@ See <a href="../../SPEC/#31-data-ingestion">SPEC §3.1 Data ingestion</a> and
 </tbody>
 </table>
 <h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
+<p>A <code>${secret:...}</code> reference anywhere in <code>with:</code> is rejected with <code>Error::Config</code> (secrets come only from <code>auth_secret</code>).</p>
 <p>Unknown fields anywhere in <code>with:</code> (including inside <code>schema</code> entries) are rejected
 (<code>deny_unknown_fields</code>). <code>validate_config</code> uses the same parser as <code>run</code>, so <code>mallops validate</code>
 catches configuration errors before execution.</p>
@@ -2144,7 +2145,8 @@ fragment (<code>#...</code>) are rejected with <code>Error::Config</code>; the r
   <code>ctx.secret</code> (<code>MALLOPS_SECRET_&lt;NAME&gt;</code> in the CLI). Its entire value is sent as the
   <code>Authorization</code> HTTP header (for example <code>Bearer &lt;token&gt;</code> or <code>Basic &lt;base64&gt;</code>). The secret value
   never enters <code>with:</code> config, cache keys, lineage, or error messages. <code>auth_secret</code> is allowed
-  only with <code>https://</code> (rejected with <code>Error::Config</code> on <code>http://</code>, cloud URLs, or local paths).</li>
+  only with <code>https://</code> (rejected with <code>Error::Config</code> on <code>http://</code>, cloud URLs, or local paths).
+  HTTP redirects are followed, but the <code>Authorization</code> header is not sent to another origin.</li>
 <li><strong>Cloud object stores (<code>s3://</code>, <code>gs://</code>, <code>az://</code>):</strong> credentials come only from the environment
   and the <code>object_store</code> provider chain (<code>AWS_*</code>, <code>GOOGLE_*</code>, <code>AZURE_STORAGE_*</code>, or instance /
   workload identity), with no extra YAML fields — identical to
@@ -2251,6 +2253,10 @@ depend on <code>dataset</code> re-run only if the ingested <code>data.parquet</c
 <tbody>
 <tr>
 <td>Missing <code>path</code>, unknown field in <code>with:</code> or <code>schema</code>, unsupported <code>schema</code> type, (CSV) <code>timestamp_format</code> that is empty, not a valid strftime pattern, or set without a <code>timestamp</code> column in <code>schema</code>, (CSV) <code>delimiter</code> that is non-ASCII, multi-character, <code>\n</code>, <code>\r</code>, or <code>"</code>, <code>auth_secret</code> / <code>max_bytes</code> / <code>timeout_secs</code> used with a local path, <code>auth_secret</code> used with a non-<code>https://</code> URL, <code>max_bytes</code> or <code>timeout_secs</code> equal to <code>0</code>, malformed or disallowed URL (<code>memory://</code>, empty host or bucket, invalid host, bucket or path characters, <code>.</code> / <code>..</code> / empty path segments, empty object key, <code>@</code>, query, or fragment), or URL scheme whose Cargo feature (<code>ingest-remote</code>, <code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>) is not enabled</td>
+<td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
+</tr>
+<tr>
+<td><code>${secret:...}</code> anywhere in <code>with:</code></td>
 <td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
 </tr>
 <tr>

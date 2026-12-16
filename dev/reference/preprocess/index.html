@@ -2129,7 +2129,8 @@ timestamp dropped:</p>
 </tbody>
 </table>
 <h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
-<p>Unknown fields anywhere in <code>with:</code> or inside any step are rejected (<code>deny_unknown_fields</code>).
+<p>Unknown fields anywhere in <code>with:</code> or inside any step are rejected (<code>deny_unknown_fields</code>), as is
+a <code>${secret:...}</code> reference anywhere in <code>with:</code>.
 <code>validate_config</code> uses the same parser as <code>run</code>, so <code>mallops validate</code> catches configuration errors
 before execution.</p>
 <table>
@@ -2659,6 +2660,8 @@ categories discovered on <code>train</code> (sorted lexicographically). Must app
 <ul>
 <li>Under <code>one_hot</code>, if a generated <code>&lt;col&gt;=&lt;category&gt;</code> column name collides with an existing column or
   another generated column, execution fails with <code>Error::Runtime</code>.</li>
+<li><code>one_hot</code> builds a dense <code>float64</code> matrix: fit fails with <code>Error::Runtime</code> when training rows × total
+  categories exceeds 2^27 cells (about 1 GiB). Use <code>method: ordinal</code> or restrict <code>columns</code>.</li>
 </ul>
 <h2 id="fitted-transform-transformjson">Fitted transform (<code>transform.json</code>)<a class="headerlink" href="#fitted-transform-transformjson" title="Permanent link">&para;</a></h2>
 <p>The <code>transform</code> output is a single compact, deterministic JSON file (<code>v: 1</code>):</p>
@@ -2710,7 +2713,7 @@ categories discovered on <code>train</code> (sorted lexicographically). Must app
 </thead>
 <tbody>
 <tr>
-<td>Unknown field in <code>with:</code> or any step, or empty <code>target</code></td>
+<td>Unknown field in <code>with:</code> or any step, <code>${secret:...}</code> anywhere in <code>with:</code>, or empty <code>target</code></td>
 <td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
 </tr>
 <tr>
@@ -2766,6 +2769,10 @@ categories discovered on <code>train</code> (sorted lexicographically). Must app
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
+<td><code>one_hot</code> over the size limit at fit (training rows × total categories &gt; 2^27 cells)</td>
+<td><code>Error::Runtime</code></td>
+</tr>
+<tr>
 <td><code>calendar</code> with empty or duplicate <code>parts</code>, empty <code>column</code>, or <code>column</code> equal to the <code>target</code> (<code>calendar.column must not be empty</code>, <code>calendar.parts must not be empty</code>, <code>calendar.parts contains duplicate value &lt;p&gt;</code>, <code>calendar.column must not be the target</code>)</td>
 <td><code>Error::Config</code> (caught by <code>mallops validate</code>)</td>
 </tr>
@@ -2774,7 +2781,7 @@ categories discovered on <code>train</code> (sorted lexicographically). Must app
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>
-<td><code>lag</code>/<code>window</code>/<code>diff</code>: null in <code>order_by</code>/<code>group_by</code>, duplicate <code>order_by</code> in a series, output column already present, non-numeric or non-finite source for <code>window</code>/<code>diff</code>, or target source missing at inference</td>
+<td><code>lag</code>/<code>window</code>/<code>diff</code>: null in <code>order_by</code>/<code>group_by</code>, duplicate <code>order_by</code> in a series, output column already present, non-numeric or non-finite source for <code>window</code>/<code>diff</code>, a <code>window</code>/<code>diff</code> result overflowing <code>f64</code>, or target source missing at inference</td>
 <td><code>Error::Runtime</code></td>
 </tr>
 <tr>

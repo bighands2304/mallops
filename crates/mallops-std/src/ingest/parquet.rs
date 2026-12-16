@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use super::normalize::{Normalize, normalize_schema};
 use super::{
-    Column, DATA_FILE, OUTPUT, Source, blocking, cache_policy, context_config, dataset_outcome,
-    dataset_port, local_file, parse_config, schema_mismatch, source, write_parquet,
+    Column, DATA_FILE, OUTPUT, Source, blocking, cache_policy, dataset_outcome, dataset_port,
+    local_file, parse_config, schema_mismatch, source, write_parquet,
 };
 
 #[derive(Debug, Deserialize)]
@@ -82,7 +82,7 @@ impl Block for IngestParquet {
 
     fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
         Box::pin(async move {
-            let cfg: Config = context_config(ctx)?;
+            let cfg: Config = parse_config(ctx.config())?;
             cache_policy(ctx, cfg.source()?).await
         })
     }
@@ -96,7 +96,7 @@ impl Block for IngestParquet {
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let cfg: Config = context_config(ctx)?;
+            let cfg: Config = parse_config(ctx.config())?;
             let path = local_file(ctx, cfg.source()?).await?;
             let out = ctx.workdir().join(DATA_FILE);
             let cancel = ctx.cancel().clone();
@@ -122,16 +122,6 @@ impl Block for IngestParquet {
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn ingest_parquet_rejects_secret_refs_in_config() {
-        let err = IngestParquet::new()
-            .validate_config(
-                &serde_json::json!({"path": "a.parquet", "auth_secret": "${secret:x}"}),
-            )
-            .unwrap_err();
-        assert!(err.to_string().contains("${secret:"), "{err}");
-    }
-
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Arc;

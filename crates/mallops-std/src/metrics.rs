@@ -219,9 +219,6 @@ pub(crate) fn classification(
 pub(crate) fn macro_prf(y_true: &[Label], y_pred: &[Label]) -> (f64, f64, f64) {
     // One pass: per class (tp, fp, fn), same counts as `class_prf` per class.
     let mut counts: BTreeMap<&Label, (f64, f64, f64)> = BTreeMap::new();
-    for class in y_true.iter().chain(y_pred) {
-        counts.entry(class).or_default();
-    }
     for (t, pr) in y_true.iter().zip(y_pred) {
         if t == pr {
             counts.entry(t).or_default().0 += 1.0;

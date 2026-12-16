@@ -769,11 +769,12 @@ fn walk_stored_payload(
 }
 
 /// Validates `key` against the prefix rule, creates its parent directories and stages `data` in
-/// `.tmp`; returns the destination path and the staged file.
+/// `.tmp` (flushed to disk when `durable`); returns the destination path and the staged file.
 fn stage_meta(
     root: &Path,
     key: &RelPath,
     data: &[u8],
+    durable: bool,
 ) -> Result<(PathBuf, tempfile::NamedTempFile), Error> {
     let tmp_root = root.join(TMP_DIR);
     let meta_root = root.join(META_DIR);
@@ -819,11 +820,44 @@ fn stage_meta(
         .map_err(StoreError::from)?;
     tmp.write_all(data).map_err(StoreError::from)?;
     tmp.flush().map_err(StoreError::from)?;
+    if durable {
+        tmp.as_file().sync_all().map_err(StoreError::from)?;
+    }
     Ok((dest, tmp))
 }
 
+/// `put_meta` keys fsynced like `put_meta_if_absent`: losing them to a power cut blocks `serve`,
+/// `models` and `gc --delete`.
+///
+/// ponytail: every other key (lineage rewritten on each event, cache entries, run configs, stage
+/// transitions) is only atomic against a process crash: after a power loss it may be empty or
+/// stale on file systems without ext4's `auto_da_alloc` (XFS, btrfs). One fsync per lineage event
+/// costs more than it protects; widen this list if another key needs it.
+const DURABLE_META_KEYS: &[&str] = &["runs/latest.json"];
+
+/// Makes the publish of `dest` durable: fsyncs the directories from its parent up to `meta/`, so
+/// directories created by `stage_meta` are persisted too (no-op on non-Unix, as in `put_sync`).
+fn sync_meta_dirs(root: &Path, dest: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    {
+        let meta_root = root.join(META_DIR);
+        for dir in dest.ancestors().skip(1) {
+            if !dir.starts_with(&meta_root) {
+                break;
+            }
+            File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(StoreError::from)?;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = (root, dest);
+    Ok(())
+}
+
 fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
-    let (dest, tmp) = stage_meta(root, key, data)?;
+    let durable = DURABLE_META_KEYS.contains(&key.as_str());
+    let (dest, tmp) = stage_meta(root, key, data, durable)?;
     tmp.persist(&dest).map_err(|err| {
         if err.error.kind() == io::ErrorKind::IsADirectory {
             dir_conflict(key)
@@ -831,6 +865,9 @@ fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
             dir_conflict_or(&dest, key, err.error)
         }
     })?;
+    if durable {
+        sync_meta_dirs(root, &dest)?;
+    }
     Ok(())
 }
 
@@ -849,11 +886,19 @@ fn dir_conflict_or(dest: &Path, key: &RelPath, err: io::Error) -> Error {
     }
 }
 
-/// Publishes the staged file with a hard link, which fails atomically if `dest` exists.
+/// Publishes the staged file with a hard link, which fails atomically if `dest` exists, and makes
+/// it durable (the registry versions written through it are never rewritten).
+///
+/// ponytail: needs hard links, so it fails with `StoreError::Io` on file systems without them
+/// (FAT32/exFAT, some FUSE/SMB mounts). No fallback: `create_new` + write would let concurrent
+/// readers see a partial file, weakening create-only.
 fn put_meta_if_absent_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<bool, Error> {
-    let (dest, tmp) = stage_meta(root, key, data)?;
+    let (dest, tmp) = stage_meta(root, key, data, true)?;
     match fs::hard_link(tmp.path(), &dest) {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            sync_meta_dirs(root, &dest)?;
+            Ok(true)
+        }
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             if fs::symlink_metadata(&dest).is_ok_and(|meta| meta.file_type().is_dir()) {
                 return Err(dir_conflict(key));
@@ -1326,6 +1371,27 @@ mod tests {
                 "expected InvalidPayload for symlinked dest inside store root, got {err:?}"
             );
         }
+    }
+
+    /// Durability is not observable without a power cut; this runs the fsync path of both durable
+    /// writes on fresh directories (`meta/runs`, `meta/registry/m`) and checks the data landed.
+    #[tokio::test]
+    async fn durable_meta_writes_publish_their_data() {
+        let ts = TestStore::new();
+        let store = &ts.store;
+        let latest = RelPath::parse(DURABLE_META_KEYS[0]).unwrap();
+        let version = RelPath::parse("registry/m/1.json").unwrap();
+
+        store.put_meta(&latest, b"{\"v\":1}").await.unwrap();
+        assert!(store.put_meta_if_absent(&version, b"v1").await.unwrap());
+        assert!(!store.put_meta_if_absent(&version, b"v2").await.unwrap());
+
+        let meta = store.root().join(META_DIR);
+        assert_eq!(
+            fs::read(meta.join("runs/latest.json")).unwrap(),
+            b"{\"v\":1}"
+        );
+        assert_eq!(fs::read(meta.join("registry/m/1.json")).unwrap(), b"v1");
     }
 
     #[tokio::test]

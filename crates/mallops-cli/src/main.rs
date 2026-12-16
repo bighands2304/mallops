@@ -132,6 +132,42 @@ pub(crate) fn load(file: &Path) -> anyhow::Result<ValidatedPipeline> {
     Ok(config.validate(&registry)?)
 }
 
+/// `SIGHUP` stream; on non-Unix it never fires.
+pub(crate) struct Hangup(#[cfg(unix)] tokio::signal::unix::Signal);
+
+impl Hangup {
+    pub(crate) fn install() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        return tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).map(Self);
+        #[cfg(not(unix))]
+        Ok(Self())
+    }
+
+    pub(crate) async fn recv(&mut self) -> Option<()> {
+        #[cfg(unix)]
+        return self.0.recv().await;
+        #[cfg(not(unix))]
+        std::future::pending().await
+    }
+}
+
+/// Resolves on Ctrl-C or (Unix) SIGTERM. The SIGTERM handler is installed now (inside a tokio
+/// runtime), the Ctrl-C one only when the future is first polled.
+pub(crate) fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        #[cfg(unix)]
+        let term = term.recv();
+        #[cfg(not(unix))]
+        let term = std::future::pending::<Option<()>>();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term => {}
+        }
+    })
+}
+
 /// Formats an `anyhow` error chain without repeating causes already present in the preceding message.
 fn format_error_chain(err: &anyhow::Error) -> String {
     let mut parts: Vec<String> = Vec::new();

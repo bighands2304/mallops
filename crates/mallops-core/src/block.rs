@@ -45,6 +45,28 @@ pub enum Stage {
     Custom,
 }
 
+impl Stage {
+    /// The `snake_case` name (`ingest`, `data_storage`, `model_engineering`, ...).
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Ingest => "ingest",
+            Self::DataStorage => "data_storage",
+            Self::Preprocess => "preprocess",
+            Self::Train => "train",
+            Self::ModelEngineering => "model_engineering",
+            Self::Evaluate => "evaluate",
+            Self::Package => "package",
+            Self::Version => "version",
+            Self::Deploy => "deploy",
+            Self::Serve => "serve",
+            Self::Monitor => "monitor",
+            Self::Retrain => "retrain",
+            Self::Custom => "custom",
+        }
+    }
+}
+
 /// A named block input or output with the artifact `kind`, and optionally accepted `formats` and `flavors`.
 ///
 /// On an input port, empty `formats`/`flavors` mean "any" (SPEC §6) and several values
@@ -467,6 +489,29 @@ pub trait Block: Send + Sync {
 mod tests {
     use super::*;
     use crate::ArtifactId;
+
+    #[test]
+    fn stage_as_str_names_every_variant() {
+        use Stage::*;
+        let all = [
+            (Ingest, "ingest"),
+            (DataStorage, "data_storage"),
+            (Preprocess, "preprocess"),
+            (Train, "train"),
+            (ModelEngineering, "model_engineering"),
+            (Evaluate, "evaluate"),
+            (Package, "package"),
+            (Version, "version"),
+            (Deploy, "deploy"),
+            (Serve, "serve"),
+            (Monitor, "monitor"),
+            (Retrain, "retrain"),
+            (Custom, "custom"),
+        ];
+        for (stage, name) in all {
+            assert_eq!(stage.as_str(), name);
+        }
+    }
 
     fn manifest(flavor: Option<&str>) -> Manifest {
         let m = Manifest::new(ArtifactKind::Model, "onnx");

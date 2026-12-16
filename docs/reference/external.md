@@ -93,7 +93,7 @@ in `with:` (and are resolved dynamically via `Block::resolve_ports`).
 
 ## Contract v1
 
-mallops runs the command with the node workdir as cwd (mode `0700` on Unix; removed with the run).
+mallops runs the command with the node workdir as cwd (mode `0700` on Unix; removed as soon as the node ends).
 Every contract file carries `"protocol_version": 1`; a command must refuse any other value.
 
 ```text
@@ -106,7 +106,7 @@ Every contract file carries `"protocol_version": 1`; a command must refuse any o
 ```
 
 Input files are materialized read-only (directories stay writable) and made writable again when
-the node ends, whatever the outcome, so the run workdir can be removed (Windows refuses to delete
+the node ends, whatever the outcome, so the node workdir can be removed (Windows refuses to delete
 read-only files).
 All paths in the contract use `/` and are relative to the workdir.
 

@@ -9,8 +9,10 @@ use mallops_core::config::PipelineConfig;
 use mallops_core::models::{self, Stage};
 use mallops_core::{ArtifactId, ArtifactKind, ArtifactStore, RelPath, RunId};
 
-use crate::run::{LATEST_PATH, base_dir, check_backends, open_existing_store, require_persistent};
-use crate::serve::{latest_package, parse_latest};
+use crate::run::{
+    LATEST_PATH, base_dir, check_backends, latest_package, open_existing_store, parse_latest,
+    require_persistent,
+};
 
 /// Subcommands of `mallops models`.
 #[derive(Subcommand)]

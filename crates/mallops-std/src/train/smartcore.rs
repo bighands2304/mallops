@@ -961,109 +961,20 @@ fn fit_linear_model(
     }
 }
 
-fn fit_linear(
-    cfg: &TrainSmartcoreConfig,
-    feature_cols: &[Column],
-    x: &DenseMatrix<f64>,
-    target: &TargetColumn<'_>,
-    cancel: &CancelToken,
-) -> Result<Fitted, Error> {
-    let algorithm = cfg.algorithm.algorithm();
-    let (y, classes, output_ty) = match algorithm.task() {
-        Task::Classification => {
-            let (y, classes, ty) =
-                extract_class_target(algorithm, target.col, target.name, target.dt)?;
-            (Target::Classes(y), Some(classes), ty)
-        }
-        Task::Regression => {
-            let y = extract_numeric_target(algorithm, target.col, target.name, target.dt)?;
-            (Target::Values(y), None, ColumnType::Float64)
-        }
-        Task::Clustering => {
-            return Err(Error::Runtime(format!(
-                "internal error: `{algorithm}` is not a linear-family algorithm"
-            )));
-        }
-    };
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    let seed = cfg.seed_or_default();
-    let (best, search) = match &cfg.search {
-        Some(s) => {
-            let (best, report) = search::run(s, x, &y, seed, cancel)?;
-            (best, Some(report))
-        }
-        None => (cfg.algorithm.clone(), None),
-    };
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    let fitted = fit_linear_model(&best, x, &y)?;
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-
-    let features: Vec<String> = feature_cols.iter().map(|c| c.name.clone()).collect();
-    let payload = match fitted {
-        LinearFitted::LogisticBinary {
-            intercept,
-            coefficients,
-            ..
-        } => to_json_bytes(&ModelPayload {
-            v: MODEL_SCHEMA_VERSION,
-            algorithm,
-            features,
-            target: target.name.to_owned(),
-            intercept,
-            coefficients,
-            classes,
-            threshold: Some(DEFAULT_THRESHOLD),
-        })?,
-        LinearFitted::LogisticMulticlass {
-            intercepts,
-            coefficients_by_class,
-            ..
-        } => {
-            let classes = classes.ok_or_else(|| {
-                Error::Runtime("internal error: multiclass logistic missing classes".into())
-            })?;
-            to_json_bytes(&MulticlassLogisticPayload {
-                v: MODEL_SCHEMA_VERSION_2,
-                algorithm,
-                features,
-                target: target.name.to_owned(),
-                intercepts,
-                coefficients_by_class,
-                classes,
-            })?
-        }
-        LinearFitted::Regression {
-            intercept,
-            coefficients,
-        } => to_json_bytes(&ModelPayload {
-            v: MODEL_SCHEMA_VERSION,
-            algorithm,
-            features,
-            target: target.name.to_owned(),
-            intercept,
-            coefficients,
-            classes: None,
-            threshold: None,
-        })?,
-    };
-    Ok(Fitted {
-        payload,
-        output: Column {
-            name: target.name.to_owned(),
-            ty: output_ty,
-        },
-        hyperparameters: best.hyperparameters_json()?,
-        search,
-    })
+/// Linear-family algorithms serialize as their own canonical payload; every other one as a
+/// [`NativeModel`].
+fn is_linear(algorithm: &AlgorithmConfig) -> bool {
+    matches!(
+        algorithm,
+        AlgorithmConfig::Logistic(_)
+            | AlgorithmConfig::Linear(_)
+            | AlgorithmConfig::Ridge(_)
+            | AlgorithmConfig::Lasso(_)
+            | AlgorithmConfig::ElasticNet(_)
+    )
 }
 
-fn fit_native_model(
+fn fit_model(
     cfg: &TrainSmartcoreConfig,
     feature_cols: &[Column],
     x: &Matrix,
@@ -1115,25 +1026,89 @@ fn fit_native_model(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let fitted = fit_native(&best, x, &y, seed)?;
+    let features: Vec<String> = feature_cols.iter().map(|c| c.name.clone()).collect();
+    let target_name = target.map(|t| t.name.to_owned());
+    let payload = if is_linear(&best) {
+        let fitted = fit_linear_model(&best, x, &y)?;
+        let target_name = target_name.unwrap_or_default();
+        linear_payload(fitted, algorithm, features, target_name, classes)?
+    } else {
+        let fitted = fit_native(&best, x, &y, seed)?;
+        to_json_bytes(&NativeModel {
+            v: MODEL_SCHEMA_VERSION_2,
+            algorithm,
+            features,
+            target: target_name,
+            classes,
+            framework_version: FRAMEWORK_VERSION.to_owned(),
+            model: fitted.to_json()?,
+        })?
+    };
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let payload = NativeModel {
-        v: MODEL_SCHEMA_VERSION_2,
-        algorithm,
-        features: feature_cols.iter().map(|c| c.name.clone()).collect(),
-        target: target.map(|t| t.name.to_owned()),
-        classes,
-        framework_version: FRAMEWORK_VERSION.to_owned(),
-        model: fitted.to_json()?,
-    };
     Ok(Fitted {
-        payload: to_json_bytes(&payload)?,
+        payload,
         output,
         hyperparameters: best.hyperparameters_json()?,
         search,
     })
+}
+
+fn linear_payload(
+    fitted: LinearFitted,
+    algorithm: Algorithm,
+    features: Vec<String>,
+    target: String,
+    classes: Option<ModelClasses>,
+) -> Result<Vec<u8>, Error> {
+    match fitted {
+        LinearFitted::LogisticBinary {
+            intercept,
+            coefficients,
+            ..
+        } => to_json_bytes(&ModelPayload {
+            v: MODEL_SCHEMA_VERSION,
+            algorithm,
+            features,
+            target,
+            intercept,
+            coefficients,
+            classes,
+            threshold: Some(DEFAULT_THRESHOLD),
+        }),
+        LinearFitted::LogisticMulticlass {
+            intercepts,
+            coefficients_by_class,
+            ..
+        } => {
+            let classes = classes.ok_or_else(|| {
+                Error::Runtime("internal error: multiclass logistic missing classes".into())
+            })?;
+            to_json_bytes(&MulticlassLogisticPayload {
+                v: MODEL_SCHEMA_VERSION_2,
+                algorithm,
+                features,
+                target,
+                intercepts,
+                coefficients_by_class,
+                classes,
+            })
+        }
+        LinearFitted::Regression {
+            intercept,
+            coefficients,
+        } => to_json_bytes(&ModelPayload {
+            v: MODEL_SCHEMA_VERSION,
+            algorithm,
+            features,
+            target,
+            intercept,
+            coefficients,
+            classes: None,
+            threshold: None,
+        }),
+    }
 }
 
 fn execute_blocking(
@@ -1174,17 +1149,7 @@ fn execute_blocking(
         _ => None,
     };
 
-    let fitted = match (&cfg.algorithm, &target) {
-        (
-            AlgorithmConfig::Logistic(_)
-            | AlgorithmConfig::Linear(_)
-            | AlgorithmConfig::Ridge(_)
-            | AlgorithmConfig::Lasso(_)
-            | AlgorithmConfig::ElasticNet(_),
-            Some(t),
-        ) => fit_linear(&cfg, &feature_cols, &x, t, &cancel)?,
-        _ => fit_native_model(&cfg, &feature_cols, &x, target.as_ref(), &cancel)?,
-    };
+    let fitted = fit_model(&cfg, &feature_cols, &x, target.as_ref(), &cancel)?;
 
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);

@@ -149,11 +149,7 @@ impl Config {
             }
             match (&c.min, &c.max) {
                 (Some(Bound::Num(lo)), Some(Bound::Num(hi))) => {
-                    if lo
-                        .as_i64()
-                        .zip(hi.as_i64())
-                        .map_or_else(|| lo.as_f64() > hi.as_f64(), |(a, b)| a > b)
-                    {
+                    if cmp_num(lo, hi).is_none_or(Ordering::is_gt) {
                         return err(format!("`checks.{col}.min` must not exceed `max`"));
                     }
                 }
@@ -303,6 +299,37 @@ fn cmp_i64_f64(x: i64, y: f64) -> Option<Ordering> {
     })
 }
 
+/// Exact mathematical comparison of two JSON numbers.
+fn cmp_num(a: &Number, b: &Number) -> Option<Ordering> {
+    const MAX_I64_EXCL: f64 = 9_223_372_036_854_775_808.0; // 2^63 (exact)
+    const MAX_U64_EXCL: f64 = 18_446_744_073_709_551_616.0; // 2^64 (exact)
+    let cmp_hi_u64_f64 = |u: u64, y: f64| -> Option<Ordering> {
+        if y.is_nan() {
+            None
+        } else if y < MAX_I64_EXCL {
+            Some(Ordering::Greater)
+        } else if y >= MAX_U64_EXCL {
+            Some(Ordering::Less)
+        } else {
+            // Every `f64` in `[2^63, 2^64)` is an exact integer multiple of 2048 <= u64::MAX.
+            Some(u.cmp(&(y as u64)))
+        }
+    };
+    match (a.as_i64(), b.as_i64()) {
+        (Some(x), Some(y)) => Some(x.cmp(&y)),
+        (Some(_), None) if b.is_u64() => Some(Ordering::Less),
+        (None, Some(_)) if a.is_u64() => Some(Ordering::Greater),
+        (Some(x), None) => cmp_i64_f64(x, b.as_f64()?),
+        (None, Some(y)) => cmp_i64_f64(y, a.as_f64()?).map(Ordering::reverse),
+        (None, None) => match (a.as_u64(), b.as_u64()) {
+            (Some(x), Some(y)) => Some(x.cmp(&y)),
+            (Some(x), None) => cmp_hi_u64_f64(x, b.as_f64()?),
+            (None, Some(y)) => cmp_hi_u64_f64(y, a.as_f64()?).map(Ordering::reverse),
+            (None, None) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+        },
+    }
+}
+
 /// `min` / `max` check of one column: `(passed, observed extremum)`. NaN always fails; nulls are
 /// ignored and an all-null column passes.
 fn bound(a: &ArrayRef, b: &Bound, is_min: bool) -> (bool, Value) {
@@ -331,11 +358,9 @@ fn bound(a: &ArrayRef, b: &Bound, is_min: bool) -> (bool, Value) {
                             if v.is_nan() {
                                 return Err(());
                             }
-                            Ok(Some(match acc {
-                                Some(p) if is_min == (v < p) => v,
-                                Some(p) => p,
-                                None => v,
-                            }))
+                            Ok(Some(
+                                acc.map_or(v, |p| if is_min == (v < p) { v } else { p }),
+                            ))
                         },
                     );
                     match ext {
@@ -937,6 +962,24 @@ mod tests {
         assert!(ok(
             json!({"checks": {"x": {"min": 9007199254740992_i64, "max": 9007199254740993_i64}}})
         ));
+        assert!(!ok(
+            json!({"checks": {"x": {"min": 9007199254740993_i64, "max": 9007199254740992.0}}})
+        ));
+        assert!(ok(
+            json!({"checks": {"x": {"min": 9007199254740992.0, "max": 9007199254740993_i64}}})
+        ));
+        assert!(!ok(
+            json!({"checks": {"x": {"min": 9223372036854775808_u64, "max": 9223372036854775807_i64}}})
+        ));
+        assert!(ok(
+            json!({"checks": {"x": {"min": 9223372036854775807_i64, "max": 9223372036854775808_u64}}})
+        ));
+        assert!(!ok(
+            json!({"checks": {"x": {"min": 9223372036854775809_u64, "max": 9223372036854775808.0}}})
+        ));
+        assert!(ok(
+            json!({"checks": {"x": {"min": 9223372036854775808.0, "max": 9223372036854775809_u64}}})
+        ));
         assert!(!ok(json!({"checks": {"x": {"max_null_fraction": 1.5}}})));
         assert!(!ok(json!({"checks": {"x": {"max_null_fraction": -0.1}}})));
         assert!(!ok(json!({"checks": {"x": {"allowed": []}}})));
@@ -1385,6 +1428,9 @@ mod tests {
         let neg = int_batch(vec![-1]);
         assert!(!one(&neg, col("x", json!({ "min": -0.5 }))).0);
         assert!(one(&neg, col("x", json!({ "max": -0.5 }))).0);
+        let zero = int_batch(vec![0]);
+        assert!(one(&zero, col("x", json!({ "min": -0.5 }))).0);
+        assert!(!one(&zero, col("x", json!({ "max": -0.5 }))).0);
         let near_52 = int_batch(vec![(1_i64 << 52) - 1]);
         assert!(
             !one(
@@ -1403,5 +1449,18 @@ mod tests {
         let at_52 = int_batch(vec![1_i64 << 52]);
         assert!(one(&at_52, col("x", json!({ "min": 4_503_599_627_370_495.5 }))).0);
         assert!(!one(&at_52, col("x", json!({ "max": 4_503_599_627_370_495.5 }))).0);
+    }
+
+    #[test]
+    fn cmp_i64_f64_handles_non_finite_and_signed_zero() {
+        assert_eq!(cmp_i64_f64(0, f64::NAN), None);
+        assert_eq!(cmp_i64_f64(i64::MAX, f64::INFINITY), Some(Ordering::Less));
+        assert_eq!(
+            cmp_i64_f64(i64::MIN, f64::NEG_INFINITY),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(cmp_i64_f64(0, -0.0), Some(Ordering::Equal));
+        assert_eq!(cmp_i64_f64(-1, -0.0), Some(Ordering::Less));
+        assert_eq!(cmp_i64_f64(1, -0.0), Some(Ordering::Greater));
     }
 }

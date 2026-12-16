@@ -80,8 +80,9 @@ The package ships type hints (`py.typed`), so mypy, pyright or ty check your blo
 | `m.Output(path, kind, format, flavor=None, io_schema=None, metadata=None)` | one declared output; keys left at `None` are omitted from `outputs.json` |
 | `raise m.Skip("reason")` | writes `{"status": "skipped", "skip_reason": …}`; downstream nodes with a required input are skipped |
 
-The function returns a dict `port -> m.Output`. Paths are written to `outputs.json` as given
-(`/` separators); mallops validates them as usual ([`RelPath` rules](../reference/external.md#outputsjson)).
+The function returns a dict `port -> m.Output`. Paths are written to `outputs.json` with `/`
+separators; an absolute path inside the workdir is made relative to it, and one outside raises
+`ValueError`. mallops validates them as usual ([`RelPath` rules](../reference/external.md#outputsjson)).
 
 If the function raises, the traceback goes to stderr and the process exits with status 1, which
 mallops reports as an error with the tail of stderr. `outputs.json` is written only when the

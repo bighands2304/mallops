@@ -1050,7 +1050,7 @@ fn fit_linear(
     let seed = cfg.seed_or_default();
     let (best, search) = match &cfg.search {
         Some(s) => {
-            let (best, report) = search::run(s, x, &y, seed)?;
+            let (best, report) = search::run(s, x, &y, seed, cancel)?;
             (best, Some(report))
         }
         None => (cfg.algorithm.clone(), None),
@@ -1166,7 +1166,7 @@ fn fit_native_model(
     let seed = cfg.seed_or_default();
     let (best, search) = match &cfg.search {
         Some(s) => {
-            let (best, report) = search::run(s, x, &y, seed)?;
+            let (best, report) = search::run(s, x, &y, seed, cancel)?;
             (best, Some(report))
         }
         None => (cfg.algorithm.clone(), None),

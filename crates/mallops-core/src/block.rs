@@ -151,6 +151,23 @@ impl Port {
         let flavors: Vec<&str> = output.flavors.iter().map(|f| &**f).collect();
         self.accepts_parts(output.kind, &formats, &flavors)
     }
+
+    /// Which of `kind`/`format`/`flavor` make this input reject `output` (empty if it accepts).
+    pub(crate) fn mismatches(&self, output: &Port) -> Vec<&'static str> {
+        if self.kind != output.kind {
+            return vec!["kind"];
+        }
+        let formats: Vec<&str> = output.formats.iter().map(|f| &**f).collect();
+        let flavors: Vec<&str> = output.flavors.iter().map(|f| &**f).collect();
+        let mut dims = Vec::new();
+        if !covers(&self.formats, &formats) {
+            dims.push("format");
+        }
+        if !covers(&self.flavors, &flavors) {
+            dims.push("flavor");
+        }
+        dims
+    }
 }
 
 /// Static description of a block.

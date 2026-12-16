@@ -86,21 +86,19 @@ fn edges(pipeline: &ValidatedPipeline) -> impl Iterator<Item = (&str, &str, &str
     })
 }
 
+/// Nodes get synthetic ids (`n0`, `n1`, …): a node named `end` or `graph` would break Mermaid.
 fn render_mermaid(pipeline: &ValidatedPipeline) -> String {
     let mut out = String::from("flowchart TD\n");
-    for node in pipeline.nodes() {
+    let index = |id: &str| pipeline.nodes().iter().position(|n| n.id == id);
+    for (i, node) in pipeline.nodes().iter().enumerate() {
         let id = escape_mermaid(&node.id);
         let block_use = escape_mermaid(&node.config.r#use.to_string());
-        let _ = writeln!(out, "  {id}[\"{id}<br/>{block_use}\"]");
+        let _ = writeln!(out, "  n{i}[\"{id}<br/>{block_use}\"]");
     }
     for (up, port, down) in edges(pipeline) {
-        let _ = writeln!(
-            out,
-            "  {} -->|{}| {}",
-            escape_mermaid(up),
-            escape_mermaid(port),
-            escape_mermaid(down),
-        );
+        if let (Some(u), Some(d)) = (index(up), index(down)) {
+            let _ = writeln!(out, "  n{u} -->|{}| n{d}", escape_mermaid(port));
+        }
     }
     out
 }
@@ -194,8 +192,24 @@ mod tests {
         builder.block("b", noop).input("in", "a.out");
         let pipeline = builder.build(&crate::registry().unwrap()).unwrap();
 
+        let mermaid = render_mermaid(&pipeline);
+        assert!(mermaid.contains("n0[\"a<br/>core/noop\"]"), "{mermaid}");
+        assert!(mermaid.contains("n0 -->|in| n1"), "{mermaid}");
+
         let dot = render_dot(&pipeline);
         assert!(dot.starts_with("digraph \"pipe \\\"quoted\\\"\" {\n"));
+    }
+
+    #[test]
+    fn inspect_mermaid_renders_reserved_word_node_id() {
+        let noop: BlockRef = "core/noop".parse().unwrap();
+        let mut builder = PipelineBuilder::new("p");
+        builder.block("end", noop.clone());
+        builder.block("graph", noop).input("in", "end.out");
+        let pipeline = builder.build(&crate::registry().unwrap()).unwrap();
+        let m = render_mermaid(&pipeline);
+        assert!(m.contains("n0 -->|in| n1"), "{m}");
+        assert!(!m.contains("end -->") && !m.contains("--> end"), "{m}");
     }
 
     #[test]

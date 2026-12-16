@@ -1013,9 +1013,6 @@ fn fit_model(
             model: fitted.to_json()?,
         })?
     };
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
     Ok(Fitted {
         payload,
         output,

@@ -2049,7 +2049,7 @@ and <strong>inputs</strong>; <code>history</code> lists the transitions, oldest 
 </ul>
 <h2 id="library-api">Library API<a class="headerlink" href="#library-api" title="Permanent link">&para;</a></h2>
 <p><code>mallops_core::models</code> exposes <code>register</code>, <code>promote</code>, <code>load</code> and <code>list</code> as functions over
-<code>&amp;dyn ArtifactStore</code>. <code>load</code> returns a <code>Model</code> (versions ascending with their current <code>Stage</code>, history
+<code>&amp;dyn ArtifactStore</code>. <code>load</code> returns a <code>Model</code> (versions ascending with their current <code>ModelStage</code>, history
 oldest first) with <code>Model::production()</code> and <code>Model::resolve(selector)</code>: a number selects that
 version; a stage name selects the version most recently moved to that stage (implicit archiving included)
 that is still there; anything else is <code>Error::Config</code>. Missing lookups (<code>load</code>, <code>resolve</code>) return

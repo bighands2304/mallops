@@ -163,7 +163,7 @@ The registry holds a reference to each `package` id; those packages are roots fo
 ## Library API
 
 `mallops_core::models` exposes `register`, `promote`, `load` and `list` as functions over
-`&dyn ArtifactStore`. `load` returns a `Model` (versions ascending with their current `Stage`, history
+`&dyn ArtifactStore`. `load` returns a `Model` (versions ascending with their current `ModelStage`, history
 oldest first) with `Model::production()` and `Model::resolve(selector)`: a number selects that
 version; a stage name selects the version most recently moved to that stage (implicit archiving included)
 that is still there; anything else is `Error::Config`. Missing lookups (`load`, `resolve`) return

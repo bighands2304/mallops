@@ -18,6 +18,8 @@ workspace = true
 default = ["yaml"]
 yaml = ["dep:yaml_serde"]
 schema = ["dep:schemars"]
+# Conformance suites for third-party store and lineage backends (`store::conformance`, `lineage::conformance`).
+conformance = []
 
 [dependencies]
 blake3.workspace = true

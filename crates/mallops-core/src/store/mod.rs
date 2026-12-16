@@ -15,6 +15,7 @@ use std::time::SystemTime;
 
 use thiserror::Error;
 
+#[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 mod memory;
 

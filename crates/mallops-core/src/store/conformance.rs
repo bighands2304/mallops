@@ -1,5 +1,7 @@
 //! Shared test conformance suite for [`ArtifactStore`] implementations.
 //!
+//! Requires the `conformance` feature of `mallops-core` (intended for `[dev-dependencies]` of
+//! store backend crates).
 //! Intended strictly for tests of store backends (in this crate or in `mallops-std`/plugins);
 //! do not call from production code — checks assert invariants and panic on failure.
 //! Implementation-specific checks (such as on-disk tamper detection) do not belong here.

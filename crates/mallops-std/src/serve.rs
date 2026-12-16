@@ -133,16 +133,9 @@ impl LoadedState {
         let pkg = Package::load(store, id, &dir.path().join("package")).await?;
         let predictor = predictors.get(pkg.flavor(), trust)?;
         #[cfg(feature = "preprocess-tabular")]
-        let transform = pkg
-            .transform()
-            .map(|(_, d)| FittedTransform::from_dir(&d))
-            .transpose()?;
+        let transform = pkg.load_transform()?;
         #[cfg(not(feature = "preprocess-tabular"))]
-        if pkg.transform().is_some() {
-            return Err(Error::Config(format!(
-                "package {id} has a transform: build mallops-std with the `preprocess-tabular` feature"
-            )));
-        }
+        pkg.ensure_no_transform(id)?;
         let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
         Ok(Self {
             id: *id,

@@ -355,6 +355,11 @@ async fn meta_round_trip<S: ArtifactStore>(store: &S) {
     store.put_meta(&cache, b"{\"v\":2}").await.unwrap();
     assert_eq!(store.get_meta(&cache).await.unwrap().unwrap(), b"{\"v\":2}");
 
+    // `runs/latest.json` takes the durable (fsync) path in `LocalStore`.
+    let latest = rel("runs/latest.json");
+    store.put_meta(&latest, b"r1").await.unwrap();
+    assert_eq!(store.get_meta(&latest).await.unwrap().unwrap(), b"r1");
+
     // A metadata key cannot be a prefix of another key (or have another key as a prefix).
     for conflicting in [
         rel("runs"),
@@ -390,7 +395,7 @@ async fn meta_round_trip<S: ArtifactStore>(store: &S) {
     );
     assert_eq!(
         store.list_meta(&rel("runs")).await.unwrap(),
-        [lineage.clone(), lineage10.clone()]
+        [latest.clone(), lineage.clone(), lineage10.clone()]
     );
     assert_eq!(
         store.list_meta(&cache).await.unwrap(),

@@ -1,7 +1,6 @@
 //! In-memory [`ArtifactStore`] for tests and ephemeral runs.
 
 use std::collections::{BTreeMap, HashMap};
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use std::time::SystemTime;
@@ -48,18 +47,7 @@ fn read_all(payload: PayloadSource<'_>) -> Result<Files, Error> {
 fn read_entries(entries: BTreeMap<RelPath, PayloadEntry<'_>>) -> Result<Files, Error> {
     entries
         .into_iter()
-        .map(|(path, entry)| {
-            let bytes = match entry {
-                PayloadEntry::File { .. } => {
-                    let mut file = entry.open_verified()?;
-                    let mut buf = Vec::new();
-                    file.read_to_end(&mut buf).map_err(StoreError::from)?;
-                    buf
-                }
-                PayloadEntry::Bytes(b) => b.to_vec(),
-            };
-            Ok((path, bytes))
-        })
+        .map(|(path, entry)| Ok((path, entry.read_blocking()?)))
         .collect()
 }
 
@@ -91,6 +79,8 @@ fn is_segment_prefix(prefix: &str, path: &str) -> bool {
 }
 
 /// [`Error::InvalidPath`] if `key` is a segment prefix of an existing key or the reverse.
+///
+/// ponytail: O(keys) scan per `put_meta`, fine for tests; use `BTreeMap::range` if keys grow.
 fn check_prefix(meta: &BTreeMap<RelPath, Vec<u8>>, key: &RelPath) -> Result<(), Error> {
     if meta.keys().any(|existing| {
         is_segment_prefix(key.as_str(), existing.as_str())
@@ -141,6 +131,7 @@ impl ArtifactStore for MemoryStore {
         dest: &'a Path,
     ) -> BoxFuture<'a, Result<PathBuf, Error>> {
         Box::pin(async move {
+            // ponytail: clones the payload to release the lock; use `Arc<Files>` for large artifacts.
             let files = read(&self.artifacts)
                 .get(id)
                 .map(|(_, f, _)| f.clone())

@@ -150,23 +150,25 @@ impl Context {
 
 #[non_exhaustive]
 pub struct Artifact {
-    pub id: ArtifactId,                      // validated 32-byte canonical BLAKE3 digest
-    pub manifest: Manifest,                  // schema_version, kind, format, flavor, io_schema, metadata, parents
-}
+    /* id: ArtifactId,                          validated 32-byte canonical BLAKE3 digest
+       manifest: Manifest,                      schema_version, kind, format, flavor, io_schema, metadata, parents */
+}                                            // read through `id()` and `manifest()`
 
 #[non_exhaustive]
 pub enum ArtifactKind { Dataset, Features, Transform, Model, Metrics, Package, Blob }
 
 #[non_exhaustive]
 pub enum Error {
+    InvalidArtifactId(String),
+    InvalidDigest(String),
+    InvalidPath(String),
+    UnsupportedSchemaVersion { found: u32, expected: u32 },
     Config(String),
     Validation(Vec<ValidationError>),        // all problems of one pass; ValidationError { path, message }
     Store(StoreError),
     Runtime(String),
     Cancelled,
     Secret(String),
-    InvalidArtifactId(String),
-    InvalidPath(String),
     Block { id: String, source: Box<dyn std::error::Error + Send + Sync> },
 }
 
@@ -319,6 +321,7 @@ pub trait ArtifactStore: Send + Sync {
 
 - Validated types: `ArtifactId` (strict 64 lowercase hex) and `RelPath` (normalized POSIX UTF-8 relative path, no `..`, no root prefixes) prevent path traversal across all store operations.
 - Immutability: `put` writes atomically (temp dir + idempotent rename), rejects symlinks and special files, and marks stored payloads read-only on `LocalStore` (`0444` files / `0555` dirs where supported). `fetch` always materializes an isolated writable copy into `dest` so no block can mutate stored artifacts in place. An artifact is never modified, only removed whole by `delete` (garbage collection, `#130`); `delete` turns `exists` false first (a rename into `.tmp/del-*` on `LocalStore`, the manifest first on `ObjectArtifactStore`) and is not safe concurrently with a `put` or `fetch` of the same id ([ADR-0013](adr/0013-store-delete-list-and-cas.md)).
+- Metadata durability (`LocalStore`): `put_meta` replaces a key atomically (staged in `.tmp/` + rename), which survives a process crash. Only `put_meta_if_absent` (registry versions, never rewritten) and the `runs/latest.json` pointer are also fsynced (file and parent directories), so they survive a power loss; other keys (lineage, cache entries, run configs, stage transitions) may be empty or stale after one on file systems without ext4's `auto_da_alloc`, since an fsync per lineage event would cost more than it protects. `put_meta_if_absent` publishes with a hard link, which fails atomically if the key exists; there is no fallback on file systems without hard links (FAT32/exFAT, some FUSE/SMB mounts): it fails with `StoreError::Io`, because `create_new` + write would let concurrent readers see a partial file.
 - Core implementations: `LocalStore` (filesystem, default, `./.mallops`, resolved by the CLI relative to the directory of `mallops.yaml`) and `MemoryStore` (ephemeral; tests and throwaway runs).
 - Remote: `ObjectArtifactStore` in `mallops-std` (module `store`, ADR-0006) over the `object_store` crate: S3, GCS, Azure and an in-memory backend, one feature per backend (`store-s3`, `store-gcs`, `store-azure`; HTTPS via rustls with the `ring` provider, no aws-lc or OpenSSL). It has the same layout as `LocalStore` under a key prefix. `put` is idempotent on an existing id: payload files are uploaded first and `manifest.json` last, and the manifest is the commit. `fetch` and `verify` download and recompute the `ArtifactId`, so a tampered object is `StoreError::Corrupted`. `list` is one delimiter listing plus a `HEAD` of each manifest (its `last_modified` is the write time); `put_meta_if_absent` is a `PutMode::Create` put (S3, GCS, Azure; a backend without it gives `StoreError::Unsupported`). Credentials come only from the environment / provider chain, URLs with user info are rejected. The conformance suite (`mallops_core::store::conformance::check_store`) and the payload helpers are public in `mallops-core`, so any backend can run the same tests. Anything else is a plugin.
 - What depends on it: data hand-off between nodes and processes, caching (`cache/<key>.json`), resume via cached re-runs, `JsonSink` (`runs/<run-id>/lineage.json`), run configs (`runs/<run-id>/config.json`), latest run pointer (`runs/latest.json`), and model registry (v0.2).
@@ -387,7 +390,7 @@ pub trait LineageSink: Send + Sync {
 ```
 
 - The runtime is the only producer: it alone sees the whole graph. Blocks stay unaware of lineage.
-- Document format (`JsonSink`): writes `runs/<run-id>/lineage.json` through `ArtifactStore::put_meta` (on `LocalStore`: `meta/runs/<run-id>/lineage.json`) as `{"v":1,"run":"<run-id>","events":[...]}`. Events use an internally tagged `snake_case` `"event"` field (`run_started`, `block_started`, `artifact_produced`, `block_finished`, `run_finished`); `timestamp` is RFC 3339 UTC with millisecond precision (`YYYY-MM-DDTHH:MM:SS.mmmZ`, computed from `UNIX_EPOCH` without an external date crate); `BlockStarted.block` serializes as a string; `BlockFinished.duration` serializes as `duration_ms` (`u64`); `Status` serializes in `snake_case`. `JsonSink` buffers events per run and rewrites the file on every event so it remains valid JSON after a crash, freeing the run's buffer on `RunFinished`.
+- Document format (`JsonSink`): writes `runs/<run-id>/lineage.json` through `ArtifactStore::put_meta` (on `LocalStore`: `meta/runs/<run-id>/lineage.json`) as `{"v":1,"run":"<run-id>","events":[...]}`. Events use an internally tagged `snake_case` `"event"` field (`run_started`, `block_started`, `artifact_produced`, `block_finished`, `run_finished`); `timestamp` is RFC 3339 UTC with millisecond precision (`YYYY-MM-DDTHH:MM:SS.mmmZ`, computed from `UNIX_EPOCH` without an external date crate); `BlockStarted.block` serializes as a string; `BlockFinished.duration` serializes as `duration_ms` (`u64`); `Status` serializes in `snake_case`. `JsonSink` buffers events per run and rewrites the file on every event so it remains valid JSON after a process crash (not fsynced, see §6.1), freeing the run's buffer on `RunFinished`.
 - Configuration (`RuntimeConfig`): `lineage` defaults to `[JsonSink::new(store)]` (empty `Vec` disables lineage, corresponding to `lineage: off`; `mallops-cli` maps `off` → `vec![]` and `sink: json` → `JsonSink::new(store)`, `sink: sqlite` → `SqliteSink::open(path)`, `sink: openlineage` → `OpenLineageSink::new(…)`, `sink: mlflow` → `MlflowSink::new(…)`, rejecting unknown sinks in `validate`, `run`, and `store verify`), `clock` defaults to `SystemTime::now` (injectable for deterministic tests), `host` defaults to `HostInfo::current()` (reads `HOSTNAME`, falling back to `COMPUTERNAME` or `"unknown"` — env-only, no unsafe/libc), and `git_commit` defaults to `None` in the core library (`mallops run` populates it via best-effort `git rev-parse HEAD` in the directory of `mallops.yaml` with stderr suppressed; never spawned by `validate`, `graph`, or `store verify`).
 - `pipeline_hash`: `blake3::derive_key("mallops pipeline v1", ...)` over the canonical JSON array of validated nodes in topological order (`id`, `use`, `BlockSpec.version`, `config_hash`, `in`, `seed`).
 - Event order and statuses:

@@ -5,7 +5,7 @@
 //! so identical deterministic runs produce identical [`ArtifactId`] digests
 //! (see ADR-0007 D1 and `docs/SPEC.md` §6).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{self, Write as _};
 use std::path::Path;
 use std::str::FromStr;
@@ -281,12 +281,7 @@ impl ArtifactId {
     /// does not equal [`Manifest::SCHEMA_VERSION`], or [`Error::InvalidPath`] if
     /// `files` contains duplicate [`RelPath`] entries.
     pub fn compute(manifest: &Manifest, files: &[PayloadFile]) -> Result<Self, Error> {
-        if manifest.schema_version != Manifest::SCHEMA_VERSION {
-            return Err(Error::UnsupportedSchemaVersion {
-                found: manifest.schema_version,
-                expected: Manifest::SCHEMA_VERSION,
-            });
-        }
+        manifest.check_schema()?;
 
         let mut sorted: Vec<&PayloadFile> = files.iter().collect();
         sorted.sort_by(|a, b| a.path.as_str().as_bytes().cmp(b.path.as_str().as_bytes()));
@@ -675,6 +670,17 @@ impl Manifest {
     /// Current manifest schema version (`1`).
     pub const SCHEMA_VERSION: u32 = 1;
 
+    /// [`Error::UnsupportedSchemaVersion`] unless `schema_version` is [`Self::SCHEMA_VERSION`].
+    pub(crate) fn check_schema(&self) -> Result<(), Error> {
+        if self.schema_version != Self::SCHEMA_VERSION {
+            return Err(Error::UnsupportedSchemaVersion {
+                found: self.schema_version,
+                expected: Self::SCHEMA_VERSION,
+            });
+        }
+        Ok(())
+    }
+
     /// Creates a new [`Manifest`] with [`Manifest::SCHEMA_VERSION`], `kind`, and `format`.
     #[must_use]
     pub fn new(kind: ArtifactKind, format: impl Into<String>) -> Self {
@@ -737,72 +743,44 @@ impl Manifest {
     /// `parents` sorted lexicographically and deduplicated.
     #[must_use]
     pub fn canonical_json(&self) -> Vec<u8> {
-        let mut out = String::new();
-        out.push('{');
+        use serde_json::Value;
 
-        let mut first = true;
-        let mut push_key = |out: &mut String, key: &str| {
-            if !first {
-                out.push(',');
-            }
-            first = false;
-            write_json_string(out, key);
-            out.push(':');
-        };
+        // Infallible by hand (no `to_value` fallback); exhaustive, so a new field must be added (ADR-0007 D1).
+        let Self {
+            schema_version,
+            kind,
+            format,
+            flavor,
+            io_schema,
+            metadata,
+            parents,
+        } = self;
 
-        if let Some(ref flavor) = self.flavor {
-            push_key(&mut out, "flavor");
-            write_json_string(&mut out, flavor);
+        let mut map = serde_json::Map::new();
+        if let Some(flavor) = flavor {
+            map.insert("flavor".to_owned(), Value::from(flavor.as_str()));
         }
-
-        push_key(&mut out, "format");
-        write_json_string(&mut out, &self.format);
-
-        let io_schema = if io_schema_absent(&self.io_schema) {
-            None
-        } else {
-            self.io_schema.as_ref()
-        };
-        if let Some(io_schema) = io_schema {
-            push_key(&mut out, "io_schema");
-            write_canonical_value(&mut out, io_schema);
+        map.insert("format".to_owned(), Value::from(format.as_str()));
+        if let Some(io_schema) = io_schema.as_ref().filter(|v| !v.is_null()) {
+            map.insert("io_schema".to_owned(), io_schema.clone());
         }
-
-        push_key(&mut out, "kind");
-        write_json_string(&mut out, self.kind.as_str());
-
-        push_key(&mut out, "metadata");
-        out.push('{');
-        for (idx, (key, val)) in self.metadata.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            write_json_string(&mut out, key);
-            out.push(':');
-            write_canonical_value(&mut out, val);
-        }
-        out.push('}');
-
-        push_key(&mut out, "parents");
-        let mut sorted_parents = self.parents.clone();
-        sorted_parents.sort();
-        sorted_parents.dedup();
-        out.push('[');
-        for (idx, parent) in sorted_parents.iter().enumerate() {
-            if idx > 0 {
-                out.push(',');
-            }
-            out.push('"');
-            let _ = write!(out, "{parent}");
-            out.push('"');
-        }
-        out.push(']');
-
-        push_key(&mut out, "schema_version");
-        let _ = write!(out, "{}", self.schema_version);
-
-        out.push('}');
-        out.into_bytes()
+        map.insert("kind".to_owned(), Value::from(kind.as_str()));
+        map.insert(
+            "metadata".to_owned(),
+            Value::Object(metadata.clone().into_iter().collect()),
+        );
+        // BTreeSet = sorted + deduplicated parents.
+        map.insert(
+            "parents".to_owned(),
+            parents
+                .iter()
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .map(|p| Value::from(p.to_hex()))
+                .collect(),
+        );
+        map.insert("schema_version".to_owned(), Value::from(*schema_version));
+        canonical_json(&Value::Object(map))
     }
 }
 
@@ -1121,6 +1099,45 @@ mod tests {
             let serde_minimal = serde_json::to_value(&minimal).unwrap();
             assert_eq!(canonical_minimal, serde_minimal);
         }
+    }
+
+    /// Exact bytes for the branches of the canonical encoding (the ids hash these bytes).
+    #[test]
+    fn canonical_json_exact_bytes() {
+        let unicode =
+            Manifest::new(ArtifactKind::Blob, "pär\"quet").with_metadata(BTreeMap::from([
+                ("zeta".to_owned(), json!("ünïcødé \u{2028} \u{1F680}")),
+                ("ключ".to_owned(), json!("\u{0}\u{1f}\t\n\r\"\\/\u{7f}")),
+            ]));
+        let numbers = Manifest::new(ArtifactKind::Blob, "raw").with_metadata(BTreeMap::from([
+            ("u64".to_owned(), json!(u64::MAX)),
+            ("i64".to_owned(), json!(i64::MIN)),
+            ("whole".to_owned(), json!(1.0)),
+            ("big".to_owned(), json!(1e21_f64)),
+            ("tiny".to_owned(), json!(1e-7_f64)),
+            ("neg_zero".to_owned(), json!(-0.0_f64)),
+            (
+                "nested".to_owned(),
+                json!([0.1, [2, {"k": 3.25, "a": null}]]),
+            ),
+        ]));
+        let null_schema =
+            Manifest::new(ArtifactKind::Blob, "raw").with_io_schema(serde_json::Value::Null);
+        let mut parents = Manifest::new(ArtifactKind::Model, "onnx")
+            .with_parents([parent_b(), parent_a(), parent_b()])
+            .with_io_schema(json!({"outputs": [], "inputs": []}));
+        parents.flavor = Some("onnx".to_owned());
+        let got: Vec<String> = [unicode, numbers, null_schema, parents]
+            .iter()
+            .map(|m| String::from_utf8(m.canonical_json()).unwrap())
+            .collect();
+        let want = [
+            "{\"format\":\"pär\\\"quet\",\"kind\":\"blob\",\"metadata\":{\"zeta\":\"ünïcødé \u{2028} 🚀\",\"ключ\":\"\\u0000\\u001f\\t\\n\\r\\\"\\\\/\u{7f}\"},\"parents\":[],\"schema_version\":1}",
+            "{\"format\":\"raw\",\"kind\":\"blob\",\"metadata\":{\"big\":1e+21,\"i64\":-9223372036854775808,\"neg_zero\":-0.0,\"nested\":[0.1,[2,{\"a\":null,\"k\":3.25}]],\"tiny\":1e-7,\"u64\":18446744073709551615,\"whole\":1.0},\"parents\":[],\"schema_version\":1}",
+            "{\"format\":\"raw\",\"kind\":\"blob\",\"metadata\":{},\"parents\":[],\"schema_version\":1}",
+            "{\"flavor\":\"onnx\",\"format\":\"onnx\",\"io_schema\":{\"inputs\":[],\"outputs\":[]},\"kind\":\"model\",\"metadata\":{},\"parents\":[\"1111111111111111111111111111111111111111111111111111111111111111\",\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"],\"schema_version\":1}",
+        ];
+        assert_eq!(got, want);
     }
 
     #[test]

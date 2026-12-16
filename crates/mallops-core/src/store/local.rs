@@ -1,6 +1,6 @@
 //! Local filesystem-backed [`ArtifactStore`] implementation.
 //!
-//! Layout under the canonicalized store root (default [`LocalStore::DEFAULT_ROOT`]):
+//! Layout under the canonicalized store root:
 //! - `artifacts/<artifact-id>/manifest.json` — canonical JSON manifest (`0444` on Unix)
 //! - `artifacts/<artifact-id>/payload/…` — read-only payload files (`0444` files / `0555` dirs on Unix)
 //! - `meta/<rel-path>` — mutable auxiliary metadata (cache entries, run lineage, etc.)
@@ -40,9 +40,6 @@ pub struct LocalStore {
 }
 
 impl LocalStore {
-    /// Default on-disk root directory (`./.mallops`).
-    pub const DEFAULT_ROOT: &'static str = "./.mallops";
-
     /// Opens or initializes a [`LocalStore`] at `root`.
     ///
     /// Creates `root` (and any missing parent directories) if it does not exist,
@@ -72,15 +69,6 @@ impl LocalStore {
             },
             root: canonical,
         })
-    }
-
-    /// Opens or initializes a [`LocalStore`] at [`LocalStore::DEFAULT_ROOT`] (`./.mallops`).
-    ///
-    /// # Errors
-    ///
-    /// Returns [`Error::Store`] if the default root directory cannot be created or canonicalized.
-    pub fn open_default() -> Result<Self, Error> {
-        Self::new(Self::DEFAULT_ROOT)
     }
 
     /// Returns the canonicalized root directory of this store.
@@ -142,6 +130,7 @@ enum OwnedPayloadSource {
 }
 
 impl OwnedPayloadSource {
+    /// ponytail: copies in-memory payloads once more (2x RAM peak), accepted; see docs/reference/store.md.
     fn from_borrowed(source: PayloadSource<'_>) -> Self {
         match source {
             PayloadSource::File(path) => Self::File(path.to_path_buf()),
@@ -376,6 +365,7 @@ fn put_sync(
 
     let mut payload_files = Vec::with_capacity(entries.len());
 
+    // ponytail: per-file copy + fsync, duplicates detected only after the copy; accepted, see docs/reference/store.md.
     for (rel, entry) in &entries {
         let dest_path = payload_stage.join(rel.as_path());
         if let Some(parent) = dest_path.parent() {
@@ -422,10 +412,7 @@ fn put_sync(
 
         match fs::rename(&staging_path, &final_dir) {
             Ok(()) => {
-                #[cfg(unix)]
-                File::open(&artifacts_root)
-                    .and_then(|dir| dir.sync_all())
-                    .map_err(StoreError::from)?;
+                sync_dir(&artifacts_root)?;
                 // ponytail: best-effort chmod after publish; the artifact is already atomically
                 // live, so failing here would abort a succeeded put(). Must run after rename
                 // because moving a directory updates its `..` entry.
@@ -572,11 +559,8 @@ fn delete_sync(root: &Path, id: ArtifactId) -> Result<(), Error> {
     match fs::rename(&dir, trash.join("a")) {
         Ok(()) => {
             // Make the removal durable, as `put_sync` does for the publish.
-            #[cfg(unix)]
             if let Some(parent) = dir.parent() {
-                File::open(parent)
-                    .and_then(|d| d.sync_all())
-                    .map_err(StoreError::from)?;
+                sync_dir(parent)?;
             }
             // ponytail: the artifact is already gone; a failed cleanup leaves garbage in `.tmp`.
             let _ = remove_readonly_tree(&trash);
@@ -730,17 +714,10 @@ fn read_stored_manifest(artifact_dir: &Path, id: ArtifactId) -> Result<Manifest,
             id,
             reason: format!("malformed manifest.json: {err}"),
         })?;
-    if manifest.schema_version != Manifest::SCHEMA_VERSION {
-        return Err(StoreError::Corrupted {
-            id,
-            reason: format!(
-                "unsupported manifest schema_version {}, expected {}",
-                manifest.schema_version,
-                Manifest::SCHEMA_VERSION
-            ),
-        }
-        .into());
-    }
+    payload::check_schema(&manifest).map_err(|err| StoreError::Corrupted {
+        id,
+        reason: err.to_string(),
+    })?;
     Ok(manifest)
 }
 
@@ -788,11 +765,12 @@ fn walk_stored_payload(
 }
 
 /// Validates `key` against the prefix rule, creates its parent directories and stages `data` in
-/// `.tmp`; returns the destination path and the staged file.
+/// `.tmp` (flushed to disk when `durable`); returns the destination path and the staged file.
 fn stage_meta(
     root: &Path,
     key: &RelPath,
     data: &[u8],
+    durable: bool,
 ) -> Result<(PathBuf, tempfile::NamedTempFile), Error> {
     let tmp_root = root.join(TMP_DIR);
     let meta_root = root.join(META_DIR);
@@ -838,11 +816,41 @@ fn stage_meta(
         .map_err(StoreError::from)?;
     tmp.write_all(data).map_err(StoreError::from)?;
     tmp.flush().map_err(StoreError::from)?;
+    if durable {
+        tmp.as_file().sync_all().map_err(StoreError::from)?;
+    }
     Ok((dest, tmp))
 }
 
+/// The only `put_meta` key fsynced like `put_meta_if_absent`; see ARCHITECTURE §6.1.
+const LATEST: &str = "runs/latest.json";
+
+/// fsyncs a directory so a rename/link in it survives a power cut (no-op on non-Unix).
+fn sync_dir(p: &Path) -> Result<(), Error> {
+    #[cfg(unix)]
+    File::open(p)
+        .and_then(|d| d.sync_all())
+        .map_err(StoreError::from)?;
+    #[cfg(not(unix))]
+    let _ = p;
+    Ok(())
+}
+
+/// fsyncs the directories from `dest`'s parent up to the store root, so directories created by
+/// `stage_meta` (and `meta/` itself) are persisted.
+fn sync_meta_dirs(root: &Path, dest: &Path) -> Result<(), Error> {
+    for dir in dest.ancestors().skip(1) {
+        sync_dir(dir)?;
+        if dir == root {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
-    let (dest, tmp) = stage_meta(root, key, data)?;
+    let durable = key.as_str() == LATEST;
+    let (dest, tmp) = stage_meta(root, key, data, durable)?;
     tmp.persist(&dest).map_err(|err| {
         if err.error.kind() == io::ErrorKind::IsADirectory {
             dir_conflict(key)
@@ -850,6 +858,9 @@ fn put_meta_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<(), Error> {
             dir_conflict_or(&dest, key, err.error)
         }
     })?;
+    if durable {
+        sync_meta_dirs(root, &dest)?;
+    }
     Ok(())
 }
 
@@ -868,11 +879,17 @@ fn dir_conflict_or(dest: &Path, key: &RelPath, err: io::Error) -> Error {
     }
 }
 
-/// Publishes the staged file with a hard link, which fails atomically if `dest` exists.
+/// Publishes the staged file with a hard link, which fails atomically if `dest` exists, and makes
+/// it durable (the registry versions written through it are never rewritten).
+///
+/// ponytail: needs hard links, no fallback (it would weaken create-only); see ARCHITECTURE §6.1.
 fn put_meta_if_absent_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<bool, Error> {
-    let (dest, tmp) = stage_meta(root, key, data)?;
+    let (dest, tmp) = stage_meta(root, key, data, true)?;
     match fs::hard_link(tmp.path(), &dest) {
-        Ok(()) => Ok(true),
+        Ok(()) => {
+            sync_meta_dirs(root, &dest)?;
+            Ok(true)
+        }
         Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
             if fs::symlink_metadata(&dest).is_ok_and(|meta| meta.file_type().is_dir()) {
                 return Err(dir_conflict(key));
@@ -1189,6 +1206,20 @@ mod tests {
         assert!(
             matches!(err, Error::Store(StoreError::Corrupted { .. })),
             "expected Corrupted on malformed manifest verify, got {err:?}"
+        );
+
+        // A stored manifest with an unsupported schema_version is Corrupted, not a valid artifact.
+        let mut future = sample_manifest();
+        future.schema_version = Manifest::SCHEMA_VERSION + 1;
+        fs::write(
+            dir.join(MANIFEST_FILE),
+            serde_json::to_vec(&future).unwrap(),
+        )
+        .unwrap();
+        let err = store.get(&id).await.unwrap_err();
+        assert!(
+            matches!(err, Error::Store(StoreError::Corrupted { .. })),
+            "expected Corrupted on unsupported schema_version, got {err:?}"
         );
     }
 

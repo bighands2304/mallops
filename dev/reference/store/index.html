@@ -1796,6 +1796,8 @@ backend supports it.</p>
   <code>Unsupported</code> where the backend lacks one (e.g. S3-compatible servers with <code>AWS_CONDITIONAL_PUT=disabled</code>). On
   <code>local</code> it publishes with a hard link, so the store directory must be on a filesystem that supports hard links
   (not FAT32/exFAT or some FUSE/NFS mounts).</li>
+<li>On <code>local</code>, metadata writes are atomic against a process crash but only some are fsynced: see
+  <a href="../../ARCHITECTURE/#61-artifact-store">metadata durability</a>.</li>
 <li>Deleting artifacts (<a href="../cli/#mallops-gc"><code>mallops gc</code></a>, <a href="../../adr/0013-store-delete-list-and-cas/">ADR-0013</a>) is not
   safe while a run writes to the same store (no lock in v0.2). On <code>object</code>, a delete racing a <code>put</code> of the same
   artifact can leave it committed but incomplete (reported as corrupted until deleted again).</li>

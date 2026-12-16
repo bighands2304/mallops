@@ -339,12 +339,31 @@ mod tests {
             BernoulliNb,
             Kmeans,
         ];
-        let mut flavors: Vec<&str> = all.iter().map(|a| a.flavor()).collect();
-        flavors.sort_unstable();
-        flavors.dedup();
-        let mut listed = ALL_FLAVORS.to_vec();
-        listed.sort_unstable();
-        assert_eq!(flavors, listed);
+        // No wildcard: a new variant fails to compile here until it is listed above.
+        for a in all {
+            match a {
+                LogisticRegression
+                | LinearRegression
+                | Ridge
+                | Lasso
+                | ElasticNet
+                | DecisionTreeClassifier
+                | DecisionTreeRegressor
+                | RandomForestClassifier
+                | RandomForestRegressor
+                | ExtraTreesRegressor
+                | XgboostRegressor
+                | KnnClassifier
+                | KnnRegressor
+                | GaussianNb
+                | BernoulliNb
+                | Kmeans => {}
+            }
+            assert!(ALL_FLAVORS.contains(&a.flavor()), "{a:?}");
+        }
+        for f in ALL_FLAVORS {
+            assert!(all.iter().any(|a| a.flavor() == *f), "{f}");
+        }
     }
 
     #[test]

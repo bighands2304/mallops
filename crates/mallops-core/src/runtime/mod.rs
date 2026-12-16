@@ -106,6 +106,19 @@ pub enum Status {
     Cancelled,
 }
 
+impl Status {
+    /// The lowercase name, as serialized (`succeeded`, `failed`, `skipped`, `cancelled`).
+    #[must_use]
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::Succeeded => "succeeded",
+            Self::Failed => "failed",
+            Self::Skipped => "skipped",
+            Self::Cancelled => "cancelled",
+        }
+    }
+}
+
 /// Result of one node.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -710,9 +723,9 @@ mod tests {
                         reason: "gate closed".into(),
                         outputs: OutputDrafts::new(),
                     }),
-                    "workdirs_gone" if earlier.iter().any(|d| d.exists()) => {
-                        Err(Error::Runtime("an earlier node workdir still exists".into()))
-                    }
+                    "workdirs_gone" if earlier.iter().any(|d| d.exists()) => Err(Error::Runtime(
+                        "an earlier node workdir still exists".into(),
+                    )),
                     "bad_kind" => Ok(BlockOutcome::Produced(bad_drafts("out"))),
                     "bad_port" => Ok(BlockOutcome::Produced(bad_drafts("bogus"))),
                     "wait_cancel" => {
@@ -973,6 +986,18 @@ mod tests {
         assert!(source.manifest().parents.is_empty());
         // The per-run workdir is removed at the end of the run.
         assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn status_as_str_matches_serde() {
+        for s in [
+            Status::Succeeded,
+            Status::Failed,
+            Status::Skipped,
+            Status::Cancelled,
+        ] {
+            assert_eq!(serde_json::to_value(s).unwrap(), s.as_str());
+        }
     }
 
     #[tokio::test]

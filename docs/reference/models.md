@@ -41,8 +41,6 @@ as `con` are rejected (`invalid model name …`).
 
 ## Stages
 
-The library type is `mallops_core::models::ModelStage` (not to be confused with the block `Stage`).
-
 | Stage | Meaning |
 |---|---|
 | none | Just registered (shown as `none`). |

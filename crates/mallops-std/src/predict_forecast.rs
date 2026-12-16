@@ -386,11 +386,16 @@ impl Block for PredictForecast {
             )
             .await?;
             let model = Arc::new(pkg.model().manifest().clone());
-            let transform = pkg.load_transform()?.map(Arc::new).ok_or_else(|| {
-                Error::Runtime(
-                    "predict.forecast needs a package trained with lag/window/diff steps".into(),
-                )
-            })?;
+            let transform = pkg
+                .transform()
+                .map(|(_, d)| FittedTransform::from_dir(&d).map(Arc::new))
+                .transpose()?
+                .ok_or_else(|| {
+                    Error::Runtime(
+                        "predict.forecast needs a package trained with lag/window/diff steps"
+                            .into(),
+                    )
+                })?;
             let t = Arc::clone(&transform);
             let plan = Arc::new(blocking(move || prepare(&t, &batch, step_size)).await?);
             let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;

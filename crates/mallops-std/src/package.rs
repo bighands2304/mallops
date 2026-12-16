@@ -208,17 +208,6 @@ impl Package {
         self.io_schema.as_ref()
     }
 
-    /// Loads the bundled transform, if any.
-    #[cfg(all(
-        feature = "preprocess-tabular",
-        any(feature = "predict-batch", feature = "serve-http")
-    ))]
-    pub(crate) fn load_transform(&self) -> Result<Option<crate::FittedTransform>, Error> {
-        self.transform()
-            .map(|(_, d)| crate::FittedTransform::from_dir(&d))
-            .transpose()
-    }
-
     /// Rejects a package that bundles a transform when built without `preprocess-tabular`.
     #[cfg(all(
         not(feature = "preprocess-tabular"),

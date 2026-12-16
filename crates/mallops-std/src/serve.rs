@@ -133,7 +133,10 @@ impl LoadedState {
         let pkg = Package::load(store, id, &dir.path().join("package")).await?;
         let predictor = predictors.get(pkg.flavor(), trust)?;
         #[cfg(feature = "preprocess-tabular")]
-        let transform = pkg.load_transform()?;
+        let transform = pkg
+            .transform()
+            .map(|(_, d)| FittedTransform::from_dir(&d))
+            .transpose()?;
         #[cfg(not(feature = "preprocess-tabular"))]
         pkg.ensure_no_transform(id)?;
         let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;

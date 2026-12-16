@@ -238,7 +238,10 @@ impl Block for PredictBatch {
             .await?;
             let model = pkg.model().manifest().clone();
             #[cfg(feature = "preprocess-tabular")]
-            let transform = pkg.load_transform()?;
+            let transform = pkg
+                .transform()
+                .map(|(_, d)| FittedTransform::from_dir(&d))
+                .transpose()?;
             #[cfg(not(feature = "preprocess-tabular"))]
             pkg.ensure_no_transform(&package.id())?;
             let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;

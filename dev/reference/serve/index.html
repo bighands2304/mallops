@@ -2389,8 +2389,8 @@ Unlike other subcommands (which default to <code>WARN</code>), <code>mallops ser
 </code></pre></div>
   If the initial load fails, the server shuts down and the CLI exits with an error.</li>
 <li>Graceful shutdown is triggered by <code>Ctrl-C</code> (<code>SIGINT</code>) on all platforms and <code>SIGTERM</code> on Unix.
-  In-flight requests finish before the server drops the active <code>LoadedPredictor</code> (terminating any
-  external Python worker) and removes its temporary package directory. If <code>SIGTERM</code> (or <code>SIGINT</code>)
+  In-flight requests, and the computations of requests that already timed out, finish before the
+  server drops the active <code>LoadedPredictor</code> (terminating any external Python worker) and removes its temporary package directory. If <code>SIGTERM</code> (or <code>SIGINT</code>)
   arrives while the initial package is still loading, the process waits for the initial load to
   finish before exiting.</li>
 </ul>
@@ -2494,7 +2494,7 @@ with <code>N &gt; 1</code> coalesces concurrent <code>POST /predict</code> reque
 <li><strong>Metadata logging</strong> (<code>tracing::info!</code>)</li>
 <li><strong>Request timeout</strong> (<code>--timeout</code>, returns <code>504</code>)</li>
 <li><strong>Bearer authentication</strong> (when configured, returns <code>401</code> before reading the body)</li>
-<li><strong>Concurrency permit</strong> (<code>--max-concurrency</code>, returns <code>503</code> if saturated; held until response completion)</li>
+<li><strong>Concurrency permit</strong> (<code>--max-concurrency</code>, returns <code>503</code> if saturated; held until the computation finishes, even after a <code>504</code>)</li>
 <li><strong>Body size limit</strong> (<code>--max-body-bytes</code>, returns <code>413</code>)</li>
 <li><strong>JSON decode, transform, and prediction</strong></li>
 </ol>
@@ -2518,7 +2518,7 @@ with <code>N &gt; 1</code> coalesces concurrent <code>POST /predict</code> reque
 </tr>
 <tr>
 <td><code>401 Unauthorized</code></td>
-<td>Missing <code>Authorization</code> header, scheme other than <code>Bearer</code>, or invalid token. Includes <code>WWW-Authenticate: Bearer</code> and a generic error message.</td>
+<td>Missing <code>Authorization</code> header, scheme other than <code>Bearer</code> (case-insensitive), or invalid token. Includes <code>WWW-Authenticate: Bearer</code> and a generic error message.</td>
 </tr>
 <tr>
 <td><code>413 Payload Too Large</code></td>
@@ -2534,7 +2534,7 @@ with <code>N &gt; 1</code> coalesces concurrent <code>POST /predict</code> reque
 </tr>
 <tr>
 <td><code>504 Gateway Timeout</code></td>
-<td>Request exceeded <code>--timeout</code> (default 30 s).</td>
+<td>Request exceeded <code>--timeout</code> (default 30 s); the computation goes on (see <a href="#known-limitations">Known limitations</a>).</td>
 </tr>
 </tbody>
 </table>
@@ -2590,7 +2590,7 @@ and <code>Watch</code>) for both the empty service name <code>""</code> (used by
 </tr>
 <tr>
 <td><code>UNAUTHENTICATED</code></td>
-<td>Missing <code>authorization</code> metadata, scheme other than <code>Bearer</code>, or invalid token.</td>
+<td>Missing <code>authorization</code> metadata, scheme other than <code>Bearer</code> (case-insensitive), or invalid token.</td>
 </tr>
 <tr>
 <td><code>OUT_OF_RANGE</code></td>
@@ -2602,7 +2602,7 @@ and <code>Watch</code>) for both the empty service name <code>""</code> (used by
 </tr>
 <tr>
 <td><code>DEADLINE_EXCEEDED</code></td>
-<td>Request exceeded server <code>--timeout</code> (default 30 s) or the client's <code>grpc-timeout</code> deadline (enforced by <code>tonic</code> in addition to the server timeout).</td>
+<td>Request exceeded server <code>--timeout</code> (default 30 s) or the client's <code>grpc-timeout</code> deadline (enforced by <code>tonic</code> in addition to the server timeout); the computation goes on (see <a href="#known-limitations">Known limitations</a>).</td>
 </tr>
 <tr>
 <td><code>INTERNAL</code></td>
@@ -2743,11 +2743,12 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
 </ul>
 <h2 id="known-limitations">Known limitations<a class="headerlink" href="#known-limitations" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Non-preemptive timeout for synchronous predictors:</strong> <code>SmartcorePredictor</code> evaluates in-process
-  within a single poll, so <code>tokio::time::timeout</code> cannot preempt it mid-computation. If a large
-  batch exceeds <code>--timeout</code>, the <code>504</code> is sent only after the computation finishes, and CPU-heavy
-  batches can occupy a Tokio worker thread. Bound batch size with <code>--max-body-bytes</code> (per request)
-  and <code>--max-batch-size</code> (when dynamic batching is enabled).</li>
+<li><strong>Timeout does not stop the computation:</strong> a <code>504</code> (or <code>DEADLINE_EXCEEDED</code>) is sent on time,
+  but the computation runs to the end and keeps its concurrency permit until then: while
+  <code>--max-concurrency</code> timed-out computations are still running, new requests get <code>503</code>, and a
+  shutdown waits for them for at most 30 s (then it logs a warning with the number still running
+  and returns). Bound the work per request with <code>--max-body-bytes</code> (and
+  <code>--max-batch-size</code> with dynamic batching).</li>
 <li><strong>Single in-flight prediction with dynamic batching:</strong> when <code>--max-batch-size &gt; 1</code>, the batcher
   dispatches <code>predict_batch</code> sequentially (at most one prediction task in flight at a time, with
   the queue bounded by <code>--max-concurrency</code>).</li>
@@ -2758,8 +2759,10 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
   the batch queue counts against each request's <code>--timeout</code> budget. Setting <code>--max-batch-delay-ms</code>
   greater than or equal to <code>--timeout</code> is rejected at startup (<code>Error::Config</code>).</li>
 <li><strong>Serialized external worker:</strong> <code>ExternalPythonPredictor</code> serializes requests through an async
-  mutex. Request timeouts work asynchronously on I/O, but timing out drops the request and kills
-  the Python worker process, which restarts automatically on the next request.</li>
+  mutex. The server <code>--timeout</code> does not kill the Python worker: after the <code>504</code> the call goes on
+  until the worker replies (the worker is kept) or the predictor's own 30 s timeout expires (the
+  worker is killed and restarts on the next request). Requests queued behind it wait for the
+  worker, and time out the same way.</li>
 <li><strong>Reverse proxy required in production:</strong> <code>mallops serve</code> speaks plain HTTP/1.1 (or plaintext
   HTTP/2 / h2c with <code>--transport grpc</code>) without TLS, connection caps, or header-read timeouts.
   Deploy behind a reverse proxy (e.g. Envoy, nginx, Caddy) for TLS termination, connection limits,
@@ -2805,10 +2808,11 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
   <code>LoadedPredictor</code>.</li>
 <li><strong><code>Server::handle(&amp;self) -&gt; ServeHandle</code>:</strong> returns a cheaply <code>Clone</code>able handle for hot-swaps.</li>
 <li><strong><code>Server::run(self, listener, shutdown)</code>:</strong> serves HTTP/1.1 on <code>listener</code> until <code>shutdown</code>
-  resolves, drains in-flight requests, and drops the active state (predictor + temporary directory).</li>
+  resolves, drains in-flight requests, waits at most 30 s for the computations still running (timed-out ones
+  included), and drops the active state (predictor + temporary directory).</li>
 <li><strong><code>Server::run_grpc(self, listener, shutdown)</code></strong> <span class="md-badge md-badge--new">New in v0.2.0</span> (<code>serve-grpc</code> feature):
   serves gRPC (<code>mallops.v1.Predictor</code> and <code>grpc.health.v1.Health</code>) on <code>listener</code> until <code>shutdown</code>
-  resolves, drains in-flight requests, and drops the active state.</li>
+  resolves, then shuts down like <code>Server::run</code>.</li>
 <li><strong><code>ServeHandle::swap(&amp;self, store, id, predictors) -&gt; Result&lt;bool, Error&gt;</code>:</strong> atomically replaces
   the active package. Returns <code>Ok(false)</code> when <code>id</code> is already active, <code>Ok(true)</code> on a successful
   swap, or <code>Err</code> (logging a <code>warn</code> and leaving the active package unchanged).</li>

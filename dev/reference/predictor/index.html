@@ -2332,7 +2332,7 @@
 artifact into an active inference component that answers prediction requests. <code>mallops-core</code> remains
 strictly model-agnostic and free of machine learning dependencies; consumers pick a <code>Predictor</code> by
 the artifact's <code>flavor</code> via a local <code>PredictorRegistry</code>.</p>
-<p>In v0.1, the minimal contract lives in <code>mallops-std</code> (shared by <code>evaluate</code> and <code>serve</code>) before its
+<p>In v0.1, the minimal contract lives in <code>mallops-std</code> (shared by <code>evaluate</code>, <code>explain.permutation</code>, <code>predict.batch</code>, <code>predict.forecast</code>, and <code>serve</code>) before its
 promotion to <code>mallops-core</code> ahead of 1.0.</p>
 <p>See <a href="../../SPEC/#310-model-serving">SPEC FR-SRV-3</a> and <a href="../../ARCHITECTURE/#7-serving">ARCHITECTURE §7 Serving</a>.</p>
 <h2 id="cargo-features">Cargo features<a class="headerlink" href="#cargo-features" title="Permanent link">&para;</a></h2>

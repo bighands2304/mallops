@@ -1,5 +1,7 @@
 //! Shared test conformance suite for [`LineageSink`] implementations.
 //!
+//! Requires the `conformance` feature of `mallops-core` (intended for `[dev-dependencies]` of
+//! sink backend crates).
 //! Intended strictly for tests of sink backends (in this crate or in `mallops-std`/plugins);
 //! do not call from production code — checks assert invariants and panic on failure.
 

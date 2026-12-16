@@ -104,7 +104,7 @@ fn format_rfc3339_millis(time: SystemTime) -> Result<String, String> {
 
 impl Serialize for Timestamp {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let formatted = self.to_rfc3339().map_err(serde::ser::Error::custom)?;
+        let formatted = format_rfc3339_millis(self.0).map_err(serde::ser::Error::custom)?;
         serializer.serialize_str(&formatted)
     }
 }
@@ -266,6 +266,11 @@ struct LineageDocument<'a> {
 }
 
 /// Core sink: writes `runs/<run-id>/lineage.json` through [`ArtifactStore::put_meta`].
+///
+/// Events are buffered per run in memory and freed only when [`LineageEvent::RunFinished`] is
+/// recorded. If the caller drops the future of [`crate::Runtime::run`] (for example via a timeout
+/// or `select!`), that run's buffered events remain until the sink is dropped, so a long-lived
+/// shared sink should be recreated after an aborted run.
 pub struct JsonSink {
     store: Arc<dyn ArtifactStore>,
     // ponytail: single sink-wide lock serializes writes across different runs too;
@@ -342,18 +347,6 @@ mod tests {
     use crate::{Artifact, LocalStore, Manifest, MemoryStore, PayloadSource};
     use serde_json::json;
 
-    #[test]
-    fn timestamp_to_rfc3339_formats_millis_and_rejects_out_of_range() {
-        let t = Timestamp::new(UNIX_EPOCH + Duration::from_millis(1_700_000_000_123));
-        assert_eq!(t.to_rfc3339().unwrap(), "2023-11-14T22:13:20.123Z");
-        assert_eq!(
-            serde_json::to_value(t).unwrap(),
-            json!("2023-11-14T22:13:20.123Z")
-        );
-        let far = Timestamp::new(UNIX_EPOCH + Duration::from_secs(300_000_000_000));
-        assert!(matches!(far.to_rfc3339(), Err(Error::Runtime(_))));
-    }
-
     async fn read_lineage_doc(store: &dyn ArtifactStore, run: RunId) -> Option<serde_json::Value> {
         let path = RelPath::parse(&format!("runs/{run}/lineage.json")).unwrap();
         let bytes = store.get_meta(&path).await.unwrap()?;
@@ -402,6 +395,10 @@ mod tests {
         assert_eq!(
             serde_json::to_value(ts(1_795_428_000, 123_999_999)).unwrap(),
             json!("2026-11-23T10:00:00.123Z")
+        );
+        assert_eq!(
+            ts(1_795_428_000, 123_999_999).to_rfc3339().unwrap(),
+            "2026-11-23T10:00:00.123Z"
         );
 
         // Leap day: 2024-02-29T23:59:59.999Z -> +1ms -> 2024-03-01T00:00:00.000Z.
@@ -489,7 +486,14 @@ mod tests {
             serde_json::to_value(ts(YEAR_10000_SECS - 1, 999_000_000)).unwrap(),
             json!("9999-12-31T23:59:59.999Z")
         );
-        assert!(serde_json::to_value(ts(YEAR_10000_SECS, 0)).is_err());
+        let err = serde_json::to_value(ts(YEAR_10000_SECS, 0))
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("runtime error:"), "{err}");
+        assert!(matches!(
+            ts(YEAR_10000_SECS, 0).to_rfc3339(),
+            Err(Error::Runtime(_))
+        ));
     }
 
     #[test]

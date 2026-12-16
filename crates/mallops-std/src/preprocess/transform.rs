@@ -10,17 +10,17 @@ use std::sync::Arc;
 
 use arrow_array::types::Date32Type;
 use arrow_array::{
-    ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, RecordBatchOptions,
-    StringArray, TimestampMillisecondArray,
+    ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray,
+    TimestampMillisecondArray,
 };
 use arrow_cast::parse::Parser;
-use arrow_schema::{Field, Schema};
+use arrow_schema::Field;
 use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 
 use super::calendar::CalendarStep;
 use super::series::{DiffStep, LagStep, WindowStep};
-use super::steps::json_as_exact_i64;
+use super::steps::{self, json_as_exact_i64};
 use crate::ingest::{Column, ColumnType, parse_rfc3339_ms};
 
 /// File name of the payload of a `transform` artifact.
@@ -169,10 +169,7 @@ impl FittedTransform {
             arrays.push(array);
         }
 
-        let options = RecordBatchOptions::new().with_row_count(Some(objs.len()));
-        let batch =
-            RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), arrays, &options)
-                .map_err(|e| Error::Runtime(format!("apply_json: {e}")))?;
+        let batch = steps::build_batch(fields, arrays, objs.len())?;
         self.apply_steps(&batch)
     }
 
@@ -252,9 +249,7 @@ impl FittedTransform {
             fields.push(field.as_ref().clone());
             arrays.push(Arc::clone(batch.column(idx)));
         }
-        let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
-        RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), arrays, &options)
-            .map_err(|e| Error::Runtime(format!("apply_batch: {e}")))
+        steps::build_batch(fields, arrays, batch.num_rows())
     }
 
     fn apply_steps(&self, batch: &RecordBatch) -> Result<RecordBatch, Error> {

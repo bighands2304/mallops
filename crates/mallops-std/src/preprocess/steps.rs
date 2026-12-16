@@ -35,8 +35,14 @@ pub(crate) fn filter(step: &FilterStep, batch: &RecordBatch) -> Result<RecordBat
     let col = batch.column(idx);
 
     let predicate = match step.op {
-        FilterOp::IsNull => BooleanArray::from_iter((0..col.len()).map(|i| Some(col.is_null(i)))),
-        FilterOp::NotNull => BooleanArray::from_iter((0..col.len()).map(|i| Some(col.is_valid(i)))),
+        FilterOp::IsNull => col.nulls().map_or_else(
+            || BooleanArray::from(vec![false; col.len()]),
+            |n| BooleanArray::new(!n.inner(), None),
+        ),
+        FilterOp::NotNull => col.nulls().map_or_else(
+            || BooleanArray::from(vec![true; col.len()]),
+            |n| BooleanArray::new(n.inner().clone(), None),
+        ),
         FilterOp::Eq => compare_column(&step.column, col, cmp::eq, step.value.as_ref())?,
         FilterOp::Ne => compare_column(&step.column, col, cmp::neq, step.value.as_ref())?,
         FilterOp::Lt => compare_column(&step.column, col, cmp::lt, step.value.as_ref())?,
@@ -129,11 +135,10 @@ pub(crate) fn fit(step: &Step, target: &str, train: &RecordBatch) -> Result<Fitt
         Step::Impute(s) => fit_impute(s, target, train),
         Step::Scale(s) => fit_scale(s, target, train),
         Step::Encode(s) => fit_encode(s, target, train),
-        Step::Filter(_) => Err(Error::Config("`filter` is not a fitted step".into())),
-        Step::Split(_) => Err(Error::Config("`split` is not a fitted step".into())),
-        Step::Lag(_) | Step::Window(_) | Step::Diff(_) | Step::Calendar(_) => Err(Error::Config(
-            format!("`{}` is not a fitted step", step.name()),
-        )),
+        _ => Err(Error::Config(format!(
+            "`{}` is not a fitted step",
+            step.name()
+        ))),
     }
 }
 
@@ -366,6 +371,9 @@ fn to_utf8(name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
     }
 }
 
+/// Largest dense `one_hot` output (rows x categories f64 cells, about 1 GiB).
+const ONE_HOT_MAX_CELLS: usize = 1 << 27;
+
 fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {
     let cols = resolve_columns("encode", step.columns.as_deref(), target, train, is_utf8)?;
     let mut categories = BTreeMap::new();
@@ -383,7 +391,19 @@ fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<Fi
 
     Ok(match step.method {
         EncodeMethod::Ordinal => FittedStep::Ordinal { categories },
-        EncodeMethod::OneHot => FittedStep::OneHot { categories },
+        EncodeMethod::OneHot => {
+            let cells = categories
+                .values()
+                .map(Vec::len)
+                .fold(0_usize, usize::saturating_add)
+                .saturating_mul(train.num_rows());
+            if cells > ONE_HOT_MAX_CELLS {
+                return Err(Error::Runtime(format!(
+                    "encode: one_hot would build {cells} cells (rows x categories), over the limit of {ONE_HOT_MAX_CELLS}; use `method: ordinal` or restrict `columns`"
+                )));
+            }
+            FittedStep::OneHot { categories }
+        }
     })
 }
 
@@ -393,16 +413,11 @@ pub(super) fn json_as_exact_i64(v: &serde_json::Value) -> Option<i64> {
         return Some(i);
     }
     let f = v.as_f64()?;
-    if f.is_finite() && f.fract() == 0.0 && f >= (i64::MIN as f64) && f < -(i64::MIN as f64) {
-        let i = f as i64;
-        if (i as f64) == f {
-            return Some(i);
-        }
-    }
-    None
+    // The range check makes the cast exact for a whole-number f64.
+    (f.fract() == 0.0 && f >= (i64::MIN as f64) && f < -(i64::MIN as f64)).then_some(f as i64)
 }
 
-fn build_batch(
+pub(super) fn build_batch(
     fields: Vec<Field>,
     arrays: Vec<ArrayRef>,
     num_rows: usize,
@@ -1697,5 +1712,27 @@ mod tests {
             vec![Some(1.0), Some(0.0), Some(0.0)]
         );
         assert_eq!(i64_col(&cur, "y"), vec![Some(0), Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn preprocess_steps_one_hot_over_cell_limit_fails_at_fit() {
+        // 2^14 rows x 2^14 + 1 distinct categories > 2^27 cells.
+        let n = 1_i64 << 14;
+        let cats: Vec<String> = (0..=n).map(|i| format!("c{i}")).collect();
+        let rows: Vec<&str> = cats.iter().take(n as usize).map(String::as_str).collect();
+        let mut vals = rows.clone();
+        vals[0] = cats[n as usize].as_str();
+        let train = batch(&[("c", Arc::new(StringArray::from(vals)))]);
+        let step = Step::Encode(EncodeStep {
+            method: EncodeMethod::OneHot,
+            columns: None,
+        });
+        let err = fit(&step, "y", &train).unwrap_err().to_string();
+        assert!(err.contains("ordinal") && err.contains("columns"), "{err}");
+        let ord = Step::Encode(EncodeStep {
+            method: EncodeMethod::Ordinal,
+            columns: None,
+        });
+        assert!(fit(&ord, "y", &train).is_ok());
     }
 }

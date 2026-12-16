@@ -113,6 +113,8 @@ futures-util = { version = "0.3", default-features = false, features = ["alloc"]
 nix = { version = "0.32", default-features = false, features = ["signal"], optional = true }
 
 [dev-dependencies]
+# The store and lineage conformance suites are behind a feature of core.
+mallops-core = { path = "../mallops-core", version = "0.1.0", features = ["conformance"] }
 # Only for the test `ObjectStore` wrapper in `store.rs` (`object_store` does not re-export them).
 async-trait = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }

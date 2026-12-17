@@ -1860,8 +1860,10 @@ block version hit the cache; changing join semantics requires bumping <code>Bloc
 <ul>
 <li><strong>In-memory:</strong> both inputs are loaded into memory; out-of-core joins are planned
   (<a href="../../SPEC/#4-non-functional-requirements">SPEC NFR-8</a>).</li>
-<li><strong>Many-to-many multiplies rows:</strong> every <code>left</code> row is paired with every matching <code>right</code> row, so
-  duplicate keys on both sides can blow up the output. <code>validate: many_to_one</code> protects against it.</li>
+<li><strong>Many-to-many multiplies rows (no output-row cap):</strong> every <code>left</code> row is paired with every
+  matching <code>right</code> row and there is no hard limit on output rows, so unintended duplicate keys on
+  both sides can exhaust memory instead of failing early. Set <code>validate: many_to_one</code> (or
+  <code>one_to_one</code>) to reject duplicate keys before materializing the output.</li>
 <li><strong>No <code>right</code>/<code>outer</code> joins and no as-of (nearest-time) joins.</strong></li>
 </ul>
 

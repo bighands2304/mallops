@@ -213,6 +213,36 @@ pub(crate) fn has_secret_ref(value: &impl serde::Serialize) -> bool {
     serde_json::to_string(value).is_ok_and(|json| json.contains("${secret:"))
 }
 
+/// Non-empty `metadata.target` string of `manifest`, if present.
+#[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
+pub(crate) fn meta_target(manifest: &mallops_core::Manifest) -> Option<&str> {
+    manifest
+        .metadata
+        .get("target")
+        .and_then(serde_json::Value::as_str)
+        .filter(|s| !s.is_empty())
+}
+
+/// Resolves the target column from `with.target` and `manifest.metadata["target"]`, failing if
+/// both are set and disagree or if neither is set; `what` labels the artifact in errors
+/// (e.g. `"input"` or `"test set"`).
+#[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
+pub(crate) fn resolve_target(
+    target: Option<&str>,
+    manifest: &mallops_core::Manifest,
+    what: &str,
+) -> Result<String, Error> {
+    match (target, meta_target(manifest)) {
+        (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
+            "with.target `{c}` differs from the {what}'s metadata target `{m}`"
+        ))),
+        (Some(t), _) | (None, Some(t)) => Ok(t.to_owned()),
+        (None, None) => Err(Error::Runtime(format!(
+            "target column not specified in `with.target` or {what} manifest metadata"
+        ))),
+    }
+}
+
 /// Registers every feature-enabled standard block into `registry`.
 ///
 /// The deploy blocks (`std/deploy.*`) are not registered here: they need to know how to start
@@ -312,6 +342,41 @@ mod tests {
         let flush = |_: tokio::sync::oneshot::Sender<()>| 0u8;
         super::enqueue_and_drain("t", &tx, &failed, Duration::from_secs(1), 0u8, flush).await;
         assert_eq!(failed.load(Ordering::Relaxed), 0);
+    }
+
+    #[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
+    #[test]
+    fn resolve_target_matches_overrides_and_errors() {
+        use mallops_core::{ArtifactKind, Manifest};
+
+        let bare = Manifest::new(ArtifactKind::Features, "parquet");
+        let with_y = bare
+            .clone()
+            .with_metadata_entry("target", serde_json::json!("y"));
+        let with_empty = bare
+            .clone()
+            .with_metadata_entry("target", serde_json::json!(""));
+
+        assert_eq!(
+            super::resolve_target(Some("y"), &bare, "input").unwrap(),
+            "y"
+        );
+        assert_eq!(super::resolve_target(None, &with_y, "input").unwrap(), "y");
+        assert_eq!(
+            super::resolve_target(Some("y"), &with_y, "input").unwrap(),
+            "y"
+        );
+
+        let diff = super::resolve_target(Some("x"), &with_y, "test set").unwrap_err();
+        assert_eq!(
+            diff.to_string(),
+            "runtime error: with.target `x` differs from the test set's metadata target `y`"
+        );
+        let missing = super::resolve_target(None, &with_empty, "input").unwrap_err();
+        assert_eq!(
+            missing.to_string(),
+            "runtime error: target column not specified in `with.target` or input manifest metadata"
+        );
     }
 
     #[test]

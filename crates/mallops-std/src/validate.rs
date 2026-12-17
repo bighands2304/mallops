@@ -28,7 +28,8 @@ use serde_json::{Number, Value, json};
 
 use crate::has_secret_ref;
 use crate::ingest::{
-    Column, DATA_FILE, blocking, ms_to_rfc3339, parse_config, parse_rfc3339_ms, read_parquet_batch,
+    Column, ColumnType, DATA_FILE, blocking, ms_to_rfc3339, parse_config, parse_rfc3339_ms,
+    read_parquet_batch,
 };
 
 const DATA: &str = "data";
@@ -148,11 +149,7 @@ impl Config {
             }
             match (&c.min, &c.max) {
                 (Some(Bound::Num(lo)), Some(Bound::Num(hi))) => {
-                    if lo
-                        .as_i64()
-                        .zip(hi.as_i64())
-                        .map_or_else(|| lo.as_f64() > hi.as_f64(), |(a, b)| a > b)
-                    {
+                    if cmp_num(lo, hi).is_none_or(Ordering::is_gt) {
                         return err(format!("`checks.{col}.min` must not exceed `max`"));
                     }
                 }
@@ -277,6 +274,62 @@ fn float_from_key(k: i64) -> f64 {
     f64::from_bits((k ^ (((k >> 63) as u64) >> 1) as i64) as u64)
 }
 
+/// Exact mathematical comparison of an `i64` against an `f64` (`None` for `NaN`).
+fn cmp_i64_f64(x: i64, y: f64) -> Option<Ordering> {
+    if y.is_nan() {
+        return None;
+    }
+    const MIN: f64 = -9_223_372_036_854_775_808.0; // -2^63 == i64::MIN (exact)
+    const MAX_EXCL: f64 = 9_223_372_036_854_775_808.0; // +2^63 == i64::MAX + 1 (exact)
+    if y < MIN {
+        return Some(Ordering::Greater);
+    }
+    if y >= MAX_EXCL {
+        return Some(Ordering::Less);
+    }
+    let floor = y.floor();
+    // Safe: `MIN <= floor < MAX_EXCL`, and the largest `f64` below `2^63` is `2^63 - 1024 <= i64::MAX`.
+    let lo = floor as i64;
+    Some(if y == floor {
+        x.cmp(&lo)
+    } else if x <= lo {
+        Ordering::Less
+    } else {
+        Ordering::Greater
+    })
+}
+
+/// Exact mathematical comparison of two JSON numbers.
+fn cmp_num(a: &Number, b: &Number) -> Option<Ordering> {
+    const MAX_I64_EXCL: f64 = 9_223_372_036_854_775_808.0; // 2^63 (exact)
+    const MAX_U64_EXCL: f64 = 18_446_744_073_709_551_616.0; // 2^64 (exact)
+    let cmp_hi_u64_f64 = |u: u64, y: f64| -> Option<Ordering> {
+        if y.is_nan() {
+            None
+        } else if y < MAX_I64_EXCL {
+            Some(Ordering::Greater)
+        } else if y >= MAX_U64_EXCL {
+            Some(Ordering::Less)
+        } else {
+            // Every `f64` in `[2^63, 2^64)` is an exact integer multiple of 2048 <= u64::MAX.
+            Some(u.cmp(&(y as u64)))
+        }
+    };
+    match (a.as_i64(), b.as_i64()) {
+        (Some(x), Some(y)) => Some(x.cmp(&y)),
+        (Some(_), None) if b.is_u64() => Some(Ordering::Less),
+        (None, Some(_)) if a.is_u64() => Some(Ordering::Greater),
+        (Some(x), None) => cmp_i64_f64(x, b.as_f64()?),
+        (None, Some(y)) => cmp_i64_f64(y, a.as_f64()?).map(Ordering::reverse),
+        (None, None) => match (a.as_u64(), b.as_u64()) {
+            (Some(x), Some(y)) => Some(x.cmp(&y)),
+            (Some(x), None) => cmp_hi_u64_f64(x, b.as_f64()?),
+            (None, Some(y)) => cmp_hi_u64_f64(y, a.as_f64()?).map(Ordering::reverse),
+            (None, None) => a.as_f64()?.partial_cmp(&b.as_f64()?),
+        },
+    }
+}
+
 /// `min` / `max` check of one column: `(passed, observed extremum)`. NaN always fails; nulls are
 /// ignored and an all-null column passes.
 fn bound(a: &ArrayRef, b: &Bound, is_min: bool) -> (bool, Value) {
@@ -291,22 +344,30 @@ fn bound(a: &ArrayRef, b: &Bound, is_min: bool) -> (bool, Value) {
                         return (true, Value::Null);
                     };
                     let ord = match n.as_i64() {
-                        Some(bi) => x.cmp(&bi),
-                        None if n.is_u64() => Ordering::Less, // bound above i64::MAX
-                        None => (x as f64).total_cmp(&want),
+                        Some(bi) => Some(x.cmp(&bi)),
+                        None if n.is_u64() => Some(Ordering::Less), // bound above i64::MAX
+                        None => cmp_i64_f64(x, want),
                     };
-                    let passed = if is_min { ord.is_ge() } else { ord.is_le() };
+                    let passed = ord.is_some_and(|o| if is_min { o.is_ge() } else { o.is_le() });
                     (passed, json!(x))
                 }
                 DataType::Float64 => {
-                    let vals: Vec<f64> = a.as_primitive::<Float64Type>().iter().flatten().collect();
-                    if vals.iter().any(|v| v.is_nan()) {
-                        return (false, json!("NaN"));
+                    let ext = a.as_primitive::<Float64Type>().iter().flatten().try_fold(
+                        None,
+                        |acc: Option<f64>, v| {
+                            if v.is_nan() {
+                                return Err(());
+                            }
+                            Ok(Some(
+                                acc.map_or(v, |p| if is_min == (v < p) { v } else { p }),
+                            ))
+                        },
+                    );
+                    match ext {
+                        Err(()) => (false, json!("NaN")),
+                        Ok(None) => (true, Value::Null),
+                        Ok(Some(x)) => (ok_f(x), fnum(x)),
                     }
-                    let ext = vals
-                        .into_iter()
-                        .reduce(|p, q| if is_min == (q < p) { q } else { p });
-                    ext.map_or((true, Value::Null), |x| (ok_f(x), fnum(x)))
                 }
                 dt => (
                     false,
@@ -401,17 +462,7 @@ fn unique(a: &ArrayRef) -> (bool, Value) {
 
 /// Column type name as in `with.schema` (`int64`, `string`, ...); Arrow's own name otherwise.
 fn type_name(dt: &DataType) -> String {
-    match dt {
-        DataType::Boolean => "bool".into(),
-        DataType::Int64 => "int64".into(),
-        DataType::Float64 => "float64".into(),
-        DataType::Utf8 => "string".into(),
-        DataType::Date32 => "date32".into(),
-        DataType::Timestamp(TimeUnit::Millisecond, Some(tz)) if &**tz == "UTC" => {
-            "timestamp".into()
-        }
-        other => other.to_string(),
-    }
+    ColumnType::from_data_type(dt).map_or_else(|| dt.to_string(), |c| c.name().to_owned())
 }
 
 fn schema_check(batch: &RecordBatch, schema: &[Column], allow_extra: bool) -> Check {
@@ -911,6 +962,24 @@ mod tests {
         assert!(ok(
             json!({"checks": {"x": {"min": 9007199254740992_i64, "max": 9007199254740993_i64}}})
         ));
+        assert!(!ok(
+            json!({"checks": {"x": {"min": 9007199254740993_i64, "max": 9007199254740992.0}}})
+        ));
+        assert!(ok(
+            json!({"checks": {"x": {"min": 9007199254740992.0, "max": 9007199254740993_i64}}})
+        ));
+        assert!(!ok(
+            json!({"checks": {"x": {"min": 9223372036854775808_u64, "max": 9223372036854775807_i64}}})
+        ));
+        assert!(ok(
+            json!({"checks": {"x": {"min": 9223372036854775807_i64, "max": 9223372036854775808_u64}}})
+        ));
+        assert!(!ok(
+            json!({"checks": {"x": {"min": 9223372036854775809_u64, "max": 9223372036854775808.0}}})
+        ));
+        assert!(ok(
+            json!({"checks": {"x": {"min": 9223372036854775808.0, "max": 9223372036854775809_u64}}})
+        ));
         assert!(!ok(json!({"checks": {"x": {"max_null_fraction": 1.5}}})));
         assert!(!ok(json!({"checks": {"x": {"max_null_fraction": -0.1}}})));
         assert!(!ok(json!({"checks": {"x": {"allowed": []}}})));
@@ -1303,5 +1372,95 @@ mod tests {
         let inputs = Inputs::new().with(DATA, mallops_core::Artifact::new(id, m));
         let e = ValidateTabular::new().run(&ctx, inputs).await;
         assert!(matches!(e, Err(Error::Cancelled)), "{:?}", e.err());
+    }
+
+    #[test]
+    fn validate_int64_bound_float_precision_above_2_pow_53() {
+        let int_batch = |vals: Vec<i64>| {
+            RecordBatch::try_from_iter([("x", Arc::new(Int64Array::from(vals)) as ArrayRef)])
+                .unwrap()
+        };
+
+        // 2^53 + 1 rounds down to 2^53 in f64: must fail `max: 2^53` (as float) and pass `min: 2^53`.
+        let above = int_batch(vec![(1_i64 << 53) + 1]);
+        assert!(!one(&above, col("x", json!({ "max": 9_007_199_254_740_992.0 }))).0);
+        assert!(one(&above, col("x", json!({ "min": 9_007_199_254_740_992.0 }))).0);
+
+        // 2^53 + 3 rounds up to 2^53 + 4 in f64: must fail `min: 2^53 + 4` (as float).
+        let below = int_batch(vec![(1_i64 << 53) + 3]);
+        assert!(!one(&below, col("x", json!({ "min": 9_007_199_254_740_996.0 }))).0);
+        assert!(one(&below, col("x", json!({ "max": 9_007_199_254_740_996.0 }))).0);
+
+        // i64::MAX == 2^63 - 1 rounds up to 2^63 in f64: must fail `min: 2^63`, pass `max: 2^63`.
+        let hi = int_batch(vec![i64::MAX]);
+        assert!(!one(&hi, col("x", json!({ "min": 9_223_372_036_854_775_808.0 }))).0);
+        assert!(one(&hi, col("x", json!({ "max": 9_223_372_036_854_775_808.0 }))).0);
+        assert!(!one(&hi, col("x", json!({ "max": 9_223_372_036_854_774_784.0 }))).0);
+
+        // i64::MIN == -2^63 (exact in f64); i64::MIN + 1 rounds to -2^63 and must fail `max: -2^63`.
+        let lo = int_batch(vec![i64::MIN]);
+        assert!(
+            one(
+                &lo,
+                col("x", json!({ "max": -9_223_372_036_854_775_808.0 }))
+            )
+            .0
+        );
+        assert!(
+            one(
+                &lo,
+                col("x", json!({ "min": -9_223_372_036_854_775_808.0 }))
+            )
+            .0
+        );
+        assert!(one(&lo, col("x", json!({ "min": -1e20 }))).0);
+        assert!(!one(&lo, col("x", json!({ "max": -1e20 }))).0);
+        let lo_plus_one = int_batch(vec![i64::MIN + 1]);
+        assert!(
+            !one(
+                &lo_plus_one,
+                col("x", json!({ "max": -9_223_372_036_854_775_808.0 }))
+            )
+            .0
+        );
+
+        // Fractional bounds near 0 and near 2^52 (the largest range where f64 has fractions).
+        let neg = int_batch(vec![-1]);
+        assert!(!one(&neg, col("x", json!({ "min": -0.5 }))).0);
+        assert!(one(&neg, col("x", json!({ "max": -0.5 }))).0);
+        let zero = int_batch(vec![0]);
+        assert!(one(&zero, col("x", json!({ "min": -0.5 }))).0);
+        assert!(!one(&zero, col("x", json!({ "max": -0.5 }))).0);
+        let near_52 = int_batch(vec![(1_i64 << 52) - 1]);
+        assert!(
+            !one(
+                &near_52,
+                col("x", json!({ "min": 4_503_599_627_370_495.5 }))
+            )
+            .0
+        );
+        assert!(
+            one(
+                &near_52,
+                col("x", json!({ "max": 4_503_599_627_370_495.5 }))
+            )
+            .0
+        );
+        let at_52 = int_batch(vec![1_i64 << 52]);
+        assert!(one(&at_52, col("x", json!({ "min": 4_503_599_627_370_495.5 }))).0);
+        assert!(!one(&at_52, col("x", json!({ "max": 4_503_599_627_370_495.5 }))).0);
+    }
+
+    #[test]
+    fn cmp_i64_f64_handles_non_finite_and_signed_zero() {
+        assert_eq!(cmp_i64_f64(0, f64::NAN), None);
+        assert_eq!(cmp_i64_f64(i64::MAX, f64::INFINITY), Some(Ordering::Less));
+        assert_eq!(
+            cmp_i64_f64(i64::MIN, f64::NEG_INFINITY),
+            Some(Ordering::Greater)
+        );
+        assert_eq!(cmp_i64_f64(0, -0.0), Some(Ordering::Equal));
+        assert_eq!(cmp_i64_f64(-1, -0.0), Some(Ordering::Less));
+        assert_eq!(cmp_i64_f64(1, -0.0), Some(Ordering::Greater));
     }
 }

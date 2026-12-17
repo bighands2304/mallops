@@ -58,6 +58,19 @@ pub(crate) enum ColumnType {
 }
 
 impl ColumnType {
+    /// Canonical lowercase name as accepted in `with.schema` (`bool`, `int64`, ...).
+    #[cfg(feature = "validate")]
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Int64 => "int64",
+            Self::Float64 => "float64",
+            Self::String => "string",
+            Self::Date32 => "date32",
+            Self::Timestamp => "timestamp",
+        }
+    }
+
     pub(crate) fn data_type(self) -> DataType {
         match self {
             Self::Bool => DataType::Boolean,
@@ -70,7 +83,11 @@ impl ColumnType {
     }
 
     /// Inverse of [`Self::data_type`]; `None` for types outside the supported subset.
-    #[cfg(any(feature = "preprocess-tabular", feature = "train-smartcore"))]
+    #[cfg(any(
+        feature = "preprocess-tabular",
+        feature = "train-smartcore",
+        feature = "validate"
+    ))]
     pub(crate) fn from_data_type(dt: &DataType) -> Option<Self> {
         Some(match dt {
             DataType::Boolean => Self::Bool,
@@ -343,6 +360,25 @@ mod tests {
         );
         let bad = parse_config::<Vec<Column>>(&serde_json::json!([{"name": "x", "type": "int"}]));
         assert!(matches!(bad, Err(Error::Config(_))));
+    }
+
+    #[cfg(feature = "validate")]
+    #[test]
+    fn ingest_column_type_name_matches_serde_and_round_trips() {
+        for ty in [
+            ColumnType::Bool,
+            ColumnType::Int64,
+            ColumnType::Float64,
+            ColumnType::String,
+            ColumnType::Date32,
+            ColumnType::Timestamp,
+        ] {
+            assert_eq!(
+                serde_json::to_value(ty).unwrap(),
+                serde_json::json!(ty.name())
+            );
+            assert_eq!(ColumnType::from_data_type(&ty.data_type()), Some(ty));
+        }
     }
 
     #[cfg(feature = "_read_parquet")]

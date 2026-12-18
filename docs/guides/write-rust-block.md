@@ -15,8 +15,8 @@ Requires Rust 1.91+ (edition 2024) <!-- md:changed 0.2.0 -->. `PipelineBuilder` 
 
 ```toml
 [dependencies]
-mallops-core = { version = "0.1", default-features = false }
-mallops-std = "0.1" # optional: standard blocks via register_std
+mallops-core = { version = "{{ mallops.version }}", default-features = false }
+mallops-std = "{{ mallops.version }}" # optional: standard blocks via register_std
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread"] }

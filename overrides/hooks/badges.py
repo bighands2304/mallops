@@ -7,6 +7,7 @@ Markers, on their own line under a heading or inline (e.g. in a list item):
   <!-- md:removed 0.3.0 -->     "Removed in v0.3.0"
   <!-- md:feature join -->      "Feature join" (+ "default"), checked against mallops-std's Cargo.toml
   <!-- md:experimental -->      "Experimental"
+  {{ mallops.version }}         the workspace version from Cargo.toml (= last release on dev), also in code blocks
 Whole page: front matter `since: 0.2.0` (badge goes under the H1, before any marker line there).
 since/changed are highlighted when their X.Y is at or above the last stable tag's (docs are
 published per minor; new pages also get the `new` status), and fade in later versions.
@@ -24,6 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 VERSIONED = re.compile(r"<!-- md:(since|changed|deprecated|removed) (\d+(?:\.\d+)*) -->")
 FEATURE = re.compile(r"<!-- md:feature (\S+) -->")
 EXPERIMENTAL = "<!-- md:experimental -->"
+VERSION = "{{ mallops.version }}"
 H1 = re.compile(r"^# .*\n(\n(?=<!-- md:))?", re.M)  # + a marker line right below, if any
 
 
@@ -42,6 +44,13 @@ def reference():
     except (OSError, subprocess.CalledProcessError):
         return None
     return tag.lstrip("v") or None
+
+
+@functools.cache
+def version():
+    """Workspace version in the root Cargo.toml: the last release on dev, the next one on release/*."""
+    with open(ROOT / "Cargo.toml", "rb") as f:
+        return tomllib.load(f)["workspace"]["package"]["version"]
 
 
 @functools.cache
@@ -100,7 +109,7 @@ def render(markdown, meta, ref, features):
     markdown = markdown.replace(
         EXPERIMENTAL, span("experimental", "Experimental", "May change in a minor release")
     )
-    return markdown, page_new
+    return markdown.replace(VERSION, version()), page_new
 
 
 def on_config(config):
@@ -143,6 +152,8 @@ if __name__ == "__main__":
     assert md.startswith('# T\n\n<span class="md-badge md-badge--new">New in v0.2.0</span> <span class="md-badge md-badge--feature"'), md
     md, new = render("# T\n\nbody\n", {"since": "0.2.0"}, "0.3.0", F)
     assert "Added in v0.2.0" in md and not new
+    md, _ = render('mallops-core = "{{ mallops.version }}"', {}, None, F)
+    assert md == f'mallops-core = "{version()}"' and re.fullmatch(r"\d+\.\d+\.\d+", version())
     public, default = std_features()
     assert "join" in public and "_ingest" not in public
     assert {"ingest", "ingest-csv", "preprocess-tabular"} <= default and "join" not in default

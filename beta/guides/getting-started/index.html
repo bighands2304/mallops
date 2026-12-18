@@ -478,10 +478,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#prerequisites" class="md-nav__link">
+  <a href="#1-validate" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Prerequisites
+        1. Validate
       
     </span>
   </a>
@@ -489,10 +489,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#why-serve-sits-outside-blocks" class="md-nav__link">
+  <a href="#2-run" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Why serve: sits outside blocks:
+        2. Run
       
     </span>
   </a>
@@ -500,69 +500,24 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#1-pure-rust-variant-smartcore-logistic" class="md-nav__link">
+  <a href="#3-serve" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. Pure Rust variant (smartcore-logistic)
+        3. Serve
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="1. Pure Rust variant (smartcore-logistic)">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#run-and-observe-cache-hits" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Run and observe cache hits
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#serve-the-packaged-model" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Serve the packaged model
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
         <li class="md-nav__item">
-  <a href="#2-python-variant-sklearn-pickle-and-trust-unsafe-flavors" class="md-nav__link">
+  <a href="#the-python-variant" class="md-nav__link">
     <span class="md-ellipsis">
       
-        2. Python variant (sklearn-pickle) and --trust-unsafe-flavors
+        The Python variant
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="2. Python variant (sklearn-pickle) and --trust-unsafe-flavors">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#why-smartcore-logistic-and-sklearn-pickle-differ" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Why smartcore-logistic and sklearn-pickle differ
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -1647,10 +1602,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#prerequisites" class="md-nav__link">
+  <a href="#1-validate" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Prerequisites
+        1. Validate
       
     </span>
   </a>
@@ -1658,10 +1613,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#why-serve-sits-outside-blocks" class="md-nav__link">
+  <a href="#2-run" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Why serve: sits outside blocks:
+        2. Run
       
     </span>
   </a>
@@ -1669,69 +1624,24 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#1-pure-rust-variant-smartcore-logistic" class="md-nav__link">
+  <a href="#3-serve" class="md-nav__link">
     <span class="md-ellipsis">
       
-        1. Pure Rust variant (smartcore-logistic)
+        3. Serve
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="1. Pure Rust variant (smartcore-logistic)">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#run-and-observe-cache-hits" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Run and observe cache hits
-      
-    </span>
-  </a>
-  
-</li>
-        
-          <li class="md-nav__item">
-  <a href="#serve-the-packaged-model" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Serve the packaged model
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
         <li class="md-nav__item">
-  <a href="#2-python-variant-sklearn-pickle-and-trust-unsafe-flavors" class="md-nav__link">
+  <a href="#the-python-variant" class="md-nav__link">
     <span class="md-ellipsis">
       
-        2. Python variant (sklearn-pickle) and --trust-unsafe-flavors
+        The Python variant
       
     </span>
   </a>
-  
-    <nav class="md-nav" aria-label="2. Python variant (sklearn-pickle) and --trust-unsafe-flavors">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#why-smartcore-logistic-and-sklearn-pickle-differ" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Why smartcore-logistic and sklearn-pickle differ
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
   
 </li>
       
@@ -1772,55 +1682,65 @@
 
 
 <h1 id="getting-started">Getting started<a class="headerlink" href="#getting-started" title="Permanent link">&para;</a></h1>
-<p>This guide walks through the end-to-end customer churn example in <a href="https://github.com/bighands2304/mallops/blob/dev/examples/churn/README.md"><code>examples/churn/</code></a>:</p>
-<ol>
-<li>Validate the pipeline without executing code (<code>mallops validate</code>).</li>
-<li>Run the batch DAG and observe content-addressed cache hits (<code>mallops run</code>).</li>
-<li>Serve the packaged model over HTTP (<code>mallops serve</code>).</li>
-</ol>
-<p>Both the <strong>pure Rust</strong> variant (<code>mallops.smartcore.yaml</code>, zero Python) and the <strong>Python</strong> variant (<code>mallops.yaml</code>, scikit-learn via <code>std/external</code>) share the same 8-block DAG: ingest <code>customers.csv</code> and <code>holdout.csv</code> → validate schema/ranges → preprocess &amp; split → train (<code>model</code>) → evaluate (<code>f1 &gt;= 0.65</code> quality gate) → package (<code>model</code> + preprocessing transform + metrics) and batch-score <code>holdout</code>. See <a href="https://github.com/bighands2304/mallops/blob/dev/examples/churn/README.md"><code>examples/churn/README.md</code></a> for the full node list.</p>
-<p>Think of it as your first marshmallow skewer 🍡: eight blocks, wired together by their inputs, ready to toast.</p>
-<h2 id="prerequisites">Prerequisites<a class="headerlink" href="#prerequisites" title="Permanent link">&para;</a></h2>
-<ul>
-<li>The <code>mallops</code> CLI installed (<a href="../installation/">Installation</a>) and a clone of the repository.</li>
-<li>For the Python variant only: Python 3.13 with <code>venv</code> and <code>pip</code>.</li>
-</ul>
-<h2 id="why-serve-sits-outside-blocks">Why <code>serve:</code> sits outside <code>blocks:</code><a class="headerlink" href="#why-serve-sits-outside-blocks" title="Permanent link">&para;</a></h2>
-<p>At the bottom of both pipeline files:</p>
-<div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="w"> </span><span class="p p-Indicator">}</span>
-</code></pre></div>
-<p><code>serve:</code> is a <strong>top-level section outside <code>blocks:</code></strong> (<a href="../../adr/0007-core-contracts-revision/#d5-serve-outside-the-batch-dag">ADR-0007 D5</a>). A long-running HTTP server cannot be a node in a finite batch DAG:</p>
-<ul>
-<li><code>mallops run</code> executes the batch DAG, commits content-addressed artifacts, and updates the store metadata key <code>runs/latest.json</code> (<code>.mallops/&lt;store&gt;/runs/latest.json</code>) only when every node succeeds.</li>
-<li><code>mallops serve</code> reads <code>serve.package</code> from the store's <code>runs/latest.json</code> (or accepts a model registry reference <code>model:&lt;name&gt;@&lt;version|stage&gt;</code> or an explicit <code>PACKAGE_ID</code>) and serves HTTP inference until <code>Ctrl-C</code> or <code>SIGTERM</code>. On Unix, <code>kill -HUP &lt;pid&gt;</code> reloads <code>runs/latest.json</code> (or re-resolves <code>model:&lt;name&gt;@&lt;version|stage&gt;</code>) and hot-swaps the active package without dropping in-flight requests — unless an explicit <code>PACKAGE_ID</code> was passed on the CLI, in which case <code>SIGHUP</code> is ignored (see <a href="../../reference/serve/#operational-notes-for-sighup"><code>mallops serve</code> reference</a>).</li>
-</ul>
-<p>There is no <code>std/serve</code> block, and a custom block with <code>Stage::Serve</code> is rejected by <code>mallops validate</code>.</p>
-<h2 id="1-pure-rust-variant-smartcore-logistic">1. Pure Rust variant (<code>smartcore-logistic</code>)<a class="headerlink" href="#1-pure-rust-variant-smartcore-logistic" title="Permanent link">&para;</a></h2>
-<p>No Python environment is required:</p>
+<p>This guide uses the customer churn example in
+<a href="https://github.com/bighands2304/mallops/blob/dev/examples/churn/README.md"><code>examples/churn/</code></a>:
+you will <strong>validate</strong>, <strong>run</strong> and <strong>serve</strong> a pipeline of eight blocks:</p>
+<pre class="mermaid"><code>flowchart LR
+    raw[ingest customers.csv] --&gt; validate --&gt; prep[preprocess + split] --&gt; model[train] --&gt; eval[evaluate: f1 ≥ 0.65]
+    prep --&gt;|test| eval
+    model --&gt; package
+    prep --&gt;|transform| package
+    eval --&gt; package
+    holdout[ingest holdout.csv] --&gt; score[batch scoring]
+    package --&gt; score</code></pre>
+<p>There are two variants of the same pipeline:</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Model</th>
+<th>Needs Python</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mallops.smartcore.yaml</code></td>
+<td>smartcore logistic regression (pure Rust)</td>
+<td>no</td>
+</tr>
+<tr>
+<td><code>mallops.yaml</code></td>
+<td>scikit-learn via <a href="../../reference/external/"><code>std/external</code></a></td>
+<td>yes, 3.13</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Prerequisites:</strong> the <code>mallops</code> CLI (<a href="../installation/">Installation</a>) and a clone of the repository.</p>
+<h2 id="1-validate">1. Validate<a class="headerlink" href="#1-validate" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="nb">cd</span><span class="w"> </span>examples/churn
 mallops<span class="w"> </span>validate<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml
 <span class="c1"># ok: churn-smartcore (8 blocks)</span>
 </code></pre></div>
-<p><code>mallops validate</code> checks YAML, ports, types, and <code>with:</code> configs statically without executing code (see <a href="../../security/#non-execution-guarantee-validate-and-graph">Non-execution guarantee</a>).</p>
-<h3 id="run-and-observe-cache-hits">Run and observe cache hits<a class="headerlink" href="#run-and-observe-cache-hits" title="Permanent link">&para;</a></h3>
+<p><code>validate</code> checks the YAML, the wiring between blocks and every block's <code>with:</code> settings, <strong>without running anything</strong>.</p>
+<h2 id="2-run">2. Run<a class="headerlink" href="#2-run" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml
-</code></pre></div>
-<div class="highlight"><pre><span></span><code>holdout succeeded 54ms
-...
-score succeeded 21ms
-run 01M8V4W5FC7P0MNSAF300WHHHM: 8 executed, 0 cached, 0 failed, 0 skipped, 0 cancelled
-</code></pre></div>
-<p>Every output is stored as an immutable BLAKE3 content-addressed artifact under <code>.mallops/smartcore/</code>. Re-running the same command hits the cache for all 8 blocks (pass <code>--no-cache</code> to force re-execution):</p>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml
-<span class="c1"># holdout succeeded (cached) 0ms</span>
+<span class="c1"># holdout succeeded 54ms</span>
 <span class="c1"># ...</span>
+<span class="c1"># run 01M8V4W5FC7P0MNSAF300WHHHM: 8 executed, 0 cached, 0 failed, 0 skipped, 0 cancelled</span>
+</code></pre></div>
+<p>Every output is stored as an immutable artifact under <code>.mallops/smartcore/</code>. Run it again and nothing is recomputed:</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml
 <span class="c1"># run 01M8V4W5R40TYWCBDSCSKQFV7B: 0 executed, 8 cached, 0 failed, 0 skipped, 0 cancelled</span>
 </code></pre></div>
-<h3 id="serve-the-packaged-model">Serve the packaged model<a class="headerlink" href="#serve-the-packaged-model" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml
-<span class="c1"># serving 7ed1b5d700ffcc64649ee1e1fe38137ea31328b8a1ebf28b8230ae56df1b46eb on http://127.0.0.1:8080</span>
+<p>Use <code>--no-cache</code> to force a full re-run.</p>
+<h2 id="3-serve">3. Serve<a class="headerlink" href="#3-serve" title="Permanent link">&para;</a></h2>
+<p>The <code>serve:</code> section at the bottom of the file says which output to serve:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
-<p>In another terminal, query <code>/health</code> and <code>/predict</code>:</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span>-f<span class="w"> </span>mallops.smartcore.yaml
+<span class="c1"># serving 7ed1b5d7... on http://127.0.0.1:8080</span>
+</code></pre></div>
+<p>In another terminal:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:8080/health
 <span class="c1"># {"flavor":"smartcore-logistic","package":"7ed1b5d7...","status":"ok"}</span>
 
@@ -1829,30 +1749,32 @@ curl<span class="w"> </span>-s<span class="w"> </span>-H<span class="w"> </span>
 <span class="w">  </span>http://127.0.0.1:8080/predict
 <span class="c1"># {"prediction":1,"probability":0.9375885533112376}</span>
 </code></pre></div>
-<p>Because the package bundles the fitted preprocessing transform, <code>/predict</code> accepts raw features and applies scaling and one-hot encoding automatically. Stop the server with <code>Ctrl-C</code>.</p>
-<h2 id="2-python-variant-sklearn-pickle-and-trust-unsafe-flavors">2. Python variant (<code>sklearn-pickle</code>) and <code>--trust-unsafe-flavors</code><a class="headerlink" href="#2-python-variant-sklearn-pickle-and-trust-unsafe-flavors" title="Permanent link">&para;</a></h2>
-<p><code>mallops.yaml</code> (the default <code>-f</code> file) swaps only <code>model</code> for <code>std/external</code> running <code>train.py</code>, storing artifacts under <code>.mallops/python/</code>. Both <code>std/external</code> and the <code>sklearn-pickle</code> predictor resolve <code>python3</code> from <code>PATH</code>, so activate a venv first:</p>
+<p>You send <strong>raw</strong> features: the package contains the fitted preprocessing, so scaling and encoding happen for you.
+Stop the server with <code>Ctrl-C</code>.</p>
+<div class="admonition note">
+<p class="admonition-title">Why <code>serve:</code> is not a block</p>
+<p><code>mallops run</code> is a batch job that finishes; a server runs until stopped. So <code>run</code> produces the package and
+<code>serve</code> reads it from the last successful run. After a new run, <code>kill -HUP &lt;pid&gt;</code> makes a running server
+switch to the new package without dropping requests (Unix).</p>
+</div>
+<h2 id="the-python-variant">The Python variant<a class="headerlink" href="#the-python-variant" title="Permanent link">&para;</a></h2>
+<p><code>mallops.yaml</code> trains the model with a Python script instead. Activate a virtual environment first, because
+both training and serving call <code>python3</code> from <code>PATH</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">cd</span><span class="w"> </span>examples/churn
-python3.13<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv
-<span class="nb">source</span><span class="w"> </span>.venv/bin/activate
+python3.13<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">source</span><span class="w"> </span>.venv/bin/activate
 pip<span class="w"> </span>install<span class="w"> </span>--no-deps<span class="w"> </span>--only-binary<span class="o">=</span>:all:<span class="w"> </span>-r<span class="w"> </span>requirements.txt<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>pip<span class="w"> </span>check
 
 mallops<span class="w"> </span>validate<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span>mallops<span class="w"> </span>run
+mallops<span class="w"> </span>serve<span class="w"> </span>--trust-unsafe-flavors
 </code></pre></div>
-<p>Serving without <code>--trust-unsafe-flavors</code> is refused:</p>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve
-<span class="c1"># error: config error: flavor `sklearn-pickle` executes code from the artifact; pass --trust-unsafe-flavors to serve it</span>
-</code></pre></div>
-<h3 id="why-smartcore-logistic-and-sklearn-pickle-differ">Why <code>smartcore-logistic</code> and <code>sklearn-pickle</code> differ<a class="headerlink" href="#why-smartcore-logistic-and-sklearn-pickle-differ" title="Permanent link">&para;</a></h3>
-<p><code>smartcore-*</code> flavors deserialize pure data weights (<code>executes_code = false</code>) and serve without extra flags. Formats like <code>sklearn-pickle</code> execute arbitrary code on deserialization (<code>executes_code = true</code>), so <code>mallops serve</code> refuses them unless you explicitly opt in for trusted packages — see the <a href="../../reference/predictor/">Predictor contract</a> and <a href="../../security/#model-flavors-and-trust-unsafe-flavors">Security and trust model</a>.</p>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span>--trust-unsafe-flavors
-</code></pre></div>
-<p><code>/health</code> and <code>/predict</code> then accept the same requests as the pure Rust variant. (On Windows, activate <code>.venv\Scripts\activate</code> and change <code>python3</code> to <code>python</code> in <code>mallops.yaml</code>.)</p>
+<p>Why the flag? Loading a pickle runs code from the file, so <code>mallops serve</code> refuses it unless you say you trust
+the package. Pure-data formats like <code>smartcore-*</code> and ONNX need no flag. See <a href="../../security/#models-that-execute-code">Security</a>.</p>
+<p>On Windows, activate with <code>.venv\Scripts\activate</code> and change <code>python3</code> to <code>python</code> in <code>mallops.yaml</code>.</p>
 <h2 id="next-steps">Next steps<a class="headerlink" href="#next-steps" title="Permanent link">&para;</a></h2>
 <ul>
-<li><a href="../../reference/serve/"><code>mallops serve</code> reference</a> — CLI flags, bearer auth, <code>SIGHUP</code> hot-swaps, and reverse-proxy guidance.</li>
-<li><a href="../../reference/train-smartcore/"><code>std/train.smartcore</code> reference</a> and <a href="../../reference/external/"><code>std/external</code> reference</a>.</li>
-<li><a href="../../security/">Security and trust model</a> and <a href="../../SPEC/#41-trust-model">SPEC §4.1</a>.</li>
+<li><a href="../pipeline-yaml/">Pipeline YAML</a>: how <code>mallops.yaml</code> is written.</li>
+<li><a href="../../reference/serve/"><code>mallops serve</code></a>: flags, authentication, hot swap.</li>
+<li>Other examples in <a href="https://github.com/bighands2304/mallops/tree/dev/examples"><code>examples/</code></a>: time-series forecast, join, ONNX, Python SDK.</li>
 </ul>
 
 

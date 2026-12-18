@@ -450,38 +450,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#prebuilt-binaries-github-releases" class="md-nav__link">
+  <a href="#prebuilt-binaries" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Prebuilt binaries (GitHub Releases)
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Prebuilt binaries (GitHub Releases)">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#download-and-verify-sha256sums" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Download and verify (SHA256SUMS)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#install-with-cargo" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Install with Cargo
+        Prebuilt binaries
       
     </span>
   </a>
@@ -489,10 +461,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#verify-the-installation" class="md-nav__link">
+  <a href="#with-cargo" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Verify the installation
+        With Cargo
       
     </span>
   </a>
@@ -500,10 +472,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#next-steps" class="md-nav__link">
+  <a href="#check-it-works" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Next steps
+        Check it works
       
     </span>
   </a>
@@ -1608,38 +1580,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#prebuilt-binaries-github-releases" class="md-nav__link">
+  <a href="#prebuilt-binaries" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Prebuilt binaries (GitHub Releases)
-      
-    </span>
-  </a>
-  
-    <nav class="md-nav" aria-label="Prebuilt binaries (GitHub Releases)">
-      <ul class="md-nav__list">
-        
-          <li class="md-nav__item">
-  <a href="#download-and-verify-sha256sums" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Download and verify (SHA256SUMS)
-      
-    </span>
-  </a>
-  
-</li>
-        
-      </ul>
-    </nav>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#install-with-cargo" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Install with Cargo
+        Prebuilt binaries
       
     </span>
   </a>
@@ -1647,10 +1591,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#verify-the-installation" class="md-nav__link">
+  <a href="#with-cargo" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Verify the installation
+        With Cargo
       
     </span>
   </a>
@@ -1658,10 +1602,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#next-steps" class="md-nav__link">
+  <a href="#check-it-works" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Next steps
+        Check it works
       
     </span>
   </a>
@@ -1694,78 +1638,63 @@
 
 
 <h1 id="installation">Installation<a class="headerlink" href="#installation" title="Permanent link">&para;</a></h1>
-<p><code>mallops</code> ships as a standalone CLI binary (<code>mallops</code>) and as Rust library crates (<code>mallops-core</code>, <code>mallops-std</code>).</p>
-<h2 id="prebuilt-binaries-github-releases">Prebuilt binaries (GitHub Releases)<a class="headerlink" href="#prebuilt-binaries-github-releases" title="Permanent link">&para;</a></h2>
-<blockquote>
-<p><strong>Note:</strong> Prebuilt binaries and <code>SHA256SUMS</code> are published to <a href="https://github.com/bighands2304/mallops/releases">GitHub Releases</a> <strong>starting with <code>v0.1.0</code></strong>. Before <code>v0.1.0</code>, install from a local checkout with Cargo (see below).</p>
-</blockquote>
-<p>Each release publishes archives for five targets together with <code>SHA256SUMS</code>:</p>
+<p>mallops ships as a CLI (<code>mallops</code>) and as Rust crates (<code>mallops-core</code>, <code>mallops-std</code>).</p>
+<h2 id="prebuilt-binaries">Prebuilt binaries<a class="headerlink" href="#prebuilt-binaries" title="Permanent link">&para;</a></h2>
+<p>Every <a href="https://github.com/bighands2304/mallops/releases">GitHub Release</a> has an archive per target plus <code>SHA256SUMS</code>:</p>
 <table>
 <thead>
 <tr>
-<th>Target</th>
-<th>Archive</th>
+<th>Platform</th>
+<th><code>TARGET</code></th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Linux <code>x86_64</code></td>
-<td><code>mallops-&lt;tag&gt;-x86_64-unknown-linux-gnu.tar.gz</code></td>
+<td>Linux x86_64</td>
+<td><code>x86_64-unknown-linux-gnu</code></td>
 </tr>
 <tr>
-<td>Linux <code>aarch64</code></td>
-<td><code>mallops-&lt;tag&gt;-aarch64-unknown-linux-gnu.tar.gz</code></td>
+<td>Linux aarch64</td>
+<td><code>aarch64-unknown-linux-gnu</code></td>
 </tr>
 <tr>
-<td>macOS <code>x86_64</code></td>
-<td><code>mallops-&lt;tag&gt;-x86_64-apple-darwin.tar.gz</code></td>
+<td>macOS Intel</td>
+<td><code>x86_64-apple-darwin</code></td>
 </tr>
 <tr>
-<td>macOS <code>aarch64</code> (Apple Silicon)</td>
-<td><code>mallops-&lt;tag&gt;-aarch64-apple-darwin.tar.gz</code></td>
+<td>macOS Apple Silicon</td>
+<td><code>aarch64-apple-darwin</code></td>
 </tr>
 <tr>
-<td>Windows <code>x86_64</code></td>
-<td><code>mallops-&lt;tag&gt;-x86_64-pc-windows-msvc.zip</code></td>
+<td>Windows x86_64</td>
+<td><code>x86_64-pc-windows-msvc</code> (<code>.zip</code>)</td>
 </tr>
 </tbody>
 </table>
-<p>Each archive unpacks <code>mallops-&lt;tag&gt;-&lt;target&gt;/</code> containing <code>mallops</code> (<code>mallops.exe</code> on Windows), <code>LICENSE</code>, and <code>README.md</code>.</p>
-<h3 id="download-and-verify-sha256sums">Download and verify (<code>SHA256SUMS</code>)<a class="headerlink" href="#download-and-verify-sha256sums" title="Permanent link">&para;</a></h3>
-<p>Replace <code>TAG</code> and <code>TARGET</code> with the release tag (e.g. <code>v0.2.0</code>) and your target triple:</p>
+<p>Archives are named <code>mallops-&lt;tag&gt;-&lt;TARGET&gt;.tar.gz</code> and contain the <code>mallops</code> binary, <code>LICENSE</code> and <code>README.md</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">TAG</span><span class="o">=</span>v0.2.0
 <span class="nv">TARGET</span><span class="o">=</span>x86_64-unknown-linux-gnu
-<span class="nv">ARCHIVE</span><span class="o">=</span><span class="s2">"mallops-</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">-</span><span class="si">${</span><span class="nv">TARGET</span><span class="si">}</span><span class="s2">.tar.gz"</span>
 <span class="nv">BASE</span><span class="o">=</span><span class="s2">"https://github.com/bighands2304/mallops/releases/download/</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">"</span>
 
-curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">BASE</span><span class="si">}</span><span class="s2">/</span><span class="si">${</span><span class="nv">ARCHIVE</span><span class="si">}</span><span class="s2">"</span>
+curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">BASE</span><span class="si">}</span><span class="s2">/mallops-</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">-</span><span class="si">${</span><span class="nv">TARGET</span><span class="si">}</span><span class="s2">.tar.gz"</span>
 curl<span class="w"> </span>-fsSLO<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">BASE</span><span class="si">}</span><span class="s2">/SHA256SUMS"</span>
-sha256sum<span class="w"> </span>-c<span class="w"> </span>--ignore-missing<span class="w"> </span>SHA256SUMS
+sha256sum<span class="w"> </span>-c<span class="w"> </span>--ignore-missing<span class="w"> </span>SHA256SUMS<span class="w">   </span><span class="c1"># macOS: shasum -a 256 -c --ignore-missing SHA256SUMS</span>
 
-tar<span class="w"> </span>xzf<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">ARCHIVE</span><span class="si">}</span><span class="s2">"</span>
-install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</span><span class="w"> </span><span class="s2">"mallops-</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">-</span><span class="si">${</span><span class="nv">TARGET</span><span class="si">}</span><span class="s2">/mallops"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">HOME</span><span class="si">}</span><span class="s2">/.local/bin/mallops"</span>
+tar<span class="w"> </span>xzf<span class="w"> </span><span class="s2">"mallops-</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">-</span><span class="si">${</span><span class="nv">TARGET</span><span class="si">}</span><span class="s2">.tar.gz"</span>
+install<span class="w"> </span>-m<span class="w"> </span><span class="m">0755</span><span class="w"> </span><span class="s2">"mallops-</span><span class="si">${</span><span class="nv">TAG</span><span class="si">}</span><span class="s2">-</span><span class="si">${</span><span class="nv">TARGET</span><span class="si">}</span><span class="s2">/mallops"</span><span class="w"> </span>~/.local/bin/mallops
 </code></pre></div>
-<ul>
-<li><strong>macOS:</strong> use <code>TARGET=aarch64-apple-darwin</code> (or <code>x86_64-apple-darwin</code>) and verify with <code>shasum -a 256 -c --ignore-missing SHA256SUMS</code>.</li>
-<li><strong>Windows (PowerShell):</strong> download <code>mallops-&lt;tag&gt;-x86_64-pc-windows-msvc.zip</code> and <code>SHA256SUMS</code>, verify with <code>(Get-FileHash $Archive -Algorithm SHA256).Hash.ToLower()</code> against the matching line in <code>SHA256SUMS</code>, unpack with <code>Expand-Archive</code>, and add the extracted directory to <code>PATH</code>.</li>
-</ul>
-<h2 id="install-with-cargo">Install with Cargo<a class="headerlink" href="#install-with-cargo" title="Permanent link">&para;</a></h2>
-<p>The CLI crate <code>mallops-cli</code> installs the <code>mallops</code> binary. <strong>Requirements:</strong> <span class="md-badge md-badge--changed">Changed in v0.2.0</span> Rust <strong>1.91</strong> or later (MSRV <code>1.91</code>, Rust 2024 edition) via <a href="https://rustup.rs">rustup</a>.</p>
-<div class="highlight"><pre><span></span><code><span class="c1"># From crates.io (starting with v0.1.0)</span>
-cargo<span class="w"> </span>install<span class="w"> </span>mallops-cli<span class="w"> </span>--locked
-
-<span class="c1"># From a local checkout</span>
-cargo<span class="w"> </span>install<span class="w"> </span>--path<span class="w"> </span>crates/mallops-cli<span class="w"> </span>--locked
+<p><strong>Windows:</strong> download the <code>.zip</code> and <code>SHA256SUMS</code>, compare <code>(Get-FileHash &lt;zip&gt; -Algorithm SHA256).Hash.ToLower()</code>
+with the matching line, unpack with <code>Expand-Archive</code> and add the folder to <code>PATH</code>.</p>
+<h2 id="with-cargo">With Cargo<a class="headerlink" href="#with-cargo" title="Permanent link">&para;</a></h2>
+<p>Requires Rust 1.91 or later <span class="md-badge md-badge--changed">Changed in v0.2.0</span> (<a href="https://rustup.rs">rustup</a>).</p>
+<div class="highlight"><pre><span></span><code>cargo<span class="w"> </span>install<span class="w"> </span>mallops-cli<span class="w"> </span>--locked<span class="w">                    </span><span class="c1"># from crates.io</span>
+cargo<span class="w"> </span>install<span class="w"> </span>--path<span class="w"> </span>crates/mallops-cli<span class="w"> </span>--locked<span class="w">      </span><span class="c1"># from a checkout</span>
 </code></pre></div>
-<h2 id="verify-the-installation">Verify the installation<a class="headerlink" href="#verify-the-installation" title="Permanent link">&para;</a></h2>
+<h2 id="check-it-works">Check it works<a class="headerlink" href="#check-it-works" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>--version
-mallops<span class="w"> </span>blocks<span class="w"> </span>list
+mallops<span class="w"> </span>blocks<span class="w"> </span>list<span class="w">   </span><span class="c1"># every built-in block with its version, stage and ports</span>
 </code></pre></div>
-<p><code>mallops blocks list</code> prints all built-in blocks (<code>core/noop</code> and <code>std/*</code>) with their versions, stages, and ports.</p>
-<h2 id="next-steps">Next steps<a class="headerlink" href="#next-steps" title="Permanent link">&para;</a></h2>
-<ul>
-<li>Follow the <a href="../getting-started/">Getting started</a> guide to validate, run, and serve the customer churn example pipeline.</li>
-</ul>
+<p>Next: <a href="../getting-started/">Getting started</a>.</p>
 
 
 

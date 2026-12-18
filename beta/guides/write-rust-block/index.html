@@ -545,10 +545,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#the-block-contract-and-blockspec" class="md-nav__link">
+  <a href="#the-block-trait" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The Block contract and BlockSpec
+        The Block trait
       
     </span>
   </a>
@@ -567,21 +567,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#runtime-owned-commits-and-skipping" class="md-nav__link">
+  <a href="#outputs-skipping-and-caching" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Runtime-owned commits and skipping
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#caching-cache_policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Caching (cache_policy)
+        Outputs, skipping and caching
       
     </span>
   </a>
@@ -1635,10 +1624,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#the-block-contract-and-blockspec" class="md-nav__link">
+  <a href="#the-block-trait" class="md-nav__link">
     <span class="md-ellipsis">
       
-        The Block contract and BlockSpec
+        The Block trait
       
     </span>
   </a>
@@ -1657,21 +1646,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#runtime-owned-commits-and-skipping" class="md-nav__link">
+  <a href="#outputs-skipping-and-caching" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Runtime-owned commits and skipping
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#caching-cache_policy" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Caching (cache_policy)
+        Outputs, skipping and caching
       
     </span>
   </a>
@@ -1726,15 +1704,11 @@
 
 
 <h1 id="writing-a-native-rust-block">Writing a native Rust block<a class="headerlink" href="#writing-a-native-rust-block" title="Permanent link">&para;</a></h1>
-<p>Native Rust blocks implement <a href="../../ARCHITECTURE/#3-core-abstractions"><code>mallops_core::Block</code></a> and
-run in-process on <code>tokio</code> without serialization overhead. They stay format-agnostic
-(<a href="../../adr/0004-agnostic-artifacts-and-flavors/">ADR-0004</a>), register explicitly in a local
-<code>BlockRegistry</code> (<a href="../../adr/0007-core-contracts-revision/#d8-explicit-blockregistry-in-v01-no-inventory">ADR-0007 D8</a>),
-and compose with standard blocks in library mode via <code>PipelineBuilder</code> and <code>Runtime</code>.</p>
-<p>Think of it as making your own marshmallow 🍡: once it fits the <code>Block</code> contract, it slides onto any pipeline skewer.</p>
+<p>A native block is a Rust type that implements <a href="https://docs.rs/mallops-core"><code>mallops_core::Block</code></a>.
+It runs in-process, can be mixed with the standard blocks, and can be used from Rust code (library mode)
+or registered in your own <code>mallops</code> build.</p>
 <h2 id="dependencies">Dependencies<a class="headerlink" href="#dependencies" title="Permanent link">&para;</a></h2>
-<p>Requires Rust 1.91+ (edition 2024) <span class="md-badge md-badge--changed">Changed in v0.2.0</span>. <code>PipelineBuilder</code> and <code>Runtime</code> work with
-<code>default-features = false</code> on <code>mallops-core</code> (no YAML parser needed):</p>
+<p>Rust 1.91+ <span class="md-badge md-badge--changed">Changed in v0.2.0</span>. Library mode does not need the YAML parser, so <code>default-features = false</code> is enough:</p>
 <div class="highlight"><pre><span></span><code><span class="k">[dependencies]</span>
 <span class="n">mallops-core</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">version</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"0.2.0"</span><span class="p">,</span><span class="w"> </span><span class="n">default-features</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>
 <span class="n">mallops-std</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"0.2.0"</span><span class="w"> </span><span class="c1"># optional: standard blocks via register_std</span>
@@ -1743,57 +1717,52 @@ and compose with standard blocks in library mode via <code>PipelineBuilder</code
 <span class="n">tokio</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="n">version</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="s2">"1"</span><span class="p">,</span><span class="w"> </span><span class="n">features</span><span class="w"> </span><span class="p">=</span><span class="w"> </span><span class="p">[</span><span class="s2">"macros"</span><span class="p">,</span><span class="w"> </span><span class="s2">"rt-multi-thread"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
 <span class="n">tempfile</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="s2">"3"</span><span class="w"> </span><span class="c1"># only needed for the tempdir demo below</span>
 </code></pre></div>
-<h2 id="the-block-contract-and-blockspec">The <code>Block</code> contract and <code>BlockSpec</code><a class="headerlink" href="#the-block-contract-and-blockspec" title="Permanent link">&para;</a></h2>
-<p><code>Block</code> is a dyn-compatible trait (<code>Send + Sync</code>, stored as <code>Arc&lt;dyn Block&gt;</code>). Async methods return
-<code>BoxFuture&lt;'a, Result&lt;..., Error&gt;&gt;</code> rather than using <code>async-trait</code>
-(<a href="../../adr/0007-core-contracts-revision/#d2-explicit-mallops-core-dependency-allowlist-yaml-parser-and-schema-isolation">ADR-0007 D2</a>):</p>
+<h2 id="the-block-trait">The <code>Block</code> trait<a class="headerlink" href="#the-block-trait" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
 <th>Method</th>
-<th>Default</th>
-<th>Role</th>
+<th style="text-align: center;">Required</th>
+<th>What it does</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td><code>spec(&amp;self) -&gt; &amp;BlockSpec</code></td>
-<td>required</td>
-<td>Static metadata: <code>id</code>, <code>version</code>, <code>stage</code>, <code>inputs</code>/<code>outputs</code>, optional <code>config_schema</code>.</td>
+<td><code>spec()</code></td>
+<td style="text-align: center;">yes</td>
+<td>id, version, stage, input and output ports</td>
 </tr>
 <tr>
-<td><code>validate_config(&amp;self, config: &amp;Value) -&gt; Result&lt;(), Error&gt;</code></td>
-<td><code>Ok(())</code></td>
-<td>Validates <code>with:</code> during pipeline validation without executing the block.</td>
+<td><code>run(ctx, inputs)</code></td>
+<td style="text-align: center;">yes</td>
+<td>does the work and returns output drafts, or <code>Skipped</code></td>
 </tr>
 <tr>
-<td><code>resolve_ports(&amp;self, config: &amp;Value) -&gt; Result&lt;ResolvedPorts, Error&gt;</code></td>
-<td><code>ResolvedPorts::from(self.spec())</code></td>
-<td>Derives config-dependent ports during validation.</td>
+<td><code>validate_config(with)</code></td>
+<td style="text-align: center;"></td>
+<td>rejects a bad <code>with:</code> during <code>mallops validate</code></td>
 </tr>
 <tr>
-<td><code>cache_policy(&amp;self, ctx: &amp;Context) -&gt; BoxFuture&lt;...&gt;</code></td>
-<td><code>Deterministic { extra_hash: None }</code></td>
-<td>Declares cacheability and any <code>extra_hash</code> of external state.</td>
+<td><code>resolve_ports(with)</code></td>
+<td style="text-align: center;"></td>
+<td>adds ports that depend on <code>with:</code></td>
 </tr>
 <tr>
-<td><code>run(&amp;self, ctx: &amp;Context, inputs: Inputs) -&gt; BoxFuture&lt;...&gt;</code></td>
-<td>required</td>
-<td>Runs the step and returns <code>Produced(OutputDrafts)</code> or <code>Skipped</code>.</td>
+<td><code>cache_policy(ctx)</code></td>
+<td style="text-align: center;"></td>
+<td>cacheable (default), cacheable plus a hash of external files, or never cached</td>
 </tr>
 </tbody>
 </table>
-<p>Key <code>BlockSpec</code> / <code>Port</code> rules:</p>
+<p>Rules for <code>BlockSpec</code>:</p>
 <ul>
-<li><strong><code>id</code></strong> (<code>&lt;namespace&gt;/&lt;stage&gt;[.&lt;variant&gt;]</code>): validated as a <code>BlockRef</code> on registration; <code>wasm:</code>, <code>grpc:</code>, and <code>plugin/</code> prefixes are reserved in v0.1 (<code>Error::Config</code>).</li>
-<li><strong><code>version</code></strong>: part of the cache key — bump whenever output semantics or serialization change.</li>
-<li><strong><code>stage</code></strong>: <code>Stage::Serve</code> is rejected inside <code>blocks:</code> (<a href="../../adr/0007-core-contracts-revision/#d5-serve-outside-the-batch-dag">ADR-0007 D5</a>).</li>
-<li><strong><code>inputs</code> / <code>outputs</code></strong>: <code>Port::new(name, kind)</code> accepts any format/flavor; narrow with <code>.with_format(...)</code>, <code>.with_flavor(...)</code>, or <code>.optional()</code>. An unconstrained output does not satisfy a constrained input.</li>
+<li><strong><code>id</code></strong> is <code>&lt;namespace&gt;/&lt;stage&gt;[.&lt;variant&gt;]</code>, e.g. <code>acme/ingest.lines</code>.</li>
+<li><strong><code>version</code></strong> is part of the cache key: <strong>bump it whenever the output can change</strong> for the same inputs and <code>with:</code>.</li>
+<li><strong>Ports</strong>: <code>Port::new(name, kind)</code> accepts any format; narrow it with <code>.with_format(..)</code>, <code>.with_flavor(..)</code>, or make it <code>.optional()</code>.</li>
 </ul>
 <h2 id="implementing-a-block">Implementing a block<a class="headerlink" href="#implementing-a-block" title="Permanent link">&para;</a></h2>
-<p>This minimal block validates <code>with:</code> strictly (<code>validate_config</code>), adds an optional <code>stats</code> output
-port (<code>resolve_ports</code>), hashes an external source file into <code>cache_policy</code>, and returns
-<code>BlockOutcome::Produced(OutputDrafts)</code>:</p>
+<p>A block that copies a text file. It rejects unknown <code>with:</code> keys, adds a <code>stats</code> output when
+<code>emit_stats: true</code>, and re-runs when the source file changes:</p>
 <div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">path</span><span class="p">::</span><span class="n">PathBuf</span><span class="p">;</span>
 <span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">sync</span><span class="p">::</span><span class="n">Arc</span><span class="p">;</span>
 
@@ -1930,41 +1899,23 @@ port (<code>resolve_ports</code>), hashes an external source file into <code>cac
 <span class="p">}</span>
 </code></pre></div>
 <ul>
-<li><strong>Non-execution &amp; cancellation:</strong> <code>PipelineConfig::validate</code> / <code>PipelineBuilder::build</code> only call
-  <code>validate_config</code> and <code>resolve_ports</code>, never <code>cache_policy</code> or <code>run</code>. Offload heavy CPU or I/O
-  with <code>tokio::task::spawn_blocking</code>, check <code>ctx.cancel().is_cancelled()</code>, and return
-  <code>Err(Error::Cancelled)</code> when signalled.</li>
-<li><strong>Reading inputs:</strong> use <code>inputs.get("port")?</code> (required) or <code>inputs.try_get("port")</code> (optional),
-  and materialize payloads into <code>ctx.workdir()</code> with <code>ctx.store().fetch(&amp;artifact.id(), &amp;dest).await?</code>.</li>
+<li><strong>Validation never runs your code</strong>: only <code>validate_config</code> and <code>resolve_ports</code> are called.</li>
+<li><strong>Heavy work</strong> goes in <code>tokio::task::spawn_blocking</code>; check <code>ctx.cancel()</code> and return <code>Error::Cancelled</code> when set.</li>
+<li><strong>Inputs</strong>: <code>inputs.get("port")?</code> (required) or <code>inputs.try_get("port")</code> (optional); copy the payload into
+  <code>ctx.workdir()</code> with <code>ctx.store().fetch(&amp;artifact.id(), &amp;dest).await?</code>.</li>
 </ul>
-<h2 id="runtime-owned-commits-and-skipping">Runtime-owned commits and skipping<a class="headerlink" href="#runtime-owned-commits-and-skipping" title="Permanent link">&para;</a></h2>
-<p>Blocks <strong>never</strong> call <code>ctx.store().put(...)</code>, emit lineage events, or set <code>Manifest.parents</code>
-(<a href="../../ARCHITECTURE/#3-core-abstractions">ARCHITECTURE §3</a>,
-<a href="../../adr/0007-core-contracts-revision/#d4-core-signatures-blockspec-block-context-error-non_exhaustive-transform-io_schema">ADR-0007 D4</a>).
-Returning <code>BlockOutcome::Produced(OutputDrafts)</code> lets the runtime validate every draft against
-<code>ResolvedPorts</code>, enforce <code>ctx.workdir()</code> confinement for <code>DraftPayload::File</code>/<code>Dir</code> (in-memory
-alternatives are <code>DraftPayload::Bytes</code> and <code>DraftPayload::Files</code>), inject sorted input <code>parents</code>,
-commit atomically, and emit <code>LineageEvent::ArtifactProduced</code>. Keep manifests and payloads
-deterministic (no timestamps or <code>ctx.run_id()</code>).</p>
-<p>Returning <code>BlockOutcome::Skipped { reason, outputs }</code> (as in
-<a href="../../reference/package/#execution-and-directory-layout"><code>std/package</code></a>) skips downstream nodes with
-required inputs from this node, while nodes with optional inputs still run; skipped runs are never
-cached.</p>
-<h2 id="caching-cache_policy">Caching (<code>cache_policy</code>)<a class="headerlink" href="#caching-cache_policy" title="Permanent link">&para;</a></h2>
-<p>The BLAKE3 cache key combines <code>spec.id</code>, <code>spec.version</code>, canonical <code>with:</code> JSON (with
-<code>${secret:NAME}</code> kept literal), node <code>seed</code>, sorted <code>(input_port, ArtifactId)</code> pairs, and
-<code>extra_hash</code>. Node IDs are excluded, so renaming a node preserves cache hits.</p>
+<h2 id="outputs-skipping-and-caching">Outputs, skipping and caching<a class="headerlink" href="#outputs-skipping-and-caching" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>CachePolicy::Deterministic { extra_hash: None }</code> (default): pure function of inputs, <code>with:</code>, <code>seed</code>, and <code>version</code>.</li>
-<li><code>CachePolicy::Deterministic { extra_hash: Some(digest) }</code>: hash external files or scripts so edits invalidate the cache.</li>
-<li><code>CachePolicy::Uncacheable</code>: non-deterministic or side-effecting blocks.</li>
-<li><strong>Never</strong> mix secret values into <code>extra_hash</code> (<a href="../../SPEC/#4-non-functional-requirements">SPEC NFR-4</a>).</li>
+<li><strong>Return drafts, do not store them.</strong> A block never calls <code>ctx.store().put(..)</code> and never writes lineage: it returns
+  <code>BlockOutcome::Produced(drafts)</code> and mallops checks, stores and records them. Files must be inside <code>ctx.workdir()</code>.</li>
+<li><strong>Keep outputs deterministic</strong>: no timestamps or run ids in payloads or manifests, or the cache never hits.</li>
+<li><strong>Skip</strong> with <code>BlockOutcome::Skipped { reason, outputs }</code>: nodes that need your outputs are skipped too; skipped runs are not cached.</li>
+<li><strong>Cache key</strong> = block id + <code>version</code> + <code>with:</code> + node <code>seed</code> + input artifacts + optional <code>extra_hash</code>.
+  Use <code>extra_hash</code> for files outside the store, <code>CachePolicy::Uncacheable</code> for side effects. Never hash a secret.</li>
 </ul>
 <h2 id="secrets-ctxsecret">Secrets (<code>ctx.secret()</code>)<a class="headerlink" href="#secrets-ctxsecret" title="Permanent link">&para;</a></h2>
-<p>Resolve secrets on demand via <code>ctx.secret(name)</code> (the CLI reads <code>MALLOPS_SECRET_&lt;NAME&gt;</code> via
-<code>EnvSecretProvider</code>; tests use <code>MemorySecretProvider</code>). <code>Secret</code> formats as <code>"***"</code> for both
-<code>Debug</code> and <code>Display</code>, does not implement <code>serde::Serialize</code>, and requires <code>.expose()</code> to read
-<code>&amp;str</code>. Never write exposed secrets into manifests, outputs, <code>extra_hash</code>, logs, or errors.</p>
+<p><code>ctx.secret(name)</code> returns a <code>Secret</code> (the CLI reads it from <code>MALLOPS_SECRET_&lt;NAME&gt;</code>). It prints as <code>***</code>, cannot be
+serialized, and gives its value only through <code>.expose()</code>. Never put that value in outputs, manifests, logs or errors.</p>
 <div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">sync</span><span class="p">::</span><span class="n">Arc</span><span class="p">;</span>
 
 <span class="k">use</span><span class="w"> </span><span class="n">mallops_core</span><span class="p">::{</span>
@@ -1992,9 +1943,7 @@ cached.</p>
 <span class="p">}</span>
 </code></pre></div>
 <h2 id="registration-blockregistry-and-library-mode-pipelinebuilder">Registration (<code>BlockRegistry</code>) and library mode (<code>PipelineBuilder</code>)<a class="headerlink" href="#registration-blockregistry-and-library-mode-pipelinebuilder" title="Permanent link">&para;</a></h2>
-<p><code>BlockRegistry</code> is explicit and instance-local (no global registry or <code>inventory</code>). Register your
-blocks alongside standard blocks (<code>mallops_std::register_std</code>), build a <code>ValidatedPipeline</code> with
-<code>PipelineBuilder</code>, and execute it with <code>Runtime</code>:</p>
+<p>Register your blocks next to the standard ones, build a pipeline in code and run it:</p>
 <div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">std</span><span class="p">::</span><span class="n">sync</span><span class="p">::</span><span class="n">Arc</span><span class="p">;</span>
 
 <span class="k">use</span><span class="w"> </span><span class="n">mallops_core</span><span class="p">::{</span>

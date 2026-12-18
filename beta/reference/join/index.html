@@ -1057,10 +1057,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#with" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
+        with:
       
     </span>
   </a>
@@ -1068,54 +1068,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
+  <a href="#result" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Ports
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#semantics" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Semantics
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cache" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cache
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Errors
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#known-limitations" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Known limitations
+        Result
       
     </span>
   </a>
@@ -1623,10 +1579,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#with" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
+        with:
       
     </span>
   </a>
@@ -1634,54 +1590,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
+  <a href="#result" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Ports
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#semantics" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Semantics
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cache" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cache
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Errors
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#known-limitations" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Known limitations
+        Result
       
     </span>
   </a>
@@ -1715,157 +1627,69 @@
 
 <h1 id="stdjoin"><code>std/join</code><a class="headerlink" href="#stdjoin" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span> <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>join</code></span></p>
-<p>Joins two tabular datasets on key columns, so features that live in several sources (sensor
-readings, weather per site and timestamp, static device metadata) are assembled natively instead
-of in a <a href="../external/"><code>std/external</code></a> script. Behind the optional <code>join</code> Cargo feature of
-<code>mallops-std</code> (not in <code>default</code>, no new crate dependency; enabled in <code>mallops-cli</code>).
-See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-5</a>.</p>
-<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">with_weather</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/join</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> left</span><span class="p">:</span><span class="w"> </span><span class="nv">readings.dataset</span><span class="p p-Indicator">,</span><span class="nt"> right</span><span class="p">:</span><span class="w"> </span><span class="nv">weather.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">on</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">site</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">timestamp</span><span class="p p-Indicator">]</span>
-<span class="w">      </span><span class="nt">how</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">left</span>
-<span class="w">  </span><span class="nt">with_devices</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/join</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> left</span><span class="p">:</span><span class="w"> </span><span class="nv">with_weather.data</span><span class="p p-Indicator">,</span><span class="nt"> right</span><span class="p">:</span><span class="w"> </span><span class="nv">devices.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">on</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[{</span><span class="nt"> left</span><span class="p">:</span><span class="w"> </span><span class="nv">device_id</span><span class="p p-Indicator">,</span><span class="nt"> right</span><span class="p">:</span><span class="w"> </span><span class="nv">id</span><span class="w"> </span><span class="p p-Indicator">}]</span>
-<span class="w">      </span><span class="nt">validate</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">many_to_one</span>
+<p>Joins two datasets on key columns, like a SQL join: e.g. sensor readings + weather per site and time + device data.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">with_weather</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/join</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> left</span><span class="p">:</span><span class="w"> </span><span class="nv">readings.dataset</span><span class="p p-Indicator">,</span><span class="nt"> right</span><span class="p">:</span><span class="w"> </span><span class="nv">weather.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">on</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">site</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">timestamp</span><span class="p p-Indicator">]</span>
+<span class="w">    </span><span class="nt">how</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">left</span>
+<span class="nt">with_devices</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/join</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> left</span><span class="p">:</span><span class="w"> </span><span class="nv">with_weather.data</span><span class="p p-Indicator">,</span><span class="nt"> right</span><span class="p">:</span><span class="w"> </span><span class="nv">devices.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">on</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[{</span><span class="nt"> left</span><span class="p">:</span><span class="w"> </span><span class="nv">device_id</span><span class="p p-Indicator">,</span><span class="nt"> right</span><span class="p">:</span><span class="w"> </span><span class="nv">id</span><span class="w"> </span><span class="p p-Indicator">}]</span><span class="w">   </span><span class="c1"># different names on the two sides</span>
+<span class="w">    </span><span class="nt">validate</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">many_to_one</span>
 </code></pre></div>
-<p>A complete three-source chain is in <code>examples/join/</code>.</p>
-<h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
-<p>Unknown fields are rejected (<code>deny_unknown_fields</code>). <code>validate_config</code> uses the same parser as
-<code>run</code>, so <code>mallops validate</code> catches configuration errors before execution.</p>
+<p>Complete example: <a href="https://github.com/bighands2304/mallops/tree/dev/examples/join"><code>examples/join/</code></a>.
+Inputs <code>left</code> and <code>right</code>, output <code>data</code> (all Parquet datasets).</p>
+<h2 id="with"><code>with:</code><a class="headerlink" href="#with" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
 <th>Field</th>
-<th>Type</th>
 <th>Default</th>
-<th>Meaning</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>on</code></td>
-<td>non-empty list</td>
 <td>required</td>
-<td>Key columns. Each item is a column name present in both datasets, or a <code>{ left, right }</code> pair when the names differ; the two styles can be mixed. Duplicate keys (per side) are rejected.</td>
+<td>key columns: a name present on both sides, or <code>{ left, right }</code></td>
 </tr>
 <tr>
 <td><code>how</code></td>
-<td><code>inner</code> | <code>left</code></td>
 <td><code>inner</code></td>
-<td><code>inner</code> keeps matched rows only; <code>left</code> also keeps unmatched <code>left</code> rows, with <code>null</code> in the <code>right</code> columns.</td>
+<td><code>inner</code>: only matching rows. <code>left</code>: every left row, with nulls when nothing matches</td>
 </tr>
 <tr>
 <td><code>suffix</code></td>
-<td>string or <code>null</code></td>
 <td><code>_right</code></td>
-<td>Appended to a non-key <code>right</code> column whose name already exists in <code>left</code>. <code>null</code> or <code>""</code> means no suffix.</td>
+<td>added to a right column whose name already exists on the left</td>
 </tr>
 <tr>
 <td><code>validate</code></td>
-<td><code>one_to_one</code> | <code>many_to_one</code></td>
 <td>none</td>
-<td>Fails the run on duplicate keys (see below).</td>
+<td><code>many_to_one</code>: fail if a key repeats on the right. <code>one_to_one</code>: also on the left</td>
 </tr>
 </tbody>
 </table>
-<p>Validation rules (<code>validate_config</code>):</p>
+<h2 id="result">Result<a class="headerlink" href="#result" title="Permanent link">&para;</a></h2>
 <ul>
-<li><code>on</code> is required and non-empty; an item that is neither a name nor <code>{ left, right }</code> is rejected.</li>
-<li>Duplicate key names within <code>on</code> (per side) are rejected.</li>
-<li>Strings containing <code>${secret:</code> anywhere in the config are rejected (as in
-  <a href="../validate/"><code>std/validate.tabular</code></a>).</li>
+<li>Rows: left order, then right order for multiple matches, so the result is the same at every run.</li>
+<li>Columns: all left columns, then the right ones except the keys.</li>
+<li>Keys can be <code>int64</code>, <code>string</code>, <code>bool</code>, <code>date32</code>, <code>timestamp</code>, with the same type on both sides. Set a <code>schema</code> in the
+  ingest blocks so types do not depend on inference.</li>
+<li>A null key never matches anything.</li>
+<li>No matches is not an error: the result is empty.</li>
 </ul>
-<h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p><code>version: "0.1.0"</code>, <code>Stage::Preprocess</code>:</p>
-<ul>
-<li><strong>Block ID:</strong> <code>std/join</code></li>
-<li><strong>Inputs:</strong></li>
-<li><code>left</code> (required): <code>kind: dataset</code>, <code>format: parquet</code>.</li>
-<li><code>right</code> (required): <code>kind: dataset</code>, <code>format: parquet</code>.</li>
-<li><strong>Output:</strong></li>
-<li><code>data</code>: <code>kind: dataset</code>, <code>format: parquet</code>.</li>
-</ul>
-<h2 id="semantics">Semantics<a class="headerlink" href="#semantics" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>Algorithm:</strong> in-memory hash join. For each <code>left</code> row, in order, the matching <code>right</code> rows are
-  emitted in <code>right</code> order.</li>
-<li><strong>Row order is deterministic:</strong> <code>left</code> order, then <code>right</code> order for many-to-many matches, so the
-  output has a stable <code>ArtifactId</code> and the block is cacheable.</li>
-<li><strong>Columns:</strong> all <code>left</code> columns in their order, then the non-key <code>right</code> columns in their order.
-  <code>right</code> key columns are dropped (with <code>{ left, right }</code> pairs of different names, the <code>left</code> name
-  is kept). <code>right</code> columns are nullable.</li>
-<li><strong>Name clashes:</strong> a non-key <code>right</code> column whose name exists in <code>left</code> becomes <code>&lt;name&gt;&lt;suffix&gt;</code>.
-  With no suffix, or if the suffixed name still collides, the run fails with <code>Error::Config</code>
-  naming the column (this needs the schemas, so it is detected at run time).</li>
-<li><strong>Key types:</strong> <code>int64</code>, <code>string</code>, <code>bool</code>, <code>date32</code> and <code>timestamp</code> (UTC milliseconds). Both sides
-  must have the same type: use an explicit <code>schema</code> in the ingest blocks so keys do not depend on
-  inference. A different type on the two sides, or an unsupported one (e.g. <code>float64</code>), fails with
-  <code>Error::Runtime</code> naming the column.</li>
-<li><strong>Null keys never match</strong> (SQL semantics): a row with a <code>null</code> in any key column matches nothing.
-  With <code>how: left</code> it is kept with <code>null</code> right columns; with <code>inner</code> it is dropped.</li>
-<li><strong><code>validate</code>:</strong></li>
-<li><code>many_to_one</code>: fails with <code>Error::Runtime</code> (column and value) when a key is duplicated in
-    <code>right</code>. Use it when <code>right</code> is a lookup table: it prevents a silent row explosion.</li>
-<li><code>one_to_one</code>: additionally fails on duplicate keys in <code>left</code>.</li>
-<li>Rows with null keys are ignored by the check (they never match).</li>
-<li><strong>Empty result:</strong> zero output rows is not an error; the Parquet file keeps the schema.</li>
-<li><strong>Cancellation:</strong> checked between fetches, every 64Ki rows while building and probing, and per batch on read/write.</li>
-<li><strong>Metadata:</strong> the output manifest carries no metadata from the inputs.</li>
-</ul>
-<h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
-<p><code>CachePolicy::Deterministic { extra_hash: None }</code>. Same input artifacts, config, node <code>seed:</code> and
-block version hit the cache; changing join semantics requires bumping <code>BlockSpec.version</code>.</p>
-<h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
-<table>
-<thead>
-<tr>
-<th>Situation</th>
-<th>Error</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Unknown field, missing or empty <code>on</code>, malformed <code>on</code> item, duplicate keys in <code>on</code>, <code>${secret:</code> in config</td>
-<td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated under <code>blocks.&lt;id&gt;.with</code>)</td>
-</tr>
-<tr>
-<td>Output column name clash with no <code>suffix</code> (or still colliding after it)</td>
-<td><code>Error::Config</code> (at run time)</td>
-</tr>
-<tr>
-<td>Key column missing, key types differing between sides, unsupported key type</td>
-<td><code>Error::Runtime</code> (names side and column)</td>
-</tr>
-<tr>
-<td><code>validate</code> violated (duplicate key)</td>
-<td><code>Error::Runtime</code> (column and value)</td>
-</tr>
-<tr>
-<td><code>left</code> or <code>right</code> with more than <code>u32::MAX</code> rows</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Unreadable input Parquet, cancellation</td>
-<td><code>Error::Runtime</code>, <code>Error::Cancelled</code></td>
-</tr>
-</tbody>
-</table>
-<h2 id="known-limitations">Known limitations<a class="headerlink" href="#known-limitations" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>In-memory:</strong> both inputs are loaded into memory; out-of-core joins are planned
-  (<a href="../../SPEC/#4-non-functional-requirements">SPEC NFR-8</a>).</li>
-<li><strong>Many-to-many multiplies rows (no output-row cap):</strong> every <code>left</code> row is paired with every
-  matching <code>right</code> row and there is no hard limit on output rows, so unintended duplicate keys on
-  both sides can exhaust memory instead of failing early. Set <code>validate: many_to_one</code> (or
-  <code>one_to_one</code>) to reject duplicate keys before materializing the output.</li>
-<li><strong>No <code>right</code>/<code>outer</code> joins and no as-of (nearest-time) joins.</strong></li>
-</ul>
+<div class="admonition tip">
+<p class="admonition-title">Use <code>validate: many_to_one</code> for lookup tables</p>
+<p>If a key accidentally repeats on both sides, a join multiplies rows and can run out of memory. <code>validate</code> stops
+the run on the first duplicate key instead.</p>
+</div>
+<p>Both datasets are loaded in memory. Not available: right and outer joins, nearest-time (as-of) joins.</p>
 
 
 

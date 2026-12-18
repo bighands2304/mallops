@@ -1305,10 +1305,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#with" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
+        with:
       
     </span>
   </a>
@@ -1316,10 +1316,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
+  <a href="#the-history" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Ports
+        The history
       
     </span>
   </a>
@@ -1327,10 +1327,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#execution-and-input-data-rules" class="md-nav__link">
+  <a href="#output" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Execution and input data rules
+        Output
       
     </span>
   </a>
@@ -1338,54 +1338,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#data-collection-pattern-ingest-validate-predictforecast" class="md-nav__link">
+  <a href="#limitations" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Data collection pattern (ingest → validate → predict.forecast)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#output-dataparquet-and-manifest" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Output (data.parquet) and manifest
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cache" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cache
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Errors
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#known-limitations-v1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Known limitations (v1)
+        Limitations
       
     </span>
   </a>
@@ -1645,10 +1601,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#with" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
+        with:
       
     </span>
   </a>
@@ -1656,10 +1612,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
+  <a href="#the-history" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Ports
+        The history
       
     </span>
   </a>
@@ -1667,10 +1623,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#execution-and-input-data-rules" class="md-nav__link">
+  <a href="#output" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Execution and input data rules
+        Output
       
     </span>
   </a>
@@ -1678,54 +1634,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#data-collection-pattern-ingest-validate-predictforecast" class="md-nav__link">
+  <a href="#limitations" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Data collection pattern (ingest → validate → predict.forecast)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#output-dataparquet-and-manifest" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Output (data.parquet) and manifest
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cache" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cache
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Errors
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#known-limitations-v1" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Known limitations (v1)
+        Limitations
       
     </span>
   </a>
@@ -1759,319 +1671,108 @@
 
 <h1 id="stdpredictforecast"><code>std/predict.forecast</code><a class="headerlink" href="#stdpredictforecast" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span> <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>predict-forecast</code></span> <span class="md-badge md-badge--experimental" title="May change in a minor release">Experimental</span></p>
-<p>Batch multi-step forecasting block inside the DAG. Takes a self-contained
-<a href="../package/"><code>std/package</code></a> trained with time-series preprocessing steps (<code>lag</code>, <code>window</code>, <code>diff</code>)
-and a raw Parquet <code>history</code> <code>dataset</code> of recent observations, and forecasts the next <code>horizon</code>
-periods recursively using the same bundled <code>FittedTransform</code> and <code>Predictor</code>. Behind the optional
-<code>predict-forecast</code> Cargo feature of <code>mallops-std</code>
-(<code>predict-forecast = ["predict-batch", "preprocess-tabular"]</code>, not in <code>default</code>, no new crate
-dependency — enabling it also enables <a href="../predict-batch/"><code>std/predict.batch</code></a>; enabled in
-<code>mallops-cli</code>).
-See <a href="../../SPEC/#310-model-serving">SPEC FR-SRV-6</a>.</p>
-<p>Unlike <a href="../predict-batch/"><code>std/predict.batch</code></a> (which scores each row independently),
-<code>std/predict.forecast</code> uses the recent history window to rebuild lag/window/diff features without
-train/serve skew and feeds each step's prediction back as the target for the next step.</p>
-<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">recent</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/ingest.csv</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/temperatures.csv</span>
-<span class="w">      </span><span class="nt">schema</span><span class="p">:</span>
-<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">date</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">date32</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">temp</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">float64</span><span class="w"> </span><span class="p p-Indicator">}</span>
-
-<span class="w">  </span><span class="nt">validate</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/validate.tabular</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">recent.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">min_rows</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">7</span>
-<span class="w">      </span><span class="nt">schema</span><span class="p">:</span>
-<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">date</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">date32</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">temp</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">float64</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">      </span><span class="nt">checks</span><span class="p">:</span>
-<span class="w">        </span><span class="nt">date</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> unique</span><span class="p">:</span><span class="w"> </span><span class="nv">true</span><span class="p p-Indicator">,</span><span class="nt"> max_null_fraction</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">        </span><span class="nt">temp</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> max_null_fraction</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="w"> </span><span class="p p-Indicator">}</span>
-
-<span class="w">  </span><span class="nt">forecast</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/predict.forecast</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">package</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">package.package</span>
-<span class="w">      </span><span class="nt">history</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">validate.data</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">horizon</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">7</span>
-<span class="w">      </span><span class="nt">step_size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1d</span>
+<p>Forecasts the next <code>horizon</code> periods of one or more time series, inside the pipeline. It takes a package trained with
+<a href="../preprocess/#lag"><code>lag</code>, <code>window</code> or <code>diff</code> steps</a> and the recent history, predicts one step, adds the prediction to
+the history, and repeats.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">forecast</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/predict.forecast</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="p p-Indicator">,</span><span class="nt"> history</span><span class="p">:</span><span class="w"> </span><span class="nv">validate.data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">horizon</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">7</span><span class="w">      </span><span class="c1"># periods to forecast (1–10 000)</span>
+<span class="w">    </span><span class="nt">step_size</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1d</span><span class="w">   </span><span class="c1"># time between periods</span>
 </code></pre></div>
-<p>See <code>examples/forecast/mallops.yaml</code> for a complete end-to-end daily temperature forecasting
-pipeline.</p>
-<h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
-<p>Unknown fields are rejected (<code>deny_unknown_fields</code>). <code>validate_config</code> uses the same parser as
-<code>run</code>, so <code>mallops validate</code> catches configuration errors before execution.</p>
+<p>Complete pipeline: <a href="https://github.com/bighands2304/mallops/tree/dev/examples/forecast"><code>examples/forecast/</code></a>.</p>
+<table>
+<thead>
+<tr>
+<th>Port</th>
+<th>Kind</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>package</code> (in)</td>
+<td>package</td>
+<td>trained with lag/window/diff on the target</td>
+</tr>
+<tr>
+<td><code>history</code> (in)</td>
+<td>dataset</td>
+<td>recent rows of each series</td>
+</tr>
+<tr>
+<td><code>forecast</code> (out)</td>
+<td>dataset (Parquet)</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2 id="with"><code>with:</code><a class="headerlink" href="#with" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
 <th>Field</th>
-<th>Type</th>
-<th>Default</th>
-<th>Meaning</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>horizon</code></td>
-<td>integer (<code>1..=10000</code>)</td>
-<td>required</td>
-<td>Number of future steps (<code>H</code>) to forecast per series.</td>
+<td>number of future periods, 1–10 000</td>
 </tr>
 <tr>
 <td><code>step_size</code></td>
-<td>positive integer or duration string</td>
-<td>required</td>
-<td>Step used to advance <code>order_by</code> at each forecast period: positive integer (<code>&gt; 0</code>) for <code>int64</code>, <code>"&lt;n&gt;d"</code> for <code>date32</code>, or <code>"&lt;n&gt;&lt;unit&gt;"</code> with <code>unit</code> in <code>s</code>, <code>min</code>, <code>h</code>, <code>d</code> for <code>timestamp</code> (<code>n &gt;= 1</code>).</td>
+<td>time between two periods: an integer for an <code>int64</code> time column, <code>"&lt;n&gt;d"</code> for dates, <code>"&lt;n&gt;s"</code>, <code>"&lt;n&gt;min"</code>, <code>"&lt;n&gt;h"</code>, <code>"&lt;n&gt;d"</code> for timestamps. Months and years are not supported</td>
 </tr>
 </tbody>
 </table>
+<p>The time column (<code>order_by</code>) and the series key (<code>group_by</code>) are taken from the package's preprocessing.</p>
+<h2 id="the-history">The history<a class="headerlink" href="#the-history" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong><code>order_by</code> and <code>group_by</code> are not configured in <code>with:</code></strong> — they are read directly from the
-  time-series steps (<code>lag</code>, <code>window</code>, <code>diff</code>) of the package's bundled <code>FittedTransform</code>, avoiding
-  train/forecast mismatches.</li>
-<li><strong><code>strategy</code> is not configurable in v1</strong> — only recursive forecasting is implemented.</li>
+<li>At least as many rows per series as the steps look back: the largest lag, the window size, or <code>order × period + 1</code> for <code>diff</code>.
+  Longer history is fine.</li>
+<li>The last rows must be evenly spaced by <code>step_size</code>, without gaps, duplicates or nulls. Missing periods are an error,
+  not filled in.</li>
+<li>Only the target, the time column and the series key: other columns would be unknown in the future, so they are
+  refused (drop them with <code>select</code> before the series steps when training).</li>
+<li>The target must be <code>float64</code>.</li>
 </ul>
-<p>Validation rules (<code>validate_config</code>):</p>
-<ul>
-<li>Unknown fields anywhere in <code>with:</code> are rejected (<code>deny_unknown_fields</code>).</li>
-<li><code>horizon</code> outside <code>1..=10000</code> is rejected (<code>Error::Config</code>).</li>
-<li><code>step_size</code> shape is checked at validation time: must be a positive integer (<code>&gt; 0</code>) or a string
-  matching <code>&lt;n&gt;&lt;unit&gt;</code> with <code>n &gt;= 1</code> and <code>unit</code> in <code>s | min | h | d</code> (<code>Error::Config</code>). Variable-length
-  calendar units (months, years) are rejected. Compatibility between <code>step_size</code> and the actual
-  Arrow type of <code>order_by</code> is checked at runtime.</li>
-<li>Strings containing <code>${secret:</code> anywhere in the config are rejected (<code>Error::Config</code>, as in
-  <a href="../predict-batch/"><code>std/predict.batch</code></a> and <a href="../validate/"><code>std/validate.tabular</code></a>).</li>
-</ul>
-<h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p><code>version: "0.1.0"</code>, <code>Stage::Deploy</code>:</p>
-<ul>
-<li><strong>Block ID:</strong> <code>std/predict.forecast</code></li>
-<li><strong>Inputs:</strong></li>
-<li><code>package</code> (required): <code>kind: package</code>, <code>format: dir</code> (produced by <a href="../package/"><code>std/package</code></a>;
-    must bundle a <code>transform.json</code> containing at least one <code>lag</code>, <code>window</code>, or <code>diff</code> step).</li>
-<li><code>history</code> (required): <code>kind: dataset</code>, <code>format: parquet</code> — raw dataset of recent observations
-    (at least <code>required_rows</code> rows per series; longer history is accepted).</li>
-<li><strong>Output:</strong></li>
-<li><code>forecast</code>: <code>kind: dataset</code>, <code>format: parquet</code>.</li>
-</ul>
-<h2 id="execution-and-input-data-rules">Execution and input data rules<a class="headerlink" href="#execution-and-input-data-rules" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>Package loading and trust policy:</strong> <code>package</code> is verified and materialized into <code>package/</code>
-  inside <code>ctx.workdir()</code> via <a href="../package/#loading-packages-mallops_stdpackage"><code>Package::load</code></a>
-  (calling <code>store.verify</code> before fetching and validating <code>package.json</code>). The predictor is resolved
-  via <code>predictors.get(flavor, true)</code> so trusted pipeline definitions allow code-executing flavors
-  during batch runs (<a href="../../SPEC/#41-trust-model">SPEC §4.1</a>). Without any <code>predict-*</code> feature
-  enabled in <code>mallops-std</code>, the block fails at runtime with <code>Error::Config</code> (no predictor for
-  flavor).</li>
-<li><strong>Transform series plan (<code>FittedTransform</code>):</strong></li>
-<li>The package <strong>must</strong> bundle a <code>transform.json</code> with at least one time-series step (<code>lag</code>,
-    <code>window</code>, or <code>diff</code>); otherwise execution fails with <code>Error::Runtime</code>
-    (<code>"predict.forecast needs a package trained with lag/window/diff steps"</code>).</li>
-<li>All time-series steps in the transform must share the same <code>order_by</code> and <code>group_by</code> keys, and
-    every time-series step must read <code>column == target</code>. Any mismatch fails with <code>Error::Runtime</code>.</li>
-<li><strong>No exogenous regressors:</strong> every column in the transform's <code>input</code> schema must be <code>target</code>,
-    <code>order_by</code>, or one of <code>group_by</code>. Extra input columns whose future values are unknown fail with
-    <code>Error::Runtime</code> naming those columns and suggesting a <code>select: { columns: [target, order_by, group_by…] }</code>
-    step before the first time-series step.</li>
-<li><strong>Reserved names:</strong> <code>order_by</code> and <code>group_by</code> columns cannot be named <code>step</code> or <code>prediction</code>
-    (output columns); the block fails with <code>Error::Runtime</code> asking to rename them.</li>
-<li><strong>Target type:</strong> <code>target</code> must be <code>float64</code> (regression only). An <code>int64</code> target fails with
-    <code>Error::Runtime</code> instructing to cast the target to <code>float64</code> at ingest.</li>
-<li><strong><code>order_by</code> type and <code>step_size</code>:</strong> <code>order_by</code> must be <code>int64</code> (paired with an integer
-    <code>step_size</code>), <code>date32</code> (paired with <code>"&lt;n&gt;d"</code>), or <code>timestamp</code> (<code>Timestamp(Millisecond, UTC)</code>,
-    paired with <code>"&lt;n&gt;{s,min,h,d}"</code>). Other <code>order_by</code> types, mismatched <code>step_size</code> kinds, or a
-    <code>step_size</code> that overflows a timestamp fail with <code>Error::Config</code>. Advancing <code>order_by</code> at each
-    step uses checked arithmetic (<code>checked_add</code>), failing with <code>Error::Runtime</code> on overflow.</li>
-<li><strong>History requirements and continuity:</strong></li>
-<li><code>history</code> is fetched into <code>history/</code> inside <code>ctx.workdir()</code> and loaded into memory via the
-    shared Parquet reader.</li>
-<li>The minimum required rows per series (<code>required_rows</code>) is the maximum across all time-series
-    steps of:<ul>
-<li><code>lag</code>: <code>max(lags)</code></li>
-<li><code>window</code>: <code>size</code></li>
-<li><code>diff</code>: <code>order * max(periods) + 1</code></li>
-</ul>
-</li>
-<li>Any series with fewer than <code>required_rows</code> rows fails with <code>Error::Runtime</code> naming the group,
-    required rows, and present rows.</li>
-<li><strong>Longer history is accepted:</strong> if <code>history</code> contains more than <code>required_rows</code> rows per
-    series, all rows are kept (time-series steps only look backward).</li>
-<li><strong>No gaps:</strong> within the last <code>required_rows</code> rows of each series, consecutive <code>order_by</code> values
-    must differ by exactly <code>step_size</code>; any gap fails with <code>Error::Runtime</code> reporting the two
-    consecutive values (no implicit fill rule).</li>
-<li><strong>No duplicates or nulls:</strong> duplicate <code>order_by</code> values within a series, nulls in <code>order_by</code> or
-    <code>group_by</code>, or null <code>target</code> values in <code>history</code> fail with <code>Error::Runtime</code>.</li>
-<li><strong>Recursive forecasting loop:</strong></li>
-<li>For each step <code>1..=horizon</code>:<ol>
-<li>Appends one future row per series with <code>order_by = prev_order_by + step_size</code> and
-   <code>target = null</code>.</li>
-<li>Replays <code>FittedTransform::apply_batch</code> on the accumulated <code>history + future rows</code>, producing
-   the exact same feature values as training (no train/serve skew).</li>
-<li>Encodes the feature rows for the newly appended step and evaluates them in a single
-   <code>LoadedPredictor::predict_batch</code> call across all groups.</li>
-<li>Validates that every prediction is a finite JSON number (<code>NaN</code>, <code>±inf</code>, or non-numeric
-   values fail with <code>Error::Runtime</code> naming the step and group).</li>
-<li>Writes the predictions back as <code>target</code> on the new rows before advancing to the next step.</li>
-</ol>
-</li>
-<li><strong>Blocking work and cancellation:</strong> synchronous Parquet reading, transform replay, row encoding,
-  output array construction, and Parquet writing run on <code>tokio::task::spawn_blocking</code>.
-  <code>ctx.cancel()</code> is checked at run start, after fetching <code>history</code>, and at every forecast step; an
-  in-flight <code>predict_batch</code> call is not interrupted.</li>
-</ul>
-<h2 id="data-collection-pattern-ingest-validate-predictforecast">Data collection pattern (<code>ingest → validate → predict.forecast</code>)<a class="headerlink" href="#data-collection-pattern-ingest-validate-predictforecast" title="Permanent link">&para;</a></h2>
-<p><code>std/predict.forecast</code> keeps no state between runs (artifacts are immutable). In a recurring
-forecasting pipeline, <code>history</code> comes from an ingest block (<a href="../ingest/"><code>std/ingest.csv</code></a>,
-<a href="../ingest/"><code>std/ingest.parquet</code></a>, or a database/stream ingest block in FR-ING-3) that reads the
-recent observations:</p>
-<ol>
-<li><strong><code>std/ingest.*</code></strong> reads the file or table containing at least the last <code>required_rows</code> periods
-   per series (longer files are fine — no <code>tail: N</code> or <code>since:</code> ingest option is needed in v1).</li>
-<li><strong><code>std/validate.tabular</code></strong> checks schema, minimum row count, non-null targets, and <code>order_by</code>
-   uniqueness before inference.</li>
-<li><strong><code>std/predict.forecast</code></strong> consumes <code>validate.data</code> as <code>history</code> together with <code>package.package</code>
-   and writes the next <code>horizon</code> periods.</li>
-</ol>
-<h2 id="output-dataparquet-and-manifest">Output (<code>data.parquet</code>) and manifest<a class="headerlink" href="#output-dataparquet-and-manifest" title="Permanent link">&para;</a></h2>
-<p>The output artifact payload is a single uncompressed Parquet file, <code>data.parquet</code>
-(<code>created_by: "mallops-std"</code>), sorted by group (<code>group_by</code>, if any) and <code>step</code>, with columns in the
-following fixed order:</p>
-<ol>
-<li><strong><code>group_by…</code></strong> (optional): the series grouping columns from the transform, in declared order
-   and with their original Arrow types (omitted when the transform has no <code>group_by</code>).</li>
-<li><strong><code>order_by</code></strong>: future time coordinates (<code>last_order_by + 1·step_size</code> through
-   <code>last_order_by + horizon·step_size</code>), preserving the input <code>order_by</code> Arrow type (<code>Int64</code>,
-   <code>Date32</code>, or <code>Timestamp(Millisecond, UTC)</code>).</li>
-<li><strong><code>step</code></strong> (<code>Int64</code>): 1-based forecast horizon index (<code>1..=horizon</code>).</li>
-<li><strong><code>prediction</code></strong> (<code>Float64</code>): predicted target value for that series and step.</li>
-</ol>
-<p>Output manifest fields:</p>
-<ul>
-<li><code>kind</code>: <code>dataset</code> — follows the <code>std/predict.*</code> convention (<a href="../../SPEC/#6-artifact-contract">SPEC §6</a>):
-  no separate <code>predictions</code> <code>ArtifactKind</code> exists, so downstream blocks that require forecasts
-  check <code>metadata.role</code> at runtime (<code>Error::Config</code>), while general dataset blocks such as
-  <a href="../validate/"><code>std/validate.tabular</code></a> consume it directly.</li>
-<li><code>format</code>: <code>parquet</code></li>
-<li><code>flavor</code>: none (omitted; <code>flavor</code> selects a predictor and lives on the parent <code>package</code> artifact)</li>
-<li><code>metadata</code>:</li>
-<li><code>role</code>: <code>"forecast"</code></li>
-<li><code>rows</code>: total number of output rows (<code>groups * horizon</code>)</li>
-<li><code>horizon</code>: configured <code>with.horizon</code></li>
-<li>No <code>flavor</code>, package ID, timestamps, run IDs, or block-written <code>parents</code> (the runtime injects
-    <code>parents</code> pointing to <code>package</code> and <code>history</code> on commit).</li>
-</ul>
-<h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
-<p><code>CachePolicy::Deterministic { extra_hash: None }</code>.</p>
-<ul>
-<li>Same <code>package</code> and <code>history</code> inputs, config (<code>horizon</code>, <code>step_size</code>), node <code>seed:</code>, and block
-  version hit the cache.</li>
-<li><strong>Predictor environment changes:</strong> as in <a href="../predict-batch/#cache"><code>std/predict.batch</code></a>, the cache
-  key does not capture the external predictor runtime environment (e.g. Python or <code>scikit-learn</code>
-  versions for <code>predict-external</code>). After changing the predictor environment, bump
-  <code>BlockSpec.version</code>, run with <code>--no-cache</code> (or <code>cache: false</code> on the node), or clear the cache.</li>
-</ul>
-<h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
+<p>A typical pipeline reads the recent data with <code>std/ingest.*</code>, checks it with <a href="../validate/"><code>std/validate.tabular</code></a>
+(row count, no nulls, unique times), then forecasts.</p>
+<h2 id="output">Output<a class="headerlink" href="#output" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
-<th>Situation</th>
-<th>Error</th>
+<th>Column</th>
+<th></th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>Unknown field, <code>horizon</code> outside <code>1..=10000</code>, invalid <code>step_size</code> syntax or unit (including months/years), <code>${secret:</code> in config</td>
-<td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated into <code>Error::Validation</code> under <code>blocks.&lt;id&gt;.with</code>)</td>
+<td>series key columns</td>
+<td>if any</td>
 </tr>
 <tr>
-<td>Missing predictor for package <code>flavor</code> (including when no <code>predict-*</code> feature is enabled)</td>
-<td><code>Error::Config</code></td>
+<td>time column</td>
+<td>the future time of each period</td>
 </tr>
 <tr>
-<td><code>Package::load</code>: missing package artifact or wrong kind/format</td>
-<td><code>Error::Config</code></td>
+<td><code>step</code></td>
+<td>1 … <code>horizon</code></td>
 </tr>
 <tr>
-<td><code>Package::load</code>: store corruption or tampering detected by <code>store.verify(id)</code></td>
-<td><code>Error::Store</code></td>
-</tr>
-<tr>
-<td><code>Package::load</code>: invalid <code>package.json</code>, mismatched metadata, or missing bundled subdir</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Package without a bundled <code>transform.json</code>, or transform without any <code>lag</code>/<code>window</code>/<code>diff</code> step</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Time-series steps with differing <code>order_by</code>/<code>group_by</code> keys, or a time-series step whose <code>column != target</code></td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Exogenous input columns in <code>transform.input</code> (outside <code>target</code>, <code>order_by</code>, <code>group_by</code>)</td>
-<td><code>Error::Runtime</code> (names the columns and suggests <code>select</code> before the first time-series step)</td>
-</tr>
-<tr>
-<td>Target column is <code>int64</code> (instead of <code>float64</code>) or non-numeric</td>
-<td><code>Error::Runtime</code> (for <code>int64</code>, instructs to cast the target to <code>float64</code> at ingest)</td>
-</tr>
-<tr>
-<td>Unsupported <code>order_by</code> Arrow type (not <code>int64</code>, <code>date32</code>, or <code>timestamp</code>), <code>step_size</code> incompatible with <code>order_by</code> type, or <code>step_size</code> overflowing a timestamp</td>
-<td><code>Error::Config</code></td>
-</tr>
-<tr>
-<td><code>order_by + step_size</code> overflow while forecasting</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td><code>order_by</code> or <code>group_by</code> column named <code>step</code> or <code>prediction</code> (reserved output columns)</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>History has fewer than <code>required_rows</code> rows for a series</td>
-<td><code>Error::Runtime</code> (names the group, required rows, and present rows)</td>
-</tr>
-<tr>
-<td>Gap in <code>order_by</code> within the last <code>required_rows</code> rows of a series (step <code>!= step_size</code>), duplicate <code>order_by</code>, null in <code>order_by</code>/<code>group_by</code>, or null <code>target</code> in <code>history</code></td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Unreadable Parquet file, empty <code>history</code>, missing feature column, or unsupported Arrow feature column type</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Predictor output shape mismatch, non-numeric prediction, or non-finite prediction (<code>NaN</code>, <code>±inf</code>)</td>
-<td><code>Error::Runtime</code> (names step and group for non-finite/non-numeric predictions)</td>
-</tr>
-<tr>
-<td>Cancellation via <code>ctx.cancel()</code></td>
-<td><code>Error::Cancelled</code></td>
+<td><code>prediction</code></td>
+<td>the forecast</td>
 </tr>
 </tbody>
 </table>
-<h2 id="known-limitations-v1">Known limitations (v1)<a class="headerlink" href="#known-limitations-v1" title="Permanent link">&para;</a></h2>
+<h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Recursive strategy only:</strong> v1 implements recursive multi-step forecasting (feeding each step's
-  prediction back into the history). Direct multi-horizon forecasting (one model per step) is
-  deferred.</li>
-<li><strong>No variable-length calendar steps:</strong> <code>step_size</code> supports fixed steps only (<code>int64</code>, <code>&lt;n&gt;d</code> for
-  <code>date32</code>, <code>&lt;n&gt;{s,min,h,d}</code> for <code>timestamp</code>); calendar months and years are not supported in v1.</li>
-<li><strong>No exogenous regressors:</strong> all columns entering the transform must be <code>target</code>, <code>order_by</code>, or
-  <code>group_by</code>, because future values of exogenous features are unknown. Future calendar features
-  derived solely from <code>order_by</code> will work without changes.</li>
-<li><strong>Batch-only (no <code>/forecast</code> endpoint in <code>mallops serve</code>):</strong> forecasting runs only inside the
-  batch DAG in v0.2. Single-step online prediction via <code>POST /predict</code> on
-  <a href="../serve/"><code>mallops serve</code></a> with history rows + a <code>target: null</code> row remains possible.</li>
-<li><strong>Point forecasts only:</strong> probabilistic forecasts and prediction intervals are out of scope for
-  v1.</li>
-<li><strong>In-memory <code>O(H · (N + H · G))</code> replay:</strong> <code>history</code> is loaded in memory and
-  <code>FittedTransform::apply_batch</code> is re-applied to the growing <code>history + forecasts</code> batch at each
-  step (<code>H</code> = <code>horizon</code>, capped at <code>10_000</code>; <code>N</code> = history rows; <code>G</code> = number of series).</li>
+<li>Recursive forecasting only (one model, each step uses the previous predictions); no prediction intervals.</li>
+<li>Not available in <code>mallops serve</code>: there, send the history rows followed by a row with <code>target: null</code> to <code>/predict</code>
+  for one step ahead.</li>
+<li>Everything is in memory, and the preprocessing is replayed at every step: long horizons on long histories are slow.</li>
 </ul>
 
 

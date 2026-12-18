@@ -458,7 +458,7 @@ serve:
             let e = err(&format!(
                 "version: 1\nname: p\nblocks:\n  a: {{ use: \"{r}\" }}\n"
             ));
-            assert!(e.contains("not supported in v0.1"), "{e}");
+            assert!(e.contains("not supported yet"), "{e}");
         }
     }
 

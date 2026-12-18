@@ -10,7 +10,7 @@ use crate::{Block, BlockSpec, Error};
 /// Validated reference to a block: `namespace/stage[.variant]` (e.g. `std/ingest.csv`).
 ///
 /// Segments start with `[a-z0-9]` and then contain only `[a-z0-9_-]`. The `wasm:`/`grpc:` prefixes and the
-/// `plugin/` namespace are reserved and rejected in v0.1.
+/// `plugin/` namespace are reserved and rejected (not supported yet).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[non_exhaustive]
 pub struct BlockRef(String);
@@ -28,7 +28,7 @@ impl FromStr for BlockRef {
     fn from_str(s: &str) -> Result<Self, Error> {
         if s.starts_with("wasm:") || s.starts_with("grpc:") || s.starts_with("plugin/") {
             return Err(Error::Config(format!(
-                "block reference `{s}`: wasm:, grpc: and plugin/ blocks are not supported in v0.1"
+                "block reference `{s}`: wasm:, grpc: and plugin/ blocks are not supported yet"
             )));
         }
         let malformed = || Error::Config(format!("malformed block reference `{s}`"));
@@ -234,7 +234,7 @@ mod tests {
     #[test]
     fn parse_unsupported_plugins() {
         for s in ["wasm:mod.wasm", "grpc:127.0.0.1:50051", "plugin/custom"] {
-            assert!(err_msg(s).contains("not supported in v0.1"), "{s}");
+            assert!(err_msg(s).contains("not supported yet"), "{s}");
         }
     }
 }

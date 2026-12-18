@@ -54,6 +54,8 @@ jobs:
           V: ${{ steps.v.outputs.version }}
         run: |
           sed -i "s/^version = \".*\"/version = \"$V\"/" Cargo.toml
+          # Internal path dependencies carry a version requirement too (needed by cargo publish).
+          sed -i -E "s/(path = \"\.\.\/mallops-[a-z]+\", version = )\"[^\"]*\"/\1\"$V\"/" crates/*/Cargo.toml
           cargo update --workspace
 
       - name: Create branch and PR

@@ -44,8 +44,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
-          NOTES_FILE: ${{ steps.notes.outputs.changelog }}
+          CLIFF_NOTES: ${{ steps.notes.outputs.changelog }}
         run: |
+          # Notes come from the reviewed CHANGELOG.md section; git-cliff only if it is missing.
+          awk -v h="## [${TAG#v}]" 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes.md
+          NOTES_FILE=notes.md
+          grep -q '[^[:space:]]' notes.md || NOTES_FILE="$CLIFF_NOTES"
           gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$(git rev-parse HEAD)"
           gh release create "$TAG" --verify-tag --draft \
             --title "$TAG" --notes-file "$NOTES_FILE"

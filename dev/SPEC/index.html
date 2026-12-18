@@ -2236,8 +2236,8 @@
 <td>Parses <code>&lt;ID&gt;</code> as an <code>ArtifactId</code>, checks backends, opens the configured store (for <code>kind: local</code>, fails with <code>store not found: &lt;path&gt;</code> without creating it if absent), and calls <code>ArtifactStore::verify</code>. Prints <code>ok: &lt;id&gt;</code> on stdout on success; exits <code>1</code> on invalid id, missing store/artifact, or corruption/tampering.</td>
 </tr>
 <tr>
-<td><code>mallops models register &lt;NAME&gt; [--package ID] [--run RUN]</code> / <code>list</code> / <code>show &lt;NAME&gt;</code> / <code>promote &lt;NAME&gt; &lt;VERSION&gt; &lt;STAGE&gt;</code></td>
-<td>Model registry on the artifact store (v0.2; requires a persistent store, <code>memory</code> is rejected). See <a href="../reference/models/"><code>mallops models</code></a>.</td>
+<td><code>mallops models register &lt;NAME&gt; [--package ID] [--run RUN]</code> / <code>list [--json]</code> / <code>show &lt;NAME&gt; [--json]</code> / <code>promote &lt;NAME&gt; &lt;VERSION&gt; &lt;STAGE&gt;</code></td>
+<td>Model registry on the artifact store (v0.2, <code>--json</code> on <code>list</code> and <code>show</code> v0.3; requires a persistent store, <code>memory</code> is rejected). See <a href="../reference/models/"><code>mallops models</code></a>.</td>
 </tr>
 <tr>
 <td><code>mallops deploy stop &lt;NAME&gt;</code></td>

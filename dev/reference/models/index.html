@@ -1692,12 +1692,12 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
 <td>adds the next version; by default the <code>serve.package</code> of the last successful run. New versions have no stage</td>
 </tr>
 <tr>
-<td><code>list</code></td>
-<td>model names</td>
+<td><code>list [--json]</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>model names; <code>--json</code> prints <code>{"models": [...]}</code></td>
 </tr>
 <tr>
-<td><code>show &lt;name&gt;</code></td>
-<td>versions, stages, history, and what each version was built from</td>
+<td><code>show &lt;name&gt; [--json]</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>versions, stages, history, and what each version was built from; <code>--json</code> prints the same data</td>
 </tr>
 <tr>
 <td><code>promote &lt;name&gt; &lt;version&gt; &lt;stage&gt;</code></td>
@@ -1736,6 +1736,9 @@ history:
 </code></pre></div>
 <p>The second line is stable for scripts: <code>production: &lt;N&gt; (package &lt;ID&gt;)</code> or <code>production: none</code>.
 <code>input</code> lines list the artifacts the package was built from (model, preprocessing, features, data).</p>
+<p>With <code>--json</code>, <code>show</code> prints <code>{"name", "production": {"number", "package"} | null, "versions": [{"number", "stage", "run",
+"registered_at", "package", "inputs": [{"id", "kind"}]}], "history": [{"at", "version", "stage"}]}</code>; <code>stage</code> and <code>run</code> are
+<code>null</code> when unset (text shows <code>none</code> and <code>-</code>).</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
 <li>Two <code>register</code> at the same time never overwrite each other: one fails with <code>concurrent register … retry</code>.</li>

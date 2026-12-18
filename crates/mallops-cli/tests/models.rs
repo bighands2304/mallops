@@ -281,9 +281,28 @@ fn redact(s: &str) -> String {
 fn models_json_snapshots() {
     let wd = WorkDir::new();
     wd.write("mallops.yaml", PIPELINE);
-    run(&wd, &csv(0.0));
+    let (_, _, pkg1) = run(&wd, &csv(0.0));
+    // Empty registry.
+    assert_eq!(
+        ok(&wd, &["models", "list", "--json"]),
+        "{\n  \"models\": []\n}\n"
+    );
     ok(&wd, &["models", "register", "churn"]);
     ok(&wd, &["models", "promote", "churn", "1", "production"]);
-    insta::assert_snapshot!(redact(&ok(&wd, &["models", "list", "--json"])));
-    insta::assert_snapshot!(redact(&ok(&wd, &["models", "show", "churn", "--json"])));
+    // No stage, no run, no production.
+    run(&wd, &csv(0.5));
+    ok(&wd, &["models", "register", "other", "--package", &pkg1]);
+    let other: serde_json::Value =
+        serde_json::from_str(&ok(&wd, &["models", "show", "other", "--json"])).unwrap();
+    assert!(other["production"].is_null());
+    assert!(other["versions"][0]["stage"].is_null());
+    assert!(other["versions"][0]["run"].is_null());
+    insta::assert_snapshot!(
+        "models_list_json",
+        redact(&ok(&wd, &["models", "list", "--json"]))
+    );
+    insta::assert_snapshot!(
+        "models_show_json",
+        redact(&ok(&wd, &["models", "show", "churn", "--json"]))
+    );
 }

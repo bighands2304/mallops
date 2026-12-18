@@ -32,59 +32,61 @@ pub(crate) enum Cmd {
     },
 }
 
+// Report fields are declared in alphabetical order: that is the key order the former `json!` output
+// had (no `preserve_order`), and `tests/runs.rs` pins it.
 /// One row of `mallops runs list --json`.
 #[derive(Serialize)]
 pub(crate) struct RunRow {
+    env: Value,
+    metrics: BTreeMap<String, f64>,
+    pipeline: Option<String>,
     run: String,
     started_at: String,
     status: String,
-    pipeline: Option<String>,
-    env: Value,
-    metrics: BTreeMap<String, f64>,
 }
 
 /// A changed configuration leaf.
 #[derive(Serialize)]
 pub(crate) struct ConfigDiff {
-    key: String,
     a: Option<Value>,
     b: Option<Value>,
+    key: String,
 }
 
 /// A changed environment variable.
 #[derive(Serialize)]
 pub(crate) struct EnvDiff {
-    name: String,
     a: Option<String>,
     b: Option<String>,
+    name: String,
 }
 
 /// A node whose artifacts differ.
 #[derive(Serialize)]
 pub(crate) struct ArtifactDiff {
-    node: String,
     a: BTreeSet<String>,
     b: BTreeSet<String>,
+    node: String,
 }
 
 /// A metric in either run.
 #[derive(Serialize)]
 pub(crate) struct MetricDiff {
-    name: String,
     a: Option<f64>,
     b: Option<f64>,
     delta: Option<f64>,
+    name: String,
 }
 
 /// `mallops runs compare --json`.
 #[derive(Serialize)]
 pub(crate) struct CompareReport {
     a: String,
+    artifacts: Vec<ArtifactDiff>,
     b: String,
     config: Vec<ConfigDiff>,
     env: Vec<EnvDiff>,
     env_changed: Vec<String>,
-    artifacts: Vec<ArtifactDiff>,
     metrics: Vec<MetricDiff>,
 }
 

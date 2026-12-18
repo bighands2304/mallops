@@ -12,6 +12,14 @@ use serde_json::Value;
 
 const SECRET: &str = "topsecret";
 
+/// Pins the bytes of a `--json` report: serde_json without `preserve_order` re-emits a `Value`
+/// with sorted keys, so this fails if the report's key order is not alphabetical.
+fn assert_sorted_pretty(out: &[u8]) {
+    let text = String::from_utf8_lossy(out);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(text, serde_json::to_string_pretty(&v).unwrap() + "\n");
+}
+
 fn pipeline(sink: &str, alpha: &str, extra: &str) -> String {
     format!(
         r#"version: 1
@@ -99,6 +107,7 @@ fn compare_shows_hyperparameter_diff_and_metric_delta_for_both_sinks() {
         );
 
         let out = run_cli(wd.path(), &["runs", "compare", &a, &b, "--json"]);
+        assert_sorted_pretty(&out.stdout);
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["a"], a.as_str());
         assert_eq!(v["config"][0]["key"], "model.with.hyperparameters.alpha");
@@ -143,6 +152,7 @@ fn compare_shows_hyperparameter_diff_and_metric_delta_for_both_sinks() {
         assert!(pos(&b) < pos(&a), "newest first: {text}");
 
         let out = run_cli(wd.path(), &["runs", "list", "--json"]);
+        assert_sorted_pretty(&out.stdout);
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v.as_array().unwrap().len(), 2);
         assert_eq!(v[0]["run"], b.as_str());

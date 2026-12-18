@@ -14,8 +14,6 @@ jobs:
   build:
     permissions:
       contents: read
-    outputs:
-      exists: ${{ steps.cli.outputs.exists }}
     strategy:
       fail-fast: false
       matrix:
@@ -27,23 +25,16 @@ jobs:
           - { target: x86_64-pc-windows-msvc, os: windows-latest, ext: .exe }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ inputs.tag }}
           persist-credentials: false
-      # ponytail: no-op until crates/mallops-cli exists.
-      - name: Check for CLI crate
-        id: cli
-        shell: bash
-        run: echo "exists=$([ -f crates/mallops-cli/Cargo.toml ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
-        if: steps.cli.outputs.exists == 'true'
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
           targets: ${{ matrix.target }}
       - name: Build archive
         id: build
-        if: steps.cli.outputs.exists == 'true'
         shell: bash
         env:
           NAME: mallops-${{ inputs.tag }}-${{ matrix.target }}
@@ -63,8 +54,7 @@ jobs:
             asset="$NAME.tar.gz"
           fi
           echo "asset=$asset" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        if: steps.cli.outputs.exists == 'true'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-${{ matrix.target }}
           path: ${{ steps.build.outputs.asset }}
@@ -72,12 +62,11 @@ jobs:
 
   upload:
     needs: build
-    if: needs.build.outputs.exists == 'true'
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: binary-*
           merge-multiple: true
@@ -91,4 +80,7 @@ jobs:
           cd dist
           LC_ALL=C sha256sum -- * | sort -k2 > ../SHA256SUMS
           mv ../SHA256SUMS ./SHA256SUMS
-          gh release upload "$TAG" -R "$GITHUB_REPOSITORY" ./*
+          gh release upload --clobber "$TAG" -R "$GITHUB_REPOSITORY" ./*
+          # Publish the draft only now that every asset is attached (immutable releases).
+          # GitHub marks a newly published non-prerelease as latest.
+          gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=false

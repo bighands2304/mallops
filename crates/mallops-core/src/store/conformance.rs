@@ -1,14 +1,14 @@
-//! Shared conformance suite for [`ArtifactStore`] implementations.
+//! Shared test conformance suite for [`ArtifactStore`] implementations.
 //!
-//! Invoke `conformance_tests!(factory)` from an implementation's test module, where
-//! `factory` is an expression callable as `factory()` returning `(store, guard)`.
-//! `guard` is kept alive for the whole test (e.g. a `tempfile::TempDir` backing an
-//! on-disk store). Each case becomes a `#[tokio::test]` named `store_*`.
-//!
+//! Requires the `conformance` feature of `mallops-core` (intended for `[dev-dependencies]` of
+//! store backend crates).
+//! Intended strictly for tests of store backends (in this crate or in `mallops-std`/plugins);
+//! do not call from production code — checks assert invariants and panic on failure.
 //! Implementation-specific checks (such as on-disk tamper detection) do not belong here.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::{Duration, SystemTime};
 
 use super::{ArtifactStore, PayloadSource, StoreError};
 use crate::{ArtifactKind, Error, Manifest, RelPath};
@@ -25,7 +25,7 @@ fn files<'a>(entries: &[(&str, &'a [u8])]) -> PayloadSource<'a> {
     PayloadSource::Files(entries.iter().map(|(p, b)| (rel(p), *b)).collect())
 }
 
-pub(crate) async fn duplicate_put_is_idempotent<S: ArtifactStore>(store: &S) {
+async fn duplicate_put_is_idempotent<S: ArtifactStore>(store: &S) {
     let a = store
         .put(manifest(), PayloadSource::Bytes(b"payload"))
         .await
@@ -54,7 +54,7 @@ pub(crate) async fn duplicate_put_is_idempotent<S: ArtifactStore>(store: &S) {
     store.verify(&a).await.unwrap();
 }
 
-pub(crate) async fn concurrent_put_is_idempotent<S: ArtifactStore + 'static>(store: S) {
+async fn concurrent_put_is_idempotent<S: ArtifactStore + 'static>(store: S) {
     let store = Arc::new(store);
     let tasks: Vec<_> = (0..8)
         .map(|_| {
@@ -77,7 +77,7 @@ pub(crate) async fn concurrent_put_is_idempotent<S: ArtifactStore + 'static>(sto
     store.verify(&ids[0]).await.unwrap();
 }
 
-pub(crate) async fn unknown_id_is_none<S: ArtifactStore>(store: &S) {
+async fn unknown_id_is_none<S: ArtifactStore>(store: &S) {
     let id = crate::ArtifactId::from_bytes([7u8; 32]);
     assert!(store.get(&id).await.unwrap().is_none());
     assert!(!store.exists(&id).await.unwrap());
@@ -91,7 +91,7 @@ pub(crate) async fn unknown_id_is_none<S: ArtifactStore>(store: &S) {
     assert!(matches!(err, Error::Store(StoreError::NotFound(f)) if f == id));
 }
 
-pub(crate) async fn fetch_is_an_isolated_copy<S: ArtifactStore>(store: &S) {
+async fn fetch_is_an_isolated_copy<S: ArtifactStore>(store: &S) {
     let id = store
         .put(
             manifest(),
@@ -118,7 +118,54 @@ pub(crate) async fn fetch_is_an_isolated_copy<S: ArtifactStore>(store: &S) {
     assert_eq!(std::fs::read(dest2.join("sub/dir/b.bin")).unwrap(), b"bbb");
 }
 
-pub(crate) async fn fetch_rejects_non_empty_or_symlinked_dest<S: ArtifactStore>(store: &S) {
+async fn file_and_dir_sources_round_trip<S: ArtifactStore>(store: &S) {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("sub")).unwrap();
+    std::fs::write(src.join("model.bin"), b"model bytes").unwrap();
+    std::fs::write(src.join("sub/b.txt"), b"nested").unwrap();
+
+    // `File` is stored under its file name; equal to the same bytes given in memory.
+    let id = store
+        .put(manifest(), PayloadSource::File(&src.join("model.bin")))
+        .await
+        .unwrap();
+    let same = store
+        .put(manifest(), files(&[("model.bin", b"model bytes")]))
+        .await
+        .unwrap();
+    assert_eq!(id, same);
+    store.verify(&id).await.unwrap();
+    let out = tmp.path().join("out-file");
+    store.fetch(&id, &out).await.unwrap();
+    assert_eq!(
+        std::fs::read(out.join("model.bin")).unwrap(),
+        b"model bytes"
+    );
+
+    let id = store
+        .put(manifest(), PayloadSource::Dir(&src))
+        .await
+        .unwrap();
+    let same = store
+        .put(
+            manifest(),
+            files(&[("model.bin", b"model bytes"), ("sub/b.txt", b"nested")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(id, same);
+    store.verify(&id).await.unwrap();
+    let out = tmp.path().join("out-dir");
+    store.fetch(&id, &out).await.unwrap();
+    assert_eq!(
+        std::fs::read(out.join("model.bin")).unwrap(),
+        b"model bytes"
+    );
+    assert_eq!(std::fs::read(out.join("sub/b.txt")).unwrap(), b"nested");
+}
+
+async fn fetch_rejects_non_empty_or_symlinked_dest<S: ArtifactStore>(store: &S) {
     let id = store
         .put(
             manifest(),
@@ -193,7 +240,7 @@ pub(crate) async fn fetch_rejects_non_empty_or_symlinked_dest<S: ArtifactStore>(
     }
 }
 
-pub(crate) async fn put_rejects_malicious_inputs<S: ArtifactStore>(store: &S) {
+async fn put_rejects_malicious_inputs<S: ArtifactStore>(store: &S) {
     #[cfg(unix)]
     {
         use std::os::unix::fs::symlink;
@@ -267,7 +314,7 @@ pub(crate) async fn put_rejects_malicious_inputs<S: ArtifactStore>(store: &S) {
     let _ = store;
 }
 
-pub(crate) async fn put_rejects_unsupported_schema<S: ArtifactStore>(store: &S) {
+async fn put_rejects_unsupported_schema<S: ArtifactStore>(store: &S) {
     let mut bad = manifest();
     bad.schema_version = Manifest::SCHEMA_VERSION + 1;
     let err = store
@@ -280,7 +327,7 @@ pub(crate) async fn put_rejects_unsupported_schema<S: ArtifactStore>(store: &S) 
     );
 }
 
-pub(crate) async fn put_rejects_case_collisions<S: ArtifactStore>(store: &S) {
+async fn put_rejects_case_collisions<S: ArtifactStore>(store: &S) {
     let mut map: BTreeMap<RelPath, &[u8]> = BTreeMap::new();
     map.insert(rel("A.bin"), b"1");
     map.insert(rel("a.bin"), b"2");
@@ -291,7 +338,7 @@ pub(crate) async fn put_rejects_case_collisions<S: ArtifactStore>(store: &S) {
     assert!(matches!(err, Error::InvalidPath(_)), "{err:?}");
 }
 
-pub(crate) async fn meta_round_trip<S: ArtifactStore>(store: &S) {
+async fn meta_round_trip<S: ArtifactStore>(store: &S) {
     let cache = rel("cache/abc.json");
     let lineage = rel("runs/r1/lineage.json");
     let lineage10 = rel("runs/r10/lineage.json");
@@ -309,6 +356,11 @@ pub(crate) async fn meta_round_trip<S: ArtifactStore>(store: &S) {
     // Last write wins.
     store.put_meta(&cache, b"{\"v\":2}").await.unwrap();
     assert_eq!(store.get_meta(&cache).await.unwrap().unwrap(), b"{\"v\":2}");
+
+    // `runs/latest.json` takes the durable (fsync) path in `LocalStore`.
+    let latest = rel("runs/latest.json");
+    store.put_meta(&latest, b"r1").await.unwrap();
+    assert_eq!(store.get_meta(&latest).await.unwrap().unwrap(), b"r1");
 
     // A metadata key cannot be a prefix of another key (or have another key as a prefix).
     for conflicting in [
@@ -345,7 +397,7 @@ pub(crate) async fn meta_round_trip<S: ArtifactStore>(store: &S) {
     );
     assert_eq!(
         store.list_meta(&rel("runs")).await.unwrap(),
-        [lineage.clone(), lineage10.clone()]
+        [latest.clone(), lineage.clone(), lineage10.clone()]
     );
     assert_eq!(
         store.list_meta(&cache).await.unwrap(),
@@ -363,32 +415,183 @@ pub(crate) async fn meta_round_trip<S: ArtifactStore>(store: &S) {
     assert!(store.get_meta(&lineage).await.unwrap().is_some());
 }
 
-/// Generates the conformance `#[tokio::test]`s for an [`ArtifactStore`] implementation.
-macro_rules! conformance_tests {
-    ($factory:expr) => {
-        $crate::store::conformance::conformance_tests!(@case $factory, store_duplicate_put_is_idempotent, duplicate_put_is_idempotent, ref);
-        $crate::store::conformance::conformance_tests!(@case $factory, store_concurrent_put_is_idempotent, concurrent_put_is_idempotent, owned);
-        $crate::store::conformance::conformance_tests!(@case $factory, store_unknown_id_is_none, unknown_id_is_none, ref);
-        $crate::store::conformance::conformance_tests!(@case $factory, store_fetch_is_an_isolated_copy, fetch_is_an_isolated_copy, ref);
-        $crate::store::conformance::conformance_tests!(@case $factory, store_fetch_rejects_non_empty_or_symlinked_dest, fetch_rejects_non_empty_or_symlinked_dest, ref);
-        $crate::store::conformance::conformance_tests!(@case $factory, store_put_rejects_malicious_inputs, put_rejects_malicious_inputs, ref);
-        $crate::store::conformance::conformance_tests!(@case $factory, store_put_rejects_unsupported_schema, put_rejects_unsupported_schema, ref);
-        $crate::store::conformance::conformance_tests!(@case $factory, store_put_rejects_case_collisions, put_rejects_case_collisions, ref);
-        $crate::store::conformance::conformance_tests!(@case $factory, store_meta_round_trip, meta_round_trip, ref);
-    };
-    (@case $factory:expr, $name:ident, $case:ident, ref) => {
-        #[tokio::test]
-        async fn $name() {
-            let (store, _guard) = ($factory)();
-            $crate::store::conformance::$case(&store).await;
-        }
-    };
-    (@case $factory:expr, $name:ident, $case:ident, owned) => {
-        #[tokio::test]
-        async fn $name() {
-            let (store, _guard) = ($factory)();
-            $crate::store::conformance::$case(store).await;
-        }
-    };
+async fn list_and_delete<S: ArtifactStore + 'static>(store: S) {
+    assert!(store.list().await.unwrap().is_empty());
+
+    let a = store
+        .put(
+            manifest(),
+            files(&[("a.bin", b"aaa"), ("sub/b.bin", b"bbb")]),
+        )
+        .await
+        .unwrap();
+    let b = store
+        .put(manifest(), PayloadSource::Bytes(b"other"))
+        .await
+        .unwrap();
+    let meta = rel("cache/x.json");
+    store.put_meta(&meta, b"m").await.unwrap();
+
+    let listed = store.list().await.unwrap();
+    let mut expected = [a, b];
+    expected.sort();
+    assert_eq!(
+        listed.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        expected
+    );
+    // A tolerance: coarse mtimes and a remote store's own clock.
+    let now = SystemTime::now();
+    let slack = Duration::from_secs(5);
+    for (id, t) in &listed {
+        assert!(
+            *t <= now + slack && *t + slack >= now,
+            "write time of {id} too far from now: {t:?} vs {now:?}"
+        );
+    }
+
+    store.delete(&a).await.unwrap();
+    assert!(!store.exists(&a).await.unwrap());
+    assert!(store.get(&a).await.unwrap().is_none());
+    let tmp = tempfile::tempdir().unwrap();
+    let err = store.fetch(&a, &tmp.path().join("out")).await.unwrap_err();
+    assert!(
+        matches!(err, Error::Store(StoreError::NotFound(f)) if f == a),
+        "{err:?}"
+    );
+    let err = store.verify(&a).await.unwrap_err();
+    assert!(
+        matches!(err, Error::Store(StoreError::NotFound(f)) if f == a),
+        "{err:?}"
+    );
+    assert_eq!(
+        store
+            .list()
+            .await
+            .unwrap()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        [b]
+    );
+    assert_eq!(store.get_meta(&meta).await.unwrap().unwrap(), b"m");
+    store.verify(&b).await.unwrap();
+
+    // Idempotent, also for an id that never existed.
+    store.delete(&a).await.unwrap();
+    store
+        .delete(&crate::ArtifactId::from_bytes([7u8; 32]))
+        .await
+        .unwrap();
+
+    // Nothing left behind: a re-put writes the artifact again in full.
+    let again = store
+        .put(
+            manifest(),
+            files(&[("a.bin", b"aaa"), ("sub/b.bin", b"bbb")]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(again, a);
+    store.verify(&a).await.unwrap();
+
+    // Two racing deletes of one id both succeed.
+    let store = Arc::new(store);
+    let tasks: Vec<_> = (0..2)
+        .map(|_| {
+            let store = Arc::clone(&store);
+            tokio::spawn(async move { store.delete(&a).await })
+        })
+        .collect();
+    for t in tasks {
+        t.await.unwrap().unwrap();
+    }
+    assert!(!store.exists(&a).await.unwrap());
 }
-pub(crate) use conformance_tests;
+
+async fn put_meta_if_absent_is_create_only<S: ArtifactStore + 'static>(store: S) {
+    let key = rel("registry/m/versions/1.json");
+    assert!(store.put_meta_if_absent(&key, b"first").await.unwrap());
+    assert!(!store.put_meta_if_absent(&key, b"second").await.unwrap());
+    assert_eq!(store.get_meta(&key).await.unwrap().unwrap(), b"first");
+
+    for conflicting in [rel("registry/m"), rel("registry/m/versions/1.json/x")] {
+        let err = store
+            .put_meta_if_absent(&conflicting, b"c")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidPath(_)),
+            "expected InvalidPath for '{conflicting}', got {err:?}"
+        );
+    }
+
+    // Of concurrent writers on one key exactly one wins, and its bytes stay.
+    // A barrier lines the writers up and several rounds widen the window, so a non-atomic
+    // check-then-write loses at least once on a multi-threaded runtime.
+    let store = Arc::new(store);
+    for round in 0..20 {
+        let race = rel(&format!("registry/m/versions/r{round}.json"));
+        let barrier = Arc::new(tokio::sync::Barrier::new(8));
+        let tasks: Vec<_> = (0..8u8)
+            .map(|i| {
+                let (store, race, barrier) = (Arc::clone(&store), race.clone(), barrier.clone());
+                tokio::spawn(async move {
+                    barrier.wait().await;
+                    (i, store.put_meta_if_absent(&race, &[i]).await)
+                })
+            })
+            .collect();
+        let mut winners = Vec::new();
+        for t in tasks {
+            let (i, won) = t.await.unwrap();
+            if won.unwrap() {
+                winners.push(i);
+            }
+        }
+        assert_eq!(winners.len(), 1, "round {round} winners: {winners:?}");
+        assert_eq!(store.get_meta(&race).await.unwrap().unwrap(), [winners[0]]);
+    }
+}
+
+/// Runs every conformance check, each against a fresh store from `make()`.
+///
+/// The store must implement [`ArtifactStore::list`], [`ArtifactStore::delete`] and an atomic
+/// [`ArtifactStore::put_meta_if_absent`]: the defaults fail these checks.
+///
+/// `make` returns `(store, guard)`; `guard` is kept alive while its store is in use (e.g. the
+/// `tempfile::TempDir` backing an on-disk store). Call from a
+/// `#[tokio::test(flavor = "multi_thread", worker_threads = 4)]`: on a single thread in-memory
+/// stores never interleave the concurrent writers, so the atomicity check proves nothing.
+///
+/// # Panics
+///
+/// On the first failed check.
+pub async fn check_store<S, G>(make: impl Fn() -> (S, G))
+where
+    S: ArtifactStore + 'static,
+{
+    let (store, _guard) = make();
+    duplicate_put_is_idempotent(&store).await;
+    let (store, _guard) = make();
+    concurrent_put_is_idempotent(store).await;
+    let (store, _guard) = make();
+    unknown_id_is_none(&store).await;
+    let (store, _guard) = make();
+    fetch_is_an_isolated_copy(&store).await;
+    let (store, _guard) = make();
+    file_and_dir_sources_round_trip(&store).await;
+    let (store, _guard) = make();
+    fetch_rejects_non_empty_or_symlinked_dest(&store).await;
+    let (store, _guard) = make();
+    put_rejects_malicious_inputs(&store).await;
+    let (store, _guard) = make();
+    put_rejects_unsupported_schema(&store).await;
+    let (store, _guard) = make();
+    put_rejects_case_collisions(&store).await;
+    let (store, _guard) = make();
+    meta_round_trip(&store).await;
+    let (store, _guard) = make();
+    list_and_delete(store).await;
+    let (store, _guard) = make();
+    put_meta_if_absent_is_create_only(store).await;
+}

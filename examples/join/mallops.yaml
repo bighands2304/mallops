@@ -1,0 +1,40 @@
+version: 1
+name: join-chain
+store: { path: .mallops }
+blocks:
+  readings:
+    use: std/ingest.csv
+    with:
+      path: data/readings.csv
+      schema:
+        - { name: device_id, type: string }
+        - { name: site, type: string }
+        - { name: timestamp, type: timestamp }
+        - { name: value, type: float64 }
+  weather:
+    use: std/ingest.csv
+    with:
+      path: data/weather.csv
+      schema:
+        - { name: site, type: string }
+        - { name: timestamp, type: timestamp }
+        - { name: temp, type: float64 }
+  devices:
+    use: std/ingest.csv
+    with:
+      path: data/devices.csv
+      schema:
+        - { name: device_id, type: string }
+        - { name: model, type: string }
+  with_weather:
+    use: std/join
+    in: { left: readings.dataset, right: weather.dataset }
+    with:
+      on: [site, timestamp]
+      how: left
+  with_devices:
+    use: std/join
+    in: { left: with_weather.data, right: devices.dataset }
+    with:
+      on: [device_id]
+      validate: many_to_one

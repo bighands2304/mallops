@@ -124,6 +124,7 @@ impl PipelineBuilder {
             package: package.into(),
             host: default_host(),
             port: default_port(),
+            transport: Default::default(),
         });
         self
     }
@@ -152,6 +153,7 @@ impl PipelineBuilder {
             lineage: LineageConfig::default(),
             blocks,
             serve: self.serve.clone(),
+            register: None,
         };
         match config.validate(registry) {
             Ok(v) if errs.is_empty() => Ok(v),

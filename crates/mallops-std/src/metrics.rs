@@ -18,6 +18,8 @@ pub(crate) const CLASSIFICATION_METRICS: &[&str] =
     &["accuracy", "precision", "recall", "f1", "roc_auc"];
 /// Metrics of a regression task.
 pub(crate) const REGRESSION_METRICS: &[&str] = &["rmse", "mae", "r2"];
+/// Metrics where a lower value is better (errors, not scores).
+pub(crate) const LOWER_IS_BETTER: &[&str] = &["rmse", "mae"];
 /// Metrics of a clustering task, in the order they are documented.
 pub(crate) const CLUSTERING_METRICS: &[&str] = &["homogeneity", "completeness", "v_measure"];
 
@@ -215,13 +217,22 @@ pub(crate) fn classification(
 /// Macro-averaged precision, recall and F1 over the classes of `y_true ∪ y_pred` (sklearn
 /// `average='macro'`). The inputs must not both be empty.
 pub(crate) fn macro_prf(y_true: &[Label], y_pred: &[Label]) -> (f64, f64, f64) {
-    let classes: BTreeSet<&Label> = y_true.iter().chain(y_pred).collect();
-    let (mut p, mut r, mut f) = (0.0, 0.0, 0.0);
-    for class in &classes {
-        let (cp, cr, cf) = class_prf(y_true, y_pred, class);
-        (p, r, f) = (p + cp, r + cr, f + cf);
+    // One pass: per class (tp, fp, fn), same counts as `class_prf` per class.
+    let mut counts: BTreeMap<&Label, (f64, f64, f64)> = BTreeMap::new();
+    for (t, pr) in y_true.iter().zip(y_pred) {
+        if t == pr {
+            counts.entry(t).or_default().0 += 1.0;
+        } else {
+            counts.entry(pr).or_default().1 += 1.0;
+            counts.entry(t).or_default().2 += 1.0;
+        }
     }
-    let k = classes.len() as f64;
+    let (mut p, mut r, mut f) = (0.0, 0.0, 0.0);
+    for &(tp, fp, fneg) in counts.values() {
+        let (cp, cr) = (ratio(tp, tp + fp), ratio(tp, tp + fneg));
+        (p, r, f) = (p + cp, r + cr, f + f1(cp, cr));
+    }
+    let k = counts.len() as f64;
     (p / k, r / k, f / k)
 }
 
@@ -311,16 +322,9 @@ pub(crate) fn clustering(y_true: &[Label], y_pred: &[i64]) -> Result<Metrics, Er
     }
 
     let nf = n as f64;
-    let h_c = if class_counts.len() <= 1 {
-        0.0
-    } else {
-        entropy(class_counts.values().copied(), nf)
-    };
-    let h_k = if cluster_counts.len() <= 1 {
-        0.0
-    } else {
-        entropy(cluster_counts.values().copied(), nf)
-    };
+    // A single class/cluster has p = 1, so its entropy is exactly 0.
+    let h_c = entropy(class_counts.values().copied(), nf);
+    let h_k = entropy(cluster_counts.values().copied(), nf);
 
     let (mut h_c_given_k, mut h_k_given_c) = (0.0, 0.0);
     for ((c, k), n_ck) in &joint_counts {

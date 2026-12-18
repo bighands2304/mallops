@@ -1,21 +1,19 @@
-//! `std/ingest.parquet`: reads a local Parquet file into a Parquet `dataset`.
+//! `std/ingest.parquet`: reads a local Parquet file or a remote URL (feature `ingest-remote`) into a Parquet `dataset`.
 
-use std::collections::HashMap;
 use std::fs::File;
 use std::path::PathBuf;
-use std::sync::Arc;
 
 use ::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
-use arrow_array::{RecordBatch, RecordBatchReader};
-use arrow_schema::{ArrowError, Schema, SchemaRef};
+use arrow_schema::Schema;
 use mallops_core::{
     Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context, Error, Inputs, Stage,
 };
 use serde::Deserialize;
 
+use super::normalize::{Normalize, normalize_schema};
 use super::{
-    Column, DATA_FILE, blocking, dataset_outcome, dataset_port, parse_config, source_policy,
-    write_parquet,
+    Column, DATA_FILE, OUTPUT, Source, blocking, cache_policy, dataset_outcome, dataset_port,
+    local_file, parse_config, schema_mismatch, source, write_parquet,
 };
 
 #[derive(Debug, Deserialize)]
@@ -23,10 +21,27 @@ use super::{
 struct Config {
     path: PathBuf,
     schema: Option<Vec<Column>>,
+    /// Name of the secret holding the full `Authorization` header value (`https://` path only).
+    auth_secret: Option<String>,
+    /// Size cap of a URL source in bytes (default 1 GiB).
+    max_bytes: Option<u64>,
+    /// Total download timeout of a URL source in seconds (default 300).
+    timeout_secs: Option<u64>,
+}
+
+impl Config {
+    fn source(&self) -> Result<Source, Error> {
+        source(
+            &self.path,
+            self.auth_secret.as_deref(),
+            self.max_bytes,
+            self.timeout_secs,
+        )
+    }
 }
 
 /// Checks that `actual` has exactly the `expected` column names and types, in order
-/// (nullability is ignored).
+/// (nullability is ignored). `actual` is the normalized schema: any `Timestamp` is `Timestamp(ms, UTC)`.
 fn check_schema(expected: &[Column], actual: &Schema) -> Result<(), Error> {
     let want: Vec<String> = expected
         .iter()
@@ -40,51 +55,7 @@ fn check_schema(expected: &[Column], actual: &Schema) -> Result<(), Error> {
     if want == found {
         return Ok(());
     }
-    Err(Error::Runtime(format!(
-        "schema mismatch: expected [{}], found [{}]",
-        want.join(", "),
-        found.join(", "),
-    )))
-}
-
-/// Reader wrapper that drops source schema and field key-value metadata (e.g. `pandas`)
-/// so identical data from different writers produces identical Parquet bytes.
-struct StripSchemaMetadata<R> {
-    inner: R,
-    schema: SchemaRef,
-}
-
-impl<R: RecordBatchReader> StripSchemaMetadata<R> {
-    fn new(inner: R) -> Self {
-        let fields: Vec<_> = inner
-            .schema()
-            .fields()
-            .iter()
-            .map(|f| f.as_ref().clone().with_metadata(HashMap::new()))
-            .collect();
-        Self {
-            inner,
-            schema: Arc::new(Schema::new(fields)),
-        }
-    }
-}
-
-impl<R: RecordBatchReader> Iterator for StripSchemaMetadata<R> {
-    type Item = Result<RecordBatch, ArrowError>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.inner.next().map(|res| {
-            res.and_then(|batch| {
-                RecordBatch::try_new(Arc::clone(&self.schema), batch.columns().to_vec())
-            })
-        })
-    }
-}
-
-impl<R: RecordBatchReader> RecordBatchReader for StripSchemaMetadata<R> {
-    fn schema(&self) -> SchemaRef {
-        Arc::clone(&self.schema)
-    }
+    Err(schema_mismatch(&want, &found))
 }
 
 /// `std/ingest.parquet` block.
@@ -93,7 +64,7 @@ pub(crate) struct IngestParquet(BlockSpec);
 impl IngestParquet {
     pub(crate) fn new() -> Self {
         Self(
-            BlockSpec::new("std/ingest.parquet", "0.1.0", Stage::Ingest)
+            BlockSpec::new("std/ingest.parquet", "0.2.0", Stage::Ingest)
                 .with_output(dataset_port()),
         )
     }
@@ -105,13 +76,14 @@ impl Block for IngestParquet {
     }
 
     fn validate_config(&self, config: &serde_json::Value) -> Result<(), Error> {
-        parse_config::<Config>(config).map(|_| ())
+        let cfg = parse_config::<Config>(config)?;
+        cfg.source().map(|_| ())
     }
 
     fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
         Box::pin(async move {
-            let cfg: Config = ctx.config_as()?;
-            source_policy(cfg.path).await
+            let cfg: Config = parse_config(ctx.config())?;
+            cache_policy(ctx, cfg.source()?).await
         })
     }
 
@@ -124,48 +96,52 @@ impl Block for IngestParquet {
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let cfg: Config = ctx.config_as()?;
+            let cfg: Config = parse_config(ctx.config())?;
+            let path = local_file(ctx, cfg.source()?).await?;
             let out = ctx.workdir().join(DATA_FILE);
             let cancel = ctx.cancel().clone();
             blocking(move || {
-                let file = File::open(&cfg.path).map_err(|e| {
-                    Error::Runtime(format!("cannot read {}: {e}", cfg.path.display()))
-                })?;
+                let file = File::open(&path)
+                    .map_err(|e| Error::Runtime(format!("cannot read {}: {e}", path.display())))?;
                 let builder = ParquetRecordBatchReaderBuilder::try_new(file)
-                    .map_err(|e| Error::Runtime(format!("{}: {e}", cfg.path.display())))?;
+                    .map_err(|e| Error::Runtime(format!("{}: {e}", path.display())))?;
                 if let Some(expected) = &cfg.schema {
-                    check_schema(expected, builder.schema())?;
+                    check_schema(expected, &normalize_schema(builder.schema()))?;
                 }
                 let reader = builder
                     .build()
-                    .map_err(|e| Error::Runtime(format!("{}: {e}", cfg.path.display())))?;
-                write_parquet(StripSchemaMetadata::new(reader), &out, &cfg.path, &cancel)?;
+                    .map_err(|e| Error::Runtime(format!("{}: {e}", path.display())))?;
+                write_parquet(Normalize::new(reader), &out, &path, &cancel)?;
                 Ok(())
             })
             .await?;
-            Ok(dataset_outcome(ctx.workdir().join(DATA_FILE)))
+            Ok(dataset_outcome(ctx.workdir().join(DATA_FILE), OUTPUT))
         })
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashMap;
     use std::path::Path;
+    use std::sync::Arc;
 
     use ::parquet::arrow::ArrowWriter;
     use ::parquet::basic::Compression;
     use ::parquet::file::properties::WriterProperties;
+    use arrow_array::RecordBatch;
+    use arrow_array::cast::AsArray;
     use arrow_array::{
         ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatchIterator, StringArray,
     };
-    use arrow_schema::Field;
+    use arrow_schema::{DataType, Field, TimeUnit};
     use mallops_core::{CancelSource, DraftPayload, MemorySecretProvider, MemoryStore, RunId};
     use serde_json::json;
 
     use super::*;
     use crate::ingest::{CREATED_BY, ColumnType, OUTPUT};
 
-    fn sample_batch() -> RecordBatch {
+    pub(super) fn sample_batch() -> RecordBatch {
         RecordBatch::try_from_iter([
             ("id", Arc::new(Int64Array::from(vec![1, 2, 3])) as ArrayRef),
             (
@@ -184,13 +160,13 @@ mod tests {
         .unwrap()
     }
 
-    fn write_sample_parquet(path: &Path, batch: &RecordBatch) {
+    pub(super) fn write_sample_parquet(path: &Path, batch: &RecordBatch) {
         let cancel = CancelSource::new().token();
         let iter = RecordBatchIterator::new([Ok(batch.clone())], batch.schema());
         write_parquet(iter, path, path, &cancel).unwrap();
     }
 
-    fn test_context(workdir: PathBuf, config: serde_json::Value) -> Context {
+    pub(super) fn test_context(workdir: PathBuf, config: serde_json::Value) -> Context {
         Context::new(
             RunId::new(),
             workdir,
@@ -270,6 +246,80 @@ mod tests {
             .unwrap();
         let batches: Vec<RecordBatch> = reader.collect::<Result<_, _>>().unwrap();
         assert_eq!(batches, vec![expected]);
+    }
+
+    #[tokio::test]
+    async fn ingest_parquet_normalizes_timestamps_to_ms_utc_and_schema_passes() {
+        use arrow_array::{
+            TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
+            TimestampSecondArray,
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("ts.parquet");
+        let batch = RecordBatch::try_from_iter([
+            // 2024-01-01T00:00:00.123456789Z and a pre-1970 value (-1.5 ms) truncated toward zero.
+            (
+                "ns",
+                Arc::new(TimestampNanosecondArray::from(vec![
+                    Some(1_704_067_200_123_456_789),
+                    Some(-1_500_000),
+                    None,
+                ])) as ArrayRef,
+            ),
+            (
+                "us",
+                Arc::new(TimestampMicrosecondArray::from(vec![
+                    Some(1_704_067_200_123_456),
+                    Some(-1_500),
+                    None,
+                ])) as _,
+            ),
+            (
+                "tz",
+                Arc::new(
+                    TimestampMillisecondArray::from(vec![Some(1_704_067_200_123), Some(-1), None])
+                        .with_timezone("+02:00"),
+                ) as _,
+            ),
+            (
+                "s",
+                Arc::new(TimestampSecondArray::from(vec![
+                    Some(1_704_067_200),
+                    Some(-1),
+                    None,
+                ])) as _,
+            ),
+        ])
+        .unwrap();
+        write_sample_parquet(&src, &batch);
+
+        let workdir = dir.path().join("work");
+        std::fs::create_dir(&workdir).unwrap();
+        let schema: Vec<_> = ["ns", "us", "tz", "s"]
+            .iter()
+            .map(|n| json!({ "name": n, "type": "timestamp" }))
+            .collect();
+        let ctx = test_context(workdir.clone(), json!({ "path": src, "schema": schema }));
+        IngestParquet::new().run(&ctx, Inputs::new()).await.unwrap();
+
+        let reader =
+            ParquetRecordBatchReaderBuilder::try_new(File::open(workdir.join(DATA_FILE)).unwrap())
+                .unwrap()
+                .build()
+                .unwrap();
+        let out: Vec<RecordBatch> = reader.collect::<Result<_, _>>().unwrap();
+        let utc = DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into()));
+        let col = |n: &str| {
+            let c = out[0].column_by_name(n).unwrap();
+            assert_eq!(c.data_type(), &utc);
+            c.as_primitive::<arrow_array::types::TimestampMillisecondType>()
+                .iter()
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(col("ns"), vec![Some(1_704_067_200_123), Some(-1), None]);
+        assert_eq!(col("us"), vec![Some(1_704_067_200_123), Some(-1), None]);
+        assert_eq!(col("tz"), vec![Some(1_704_067_200_123), Some(-1), None]);
+        assert_eq!(col("s"), vec![Some(1_704_067_200_000), Some(-1000), None]);
     }
 
     #[tokio::test]
@@ -439,5 +489,34 @@ mod tests {
             matches!(missing, Error::Config(_)),
             "unexpected error: {missing}"
         );
+    }
+}
+
+#[cfg(all(test, feature = "ingest-remote"))]
+mod remote_tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::ingest::remote::testutil::{commit, serve};
+
+    #[tokio::test]
+    async fn ingest_parquet_http_source_gives_the_same_artifact_as_the_local_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let local = dir.path().join("in.parquet");
+        super::tests::write_sample_parquet(&local, &super::tests::sample_batch());
+        let server = serve(std::fs::read(&local).unwrap()).await;
+        let block = IngestParquet::new();
+        let mut ids = Vec::new();
+        for (name, path) in [
+            ("l", local.display().to_string()),
+            ("r", server.url("/in.parquet")),
+        ] {
+            let workdir = dir.path().join(name);
+            std::fs::create_dir(&workdir).unwrap();
+            let ctx = super::tests::test_context(workdir, json!({ "path": path }));
+            block.cache_policy(&ctx).await.unwrap();
+            ids.push(commit(block.run(&ctx, Inputs::new()).await.unwrap()).await);
+        }
+        assert_eq!(ids[0], ids[1]);
     }
 }

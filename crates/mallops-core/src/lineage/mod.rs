@@ -2,6 +2,7 @@
 //!
 //! Blocks never see lineage: the runtime is the only producer.
 
+#[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 
 use std::collections::HashMap;
@@ -37,6 +38,15 @@ impl Timestamp {
     #[must_use]
     pub fn system_time(&self) -> SystemTime {
         self.0
+    }
+
+    /// The RFC 3339 UTC form with millisecond precision, as the lineage events write it.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] when the year is outside `0000..=9999`.
+    pub fn to_rfc3339(&self) -> Result<String, Error> {
+        format_rfc3339_millis(self.0).map_err(Error::Runtime)
     }
 }
 
@@ -256,10 +266,18 @@ struct LineageDocument<'a> {
 }
 
 /// Core sink: writes `runs/<run-id>/lineage.json` through [`ArtifactStore::put_meta`].
+///
+/// Events are buffered per run in memory and freed only when [`LineageEvent::RunFinished`] is
+/// recorded. If the caller drops the future of [`crate::Runtime::run`] (for example via a timeout
+/// or `select!`), that run's buffered events remain until the sink is dropped, so a long-lived
+/// shared sink should be recreated after an aborted run.
 pub struct JsonSink {
     store: Arc<dyn ArtifactStore>,
     // ponytail: single sink-wide lock serializes writes across different runs too;
     // split into per-run locks if multi-run throughput ever requires it.
+    // ponytail: a run's events are freed only by its `RunFinished`; if the caller drops the
+    // future of `Runtime::run` (timeout, `select!`) they stay until the sink is dropped, so a
+    // long-lived shared sink should be recreated (or dropped) after an aborted run.
     runs: Mutex<HashMap<RunId, Vec<LineageEvent>>>,
 }
 
@@ -378,6 +396,10 @@ mod tests {
             serde_json::to_value(ts(1_795_428_000, 123_999_999)).unwrap(),
             json!("2026-11-23T10:00:00.123Z")
         );
+        assert_eq!(
+            ts(1_795_428_000, 123_999_999).to_rfc3339().unwrap(),
+            "2026-11-23T10:00:00.123Z"
+        );
 
         // Leap day: 2024-02-29T23:59:59.999Z -> +1ms -> 2024-03-01T00:00:00.000Z.
         // 19_782 days * 86_400 + 86_399 = 1_709_251_199.
@@ -464,7 +486,14 @@ mod tests {
             serde_json::to_value(ts(YEAR_10000_SECS - 1, 999_000_000)).unwrap(),
             json!("9999-12-31T23:59:59.999Z")
         );
-        assert!(serde_json::to_value(ts(YEAR_10000_SECS, 0)).is_err());
+        let err = serde_json::to_value(ts(YEAR_10000_SECS, 0))
+            .unwrap_err()
+            .to_string();
+        assert!(!err.contains("runtime error:"), "{err}");
+        assert!(matches!(
+            ts(YEAR_10000_SECS, 0).to_rfc3339(),
+            Err(Error::Runtime(_))
+        ));
     }
 
     #[test]

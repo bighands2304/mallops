@@ -1,11 +1,12 @@
 //! `init`, `validate`, `graph`, `blocks list`: never execute blocks or spawn processes (task 10.1).
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::Path;
 
-use mallops_core::{BlockSpec, Port, Stage, ValidatedPipeline};
+use mallops_core::{BlockSpec, Port, ValidatedPipeline};
 
 use crate::GraphFormat;
 
@@ -69,7 +70,7 @@ pub(crate) fn blocks_list() -> anyhow::Result<()> {
 }
 
 fn escape_mermaid(s: &str) -> String {
-    s.replace('"', "&quot;")
+    s.replace('"', "&quot;").replace('|', "#124;")
 }
 
 fn escape_dot(s: &str) -> String {
@@ -86,20 +87,27 @@ fn edges(pipeline: &ValidatedPipeline) -> impl Iterator<Item = (&str, &str, &str
     })
 }
 
+/// Nodes get synthetic ids (`n0`, `n1`, …): a node named `end` or `graph` would break Mermaid.
 fn render_mermaid(pipeline: &ValidatedPipeline) -> String {
     let mut out = String::from("flowchart TD\n");
-    for node in pipeline.nodes() {
+    let index: HashMap<&str, usize> = pipeline
+        .nodes()
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.id.as_str(), i))
+        .collect();
+    for (i, node) in pipeline.nodes().iter().enumerate() {
         let id = escape_mermaid(&node.id);
         let block_use = escape_mermaid(&node.config.r#use.to_string());
-        let _ = writeln!(out, "  {id}[\"{id}<br/>{block_use}\"]");
+        let _ = writeln!(out, "  n{i}[\"{id}<br/>{block_use}\"]");
     }
     for (up, port, down) in edges(pipeline) {
         let _ = writeln!(
             out,
-            "  {} -->|{}| {}",
-            escape_mermaid(up),
+            "  n{} -->|{}| n{}",
+            index[up],
             escape_mermaid(port),
-            escape_mermaid(down),
+            index[down]
         );
     }
     out
@@ -125,25 +133,6 @@ fn render_dot(pipeline: &ValidatedPipeline) -> String {
     }
     out.push_str("}\n");
     out
-}
-
-fn stage_name(stage: Stage) -> &'static str {
-    match stage {
-        Stage::Ingest => "ingest",
-        Stage::DataStorage => "data_storage",
-        Stage::Preprocess => "preprocess",
-        Stage::Train => "train",
-        Stage::ModelEngineering => "model_engineering",
-        Stage::Evaluate => "evaluate",
-        Stage::Package => "package",
-        Stage::Version => "version",
-        Stage::Deploy => "deploy",
-        Stage::Serve => "serve",
-        Stage::Monitor => "monitor",
-        Stage::Retrain => "retrain",
-        Stage::Custom => "custom",
-        _ => "custom",
-    }
 }
 
 fn format_ports(ports: &[Port]) -> String {
@@ -176,7 +165,7 @@ fn format_blocks_table(specs: &[&BlockSpec]) -> String {
         rows.push([
             spec.id.to_string(),
             spec.version.to_string(),
-            stage_name(spec.stage).to_owned(),
+            spec.stage.as_str().to_owned(),
             format_ports(&spec.inputs),
             format_ports(&spec.outputs),
         ]);
@@ -200,12 +189,12 @@ fn format_blocks_table(specs: &[&BlockSpec]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mallops_core::{ArtifactKind, BlockRef, PipelineBuilder};
+    use mallops_core::{ArtifactKind, BlockRef, PipelineBuilder, Stage};
 
     #[test]
     fn inspect_escape_quotes_dot_and_mermaid() {
         assert_eq!(escape_dot("a\"b\\c"), "a\\\"b\\\\c");
-        assert_eq!(escape_mermaid("a\"b"), "a&quot;b");
+        assert_eq!(escape_mermaid("a\"b|c"), "a&quot;b#124;c");
 
         let noop: BlockRef = "core/noop".parse().unwrap();
         let mut builder = PipelineBuilder::new("pipe \"quoted\"");
@@ -215,6 +204,22 @@ mod tests {
 
         let dot = render_dot(&pipeline);
         assert!(dot.starts_with("digraph \"pipe \\\"quoted\\\"\" {\n"));
+    }
+
+    #[test]
+    fn inspect_mermaid_renders_reserved_word_node_id() {
+        let noop: BlockRef = "core/noop".parse().unwrap();
+        let mut builder = PipelineBuilder::new("p");
+        builder.block("end", noop.clone());
+        builder.block("graph", noop.clone()).input("in", "end.out");
+        builder.block("a-b_c", noop).input("in", "graph.out");
+        let pipeline = builder.build(&crate::registry().unwrap()).unwrap();
+        let m = render_mermaid(&pipeline);
+        assert!(m.contains("n0[\"end<br/>core/noop\"]"), "{m}");
+        assert!(m.contains("n1[\"graph<br/>core/noop\"]"), "{m}");
+        assert!(m.contains("n2[\"a-b_c<br/>core/noop\"]"), "{m}");
+        assert!(m.contains("n0 -->|in| n1"), "{m}");
+        assert!(m.contains("n1 -->|in| n2"), "{m}");
     }
 
     #[test]

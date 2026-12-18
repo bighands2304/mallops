@@ -52,20 +52,7 @@ pub(crate) fn feature_names(
     batch: &RecordBatch,
     target: &str,
 ) -> Result<Vec<String>, Error> {
-    let declared = model
-        .io_schema
-        .as_ref()
-        .and_then(|s| s.get("input"))
-        .and_then(Value::as_array)
-        .and_then(|cols| {
-            cols.iter()
-                .map(|c| {
-                    c.as_str()
-                        .or_else(|| c.get("name")?.as_str())
-                        .map(str::to_owned)
-                })
-                .collect::<Option<Vec<_>>>()
-        });
+    let declared = crate::predictor::feature_names(model.io_schema.as_ref())?;
     match declared {
         Some(cols) if cols.is_empty() => Err(Error::Runtime(
             "model `io_schema.input` is empty: nothing to send to the predictor".into(),
@@ -96,4 +83,31 @@ pub(crate) fn rows(batch: &RecordBatch, names: &[String]) -> Result<Vec<Value>, 
             )
         })
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use arrow_array::Int64Array;
+    use arrow_schema::{DataType, Field, Schema};
+    use mallops_core::ArtifactKind;
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn feature_names_malformed_io_schema_input_is_an_error() {
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("a", DataType::Int64, false),
+            Field::new("y", DataType::Int64, false),
+        ]));
+        let col = Arc::new(Int64Array::from(vec![1]));
+        let batch = RecordBatch::try_new(schema, vec![col.clone(), col]).unwrap();
+        let model = |io| Manifest::new(ArtifactKind::Model, "onnx").with_io_schema(io);
+        let names = |io| feature_names(&model(io), &batch, "y");
+        let e = names(json!({"input": [{"x": 1}]})).unwrap_err();
+        assert!(e.to_string().contains("element 0 has no name"), "{e}");
+        assert!(names(json!({"input": "a"})).is_err());
+    }
 }

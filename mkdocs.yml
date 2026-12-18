@@ -19,6 +19,7 @@ theme:
     - search.highlight
     - content.code.copy
     - content.action.edit
+    - announce.dismiss
   palette:
     - media: "(prefers-color-scheme: light)"
       scheme: default
@@ -31,6 +32,21 @@ theme:
       accent: deep orange
       toggle: { icon: material/weather-sunny, name: Light mode }
 
+hooks:
+  - overrides/hooks/badges.py
+
+plugins:
+  - search
+  - mkdocstrings:
+      handlers:
+        python:
+          paths: [python/src]
+          options:
+            show_root_heading: true
+            show_source: false
+            show_signature_annotations: true
+            members_order: source
+
 extra_css:
   - stylesheets/extra.css
 
@@ -42,6 +58,8 @@ extra:
   version:
     provider: mike
     default: latest
+  status:
+    new: Recently added
 
 markdown_extensions:
   - admonition
@@ -69,21 +87,30 @@ nav:
       - Pipeline YAML: guides/pipeline-yaml.md
       - Write a Rust block: guides/write-rust-block.md
       - Write an external block: guides/write-external-block.md
+      - Python SDK: guides/python-sdk.md
   - Reference:
       - CLI:
           - mallops commands: reference/cli.md
           - mallops serve: reference/serve.md
+          - mallops models: reference/models.md
+          - Artifact stores: reference/store.md
+          - Lineage sinks: reference/lineage.md
       - Blocks:
           - std/ingest: reference/ingest.md
           - std/validate.tabular: reference/validate.md
           - std/preprocess.tabular: reference/preprocess.md
+          - std/join: reference/join.md
           - std/train.smartcore: reference/train-smartcore.md
           - std/external: reference/external.md
           - std/evaluate: reference/evaluate.md
+          - std/explain.permutation: reference/explain.md
           - std/package: reference/package.md
+          - std/deploy: reference/deploy.md
           - std/predict.batch: reference/predict-batch.md
+          - std/predict.forecast: reference/predict-forecast.md
       - Contracts:
           - Predictor contract: reference/predictor.md
+      - Python SDK (mallops.external): reference/python-sdk.md
   - Security: security.md
   - Contributing: contributing.md
   - API reference: https://docs.rs/mallops-core

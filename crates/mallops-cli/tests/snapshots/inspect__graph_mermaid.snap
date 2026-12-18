@@ -3,6 +3,6 @@ source: crates/mallops-cli/tests/inspect.rs
 expression: "String::from_utf8(out.stdout).unwrap()"
 ---
 flowchart TD
-  hello["hello<br/>core/noop"]
-  world["world<br/>core/noop"]
-  hello -->|in| world
+  n0["hello<br/>core/noop"]
+  n1["world<br/>core/noop"]
+  n0 -->|in| n1

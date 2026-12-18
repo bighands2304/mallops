@@ -27,9 +27,9 @@ pub(crate) fn default_port() -> u16 {
 #[serde(deny_unknown_fields, default)]
 #[non_exhaustive]
 pub struct StoreConfig {
-    /// Store kind (`local`, `memory`, ...).
+    /// Store kind (`local`, `memory`, `object`, ...).
     pub kind: String,
-    /// Store location (used by `local`).
+    /// Store location: a directory for `local`, a URL (`s3://bucket/prefix`, ...) for `object`.
     pub path: String,
 }
 
@@ -232,6 +232,32 @@ pub struct ServeConfig {
     /// Bind port (default `8080`).
     #[serde(default = "default_port")]
     pub port: u16,
+    /// Wire protocol (default `http`).
+    #[serde(default)]
+    pub transport: Transport,
+}
+
+/// Wire protocol of `mallops serve`: one per process.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Transport {
+    /// HTTP/1.1 with JSON bodies (`POST /predict`).
+    #[default]
+    Http,
+    /// gRPC (`mallops.v1.Predictor/Predict`) with the standard `grpc.health.v1.Health` service.
+    Grpc,
+}
+
+/// Registration of the `serve.package` package in the model registry after a successful run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct RegisterConfig {
+    /// Registry model name the package is registered under.
+    pub model: String,
 }
 
 /// Typed `mallops.yaml`.
@@ -256,6 +282,9 @@ pub struct PipelineConfig {
     /// Optional serving section.
     #[serde(default)]
     pub serve: Option<ServeConfig>,
+    /// Optional post-run registration of the served package (needs `serve:`).
+    #[serde(default)]
+    pub register: Option<RegisterConfig>,
 }
 
 #[cfg(feature = "yaml")]
@@ -400,6 +429,15 @@ serve:
         let c = parse("version: 1\nname: p\nblocks: {}\nserve: { package: a.b }\n").unwrap();
         let s = c.serve.unwrap();
         assert_eq!((s.host.as_str(), s.port), ("127.0.0.1", 8080));
+        assert_eq!(s.transport, Transport::Http);
+        let c =
+            parse("version: 1\nname: p\nblocks: {}\nserve: { package: a.b, transport: grpc }\n")
+                .unwrap();
+        assert_eq!(c.serve.unwrap().transport, Transport::Grpc);
+        assert!(
+            err("version: 1\nname: p\nblocks: {}\nserve: { package: a.b, transport: GRPC }\n")
+                .contains("http")
+        );
     }
 
     #[test]

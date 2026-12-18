@@ -1,169 +1,131 @@
 # Write an external block
 
-`std/external` runs any executable — Python, R, Julia, a shell wrapper, or a container — as a
-pipeline block without Rust bindings. mallops passes inputs and parameters through the versioned
-**CLI contract v1**, executes your command directly via `argv`, and commits the outputs your
-command declares.
+[`std/external`](../reference/external.md) runs any program (Python, R, Julia, a shell script, a container) as a
+pipeline block. Your program reads its inputs from files, writes its outputs to files, and mallops stores them as artifacts.
 
-For the full configuration table, JSON Schemas, and error list, see the
-[`std/external` reference](../reference/external.md).
+!!! tip
+    Writing Python? The [Python SDK](python-sdk.md) handles the files below for you.
 
-## How contract v1 works
+## How it works
 
-When `std/external` runs a node, mallops creates an isolated working directory (`0700` on Unix) and
-sets it as the child's current working directory (`cwd`):
+For each run mallops creates a private working directory and starts your program **inside it**:
 
 ```text
 <workdir>/
-  inputs.json        written by mallops (protocol_version: 1)
-  config.json        written by mallops (protocol_version: 1, never contains secrets)
-  inputs/<port>/…    read-only copies of every declared input artifact
-  outputs.json       written by your command (protocol_version: 1)
-  out/…              payload files or directories your command writes
+  inputs.json        written by mallops: where each input is
+  config.json        written by mallops: your params, flavor, run id
+  inputs/<port>/     read-only copies of the input artifacts
+  out/               where you write your results
+  outputs.json       written by you: what you produced
 ```
 
-1. mallops materializes inputs into `inputs/<port>/` (read-only) and writes `inputs.json` and `config.json`.
-2. mallops spawns your command directly via `argv` (no shell, `stdin` null) with a cleared environment.
-3. Your command reads `inputs.json`/`config.json`, writes output files under `<workdir>`, and writes `outputs.json`.
-4. On exit `0`, mallops validates `outputs.json` and every declared output path, then commits the artifacts. Non-zero exit is always an error. The workdir is deleted when the run ends.
+Your program exits with `0` after writing `outputs.json`; any other exit code is an error.
+The working directory is deleted afterwards.
 
-## 1. Declare the block in `mallops.yaml`
-
-`std/external` has **no default ports**: declare `inputs` (`{}` allowed) and `outputs` (at least one,
-all required) in `with:`. Port names match `[a-z][a-z0-9_]*`.
+## 1. Declare the block
 
 ```yaml
 blocks:
   model:
     use: std/external
-    in:
-      train: features.train
+    in: { train: features.train }
     with:
-      command: ["python3", "./train.py"]
-      inputs:
-        train: features
-      outputs:
-        model: model
-      flavor: sklearn-pickle
-      params:
-        max_iter: 1000
-      watch_files:
-        - train.py
+      command: ["python3", "./train.py"]   # argv: no shell, so no &&, |, $VAR or globs
+      inputs: { train: features }          # port: kind
+      outputs: { model: model }            # at least one
+      flavor: sklearn-pickle               # needed when a port is a model
+      params: { max_iter: 1000 }           # free-form, passed to your program
+      watch_files: [train.py]              # makes the block cacheable
 ```
 
-Key rules:
+Script paths must start with `./` or `../` (relative to `mallops.yaml`). Bare names like `python3` are looked up in `PATH`.
 
-- **`argv`, never a shell:** shell syntax (`&&`, `|`, `$VAR`, globs) is not interpreted.
-- **Relative script paths need `./` or `../`:** mallops resolves `command` elements starting with `./`
-  or `../` against the directory of `mallops.yaml`. Bare words like `python3` are looked up on
-  `PATH`. Write `["python3", "./train.py"]`, not `["python3", "train.py"]`.
-- **`flavor`:** allowed only when at least one port has kind `model`; sets the expected flavor on
-  `model` ports and the default `flavor` for `model` outputs that omit it in `outputs.json`.
+## 2. Read the inputs
 
-## 2. Read `inputs.json` and `config.json`
-
-Both files live in the child's `cwd` and carry `"protocol_version": 1`. Check `protocol_version`
-first so future contract revisions fail cleanly:
-
-- **`inputs.json`** maps each input port to `{ "id", "path", "manifest" }` (`path` is relative to
-  the workdir, e.g. `"inputs/train"`).
-- **`config.json`** contains `{ "protocol_version": 1, "flavor": ..., "params": {...}, "run_id": "..." }`.
-  **Secrets are never written to `config.json`.**
+Both files contain `"protocol_version": 1`; check it so a future version fails clearly.
 
 ```python
 import json, sys
 from pathlib import Path
 
-def load_contract(filename: str) -> dict:
-    data = json.loads(Path(filename).read_text(encoding="utf-8"))
-    if data.get("protocol_version") != 1:
-        sys.exit(f"{filename}: unsupported protocol_version {data.get('protocol_version')!r}")
-    return data
+def load(name):
+    doc = json.loads(Path(name).read_text(encoding="utf-8"))
+    if doc.get("protocol_version") != 1:
+        sys.exit(f"{name}: unsupported protocol_version")
+    return doc
 
-inputs_doc = load_contract("inputs.json")
-config_doc = load_contract("config.json")
-train_dir = Path(inputs_doc["inputs"]["train"]["path"])
-max_iter = int(config_doc["params"].get("max_iter", 1000))
+inputs = load("inputs.json")
+config = load("config.json")
+train_dir = Path(inputs["inputs"]["train"]["path"])        # e.g. inputs/train
+max_iter = int(config["params"].get("max_iter", 1000))
 ```
 
-See the full runnable Python trainer in
-[`examples/churn/train.py`](https://github.com/bighands2304/mallops/blob/dev/examples/churn/train.py)
-(tested in CI by the `examples-python` job).
+## 3. Write the outputs
 
-## 3. Write `outputs.json` and follow `RelPath` rules
+Write the payload under `out/`, then `outputs.json`:
 
-`outputs.json` must be a regular file (never a symlink) in the workdir root with
-`"protocol_version": 1` and no unknown fields:
+```json
+{
+  "protocol_version": 1,
+  "status": "produced",
+  "outputs": {
+    "model": { "path": "out/model.pkl", "kind": "model", "format": "pickle", "flavor": "sklearn-pickle" }
+  }
+}
+```
 
-- **`"status": "produced"`:** declares an entry in `"outputs"` for every required output port with
-  `"path"`, `"kind"`, and `"format"` (plus optional `"flavor"`, `"io_schema"`, `"metadata"`).
-- **`"status": "skipped"`:** signals no outputs were produced (optional `"skip_reason"`). Downstream
-  nodes with a required input from a skipped block are automatically skipped.
+- Every declared output needs `path`, `kind` and `format`; `flavor`, `io_schema` and `metadata` are optional.
+- Paths are relative to the working directory, without `..` or symlinks.
+- To produce nothing, write `"status": "skipped"` (optionally with `"skip_reason"`): blocks that need your output are skipped too.
 
-Every `"path"` in `outputs.json` must be a valid `RelPath` pointing to a regular file or directory
-confined inside the workdir with no symlinks, `..`, leading `/`, or Windows reserved names — see
-[`outputs.json` in the `std/external` reference](../reference/external.md#outputsjson) and
-[ADR-0007 D3](../adr/0007-core-contracts-revision.md#d3-immutable-artifactstore-validated-artifactidrelpath-and-auxiliary-metadata-api).
+A complete trainer: [`examples/churn/train.py`](https://github.com/bighands2304/mallops/blob/dev/examples/churn/train.py).
+Full schema: [`outputs.json`](../reference/external.md#outputsjson).
 
-## 4. Pass environment variables and secrets
+### Train in Python, serve in Rust (ONNX)
 
-mallops **clears the inherited host environment** before spawning the child. By default, the child
-only sees `PATH` (`SYSTEMROOT` on Windows) and `MALLOPS_PIPELINE_DIR`. Pass additional variables and
-secrets explicitly:
+<!-- md:since 0.2.0 -->
+
+Export the model with `skl2onnx` and declare `flavor: "onnx"`: `mallops serve` then runs it natively, with no Python
+and no `--trust-unsafe-flavors`. Use `FloatTensorType` for the input and, for classifiers, disable `zipmap`
+(`options={id(model): {"zipmap": False}}`). Example: [`examples/onnx/train.py`](https://github.com/bighands2304/mallops/blob/dev/examples/onnx/train.py).
+
+## 4. Environment variables and secrets
+
+Your program starts with an **empty environment** except `PATH` (`SYSTEMROOT` on Windows) and `MALLOPS_PIPELINE_DIR`.
+Pass what it needs explicitly:
 
 ```yaml
     with:
-      command: ["python3", "./train.py"]
-      inputs: { train: features }
-      outputs: { model: model }
-      flavor: sklearn-pickle
-      env: [OMP_NUM_THREADS, CUDA_VISIBLE_DEVICES]
-      secrets: [MLFLOW_TOKEN]
-      watch_files: [train.py, requirements.txt]
+      env: [OMP_NUM_THREADS, CUDA_VISIBLE_DEVICES]   # copied from your shell
+      secrets: [MLFLOW_TOKEN]                        # from MALLOPS_SECRET_MLFLOW_TOKEN
 ```
 
-- **`env:`** copies listed host variables that are currently set.
-- **`secrets:`** resolves each name via `ctx.secret(name)` (`MALLOPS_SECRET_<NAME>` in the CLI) and
-  injects it into the child as `<NAME>` (read `os.environ["MLFLOW_TOKEN"]` in Python). Never use
-  `${secret:...}` inside `with:`.
+A secret arrives as an environment variable with its plain name (`os.environ["MLFLOW_TOKEN"]`) and is masked as `***`
+in the captured logs. Never write `${secret:…}` inside `with:` of this block. Details: [environment of the child](../reference/external.md#environment-of-the-child).
 
-Identifier rules (`PATH`/`SYSTEMROOT`/`MALLOPS_*` reserved, no duplicates) and automatic `***`
-secret redaction in captured logs are detailed in the
-[`std/external` reference](../reference/external.md#environment-of-the-child)
-([Secrets](../reference/external.md#secrets)).
+## 5. Caching
 
-## 5. Enable caching with `watch_files`
+Without `watch_files` the block runs every time. With it, the block is re-run only when its inputs, `with:` or the
+content of the listed files change.
 
-Without `watch_files`, `std/external` is uncacheable and runs on every `mallops run`. Listing files
-in `watch_files` (relative to `mallops.yaml`) makes the block cacheable by hashing their sorted
-paths and contents with BLAKE3 (`mallops/external/watch_files/v1`).
+Installed packages are not tracked: add your `requirements.txt` or lock file to `watch_files`.
 
-Every entry must be an existing regular file. Host `env` values and installed packages are **not**
-hashed — include a lock/requirements file in `watch_files` or bump a field in `params` when
-upgrading dependencies.
-
-## 6. Validate and run
-
-Activate your virtual environment so `python3` resolves from `PATH` (or set `command[0]` to
-`./.venv/bin/python`):
+## 6. Run it
 
 ```bash
-cd examples/churn
-python3 -m venv .venv && source .venv/bin/activate
-pip install --no-deps --only-binary=:all: -r requirements.txt
-
-mallops validate   # static check only — never runs train.py
-mallops run        # re-running hits the cache while inputs and watch_files are unchanged
+python3 -m venv .venv && source .venv/bin/activate   # so python3 is the venv's
+pip install -r requirements.txt
+mallops validate   # checks the YAML, never runs your program
+mallops run
 ```
 
-Set `timeout_secs` and `log_cap_bytes` (default 1 MiB per stream) to bound execution.
+Use `timeout_secs` to stop a stuck program, and `log_cap_bytes` (default 1 MiB per stream) to limit captured output.
 
-!!! warning "Serving `sklearn-pickle` models"
-    Code-executing flavors such as `sklearn-pickle` are refused by `mallops serve` unless you pass
-    `--trust-unsafe-flavors`. See [Security and trust model](../security.md).
+!!! warning "Serving pickle models"
+    `mallops serve` refuses `sklearn-pickle` models unless you pass `--trust-unsafe-flavors`, because loading a pickle
+    runs code. See [Security](../security.md).
 
-## Further reading
+## See also
 
-- [`std/external` reference](../reference/external.md) — full options, JSON Schemas, container wrapper pattern, and errors.
-- [Security and trust model](../security.md) — trust boundaries and secret isolation.
-- [ADR-0003](../adr/0003-plugins-wasm-and-grpc.md) and [ADR-0007](../adr/0007-core-contracts-revision.md).
+- [Python SDK](python-sdk.md)
+- [`std/external` reference](../reference/external.md): every option, containers, errors.

@@ -1,0 +1,496 @@
+[
+  {
+    "eventTime": "2026-11-23T10:00:00.100Z",
+    "eventType": "START",
+    "inputs": [],
+    "job": {
+      "name": "pipe",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "git_commit": "deadbeef",
+          "pipeline_hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "run": "<run-1>"
+        }
+      },
+      "runId": "<uuid-1>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.110Z",
+    "eventType": "START",
+    "inputs": [
+      {
+        "name": "3333333333333333333333333333333333333333333333333333333333333333",
+        "namespace": "ns"
+      }
+    ],
+    "job": {
+      "name": "pipe.n_ok",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "block": "std/external",
+          "block_version": "1.2.3",
+          "config_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+          "seed": 42
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-1>"
+          }
+        }
+      },
+      "runId": "<uuid-2>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.120Z",
+    "eventType": "RUNNING",
+    "inputs": [],
+    "job": {
+      "name": "pipe.n_ok",
+      "namespace": "ns"
+    },
+    "outputs": [
+      {
+        "name": "4444444444444444444444444444444444444444444444444444444444444444",
+        "namespace": "ns"
+      }
+    ],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-1>"
+          }
+        }
+      },
+      "runId": "<uuid-2>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.130Z",
+    "eventType": "COMPLETE",
+    "inputs": [],
+    "job": {
+      "name": "pipe.n_ok",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "cached": false
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-1>"
+          }
+        }
+      },
+      "runId": "<uuid-2>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.140Z",
+    "eventType": "ABORT",
+    "inputs": [],
+    "job": {
+      "name": "pipe.n_skip",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "cached": false
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-1>"
+          }
+        }
+      },
+      "runId": "<uuid-3>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.150Z",
+    "eventType": "FAIL",
+    "inputs": [],
+    "job": {
+      "name": "pipe.n_fail",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "cached": false
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-1>"
+          }
+        }
+      },
+      "runId": "<uuid-4>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.160Z",
+    "eventType": "ABORT",
+    "inputs": [],
+    "job": {
+      "name": "pipe.n_cancel",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "cached": false
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-1>"
+          }
+        }
+      },
+      "runId": "<uuid-5>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.170Z",
+    "eventType": "FAIL",
+    "inputs": [],
+    "job": {
+      "name": "pipe",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {},
+      "runId": "<uuid-1>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.200Z",
+    "eventType": "START",
+    "inputs": [],
+    "job": {
+      "name": "pipe",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "pipeline_hash": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "run": "<run-2>"
+        }
+      },
+      "runId": "<uuid-6>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.205Z",
+    "eventType": "START",
+    "inputs": [],
+    "job": {
+      "name": "pipe",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "pipeline_hash": "b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1b1",
+          "run": "<run-3>"
+        }
+      },
+      "runId": "<uuid-7>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.210Z",
+    "eventType": "START",
+    "inputs": [],
+    "job": {
+      "name": "pipe.alpha",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "block": "std/ingest.csv",
+          "block_version": "0.1.0",
+          "config_hash": "a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2a2"
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-6>"
+          }
+        }
+      },
+      "runId": "<uuid-8>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.215Z",
+    "eventType": "START",
+    "inputs": [],
+    "job": {
+      "name": "pipe.beta",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "block": "std/package",
+          "block_version": "0.2.0",
+          "config_hash": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "seed": 9
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-7>"
+          }
+        }
+      },
+      "runId": "<uuid-9>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.220Z",
+    "eventType": "RUNNING",
+    "inputs": [],
+    "job": {
+      "name": "pipe.alpha",
+      "namespace": "ns"
+    },
+    "outputs": [
+      {
+        "name": "a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3",
+        "namespace": "ns"
+      }
+    ],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-6>"
+          }
+        }
+      },
+      "runId": "<uuid-8>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.225Z",
+    "eventType": "ABORT",
+    "inputs": [],
+    "job": {
+      "name": "pipe.beta",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "cached": false
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-7>"
+          }
+        }
+      },
+      "runId": "<uuid-9>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.230Z",
+    "eventType": "COMPLETE",
+    "inputs": [],
+    "job": {
+      "name": "pipe.alpha",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {
+        "mallops": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://bighands2304.github.io/mallops/reference/lineage/#openlineage",
+          "cached": true
+        },
+        "parent": {
+          "_producer": "https://github.com/bighands2304/mallops",
+          "_schemaURL": "https://openlineage.io/spec/facets/1-0-1/ParentRunFacet.json",
+          "job": {
+            "name": "pipe",
+            "namespace": "ns"
+          },
+          "run": {
+            "runId": "<uuid-6>"
+          }
+        }
+      },
+      "runId": "<uuid-8>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.235Z",
+    "eventType": "COMPLETE",
+    "inputs": [],
+    "job": {
+      "name": "pipe",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {},
+      "runId": "<uuid-7>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  },
+  {
+    "eventTime": "2026-11-23T10:00:00.240Z",
+    "eventType": "COMPLETE",
+    "inputs": [],
+    "job": {
+      "name": "pipe",
+      "namespace": "ns"
+    },
+    "outputs": [],
+    "producer": "https://github.com/bighands2304/mallops",
+    "run": {
+      "facets": {},
+      "runId": "<uuid-6>"
+    },
+    "schemaURL": "https://openlineage.io/spec/2-0-2/OpenLineage.json#/definitions/RunEvent"
+  }
+]

@@ -1,0 +1,536 @@
+//! `std/deploy.local` / `std/deploy.docker`: start `mallops serve` on a package as a detached
+//! process or a Docker container (issue #117).
+//!
+//! The block is a DAG node with input `package` and output `deployment` (a JSON blob), never
+//! cached. It waits only until the server is ready (bounded), not for its whole life: that would
+//! block the run (ADR-0007 D5). State lives per machine in `<state_dir>/<name>.json` (the record,
+//! also the output payload) and `<name>.log` (appended, never rotated), outside the artifact
+//! store. Because it needs the `mallops` binary, blocks are registered with
+//! [`register_deploy`], not by `register_std`.
+
+// ponytail: `deploy.local` is Unix-only, so with only that feature on another OS the shared
+// probe/readiness helpers have no caller; one allow instead of a cfg on each of them.
+#![cfg_attr(
+    not(any(unix, feature = "deploy-docker")),
+    allow(dead_code, unused_imports)
+)]
+
+use std::borrow::Cow;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::Duration;
+
+use mallops_core::{
+    ArtifactKind, BlockOutcome, BlockRegistry, BoxFuture, Context, DraftPayload, Error, Manifest,
+    OutputDraft, OutputDrafts,
+};
+use serde::{Deserialize, Serialize};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+#[cfg(feature = "deploy-docker")]
+mod docker;
+#[cfg(feature = "deploy-local")]
+mod local;
+
+/// How a deploy block starts the server; supplied by the host (the CLI), plain data.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct Launcher {
+    /// Executable that understands `serve <package> --host H --port P …` (the `mallops` binary).
+    pub program: PathBuf,
+    /// Arguments placed before `serve` (e.g. `-f <abs pipeline>`).
+    pub args: Vec<String>,
+    /// Directory of the per-machine state (`<name>.json`, `<name>.log`), absolute. `None` = the
+    /// host has no pipeline: deploy blocks fail when run.
+    pub state_dir: Option<PathBuf>,
+    /// Absolute directory of the local artifact store (`None` for other store kinds).
+    pub store_dir: Option<PathBuf>,
+}
+
+impl Launcher {
+    /// Creates a launcher.
+    #[must_use]
+    pub fn new(
+        program: PathBuf,
+        args: Vec<String>,
+        state_dir: Option<PathBuf>,
+        store_dir: Option<PathBuf>,
+    ) -> Self {
+        Self {
+            program,
+            args,
+            state_dir,
+            store_dir,
+        }
+    }
+}
+
+/// Registers the feature-enabled deploy blocks (`std/deploy.local`, `std/deploy.docker`).
+///
+/// # Errors
+///
+/// [`Error::Validation`] if a deploy block id is already registered.
+#[allow(unused_variables)]
+pub fn register_deploy(registry: &mut BlockRegistry, launcher: Launcher) -> Result<(), Error> {
+    #[cfg(feature = "deploy-local")]
+    registry.register(Arc::new(local::DeployLocal::new(launcher.clone())))?;
+    #[cfg(feature = "deploy-docker")]
+    registry.register(Arc::new(docker::DeployDocker::new(launcher)))?;
+    Ok(())
+}
+
+/// What a deploy leaves behind: the payload of the `deployment` artifact and the state file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Record {
+    pub(crate) target: String,
+    pub(crate) name: String,
+    pub(crate) package: String,
+    pub(crate) endpoint: String,
+    /// Process id of the server (`local`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) pid: Option<u32>,
+    /// Container name (`docker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) container: Option<String>,
+    /// Image (`docker`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) image: Option<String>,
+    /// Name (not value) of the auth token secret the server was started with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) auth_token_secret: Option<String>,
+    /// Whether the server was started with `--trust-unsafe-flavors`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) trust_unsafe_flavors: bool,
+}
+
+impl Record {
+    /// Whether `self` (the running deployment) was started with the same settings as `want`.
+    pub(crate) fn same_config(&self, want: &Record) -> bool {
+        self.target == want.target
+            && self.package == want.package
+            && self.endpoint == want.endpoint
+            && self.image == want.image
+            && self.auth_token_secret == want.auth_token_secret
+            && self.trust_unsafe_flavors == want.trust_unsafe_flavors
+    }
+}
+
+/// Common `with:` of the deploy blocks.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Common {
+    pub(crate) name: String,
+    #[serde(default = "default_host")]
+    pub(crate) host: String,
+    #[serde(default = "default_port")]
+    pub(crate) port: u16,
+    #[serde(default)]
+    pub(crate) trust_unsafe_flavors: bool,
+    pub(crate) auth_token_secret: Option<String>,
+    #[serde(default = "default_ready_timeout")]
+    pub(crate) ready_timeout_secs: u64,
+    /// `docker` only: image with `mallops` in `PATH` (unless `mallops_bin`).
+    pub(crate) image: Option<String>,
+    /// `docker` only: host path of a `mallops` binary mounted read-only into the container.
+    pub(crate) mallops_bin: Option<String>,
+}
+
+// ponytail: duplicated on purpose (same default as `serve`); no public core API for it.
+fn default_host() -> String {
+    "127.0.0.1".into()
+}
+fn default_port() -> u16 {
+    8080
+}
+fn default_ready_timeout() -> u64 {
+    60
+}
+
+/// `name` must be 1-63 characters of `[a-z0-9_-]` (it becomes a file and container name).
+fn check_name(name: &str) -> Result<(), Error> {
+    let ok = !name.is_empty()
+        && name.len() <= 63
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    if ok {
+        Ok(())
+    } else {
+        Err(Error::Config(
+            "`name` must be 1-63 characters of [a-z0-9_-]".into(),
+        ))
+    }
+}
+
+impl Common {
+    /// Parses and checks a block config (`validate_config`); secrets only via
+    /// `auth_token_secret`, never inline.
+    pub(crate) fn parse(config: &serde_json::Value) -> Result<Self, Error> {
+        if crate::has_secret_ref(config) {
+            return Err(Error::Config(
+                "`${secret:...}` is not supported in deploy config: use `auth_token_secret`".into(),
+            ));
+        }
+        let c: Self =
+            serde_json::from_value(config.clone()).map_err(|e| Error::Config(e.to_string()))?;
+        c.check()?;
+        Ok(c)
+    }
+
+    pub(crate) fn check(&self) -> Result<(), Error> {
+        check_name(&self.name)?;
+        if self.ready_timeout_secs == 0 {
+            return Err(Error::Config(
+                "`ready_timeout_secs` must be at least 1".into(),
+            ));
+        }
+        if self.port == 0 {
+            return Err(Error::Config("`port` must not be 0".into()));
+        }
+        if self.host.is_empty() {
+            return Err(Error::Config("`host` must not be empty".into()));
+        }
+        if let Some(n) = &self.auth_token_secret
+            && (n.is_empty() || !n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'))
+        {
+            return Err(Error::Config(
+                "`auth_token_secret` must be a name of [A-Za-z0-9_]".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn endpoint(&self) -> String {
+        format!("http://{}:{}", bracket(&self.host), self.port)
+    }
+
+    /// The record of a deployment started with this config (`pid` / `container` are the caller's).
+    pub(crate) fn record(&self, target: &str, package: &str) -> Record {
+        Record {
+            target: target.into(),
+            name: self.name.clone(),
+            package: package.into(),
+            endpoint: self.endpoint(),
+            pid: None,
+            container: None,
+            image: self.image.clone().filter(|_| target == "docker"),
+            auth_token_secret: self.auth_token_secret.clone(),
+            trust_unsafe_flavors: self.trust_unsafe_flavors,
+        }
+    }
+}
+
+/// `host` as it appears in `host:port`: IPv6 literals in brackets.
+pub(crate) fn bracket(host: &str) -> Cow<'_, str> {
+    if host.contains(':') && !host.starts_with('[') {
+        Cow::Owned(format!("[{host}]"))
+    } else {
+        Cow::Borrowed(host)
+    }
+}
+
+/// `host:port` the server answers on; a wildcard bind is probed on loopback.
+pub(crate) fn probe_addr(host: &str, port: u16) -> String {
+    let host = match host {
+        "0.0.0.0" => "127.0.0.1",
+        "::" | "[::]" => "::1",
+        h => h,
+    };
+    format!("{}:{port}", bracket(host))
+}
+
+/// Fails fast, before anything is started: the host has a state directory (returned) and the
+/// token exists.
+pub(crate) fn preflight<'a>(
+    l: &'a Launcher,
+    cfg: &Common,
+    ctx: &Context,
+    block: &str,
+) -> Result<&'a Path, Error> {
+    let state_dir = l.state_dir.as_deref().ok_or_else(|| {
+        Error::Runtime(format!("{block} needs a pipeline file to locate its state"))
+    })?;
+    if let Some(name) = &cfg.auth_token_secret {
+        ctx.secret(name)?;
+    }
+    Ok(state_dir)
+}
+
+/// The `deployment` output (the record as JSON).
+pub(crate) fn outcome(record: &Record) -> Result<BlockOutcome, Error> {
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
+    let draft = OutputDraft::new(
+        Manifest::new(ArtifactKind::Blob, "json"),
+        DraftPayload::Bytes(bytes),
+    );
+    Ok(BlockOutcome::Produced(
+        OutputDrafts::new().with("deployment", draft),
+    ))
+}
+
+/// Writes `<state_dir>/<name>.json` atomically (temp file + rename): a process crash never
+/// leaves a truncated record, which would block `gc --delete` and `deploy stop` (no fsync: not
+/// power-loss safe).
+pub(crate) fn write_record(state_dir: &Path, record: &Record) -> Result<(), Error> {
+    let path = state_file(state_dir, &record.name, "json");
+    let bytes = serde_json::to_vec_pretty(record)
+        .map_err(|e| Error::Runtime(format!("deployment record: {e}")))?;
+    let tmp = state_file(state_dir, &record.name, "json.tmp");
+    let fail = |p: &Path, e: std::io::Error| Error::Runtime(format!("{}: {e}", p.display()));
+    std::fs::write(&tmp, bytes).map_err(|e| fail(&tmp, e))?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        fail(&path, e)
+    })
+}
+
+/// Polls `GET /ready` until it reports `package`, for at most `timeout_secs`. `alive` runs before
+/// each poll and fails when the server (process / container) is gone.
+pub(crate) async fn wait_ready<'a>(
+    ctx: &Context,
+    probe: &str,
+    package: &str,
+    timeout_secs: u64,
+    poll: Duration,
+    alive: impl Fn() -> BoxFuture<'a, Result<(), Error>>,
+) -> Result<(), Error> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
+    loop {
+        if ctx.cancel().is_cancelled() {
+            return Err(Error::Cancelled);
+        }
+        alive().await?;
+        if let Ok((200, body)) = http_get(probe, "/ready").await
+            && serde_json::from_str::<serde_json::Value>(&body)
+                .is_ok_and(|v| v["package"] == package)
+        {
+            return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(Error::Runtime(format!(
+                "server not ready after {timeout_secs}s"
+            )));
+        }
+        tokio::time::sleep(poll).await;
+    }
+}
+
+/// `<state_dir>/<name>.<ext>`.
+pub(crate) fn state_file(state_dir: &Path, name: &str, ext: &str) -> PathBuf {
+    state_dir.join(format!("{name}.{ext}"))
+}
+
+pub(crate) fn read_record(state_dir: &Path, name: &str) -> Result<Option<Record>, Error> {
+    let path = state_file(state_dir, name, "json");
+    match std::fs::read(&path) {
+        Ok(b) => serde_json::from_slice(&b)
+            .map(Some)
+            .map_err(|e| Error::Runtime(format!("{}: {e}", path.display()))),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(Error::Runtime(format!("{}: {e}", path.display()))),
+    }
+}
+
+/// Minimal `GET` (HTTP/1.0, so no chunking): status and body, 2 s overall timeout.
+pub(crate) async fn http_get(addr: &str, path: &str) -> Result<(u16, String), Error> {
+    let fail = |e: &dyn std::fmt::Display| Error::Runtime(format!("GET {addr}{path}: {e}"));
+    let work = async {
+        let mut s = tokio::net::TcpStream::connect(addr).await?;
+        s.write_all(format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes())
+            .await?;
+        let mut raw = Vec::new();
+        // A stranger on the port must not make us buffer without bound.
+        (&mut s).take(64 * 1024).read_to_end(&mut raw).await?;
+        Ok::<_, std::io::Error>(raw)
+    };
+    let raw = tokio::time::timeout(Duration::from_secs(2), work)
+        .await
+        .map_err(|_| fail(&"timed out"))?
+        .map_err(|e| fail(&e))?;
+    let text = String::from_utf8_lossy(&raw);
+    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .ok_or_else(|| fail(&"malformed response"))?;
+    Ok((status, body.to_owned()))
+}
+
+/// `GET /health` as JSON; `None` when nothing answers.
+pub(crate) async fn health(addr: &str) -> Option<serde_json::Value> {
+    let (200, body) = http_get(addr, "/health").await.ok()? else {
+        return None;
+    };
+    serde_json::from_str(&body).ok()
+}
+
+/// Stops deployment `name` recorded in `state_dir` and removes its record.
+///
+/// Local: SIGTERM to the server's process group only if `/health` shows the recorded pid still
+/// serving that package (a recycled pid is never signalled), SIGKILL after 10 s. A server that
+/// no longer answers is gone: only the record is removed. Docker: `docker rm -f` of the
+/// container, only if it carries this state directory's ownership label.
+///
+/// # Errors
+///
+/// [`Error::Config`] if there is no such deployment, [`Error::Runtime`] on I/O failure or when
+/// the process cannot be stopped.
+pub async fn stop(state_dir: &Path, name: &str) -> Result<String, Error> {
+    check_name(name)?;
+    let record = read_record(state_dir, name)?
+        .ok_or_else(|| Error::Config(format!("no deployment named `{name}`")))?;
+    let note = match record.target.as_str() {
+        #[cfg(feature = "deploy-local")]
+        "local" => local::stop(&record).await?,
+        #[cfg(feature = "deploy-docker")]
+        "docker" => docker::stop(&record, state_dir).await?,
+        other => {
+            return Err(Error::Runtime(format!(
+                "deployment `{name}` has target `{other}`, not supported by this build"
+            )));
+        }
+    };
+    let _ = std::fs::remove_file(state_file(state_dir, name, "json"));
+    Ok(note)
+}
+
+#[cfg(test)]
+mod tests {
+    use mallops_core::{CancelSource, MemorySecretProvider, MemoryStore, RunId};
+
+    use super::*;
+
+    fn common(name: &str, port: u16) -> Common {
+        Common {
+            name: name.into(),
+            host: default_host(),
+            port,
+            trust_unsafe_flavors: false,
+            auth_token_secret: None,
+            ready_timeout_secs: 1,
+            image: None,
+            mallops_bin: None,
+        }
+    }
+
+    #[test]
+    fn record_write_is_atomic() {
+        let dir = tempfile::tempdir().unwrap();
+        let record = |p: &str| common("a", 80).record("local", p);
+        let tmp = state_file(dir.path(), "a", "json.tmp");
+        write_record(dir.path(), &record("p1")).unwrap();
+        // The staging file cannot be created: the write fails and the old record stays intact.
+        std::fs::create_dir(&tmp).unwrap();
+        let e = write_record(dir.path(), &record("p2")).unwrap_err();
+        assert!(e.to_string().contains("a.json.tmp"), "{e}");
+        assert_eq!(read_record(dir.path(), "a").unwrap().unwrap().package, "p1");
+        std::fs::remove_dir(&tmp).unwrap();
+        // A truncated staging file left by an earlier crash is overwritten cleanly.
+        std::fs::write(&tmp, b"{\"na").unwrap();
+        write_record(dir.path(), &record("p2")).unwrap();
+        assert_eq!(read_record(dir.path(), "a").unwrap().unwrap().package, "p2");
+        assert!(!tmp.exists());
+    }
+
+    #[test]
+    fn preflight_needs_a_state_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let ctx = Context::new(
+            RunId::new(),
+            dir.path().to_path_buf(),
+            Arc::new(MemoryStore::new()),
+            serde_json::Value::Null,
+            CancelSource::new().token(),
+            Arc::new(MemorySecretProvider::default()),
+        );
+        let cfg = common("a", 80);
+        let launcher = |state_dir| Launcher::new("p".into(), vec![], state_dir, None);
+        let none = launcher(None);
+        let e = preflight(&none, &cfg, &ctx, "std/deploy.local").unwrap_err();
+        assert!(
+            matches!(&e, Error::Runtime(m) if m.contains("needs a pipeline file")),
+            "{e}"
+        );
+        let some = launcher(Some(dir.path().to_path_buf()));
+        assert_eq!(
+            preflight(&some, &cfg, &ctx, "std/deploy.local").unwrap(),
+            dir.path()
+        );
+    }
+
+    #[test]
+    fn name_and_port_are_checked() {
+        assert!(common("ok-name_1", 80).check().is_ok());
+        for bad in ["", "Up", "a b", "a/b", &"x".repeat(64)] {
+            assert!(common(bad, 80).check().is_err(), "{bad}");
+        }
+        assert!(common("a", 0).check().is_err());
+    }
+
+    #[test]
+    fn secret_name_timeout_and_inline_secrets_are_rejected() {
+        let ok = |v: serde_json::Value| Common::parse(&v);
+        assert!(ok(serde_json::json!({"name": "a", "auth_token_secret": "TOK_1"})).is_ok());
+        for bad in ["", "A B", "FOO=bar"] {
+            assert!(ok(serde_json::json!({"name": "a", "auth_token_secret": bad})).is_err());
+        }
+        assert!(ok(serde_json::json!({"name": "a", "ready_timeout_secs": 0})).is_err());
+        assert!(ok(serde_json::json!({"name": "${secret:X}"})).is_err());
+        let e = ok(serde_json::json!({"name": "a", "host": "${secret:X}"})).unwrap_err();
+        assert!(
+            matches!(&e, Error::Config(m) if m.contains("auth_token_secret")),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn config_change_is_detected_and_ipv6_is_bracketed() {
+        let mut c = common("a", 80);
+        let old = c.record("local", "P");
+        assert!(old.same_config(&c.record("local", "P")));
+        c.auth_token_secret = Some("T".into());
+        assert!(!old.same_config(&c.record("local", "P")));
+        c.auth_token_secret = None;
+        c.trust_unsafe_flavors = true;
+        assert!(!old.same_config(&c.record("local", "P")));
+        c.trust_unsafe_flavors = false;
+        c.host = "::1".into();
+        assert_eq!(c.endpoint(), "http://[::1]:80");
+    }
+
+    #[test]
+    fn wildcard_hosts_probe_loopback() {
+        assert_eq!(probe_addr("0.0.0.0", 1), "127.0.0.1:1");
+        assert_eq!(probe_addr("::", 1), "[::1]:1");
+        assert_eq!(probe_addr("::1", 1), "[::1]:1");
+        assert_eq!(probe_addr("example", 1), "example:1");
+    }
+
+    #[tokio::test]
+    async fn get_parses_status_and_body_and_missing_record_errors() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.0 200 OK\r\ncontent-length: 11\r\n\r\n{\"pid\":123}")
+                .await
+                .unwrap();
+        });
+        assert_eq!(health(&addr).await.unwrap()["pid"], 123);
+
+        let dir = tempfile::tempdir().unwrap();
+        assert!(matches!(
+            stop(dir.path(), "nope").await,
+            Err(Error::Config(m)) if m.contains("no deployment")
+        ));
+        assert!(matches!(
+            stop(dir.path(), "../nope").await,
+            Err(Error::Config(m)) if m.contains("`name`")
+        ));
+    }
+}

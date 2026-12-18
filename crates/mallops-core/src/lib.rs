@@ -8,6 +8,7 @@ pub mod config;
 mod context;
 mod error;
 pub mod lineage;
+pub mod models;
 mod pipeline;
 mod registry;
 mod runtime;

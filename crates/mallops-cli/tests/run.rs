@@ -430,7 +430,7 @@ blocks:
         r#"version: 1
 name: bad-lineage
 lineage:
-  - sink: openlineage
+  - sink: kafka
 blocks:
   only:
     use: core/noop
@@ -443,4 +443,201 @@ blocks:
         "{}",
         stderr(&lineage_out)
     );
+}
+
+#[cfg(feature = "store-remote")]
+#[test]
+fn run_object_store_url_with_credentials_is_rejected_without_echo() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &TWO_NODE_PIPELINE.replace(
+            "blocks:",
+            "store: { kind: object, path: \"${env:STORE_URL}\" }\nblocks:",
+        ),
+    );
+    let out = std::process::Command::new(common::BIN)
+        .current_dir(wd.path())
+        .env("STORE_URL", "s3://AKIDEXAMPLE:topsecret@bucket/p")
+        .arg("run")
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(all.contains("credentials"), "{all}");
+    assert!(
+        !all.contains("topsecret") && !all.contains("AKIDEXAMPLE"),
+        "{all}"
+    );
+    assert!(!wd.path().join(".mallops").exists());
+}
+
+fn sqlite_pipeline(extra_store: &str, with: &str) -> String {
+    format!(
+        "version: 1\nname: sq\n{extra_store}lineage:\n  - sink: sqlite\n{with}blocks:\n  only:\n    use: core/noop\n"
+    )
+}
+
+#[test]
+fn run_sqlite_sink_writes_default_database_in_store() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &sqlite_pipeline("", ""));
+
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let text = stdout(&out);
+    let run_id = text
+        .lines()
+        .find_map(|l| l.strip_prefix("run ")?.split(':').next())
+        .expect("run summary line")
+        .to_owned();
+    let db = fs::read(wd.path().join(".mallops/lineage.db")).unwrap_or_default();
+    let wal = fs::read(wd.path().join(".mallops/lineage.db-wal")).unwrap_or_default();
+    let has = |b: &[u8]| b.windows(run_id.len()).any(|w| w == run_id.as_bytes());
+    assert!(
+        has(&db) || has(&wal),
+        "run id {run_id} not found in lineage.db"
+    );
+    // the json sink is not implied by `sqlite`
+    assert!(
+        !wd.path()
+            .join(format!(".mallops/meta/runs/{run_id}/lineage.json"))
+            .exists()
+    );
+}
+
+#[test]
+fn run_sqlite_sink_custom_path_and_open_failure() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &sqlite_pipeline("", "    with: { path: lin.db }\n"),
+    );
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(wd.path().join("lin.db").exists());
+
+    wd.write(
+        "mallops.yaml",
+        &sqlite_pipeline("", "    with: { path: missing/lin.db }\n"),
+    );
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("lineage sink sqlite: missing/lin.db"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
+fn validate_rejects_bad_sqlite_sink_config() {
+    let wd = WorkDir::new();
+    let cases = [
+        ("store:\n  kind: memory\n", "", "needs `with.path`"),
+        ("", "    with: { file: x }\n", "with.file"),
+        ("", "    with: { path: \"\" }\n", "must not be empty"),
+        ("", "    with: { path: \"  \" }\n", "must not be empty"),
+        ("", "    with: 42\n", "must be a mapping"),
+        #[cfg(feature = "store-remote")]
+        ("store:\n  kind: object\n", "", "needs `with.path`"),
+        ("", "    with: { path: \"${secret:P}\" }\n", "secret"),
+    ];
+    for (store, with, needle) in cases {
+        wd.write("mallops.yaml", &sqlite_pipeline(store, with));
+        let out = run_cli(wd.path(), &["validate"]);
+        assert_eq!(out.status.code(), Some(1), "{needle}");
+        assert!(stderr(&out).contains(needle), "{needle}: {}", stderr(&out));
+    }
+}
+
+const OL_TOKEN: &str = "tok-SECRET-9c1e";
+
+fn openlineage_pipeline() -> String {
+    // Nothing listens on port 9: delivery fails, which must never matter.
+    "version: 1\nname: ol\nlineage:\n  - sink: openlineage\n    with:\n      url: http://127.0.0.1:9/api/v1/lineage\n      api_key_secret: OL_KEY\n      timeout_secs: 1\nblocks:\n  only:\n    use: core/noop\n".to_owned()
+}
+
+fn run_with_key(wd: &WorkDir, args: &[&str], key: Option<&str>) -> std::process::Output {
+    let mut cmd = std::process::Command::new(common::BIN);
+    cmd.current_dir(wd.path())
+        .args(args)
+        .env_remove("MALLOPS_SECRET_OL_KEY");
+    if let Some(key) = key {
+        cmd.env("MALLOPS_SECRET_OL_KEY", key);
+    }
+    cmd.output().unwrap()
+}
+
+#[test]
+fn run_openlineage_missing_secret_is_startup_error() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &openlineage_pipeline());
+    let out = run_with_key(&wd, &["run"], None);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("lineage sink openlineage:"), "{err}");
+    assert!(err.contains("MALLOPS_SECRET_OL_KEY"), "{err}");
+    assert!(
+        !stdout(&out).contains("only"),
+        "a node ran: {}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn run_openlineage_with_secret_runs_even_when_endpoint_is_down() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &openlineage_pipeline());
+    let out = run_with_key(&wd, &["run"], Some(OL_TOKEN));
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!all.contains(OL_TOKEN), "{all}");
+}
+
+#[test]
+fn validate_openlineage_does_not_need_the_secret() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &openlineage_pipeline());
+    let out = run_with_key(&wd, &["validate"], None);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+}
+
+fn mlflow_pipeline() -> String {
+    // Nothing listens on port 9: delivery fails, which must never matter.
+    "version: 1\nname: ml\nlineage:\n  - sink: mlflow\n    with:\n      tracking_uri: http://127.0.0.1:9\n      token_secret: OL_KEY\n      timeout_secs: 1\nblocks:\n  only:\n    use: core/noop\n".to_owned()
+}
+
+#[test]
+fn run_mlflow_missing_secret_is_startup_error() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &mlflow_pipeline());
+    let out = run_with_key(&wd, &["run"], None);
+    assert_eq!(out.status.code(), Some(1));
+    let err = stderr(&out);
+    assert!(err.contains("lineage sink mlflow:"), "{err}");
+    assert!(err.contains("MALLOPS_SECRET_OL_KEY"), "{err}");
+    assert!(
+        !stdout(&out).contains("only"),
+        "a node ran: {}",
+        stdout(&out)
+    );
+}
+
+#[test]
+fn run_mlflow_with_secret_runs_even_when_server_is_down() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &mlflow_pipeline());
+    let out = run_with_key(&wd, &["run"], Some(OL_TOKEN));
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let all = format!("{}{}", stdout(&out), stderr(&out));
+    assert!(!all.contains(OL_TOKEN), "{all}");
+}
+
+#[test]
+fn validate_mlflow_does_not_need_the_secret() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &mlflow_pipeline());
+    let out = run_with_key(&wd, &["validate"], None);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
 }

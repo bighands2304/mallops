@@ -10,16 +10,18 @@ use std::sync::Arc;
 
 use arrow_array::types::Date32Type;
 use arrow_array::{
-    ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, RecordBatchOptions,
-    StringArray,
+    ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray,
+    TimestampMillisecondArray,
 };
 use arrow_cast::parse::Parser;
-use arrow_schema::{Field, Schema};
+use arrow_schema::Field;
 use mallops_core::Error;
 use serde::{Deserialize, Serialize};
 
-use super::steps::json_as_exact_i64;
-use crate::ingest::{Column, ColumnType};
+use super::calendar::CalendarStep;
+use super::series::{DiffStep, LagStep, WindowStep};
+use super::steps::{self, json_as_exact_i64};
+use crate::ingest::{Column, ColumnType, parse_rfc3339_ms};
 
 /// File name of the payload of a `transform` artifact.
 pub const TRANSFORM_FILE: &str = "transform.json";
@@ -27,8 +29,9 @@ pub const TRANSFORM_FILE: &str = "transform.json";
 /// Format version of [`TRANSFORM_FILE`].
 const VERSION: u32 = 1;
 
-/// A fitted preprocessing pipeline: replays `select`, `impute`, `scale` and `encode` in order
-/// (`filter` and `split` only shape the training data and are not replayed).
+/// A fitted preprocessing pipeline: replays `lag`, `window`, `diff`, `calendar`, `select`,
+/// `impute`, `scale` and `encode` in order (`filter` and `split` only shape the training data and
+/// are not replayed).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FittedTransform {
@@ -61,6 +64,14 @@ pub(crate) enum FittedStep {
     OneHot {
         categories: BTreeMap<String, Vec<String>>,
     },
+    /// `<column>_lag<k>` columns (not fitted: replayed as configured).
+    Lag(LagStep),
+    /// `<column>_<agg><size>` rolling columns over past rows (not fitted).
+    Window(WindowStep),
+    /// `<column>_diff<p>[_o2]` columns over past rows (not fitted).
+    Diff(DiffStep),
+    /// `<column>_<part>` (and optional `_sin`/`_cos`) calendar columns (not fitted).
+    Calendar(CalendarStep),
 }
 
 /// Affine scaling parameters of one column.
@@ -158,14 +169,60 @@ impl FittedTransform {
             arrays.push(array);
         }
 
-        let options = RecordBatchOptions::new().with_row_count(Some(objs.len()));
-        let batch =
-            RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), arrays, &options)
-                .map_err(|e| Error::Runtime(format!("apply_json: {e}")))?;
+        let batch = steps::build_batch(fields, arrays, objs.len())?;
         self.apply_steps(&batch)
     }
 
-    fn project_input(&self, batch: &RecordBatch) -> Result<RecordBatch, Error> {
+    /// Series keys and minimal history of a forecastable transform: `(order_by, group_by,
+    /// required_rows)`, where `required_rows` is the most past rows per series any `lag`, `window`
+    /// or `diff` step reads (lag `max(lags)`, window `size`, diff `order·max(periods)+1`).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if there is no series step, the series steps disagree on `order_by` /
+    /// `group_by`, or one reads a column other than the target.
+    #[cfg(feature = "predict-forecast")]
+    pub(crate) fn series_plan(&self) -> Result<(String, Vec<String>, usize), Error> {
+        let mut plan: Option<(String, Vec<String>, usize)> = None;
+        for step in &self.steps {
+            let (column, order_by, group_by, need) = match step {
+                FittedStep::Lag(s) => {
+                    let k = s.lags.iter().copied().max().unwrap_or(0);
+                    (&s.column, &s.order_by, &s.group_by, k)
+                }
+                FittedStep::Window(s) => (&s.column, &s.order_by, &s.group_by, s.size),
+                FittedStep::Diff(s) => (&s.column, &s.order_by, &s.group_by, {
+                    let p = s.periods.iter().copied().max().unwrap_or(0);
+                    usize::from(s.order).saturating_mul(p).saturating_add(1)
+                }),
+                _ => continue,
+            };
+            if *column != self.target {
+                return Err(Error::Runtime(format!(
+                    "forecast: series step on `{column}`: every lag/window/diff step must read the target `{}`",
+                    self.target
+                )));
+            }
+            let group_by = group_by.clone().unwrap_or_default();
+            match &mut plan {
+                None => plan = Some((order_by.clone(), group_by, need)),
+                Some((o, g, n)) if o == order_by && *g == group_by => *n = (*n).max(need),
+                Some(_) => {
+                    return Err(Error::Runtime(
+                        "forecast: every lag/window/diff step must use the same order_by and group_by"
+                            .into(),
+                    ));
+                }
+            }
+        }
+        plan.ok_or_else(|| {
+            Error::Runtime(
+                "predict.forecast needs a package trained with lag/window/diff steps".into(),
+            )
+        })
+    }
+
+    pub(crate) fn project_input(&self, batch: &RecordBatch) -> Result<RecordBatch, Error> {
         let schema = batch.schema();
         let mut fields = Vec::with_capacity(self.input.len());
         let mut arrays = Vec::with_capacity(self.input.len());
@@ -192,9 +249,7 @@ impl FittedTransform {
             fields.push(field.as_ref().clone());
             arrays.push(Arc::clone(batch.column(idx)));
         }
-        let options = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
-        RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), arrays, &options)
-            .map_err(|e| Error::Runtime(format!("apply_batch: {e}")))
+        steps::build_batch(fields, arrays, batch.num_rows())
     }
 
     fn apply_steps(&self, batch: &RecordBatch) -> Result<RecordBatch, Error> {
@@ -275,6 +330,16 @@ fn build_column(
             "date32 (YYYY-MM-DD)",
             |v| v.as_str().and_then(parse_iso_date32),
         )?)),
+        ColumnType::Timestamp => Arc::new(
+            TimestampMillisecondArray::from(map_column(
+                n,
+                optional,
+                rows,
+                "timestamp (RFC 3339 string)",
+                |v| v.as_str().and_then(parse_rfc3339_ms),
+            )?)
+            .with_timezone("UTC"),
+        ),
     })
 }
 
@@ -405,6 +470,17 @@ mod tests {
             FittedTransform::from_dir(empty_dir.path()),
             Err(Error::Runtime(_))
         ));
+    }
+
+    #[test]
+    fn preprocess_series_transform_v01_file_still_loads() {
+        // A transform.json written by v0.1 (no series steps) loads unchanged.
+        let v01 = r#"{"v":1,"target":"churned","input":[{"name":"tenure","type":"int64"},{"name":"contract","type":"string"},{"name":"churned","type":"int64"}],"steps":[{"select":{"columns":["tenure","contract","churned"]}},{"impute":{"values":{"tenure":12}}},{"scale":{"params":{"tenure":{"offset":24.0,"scale":10.0}}}},{"ordinal":{"categories":{"contract":["month","year"]}}}]}"#;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(TRANSFORM_FILE), v01).unwrap();
+        let t = FittedTransform::from_dir(dir.path()).unwrap();
+        assert_eq!(t.steps.len(), 4);
+        assert_eq!(t.to_json().unwrap(), v01.as_bytes());
     }
 
     #[test]
@@ -542,6 +618,54 @@ mod tests {
     }
 
     #[test]
+    fn preprocess_steps_timestamp_apply_json_and_apply_batch_share_schema() {
+        let t = FittedTransform::new(
+            "y".into(),
+            vec![
+                Column {
+                    name: "ts".into(),
+                    ty: ColumnType::Timestamp,
+                },
+                Column {
+                    name: "y".into(),
+                    ty: ColumnType::Int64,
+                },
+            ],
+            vec![FittedStep::Select {
+                columns: vec!["ts".into()],
+            }],
+        );
+        let from_json = t
+            .apply_json(&json!([
+                {"ts": "2024-01-01T02:00:00+02:00"},
+                {"ts": null},
+                {"ts": "2024-01-01T00:00:01"}
+            ]))
+            .unwrap();
+        let batch = RecordBatch::try_from_iter([(
+            "ts",
+            Arc::new(
+                TimestampMillisecondArray::from(vec![
+                    Some(1_704_067_200_000),
+                    None,
+                    Some(1_704_067_201_000),
+                ])
+                .with_timezone("UTC"),
+            ) as ArrayRef,
+        )])
+        .unwrap();
+        let from_batch = t.apply_batch(&batch).unwrap();
+        assert_eq!(from_json, from_batch);
+        assert_eq!(
+            from_json.schema().field(0).data_type(),
+            &ColumnType::Timestamp.data_type()
+        );
+
+        let err = t.apply_json(&json!([{"ts": "nope"}])).unwrap_err();
+        assert!(err.to_string().contains("ts"), "{err}");
+    }
+
+    #[test]
     fn preprocess_steps_transform_apply_batch_projects_and_validates_types() {
         let t = sample_transform();
 
@@ -590,5 +714,131 @@ mod tests {
             msg.contains("age") && msg.contains("Int64") && msg.contains("Utf8"),
             "{msg}"
         );
+    }
+
+    #[cfg(feature = "predict-forecast")]
+    #[test]
+    fn series_plan_keys_and_required_rows() {
+        use super::super::series::WindowAgg;
+
+        let lag = |column: &str, lags: Vec<usize>, g: Option<Vec<String>>| {
+            FittedStep::Lag(LagStep {
+                column: column.into(),
+                lags,
+                order_by: "t".into(),
+                group_by: g,
+            })
+        };
+        let window = FittedStep::Window(WindowStep {
+            column: "y".into(),
+            size: 4,
+            aggs: vec![WindowAgg::Mean],
+            order_by: "t".into(),
+            group_by: None,
+        });
+        let diff = |order| {
+            FittedStep::Diff(DiffStep {
+                column: "y".into(),
+                periods: vec![1, 3],
+                order,
+                order_by: "t".into(),
+                group_by: None,
+            })
+        };
+        let plan =
+            |steps: Vec<FittedStep>| FittedTransform::new("y".into(), vec![], steps).series_plan();
+        let select = FittedStep::Select {
+            columns: vec!["y_lag1".into()],
+        };
+
+        // lag max(lags), window size, diff order·max(periods)+1; non-series steps ignored
+        assert_eq!(
+            plan(vec![lag("y", vec![2, 5], None)]).unwrap(),
+            ("t".into(), vec![], 5)
+        );
+        assert_eq!(
+            plan(vec![lag("y", vec![1], None), window.clone()])
+                .unwrap()
+                .2,
+            4
+        );
+        assert_eq!(plan(vec![diff(1), select.clone()]).unwrap().2, 4);
+        assert_eq!(plan(vec![lag("y", vec![1], None), diff(2)]).unwrap().2, 7);
+        let g = Some(vec!["g".to_string()]);
+        assert_eq!(plan(vec![lag("y", vec![1], g.clone())]).unwrap().1, ["g"]);
+
+        for (steps, want) in [
+            (vec![select], "lag/window/diff"),
+            (vec![], "lag/window/diff"),
+            (vec![lag("x", vec![1], None)], "`x`"),
+            (vec![lag("y", vec![1], g), window], "same order_by"),
+        ] {
+            let err = plan(steps).unwrap_err();
+            assert!(err.to_string().contains(want), "{err}");
+        }
+    }
+
+    #[test]
+    fn preprocess_calendar_transform_roundtrip_and_apply_json() {
+        use super::super::calendar::CalendarPart;
+
+        let t = FittedTransform::new(
+            "y".into(),
+            vec![
+                Column {
+                    name: "ts".into(),
+                    ty: ColumnType::Timestamp,
+                },
+                Column {
+                    name: "y".into(),
+                    ty: ColumnType::Int64,
+                },
+            ],
+            vec![FittedStep::Calendar(CalendarStep {
+                column: "ts".into(),
+                parts: vec![CalendarPart::Hour, CalendarPart::Weekday],
+                cyclic: true,
+                drop_source: true,
+            })],
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let bytes = t.to_json().unwrap();
+        std::fs::write(dir.path().join(TRANSFORM_FILE), &bytes).unwrap();
+        let loaded = FittedTransform::from_dir(dir.path()).unwrap();
+        assert_eq!(loaded, t);
+        assert_eq!(loaded.to_json().unwrap(), bytes);
+
+        let out = loaded
+            .apply_json(&json!([
+                { "ts": "2024-01-07T23:00:00Z" },
+                { "ts": "2024-01-08T00:00:00Z" },
+                { "ts": null }
+            ]))
+            .unwrap();
+        assert_eq!(
+            col_names(&out),
+            vec![
+                "ts_hour",
+                "ts_hour_sin",
+                "ts_hour_cos",
+                "ts_weekday",
+                "ts_weekday_sin",
+                "ts_weekday_cos"
+            ]
+        );
+        let hours: Vec<Option<i64>> = out
+            .column_by_name("ts_hour")
+            .unwrap()
+            .as_primitive::<Int64Type>()
+            .iter()
+            .collect();
+        let weekdays: Vec<Option<i64>> = out
+            .column_by_name("ts_weekday")
+            .unwrap()
+            .as_primitive::<Int64Type>()
+            .iter()
+            .collect();
+        assert_eq!(hours, vec![Some(23), Some(0), None]);
+        assert_eq!(weekdays, vec![Some(6), Some(0), None]);
     }
 }

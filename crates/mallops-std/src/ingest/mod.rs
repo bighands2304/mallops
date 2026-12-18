@@ -5,11 +5,19 @@
 
 #[cfg(feature = "ingest-csv")]
 pub(crate) mod csv;
+#[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
+pub(crate) mod normalize;
 #[cfg(feature = "ingest-parquet")]
 pub(crate) mod parquet;
+#[cfg(feature = "ingest-remote")]
+pub(crate) mod remote;
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
+
+// `_ingest` pulls arrow-cast; named here so `ingest-remote` alone (no block uses it) stays warning-free.
+#[cfg(not(any(feature = "ingest-csv", feature = "ingest-parquet")))]
+use arrow_cast as _;
 
 use ::parquet::arrow::ArrowWriter;
 #[cfg(feature = "_read_parquet")]
@@ -19,12 +27,10 @@ use ::parquet::file::properties::WriterProperties;
 #[cfg(feature = "_read_parquet")]
 use arrow_array::RecordBatch;
 use arrow_array::RecordBatchReader;
-use arrow_schema::DataType;
-#[cfg(feature = "_read_parquet")]
-use arrow_select::concat::concat_batches;
+use arrow_schema::{DataType, TimeUnit};
 use mallops_core::{
-    ArtifactKind, BlockOutcome, CachePolicy, CancelToken, Digest, DraftPayload, Error, Manifest,
-    OutputDraft, OutputDrafts, Port,
+    ArtifactKind, BlockOutcome, CachePolicy, CancelToken, Context, Digest, DraftPayload, Error,
+    Manifest, OutputDraft, OutputDrafts, Port,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,7 +44,7 @@ pub(crate) const DATA_FILE: &str = "data.parquet";
 /// patch upgrades of the `parquet` crate.
 pub(crate) const CREATED_BY: &str = "mallops-std";
 
-/// Column type accepted in an expected `schema:` (v0.1 subset).
+/// Column type accepted in an expected `schema:`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ColumnType {
@@ -47,9 +53,24 @@ pub(crate) enum ColumnType {
     Float64,
     String,
     Date32,
+    /// Arrow `Timestamp(Millisecond, Some("UTC"))`.
+    Timestamp,
 }
 
 impl ColumnType {
+    /// Canonical lowercase name as accepted in `with.schema` (`bool`, `int64`, ...).
+    #[cfg(feature = "validate")]
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Bool => "bool",
+            Self::Int64 => "int64",
+            Self::Float64 => "float64",
+            Self::String => "string",
+            Self::Date32 => "date32",
+            Self::Timestamp => "timestamp",
+        }
+    }
+
     pub(crate) fn data_type(self) -> DataType {
         match self {
             Self::Bool => DataType::Boolean,
@@ -57,11 +78,16 @@ impl ColumnType {
             Self::Float64 => DataType::Float64,
             Self::String => DataType::Utf8,
             Self::Date32 => DataType::Date32,
+            Self::Timestamp => DataType::Timestamp(TimeUnit::Millisecond, Some("UTC".into())),
         }
     }
 
-    /// Inverse of [`Self::data_type`]; `None` for types outside the v0.1 subset.
-    #[cfg(any(feature = "preprocess-tabular", feature = "train-smartcore"))]
+    /// Inverse of [`Self::data_type`]; `None` for types outside the supported subset.
+    #[cfg(any(
+        feature = "preprocess-tabular",
+        feature = "train-smartcore",
+        feature = "validate"
+    ))]
     pub(crate) fn from_data_type(dt: &DataType) -> Option<Self> {
         Some(match dt {
             DataType::Boolean => Self::Bool,
@@ -69,6 +95,9 @@ impl ColumnType {
             DataType::Float64 => Self::Float64,
             DataType::Utf8 => Self::String,
             DataType::Date32 => Self::Date32,
+            DataType::Timestamp(TimeUnit::Millisecond, Some(tz)) if &**tz == "UTC" => {
+                Self::Timestamp
+            }
             _ => return None,
         })
     }
@@ -81,6 +110,29 @@ pub(crate) struct Column {
     pub(crate) name: String,
     #[serde(rename = "type")]
     pub(crate) ty: ColumnType,
+}
+
+/// Parses an RFC 3339 / ISO-8601 timestamp to milliseconds since the Unix epoch (UTC). Offsets are
+/// converted; a naive value is read as UTC; `YYYY-MM-DD` and a space separator are also accepted.
+/// Sub-millisecond digits are truncated.
+#[cfg(any(feature = "validate", feature = "preprocess-tabular"))]
+pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
+    let utc: arrow_array::timezone::Tz = "+00:00".parse().ok()?;
+    Some(
+        arrow_cast::parse::string_to_datetime(&utc, s)
+            .ok()?
+            .timestamp_millis(),
+    )
+}
+
+/// Formats milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
+#[cfg(feature = "validate")]
+pub(crate) fn ms_to_rfc3339(ms: i64) -> String {
+    use arrow_array::temporal_conversions::as_datetime;
+    match as_datetime::<arrow_array::types::TimestampMillisecondType>(ms) {
+        Some(dt) => dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string(),
+        None => format!("{ms}ms"),
+    }
 }
 
 /// Writes every batch of `reader` to an uncompressed Parquet file at `path`; returns the row count.
@@ -117,8 +169,14 @@ pub(crate) fn write_parquet(
     Ok(rows)
 }
 
-/// Reads a Parquet file into a single concatenated [`RecordBatch`], checking `cancel` between
-/// batches.
+/// Reads a Parquet file into a single [`RecordBatch`] (an empty one with the file schema if it has
+/// no rows), checking `cancel` before decoding.
+///
+/// The batch size is the file's row count, so the reader decodes every row group into one batch:
+/// the peak is 1x the data, with no per-batch copies to concatenate.
+// ponytail: a corrupt footer declaring a huge `num_rows` makes the reader reserve that capacity in
+// one go (before, batches of at most 1024 rows capped it); cap or fall back to batches if
+// untrusted Parquet must be read here.
 #[cfg(feature = "_read_parquet")]
 pub(crate) fn read_parquet_batch(path: &Path, cancel: &CancelToken) -> Result<RecordBatch, Error> {
     let err = |e: &dyn std::fmt::Display| Error::Runtime(format!("{}: {e}", path.display()));
@@ -126,15 +184,19 @@ pub(crate) fn read_parquet_batch(path: &Path, cancel: &CancelToken) -> Result<Re
         .map_err(|e| Error::Runtime(format!("cannot read {}: {e}", path.display())))?;
     let builder = ParquetRecordBatchReaderBuilder::try_new(file).map_err(|e| err(&e))?;
     let schema = builder.schema().clone();
-    let reader = builder.build().map_err(|e| err(&e))?;
-    let mut batches = Vec::new();
-    for batch in reader {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        batches.push(batch.map_err(|e| err(&e))?);
+    let rows = usize::try_from(builder.metadata().file_metadata().num_rows()).unwrap_or(0);
+    let mut reader = builder
+        .with_batch_size(rows.max(1))
+        .build()
+        .map_err(|e| err(&e))?;
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
     }
-    concat_batches(&schema, &batches).map_err(|e| err(&e))
+    Ok(reader
+        .next()
+        .transpose()
+        .map_err(|e| err(&e))?
+        .unwrap_or_else(|| RecordBatch::new_empty(schema)))
 }
 
 /// BLAKE3 digest of the file content at `path`, read as a stream.
@@ -165,25 +227,104 @@ pub(crate) async fn source_policy(path: PathBuf) -> Result<CachePolicy, Error> {
     })
 }
 
+/// Where an ingest block reads from: a local file or (feature `ingest-remote`) a URL.
+pub(crate) enum Source {
+    Local(PathBuf),
+    #[cfg(feature = "ingest-remote")]
+    Remote(remote::Remote),
+}
+
+/// Classifies `path`: a `scheme://` string is a URL, anything else a local path.
+///
+/// `auth_secret`, `max_bytes` and `timeout_secs` only apply to a URL.
+///
+/// # Errors
+///
+/// [`Error::Config`] for remote-only options with a local path, or an invalid / unsupported URL.
+pub(crate) fn source(
+    path: &Path,
+    auth_secret: Option<&str>,
+    max_bytes: Option<u64>,
+    timeout_secs: Option<u64>,
+) -> Result<Source, Error> {
+    // Unknown schemes are rejected by the URL check, not mistaken for a local path.
+    let Some(url) = path.to_str().filter(|s| s.contains("://")) else {
+        if auth_secret.is_some() || max_bytes.is_some() || timeout_secs.is_some() {
+            return Err(Error::Config(
+                "auth_secret, max_bytes and timeout_secs only apply when `path` is a URL"
+                    .to_owned(),
+            ));
+        }
+        return Ok(Source::Local(path.to_path_buf()));
+    };
+    #[cfg(feature = "ingest-remote")]
+    return remote::parse(url, auth_secret, max_bytes, timeout_secs).map(Source::Remote);
+    #[cfg(not(feature = "ingest-remote"))]
+    {
+        let _ = (url, auth_secret, max_bytes, timeout_secs);
+        Err(Error::Config(
+            "a URL `path` requires feature ingest-remote (and store-s3 / store-gcs / store-azure for cloud URLs)"
+                .to_owned(),
+        ))
+    }
+}
+
+/// Cache policy of `src`; a remote source is downloaded into the workdir here.
+#[cfg_attr(not(feature = "ingest-remote"), allow(unused_variables))]
+pub(crate) async fn cache_policy(ctx: &Context, src: Source) -> Result<CachePolicy, Error> {
+    match src {
+        Source::Local(path) => source_policy(path).await,
+        #[cfg(feature = "ingest-remote")]
+        Source::Remote(r) => remote::policy(ctx, &r).await,
+    }
+}
+
+/// Local file to read for `src` (the downloaded copy for a remote source).
+#[cfg_attr(not(feature = "ingest-remote"), allow(unused_variables))]
+pub(crate) async fn local_file(ctx: &Context, src: Source) -> Result<PathBuf, Error> {
+    match src {
+        Source::Local(path) => Ok(path),
+        #[cfg(feature = "ingest-remote")]
+        Source::Remote(r) => remote::local(ctx, &r).await,
+    }
+}
+
 /// Output port shared by the ingest blocks: `dataset` (`kind: dataset`, `format: parquet`).
 pub(crate) fn dataset_port() -> Port {
     Port::new(OUTPUT, ArtifactKind::Dataset).with_format("parquet")
 }
 
-/// `Produced` outcome with the Parquet file at `file` as the `dataset` output.
-pub(crate) fn dataset_outcome(file: PathBuf) -> BlockOutcome {
+/// `Produced` outcome with the Parquet file at `file` as the dataset output on `port`.
+pub(crate) fn dataset_outcome(file: PathBuf, port: &str) -> BlockOutcome {
     let draft = OutputDraft::new(
         Manifest::new(ArtifactKind::Dataset, "parquet"),
         DraftPayload::File(file),
     );
-    BlockOutcome::Produced(OutputDrafts::new().with(OUTPUT, draft))
+    BlockOutcome::Produced(OutputDrafts::new().with(port, draft))
 }
 
 /// Parses a block `with:` config into `T` (serde), mapping errors to [`Error::Config`].
+///
+/// Rejects `${secret:...}`: secrets come only from `ctx.secret()`.
 pub(crate) fn parse_config<T: serde::de::DeserializeOwned>(
     config: &serde_json::Value,
 ) -> Result<T, Error> {
+    if crate::has_secret_ref(config) {
+        return Err(Error::Config(
+            "`${secret:...}` is not supported in block config".into(),
+        ));
+    }
     T::deserialize(config).map_err(|e| Error::Config(e.to_string()))
+}
+
+/// "schema mismatch" error for an expected/found column list.
+pub(crate) fn schema_mismatch<S: AsRef<str>>(want: &[S], found: &[S]) -> Error {
+    let join = |v: &[S]| v.iter().map(AsRef::as_ref).collect::<Vec<_>>().join(", ");
+    Error::Runtime(format!(
+        "schema mismatch: expected [{}], found [{}]",
+        join(want),
+        join(found),
+    ))
 }
 
 #[cfg(test)]
@@ -221,6 +362,70 @@ mod tests {
         assert!(matches!(bad, Err(Error::Config(_))));
     }
 
+    #[cfg(feature = "validate")]
+    #[test]
+    fn ingest_column_type_name_matches_serde_and_round_trips() {
+        for ty in [
+            ColumnType::Bool,
+            ColumnType::Int64,
+            ColumnType::Float64,
+            ColumnType::String,
+            ColumnType::Date32,
+            ColumnType::Timestamp,
+        ] {
+            assert_eq!(
+                serde_json::to_value(ty).unwrap(),
+                serde_json::json!(ty.name())
+            );
+            assert_eq!(ColumnType::from_data_type(&ty.data_type()), Some(ty));
+        }
+    }
+
+    #[cfg(feature = "_read_parquet")]
+    #[test]
+    fn ingest_read_parquet_batch_multi_row_group_is_one_batch_with_all_rows() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("m.parquet");
+        let ids: Vec<i64> = (0..7).collect();
+        let b = RecordBatch::try_from_iter([(
+            "id",
+            Arc::new(Int64Array::from(ids)) as arrow_array::ArrayRef,
+        )])
+        .unwrap();
+        let props = WriterProperties::builder()
+            .set_max_row_group_row_count(Some(2))
+            .build();
+        let mut w =
+            ArrowWriter::try_new(File::create(&path).unwrap(), b.schema(), Some(props)).unwrap();
+        w.write(&b).unwrap();
+        w.close().unwrap();
+        let meta = ParquetRecordBatchReaderBuilder::try_new(File::open(&path).unwrap()).unwrap();
+        assert_eq!(meta.metadata().num_row_groups(), 4);
+        let cancel = CancelSource::new().token();
+        assert_eq!(read_parquet_batch(&path, &cancel).unwrap(), b);
+    }
+
+    #[cfg(feature = "_read_parquet")]
+    #[test]
+    fn ingest_read_parquet_batch_without_rows_is_empty_with_schema() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("e.parquet");
+        let empty = RecordBatch::new_empty(batch().schema());
+        let mut w =
+            ArrowWriter::try_new(File::create(&path).unwrap(), empty.schema(), None).unwrap();
+        w.write(&empty).unwrap();
+        w.close().unwrap();
+        let cancel = CancelSource::new().token();
+        assert_eq!(read_parquet_batch(&path, &cancel).unwrap(), empty);
+    }
+
+    #[test]
+    fn ingest_parse_config_rejects_secret_refs() {
+        let err = parse_config::<serde_json::Value>(&serde_json::json!({"path": "${secret:x}"}))
+            .unwrap_err();
+        assert!(err.to_string().contains("${secret:"), "{err}");
+    }
+
     #[test]
     fn ingest_write_parquet_is_deterministic_and_counts_rows() {
         let dir = tempfile::tempdir().unwrap();
@@ -243,6 +448,26 @@ mod tests {
         assert_eq!(a, b);
     }
 
+    #[cfg(any(feature = "validate", feature = "preprocess-tabular"))]
+    #[test]
+    fn ingest_parse_rfc3339_ms_accepts_offsets_naive_and_rejects_garbage() {
+        let t = 1_704_067_200_000;
+        assert_eq!(parse_rfc3339_ms("2024-01-01T00:00:00Z"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01T02:00:00+02:00"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01 00:00:00"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01"), Some(t));
+        assert_eq!(parse_rfc3339_ms("2024-01-01T00:00:00.1239Z"), Some(t + 123));
+        assert_eq!(parse_rfc3339_ms("garbage"), None);
+    }
+
+    #[cfg(feature = "validate")]
+    #[test]
+    fn ingest_ms_to_rfc3339_round_trips() {
+        let s = ms_to_rfc3339(1_704_067_200_123);
+        assert_eq!(s, "2024-01-01T00:00:00.123Z");
+        assert_eq!(parse_rfc3339_ms(&s), Some(1_704_067_200_123));
+    }
+
     #[test]
     fn ingest_hash_file_tracks_content() {
         let dir = tempfile::tempdir().unwrap();
@@ -258,7 +483,7 @@ mod tests {
     #[test]
     fn ingest_dataset_outcome_has_dataset_kind_and_parquet_format() {
         let p = PathBuf::from("/tmp/data.parquet");
-        let BlockOutcome::Produced(drafts) = dataset_outcome(p.clone()) else {
+        let BlockOutcome::Produced(drafts) = dataset_outcome(p.clone(), OUTPUT) else {
             panic!("expected Produced");
         };
         let draft = drafts.get(OUTPUT).expect("dataset draft");

@@ -1,226 +1,241 @@
 # `std/preprocess.tabular`
 
-Tabular preprocessing block that applies an ordered sequence of steps to a Parquet `dataset`,
-emitting feature splits (`train`, `test`, and optionally `validation`) plus a fitted, serializable
-`transform` artifact (`transform.json`) for serving and batch inference. Enabled by default in
-`mallops-std` (feature `preprocess-tabular`, also enabled in `mallops-cli`).
-See [SPEC §3.3 Preprocessing (data → features)](../SPEC.md#33-preprocessing-data-features).
+<!-- md:feature preprocess-tabular -->
+
+Turns a dataset into training features: splits it into train/test (and validation), and fits transformations
+(imputation, scaling, encoding) **on the train part only**. The fitted transformations are saved as a `transform`
+artifact, so packages, batch predictions and `mallops serve` apply exactly the same preprocessing to new data.
+
+```yaml
+features:
+  use: std/preprocess.tabular
+  in: { data: validate.data }
+  with:
+    target: churned
+    steps:
+      - select: { columns: [tenure_months, monthly_charges, support_calls, contract] }
+      - split: { test: 0.25, seed: 42 }
+      - scale: { method: standard }
+      - encode: { method: one_hot }
+```
+
+| `with:` | Description |
+|---|---|
+| `target` | the column to predict: always kept, never transformed |
+| `steps` | list of steps, applied in order; exactly one `split` |
+
+| Port | Kind | |
+|---|---|---|
+| `data` (in) | dataset (Parquet) | |
+| `train`, `test` (out) | features (Parquet) | |
+| `validation` (out) | features (Parquet) | only with `split.validation` |
+| `transform` (out) | transform (`transform.json`) | for [`std/package`](package.md) |
+
+Version `0.2.0` <!-- md:changed 0.2.0 --> (was `0.1.0`: v0.1 cache entries are recomputed once).
+
+## Steps at a glance
+
+| Step | Where | What it does |
+|---|---|---|
+| [`select`](#select) | anywhere | keep some columns |
+| [`filter`](#filter) | anywhere | keep some rows (training only) |
+| [`lag`](#lag) <!-- md:since 0.2.0 --> | before `split` | value from k rows back |
+| [`window`](#window) <!-- md:since 0.2.0 --> | before `split` | rolling mean/min/max/sum/std of past rows |
+| [`diff`](#diff) <!-- md:since 0.2.0 --> | before `split` | difference with past rows |
+| [`calendar`](#calendar) <!-- md:since 0.2.0 --> | anywhere | hour, weekday, month… from a date |
+| [`split`](#split) | exactly once | train / validation / test |
+| [`impute`](#impute) | after `split` | fill missing values |
+| [`scale`](#scale) | after `split` | standardize or min-max |
+| [`encode`](#encode) | after `split` | categories to numbers |
+
+!!! warning "Why the order matters"
+    `impute`, `scale` and `encode` learn from the data (means, ranges, categories). After `split` they learn from the
+    train part only, so the test score is honest. Putting them before `split` is an error.
+    `lag`, `window` and `diff` read past rows, so they go **before** `split`, and the split must be by time
+    (`split.by`): otherwise a train row could see a test value.
+
+**Column types:** `bool`, `int64`, `float64`, `string`, `date32`, `timestamp`. Drop other columns with a `select` first.
+`timestamp` columns <!-- md:since 0.2.0 --> are skipped by `impute`, `scale` and `encode`, and training refuses them:
+turn them into numbers with `calendar` and drop the raw column.
+
+## `select`
+
+Keeps the listed columns, in that order. The target is always kept.
+
+```yaml
+- select: { columns: [tenure_months, monthly_charges, contract] }
+```
+
+## `filter`
+
+Keeps the rows that match. Used only while training: it is not applied to new data at prediction time.
+
+```yaml
+- filter: { column: tenure_months, op: ge, value: 0 }
+- filter: { column: signed_up_at, op: ge, value: "2024-01-01T00:00:00Z" }
+- filter: { column: contract, op: not_null }
+```
+
+`op`: `eq`, `ne`, `lt`, `le`, `gt`, `ge` (need `value`), `is_null`, `not_null`. Nulls never match a comparison.
+Works on `int64`, `float64`, `string`, `bool` and `timestamp` <!-- md:since 0.2.0 --> (RFC 3339 text, read as UTC if it has no offset).
+
+## `split`
+
+```yaml
+- split: { test: 0.2, validation: 0.1, seed: 42 }   # random
+- split: { test: 0.2, by: day }                     # by time: oldest rows to train
+```
+
+| Field | Description |
+|---|---|
+| `test` | fraction of rows for test, between 0 and 1 |
+| `validation` | optional fraction for validation (`test + validation < 1`) |
+| `seed` | shuffle seed: required for a random split, not allowed with `by` |
+| `by` <!-- md:since 0.2.0 --> | time column (`int64`, `float64`, `date32`, `timestamp`, no nulls): train gets the oldest rows, then validation, then test |
+
+The split is reproducible: same data and seed give the same rows. Adding `validation` does not change the test rows.
+With `by`, rows with the same time value never end up on both sides of a boundary.
+
+## `lag`
+
+<!-- md:since 0.2.0 -->
+
+```yaml
+- lag: { column: temp, lags: [1, 2, 7], order_by: day, group_by: [station] }   # temp_lag1, temp_lag2, temp_lag7
+```
+
+Adds the value of `column` from `k` rows earlier in the same series. `order_by` sets the time order; `group_by`
+(optional) makes one series per key, e.g. per station.
+
+## `window`
+
+<!-- md:since 0.2.0 -->
+
+```yaml
+- window: { column: temp, size: 7, aggs: [mean, std], order_by: day, group_by: [station] }   # temp_mean7, temp_std7
+```
+
+Aggregates over the `size` rows **before** the current one (never the current row, so it can read the target).
+`aggs`: `mean`, `min`, `max`, `sum`, `std` (sample standard deviation; needs `size ≥ 2`).
+
+## `diff`
+
+<!-- md:since 0.2.0 -->
+
+```yaml
+- diff: { column: temp, periods: [1], order_by: day, group_by: [station] }   # temp_diff1
+```
+
+`<column>_diff<p>` = `x[t-1] - x[t-1-p]`. With `order: 2`, `<column>_diff<p>_o2` = `x[t-1] - 2·x[t-1-p] + x[t-1-2p]`.
+
+**For all three:** rows without enough history get null (fill them with `impute` or drop them). A series must not have
+two rows with the same `order_by` value (often a missing `group_by`). At prediction time, send the past rows of each
+series followed by the rows to predict (target `null`); see also [`std/predict.forecast`](predict-forecast.md).
+
+## `calendar`
+
+<!-- md:since 0.2.0 -->
+
+```yaml
+- calendar: { column: ts, parts: [hour, weekday], cyclic: true, drop_source: true }
+```
+
+Adds `int64` columns `<column>_<part>` from a `timestamp` or `date32` column, computed in UTC.
+
+| Part | Values |
+|---|---|
+| `hour` | 0–23 (timestamps only) |
+| `weekday` | 0 = Monday … 6 = Sunday |
+| `day` | 1–31 |
+| `month` | 1–12 |
+| `day_of_year` | 1–366 |
+
+- `cyclic: true` also adds `<column>_<part>_sin` and `_cos`, so that hour 23 is close to hour 0.
+- `drop_source: true` removes the source column afterwards.
+- To one-hot a part, list it explicitly: `encode: { method: one_hot, columns: [ts_weekday] }`.
+
+## `impute`
+
+```yaml
+- impute: { strategy: median }                                     # all numeric columns
+- impute: { strategy: constant, value: unknown, columns: [contract] }
+```
+
+`strategy`: `mean`, `median` (numeric columns) or `constant` (needs `value`). By default it applies to every
+numeric column, or every text column for a text constant. Integer columns filled with a non-integer become `float64`.
+
+## `scale`
+
+```yaml
+- scale: { method: standard }   # or minmax
+```
+
+`standard`: `(x - mean) / std`; `minmax`: `(x - min) / (max - min)`, both learned on train. Applies to every numeric
+column by default (`columns:` to choose). A column constant on train becomes `0.0`.
+
+## `encode`
+
+```yaml
+- encode: { method: one_hot }   # or ordinal
+```
+
+| Method | Result | Unknown value or null |
+|---|---|---|
+| `ordinal` | one integer column (`0..k-1`, categories sorted) | `-1` |
+| `one_hot` | one `0.0`/`1.0` column per category, named `<col>=<category>` | all `0.0` |
+
+Applies to every text column by default. `int64` columns <!-- md:since 0.2.0 --> can be encoded when listed in `columns:`.
+`one_hot` refuses to build more than 2^27 cells (rows × categories, about 1 GiB): use `ordinal` or fewer columns.
 
 ## Examples
 
-Selecting features, splitting, scaling, and one-hot encoding (as in `examples/churn/mallops.yaml`):
+Time series, next-day temperature per station:
 
 ```yaml
-blocks:
-  features:
-    use: std/preprocess.tabular
-    in: { data: validate.data }
-    with:
-      target: churned
-      steps:
-        - select: { columns: [tenure_months, monthly_charges, support_calls, contract] }
-        - split: { test: 0.25, seed: 42 }
-        - scale: { method: standard }
-        - encode: { method: one_hot }
+target: temp
+steps:
+  - lag: { column: temp, lags: [1, 2, 7], order_by: day, group_by: [station] }
+  - window: { column: temp, size: 7, aggs: [mean, std], order_by: day, group_by: [station] }
+  - diff: { column: temp, periods: [1], order_by: day, group_by: [station] }
+  - split: { test: 0.2, by: day }
+  - select: { columns: [temp_lag1, temp_lag2, temp_lag7, temp_mean7, temp_std7, temp_diff1] }
+  - impute: { strategy: mean }
 ```
 
-Filtering rows, adding a `validation` split, and imputing missing values before scaling:
+Hourly load with calendar features:
 
 ```yaml
-blocks:
-  features:
-    use: std/preprocess.tabular
-    in: { data: validate.data }
-    with:
-      target: churned
-      steps:
-        - filter: { column: tenure_months, op: ge, value: 0 }
-        - select: { columns: [tenure_months, monthly_charges, support_calls, contract] }
-        - split: { test: 0.2, validation: 0.1, seed: 42 }
-        - impute: { strategy: median }
-        - impute: { strategy: constant, value: unknown, columns: [contract] }
-        - scale: { method: minmax }
-        - encode: { method: ordinal }
+target: load
+steps:
+  - lag: { column: load, lags: [1, 24], order_by: ts, group_by: [site] }
+  - split: { test: 0.2, by: ts }
+  - calendar: { column: ts, parts: [hour, weekday], cyclic: true, drop_source: true }
+  - select: { columns: [load_lag1, load_lag24, ts_hour_sin, ts_hour_cos, ts_weekday] }
+  - encode: { method: one_hot, columns: [ts_weekday] }
 ```
 
-## Ports
+## The `transform` artifact
 
-`version: "0.1.0"`, `Stage::Preprocess`, block ID `std/preprocess.tabular`:
-
-| Direction | Port | Kind | Format | Condition | Notes |
-|---|---|---|---|---|---|
-| Input | `data` | `dataset` | `parquet` | required | Input Parquet dataset (`data.parquet`). |
-| Output | `train` | `features` | `parquet` | always | Training split (`data.parquet`). Manifest carries `metadata.target` and `io_schema: { features, target }`. |
-| Output | `test` | `features` | `parquet` | always | Test split (`data.parquet`). Same manifest metadata and `io_schema`. |
-| Output | `validation` | `features` | `parquet` | when `split.validation` is set | Validation split (`data.parquet`), added dynamically via `resolve_ports`. |
-| Output | `transform` | `transform` | `json` | always | Fitted pipeline (`transform.json`). Manifest carries `io_schema: { input, output }`. |
-
-## Configuration (`with:`)
-
-Unknown fields anywhere in `with:` or inside any step are rejected (`deny_unknown_fields`).
-`validate_config` uses the same parser as `run`, so `mallops validate` catches configuration errors
-before execution.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `target` | non-empty string | required | Target column name. Always preserved by `select`, excluded from default column sets, never transformed, and recorded in `metadata.target`. |
-| `steps` | list of step objects | required | Ordered preprocessing steps (`- <step>: { … }`). Must contain **exactly one** `split` step. |
-
-!!! warning "No data leakage: stateful steps must come after `split`"
-    Only stateless steps (`select`, `filter`) may appear before `split`. Stateful steps (`impute`,
-    `scale`, `encode`) **must** appear after `split` — they are always fitted exclusively on the
-    `train` partition and then applied to `train`, `test`, and (if configured) `validation`.
-    Placing a stateful step before `split` fails validation with `Error::Config`.
-
-### Supported column types
-
-Columns present immediately before `split` (after pre-split `select`/`filter`) and in the final
-output must use the v0.1 Arrow type subset: `bool`, `int64`, `float64`, `string`, `date32`. Any
-other column type fails with `Error::Runtime` (use a `select` step before `split` to exclude
-unsupported columns).
-
-## Steps
-
-### `select`
-
-Keeps only the listed feature columns in the declared order. `target` is always preserved (appended
-at the end if not already in `columns`).
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `columns` | non-empty list of unique strings | required | Columns to keep. Unknown columns fail at runtime (`Error::Runtime`). |
-
-### `filter`
-
-Keeps rows matching a predicate. Null values never match comparison operators (`eq`, `ne`, `lt`,
-`le`, `gt`, `ge`). `filter` is **not** recorded in `transform.json` and is not replayed at serving
-time.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `column` | string | required | Column to test. |
-| `op` | `eq` \| `ne` \| `lt` \| `le` \| `gt` \| `ge` \| `is_null` \| `not_null` | required | Comparison or nullness operator. |
-| `value` | number \| string \| `bool` | none | Required for comparison operators; forbidden for `is_null` and `not_null`. |
-
-- Supported column types for comparisons: `int64` (accepts integer or float `value`, casting to
-  `float64` when `value` is a float), `float64` (numeric), `string` (string), `bool` (`bool`).
-  Other types (such as `date32`) fail with `Error::Runtime` on comparisons.
-- If a post-split `filter` empties any partition (`train`, `test`, or `validation`), execution fails
-  with `Error::Runtime`.
-
-### `split`
-
-Deterministically partitions rows into `train`, `test`, and optional `validation` splits. Must
-appear **exactly once** in `steps`. `split` is **not** recorded in `transform.json`.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `test` | `f64` in `(0, 1)` | required | Fraction of rows assigned to `test` (`floor(n * test)`). |
-| `validation` | `f64` in `(0, 1)` | none | Optional fraction assigned to `validation` (`floor(n * validation)`), with `test + validation < 1`. Enables the `validation` output port. |
-| `seed` | `u64` | required | PRNG seed for the Fisher-Yates shuffle. |
-
-!!! note "Deterministic split order"
-    `split` uses an internal SplitMix64 PRNG and assigns `test` first, then `validation` (if set),
-    then `train` (the remainder). Toggling `validation` with the same `seed` leaves the `test`
-    partition unchanged. Each partition is sorted by original row index to preserve relative row
-    order.
-
-### `impute`
-
-Replaces null values with statistics or constants fitted on `train`. Must appear after `split`.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `strategy` | `mean` \| `median` \| `constant` | required | Imputation strategy. |
-| `value` | number \| string | none | Fill value. Required when `strategy: constant`; forbidden for `mean` and `median`. |
-| `columns` | list of strings | auto | Columns to impute. Defaults to all non-target numeric (`int64`, `float64`) columns, or all non-target `string` columns when `strategy: constant` with a string `value`. |
-
-- Output columns are non-nullable. `int64` columns remain `int64` when filled with an exact integer
-  constant, and are promoted to `float64` otherwise (e.g. `mean`, `median`, or float constant).
-- Explicitly listing `target` in `columns`, non-finite values (`NaN`, `±inf`), all-null numeric
-  columns under `mean`/`median`, or type mismatches fail with `Error::Runtime`.
-
-### `scale`
-
-Applies affine scaling `x' = (x - offset) / scale` fitted on `train`. Must appear after `split`.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `method` | `standard` \| `minmax` | required | `standard`: z-score using `train` mean and population standard deviation (`N`). `minmax`: `(x - min) / (max - min)` using `train` min and max. |
-| `columns` | list of strings | all non-target numeric (`int64`, `float64`) | Columns to scale. |
-
-- Output columns have type `float64` (nulls are preserved).
-- When `scale == 0.0` (a constant column on `train`), non-null values map to `0.0`.
-- All-null columns, non-finite values (`NaN`, `±inf`), and `f64` range overflows fail with
-  `Error::Runtime`.
-
-### `encode`
-
-Encodes `string` columns using categories discovered on `train` (sorted lexicographically). Must
-appear after `split`.
-
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `method` | `ordinal` \| `one_hot` | required | `ordinal`: replaces `<col>` with non-nullable `int64` category indices (`0..k-1`); unseen values and nulls map to `-1`. `one_hot`: replaces `<col>` with one non-nullable `float64` column `<col>=<category>` per category (`1.0` / `0.0`); unseen values and nulls produce all `0.0`. |
-| `columns` | list of strings | all non-target `string` columns | Columns to encode. |
-
-- Under `one_hot`, if a generated `<col>=<category>` column name collides with an existing column or
-  another generated column, execution fails with `Error::Runtime`.
-
-## Fitted transform (`transform.json`)
-
-The `transform` output is a single compact, deterministic JSON file (`v: 1`):
+`transform.json` records the input columns and every step to replay (`select`, `lag`, `window`, `diff`,
+`calendar`, `impute`, `scale`, `encode`) with its learned values:
 
 ```json
 {
   "v": 1,
   "target": "churned",
-  "input": [
-    { "name": "tenure_months", "type": "int64" },
-    { "name": "monthly_charges", "type": "float64" },
-    { "name": "support_calls", "type": "int64" },
-    { "name": "contract", "type": "string" },
-    { "name": "churned", "type": "int64" }
-  ],
+  "input": [{ "name": "tenure_months", "type": "int64" }, { "name": "contract", "type": "string" }, { "name": "churned", "type": "int64" }],
   "steps": [
-    { "select": { "columns": ["tenure_months", "monthly_charges", "support_calls", "contract", "churned"] } },
-    { "scale": { "params": { "monthly_charges": { "offset": 65.0, "scale": 20.0 } } } },
+    { "scale": { "params": { "tenure_months": { "offset": 24.0, "scale": 12.0 } } } },
     { "one_hot": { "categories": { "contract": ["month", "year"] } } }
   ]
 }
 ```
 
-- `input` captures the schema immediately before `split` (after pre-split `select` and `filter`).
-- `steps` replays `select`, `impute`, `scale`, and `encode` (`ordinal` / `one_hot`) in order.
-  `filter` and `split` are never replayed.
-- Reloaded by [`std/package`](package.md), [`std/predict.batch`](predict-batch.md), and
-  [`mallops serve`](serve.md): at inference time, the `target` column is optional, extra input
-  columns are ignored, and missing non-target columns or type mismatches fail with `Error::Runtime`.
-
-## Cache
-
-`CachePolicy::Deterministic { extra_hash: None }`.
-
-- Same input `data` artifact, config (including `split.seed`), node `seed:`, and block version
-  (`0.1.0`) hit the cache.
-- Output Parquet files are uncompressed (`created_by: "mallops-std"`) and `transform.json` uses
-  deterministic field and `BTreeMap` key ordering, so identical inputs always produce identical
-  bytes.
+When it is applied to new data, the target column is optional, extra columns are ignored, and a missing column or
+wrong type is an error. `filter` and `split` are not replayed. Files written by v0.1 still load.
 
 ## Errors
 
-| Situation | Error |
-|---|---|
-| Unknown field in `with:` or any step, or empty `target` | `Error::Config` (caught by `mallops validate`) |
-| Missing or duplicate `split`, or `split.test`/`split.validation` outside `(0, 1)` or `test + validation >= 1` | `Error::Config` (caught by `mallops validate`) |
-| Stateful step (`impute`, `scale`, `encode`) placed before `split` | `Error::Config` (caught by `mallops validate`) |
-| Empty or duplicate `select.columns`, or invalid `filter.value`/`impute.value` combination | `Error::Config` (caught by `mallops validate`) |
-| Unreadable or corrupted input Parquet file | `Error::Runtime` |
-| `target` column missing from input dataset | `Error::Runtime` |
-| Unsupported Arrow column type (outside `bool`, `int64`, `float64`, `string`, `date32`) | `Error::Runtime` |
-| Empty dataset or 0-row partition after `split` or post-split `filter` | `Error::Runtime` |
-| Unknown column name in a step, or explicitly naming `target` in `impute`, `scale`, or `encode` | `Error::Runtime` |
-| Incompatible column type or value in `filter`, `impute`, `scale`, or `encode` | `Error::Runtime` |
-| All-null column in `impute` (`mean`/`median`) or `scale`; non-finite numeric values (`NaN`, `±inf`) or `f64` range overflow | `Error::Runtime` |
-| Generated `one_hot` column name (`<col>=<category>`) collides with an existing or generated column | `Error::Runtime` |
-| Cancellation via `ctx.cancel()` | `Error::Cancelled` |
+Configuration mistakes (unknown keys, steps in the wrong place, no `split`, a missing `seed`, `${secret:…}` in `with:`)
+are reported by `mallops validate`. Data problems are reported at run time, for example: a missing column, an
+unsupported type, an empty train or test part, values that are not finite, or a generated column name that already exists.

@@ -1,143 +1,87 @@
 # `std/ingest.csv` and `std/ingest.parquet`
 
-Local file ingestion blocks that read a CSV or Parquet file and emit a deterministic, uncompressed
-Parquet `dataset` artifact (`data.parquet`). Both blocks are enabled by default in `mallops-std`
-(features `ingest-csv` and `ingest-parquet`, grouped under `ingest`, and enabled in `mallops-cli`).
-See [SPEC §3.1 Data ingestion](../SPEC.md#31-data-ingestion) and
-[ADR-0002](../adr/0002-arrow-default-interchange.md).
+<!-- md:feature ingest -->
 
-## Examples
-
-Ingesting a local CSV file with schema inference (as in `examples/churn/mallops.yaml`):
+Read a CSV or Parquet file, local or remote <!-- md:since 0.2.0 -->, into a Parquet `dataset` for the next blocks.
 
 ```yaml
-blocks:
-  raw:
-    use: std/ingest.csv
-    with:
-      path: data/customers.csv
+raw:
+  use: std/ingest.csv
+  with: { path: data/customers.csv }   # relative to mallops.yaml
 ```
 
-Ingesting a CSV file with explicit delimiter, header flag, and schema enforcement:
+Output: `dataset` (Parquet). Version `0.2.0` <!-- md:changed 0.2.0 --> (was `0.1.0`: v0.1 cache entries are recomputed once).
 
-```yaml
-blocks:
-  raw:
-    use: std/ingest.csv
-    with:
-      path: data/customers.csv
-      delimiter: ","
-      has_header: true
-      schema:
-        - { name: customer_id, type: string }
-        - { name: tenure_months, type: int64 }
-        - { name: monthly_charges, type: float64 }
-        - { name: support_calls, type: int64 }
-        - { name: contract, type: string }
-        - { name: churned, type: int64 }
-```
+## `with:`
 
-Ingesting a local Parquet file with an optional schema check:
-
-```yaml
-blocks:
-  raw:
-    use: std/ingest.parquet
-    with:
-      path: data/customers.parquet
-      schema:
-        - { name: customer_id, type: string }
-        - { name: tenure_months, type: int64 }
-        - { name: monthly_charges, type: float64 }
-        - { name: support_calls, type: int64 }
-        - { name: contract, type: string }
-        - { name: churned, type: int64 }
-```
-
-## Ports
-
-Both blocks have `version: "0.1.0"`, `Stage::Ingest`, no input ports, and one output port:
-
-| Block ID | Direction | Port | Kind | Format | Notes |
-|---|---|---|---|---|---|
-| `std/ingest.csv` | Output | `dataset` | `dataset` | `parquet` | Single uncompressed `data.parquet` file (`created_by: "mallops-std"`). |
-| `std/ingest.parquet` | Output | `dataset` | `dataset` | `parquet` | Single uncompressed `data.parquet` file (`created_by: "mallops-std"`). |
-
-## Configuration (`with:`)
-
-Unknown fields anywhere in `with:` (including inside `schema` entries) are rejected
-(`deny_unknown_fields`). `validate_config` uses the same parser as `run`, so `mallops validate`
-catches configuration errors before execution.
-
-### `std/ingest.csv`
-
-| Field | Type | Default | Description |
+| Field | Blocks | Default | Description |
 |---|---|---|---|
-| `path` | string (path) | required | Local path to the input CSV file. |
-| `delimiter` | single ASCII char | `,` | Field separator. Must be an ASCII character other than `\n`, `\r`, or `"`. |
-| `has_header` | `bool` | `true` | Whether the first row contains column names. When `false` and `schema` is omitted, columns are named `column_1`, `column_2`, … |
-| `schema` | list of `{ name, type }` | none (infer) | Expected columns in exact order. Supported types: `bool`, `int64`, `float64`, `string`, `date32`. All declared fields are nullable. |
+| `path` | both | required | local path, or URL: `https://`, `http://`, `s3://`, `gs://`, `az://` <!-- md:since 0.2.0 --> |
+| `schema` | both | inferred (CSV) | expected columns, in order: `[{ name, type }]`, types `bool`, `int64`, `float64`, `string`, `date32`, `timestamp` |
+| `delimiter` | CSV | `,` | one ASCII character |
+| `has_header` | CSV | `true` | without a header and a schema, columns are named `column_1`, `column_2`, … |
+| `timestamp_format` <!-- md:since 0.2.0 --> | CSV | ISO 8601 | strftime pattern for the `timestamp` columns of `schema`, e.g. `"%d/%m/%Y %H:%M"` |
+| `auth_secret` <!-- md:since 0.2.0 --> | both | none | secret whose value is sent as the `Authorization` header (HTTPS only) |
+| `max_bytes` <!-- md:since 0.2.0 --> | both | 1 GiB | download size limit (URLs only) |
+| `timeout_secs` <!-- md:since 0.2.0 --> | both | 300 | download time limit (URLs only) |
 
-### `std/ingest.parquet`
+```yaml
+raw:
+  use: std/ingest.csv
+  with:
+    path: data/meter.csv
+    delimiter: ";"
+    schema:
+      - { name: id, type: int64 }
+      - { name: read_at, type: timestamp }
+    timestamp_format: "%d/%m/%Y %H:%M"     # 01/02/2024 13:30 -> 2024-02-01T13:30:00Z
+```
 
-| Field | Type | Default | Description |
-|---|---|---|---|
-| `path` | string (path) | required | Local path to the input Parquet file. Supports uncompressed files as well as Snappy, LZ4_RAW, GZIP, and ZSTD compression. |
-| `schema` | list of `{ name, type }` | none | Optional expected columns in exact order. Column names and Arrow types must match; nullability is ignored. Supported types: `bool`, `int64`, `float64`, `string`, `date32`. |
+## CSV
 
-## Execution semantics
+- Without `schema`, column types are inferred from the **whole** file.
+- With `schema`, the header must list exactly those columns in that order, and every value must parse; otherwise the block fails.
+- A file with only the header gives an empty dataset; a completely empty file is an error.
 
-### `std/ingest.csv`
+## Parquet
 
-- **Full-file inference:** when `schema` is omitted, Arrow infers column types across the entire
-  file rather than a fixed prefix sample.
-- **Parquet-native timestamps:** inferred `Timestamp(Second)` columns are promoted to
-  `Timestamp(Millisecond)` so non-Arrow readers (such as pandas or pyarrow) read them as timestamps
-  instead of bare `INT64` values.
-- **Explicit `schema`:**
-  - With `has_header: true`, header names must match `schema` in exact order (no missing, extra, or
-    reordered columns).
-  - With `has_header: false`, the column count must match `schema`; the first row is parsed as data
-    using the declared column names.
-  - Any value that cannot be parsed into its declared type fails with `Error::Runtime`.
-- **Empty vs. header-only files:** a completely empty CSV (0 columns) fails with `Error::Runtime`
-  (`empty CSV: no columns`). A header-only CSV (0 data rows) succeeds and writes a 0-row
-  `data.parquet`.
+- Compressed files (Snappy, LZ4, GZIP, ZSTD) are accepted; the output is rewritten uncompressed, without the
+  writer's metadata, so the same rows always give the same artifact.
+- `schema`, if given, is checked before reading the data.
 
-### `std/ingest.parquet`
+## Timestamps
 
-- **Normalized output:** compressed source files are decoded and rewritten as uncompressed
-  `data.parquet` with `created_by: "mallops-std"`.
-- **Metadata stripping:** source schema and field key-value metadata (such as `pandas` or `polars`
-  metadata) is stripped before writing, so identical rows from different writers produce
-  byte-identical Parquet artifacts.
-- **Schema check:** when `schema` is set, the source Parquet schema is checked before any batches
-  are read.
+All timestamps become UTC with millisecond precision. CSV accepts `2024-01-01T00:00:00Z`, `+02:00` offsets, a space
+instead of `T`, and plain dates; a value without an offset is read as UTC. Use `timestamp_format` for other layouts.
 
-!!! note "Blocking I/O and cancellation"
-    File reading, BLAKE3 hashing, and Parquet writing run on `tokio::task::spawn_blocking`.
-    `ctx.cancel()` is checked at run start and between record batches.
+## Remote files
+
+<!-- md:since 0.2.0 -->
+
+```yaml
+raw:
+  use: std/ingest.parquet
+  with:
+    path: https://data.example.com/exports/customers.parquet
+    auth_secret: DATA_API_AUTH     # MALLOPS_SECRET_DATA_API_AUTH="Bearer …"
+    max_bytes: 536870912           # 512 MiB
+```
+
+- **HTTPS**: `auth_secret` names a secret whose whole value is the `Authorization` header (`Bearer …`, `Basic …`).
+  It is not sent to another host after a redirect.
+- **S3, GCS, Azure**: credentials come from the usual environment variables or the machine identity, as for
+  [remote stores](store.md#remote-stores).
+- Not supported: URLs with user, query string or fragment (so no presigned URLs or SAS tokens), and HTTP servers that
+  do not send `Content-Length`.
 
 ## Cache
 
-Both blocks return `CachePolicy::Deterministic { extra_hash: Some(digest) }`, where `digest` is the
-streaming **BLAKE3** hash of the local file at `with.path`.
-
-!!! tip "Automatic invalidation on file edits"
-    Editing the file at `with.path` changes `extra_hash` and invalidates the cache key automatically
-    without changing `mallops.yaml`. Downstream blocks whose inputs depend on `dataset` re-run only
-    if the ingested `data.parquet` bytes change.
-
-If the file at `with.path` is missing or unreadable when computing the cache policy, `cache_policy`
-returns `Error::Runtime`.
+The block hashes the file content, so **editing the source file re-runs the pipeline** even if `mallops.yaml` does not change.
+A remote file is downloaded once per run, also when the result comes from the cache (to hash it).
+Changing the secret's value does not invalidate the cache.
 
 ## Errors
 
-| Situation | Error |
-|---|---|
-| Missing `path`, unknown field in `with:` or `schema`, unsupported `schema` type, or (CSV) `delimiter` that is non-ASCII, multi-character, `\n`, `\r`, or `"` | `Error::Config` (caught by `mallops validate`) |
-| Missing or unreadable source file (during `cache_policy` or `run`) | `Error::Runtime` |
-| Empty CSV file (`empty CSV: no columns`) | `Error::Runtime` |
-| Schema mismatch (wrong column names, order, count, or Parquet types) or unparseable CSV value | `Error::Runtime` |
-| Non-Parquet or corrupted Parquet file | `Error::Runtime` |
-| Cancellation via `ctx.cancel()` | `Error::Cancelled` |
+Configuration mistakes (unknown keys, `auth_secret` on plain HTTP, download options on a local path, invalid URL,
+`${secret:…}` in `with:`) are reported by `mallops validate`. A missing file, a failed download, a size or time limit,
+a schema mismatch or a value that does not parse fail at run time.

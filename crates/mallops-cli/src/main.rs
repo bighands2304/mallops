@@ -2,9 +2,13 @@
 //!
 //! `validate` and `graph` never execute blocks or spawn processes (SPEC §4.1).
 
+mod deploy;
+mod gc;
 mod inspect;
+mod models;
 mod noop;
 mod run;
+mod runs;
 mod serve;
 
 use std::path::{Path, PathBuf};
@@ -59,6 +63,24 @@ enum Cmd {
         #[command(subcommand)]
         cmd: BlocksCmd,
     },
+    /// Model registry: named models, numbered versions, stages.
+    Models {
+        #[command(subcommand)]
+        cmd: models::Cmd,
+    },
+    /// Past runs: list them or compare two.
+    Runs {
+        #[command(subcommand)]
+        cmd: runs::Cmd,
+    },
+    /// Manage deployments made by `std/deploy.*` blocks.
+    Deploy {
+        #[command(subcommand)]
+        cmd: deploy::Cmd,
+    },
+    /// Delete the artifacts no retained run, model version or deployment refers to (dry run unless
+    /// `--delete`).
+    Gc(gc::Args),
     /// Artifact store operations.
     Store {
         #[command(subcommand)]
@@ -85,18 +107,65 @@ pub(crate) enum GraphFormat {
     Dot,
 }
 
-/// Blocks available to the CLI: `core/noop` plus every standard block.
+/// Blocks available to the CLI without a pipeline (`blocks list`): the deploy blocks register
+/// but fail when run.
 pub(crate) fn registry() -> anyhow::Result<BlockRegistry> {
+    registry_with(None)
+}
+
+/// `core/noop`, every standard block and the deploy blocks; `pipeline` (file and its parsed
+/// config) tells the deploy blocks how to start `mallops serve` and where to keep their state.
+pub(crate) fn registry_with(
+    pipeline: Option<(&Path, &PipelineConfig)>,
+) -> anyhow::Result<BlockRegistry> {
     let mut r = BlockRegistry::new();
     r.register(Arc::new(noop::Noop::new()))?;
     mallops_std::register_std(&mut r)?;
+    mallops_std::deploy::register_deploy(&mut r, deploy::launcher(pipeline)?)?;
     Ok(r)
 }
 
-/// Parses `file` (with `${env:…}` interpolation) and validates it against [`registry`].
+/// Parses `file` (with `${env:…}` interpolation) and validates it against [`registry_with`].
 pub(crate) fn load(file: &Path) -> anyhow::Result<ValidatedPipeline> {
     let config = PipelineConfig::from_yaml_file(file, &|n| std::env::var(n).ok())?;
-    Ok(config.validate(&registry()?)?)
+    let registry = registry_with(Some((file, &config)))?;
+    Ok(config.validate(&registry)?)
+}
+
+/// `SIGHUP` stream; on non-Unix it never fires.
+pub(crate) struct Hangup(#[cfg(unix)] tokio::signal::unix::Signal);
+
+impl Hangup {
+    pub(crate) fn install() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        return tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).map(Self);
+        #[cfg(not(unix))]
+        Ok(Self())
+    }
+
+    pub(crate) async fn recv(&mut self) -> Option<()> {
+        #[cfg(unix)]
+        return self.0.recv().await;
+        #[cfg(not(unix))]
+        std::future::pending().await
+    }
+}
+
+/// Resolves on Ctrl-C or (Unix) SIGTERM. The SIGTERM handler is installed now (inside a tokio
+/// runtime), the Ctrl-C one only when the future is first polled.
+pub(crate) fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        #[cfg(unix)]
+        let term = term.recv();
+        #[cfg(not(unix))]
+        let term = std::future::pending::<Option<()>>();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term => {}
+        }
+    })
 }
 
 /// Formats an `anyhow` error chain without repeating causes already present in the preceding message.
@@ -142,6 +211,10 @@ fn main() -> ExitCode {
         Cmd::Blocks {
             cmd: BlocksCmd::List,
         } => inspect::blocks_list(),
+        Cmd::Models { cmd } => models::models(&cli.file, cmd),
+        Cmd::Runs { cmd } => runs::runs(&cli.file, cmd),
+        Cmd::Deploy { cmd } => deploy::deploy(&cli.file, cmd),
+        Cmd::Gc(args) => gc::gc(&cli.file, &args),
         Cmd::Store {
             cmd: StoreCmd::Verify { id },
         } => run::verify(&cli.file, &id),

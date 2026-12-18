@@ -1,5 +1,5 @@
-//! Ctrl-C during `mallops run` cancels the run and kills the `std/external` process group
-//! (issue #13).
+//! Ctrl-C, SIGTERM or SIGHUP during `mallops run` cancel the run and kill the `std/external`
+//! process group (issues #13, #156).
 
 #![cfg(unix)]
 
@@ -8,30 +8,9 @@ mod common;
 
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use common::{BIN, WorkDir};
-
-/// Polls `cond` every 50 ms until it holds or `limit` elapses.
-fn wait_until(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
-    let deadline = Instant::now() + limit;
-    while Instant::now() < deadline {
-        if cond() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    cond()
-}
-
-fn alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
-        .stderr(Stdio::null())
-        .status()
-        .unwrap()
-        .success()
-}
+use common::{BIN, WorkDir, alive, wait_until};
 
 fn read_pid(path: &Path) -> Option<String> {
     let pid = std::fs::read_to_string(path).ok()?;
@@ -41,6 +20,20 @@ fn read_pid(path: &Path) -> Option<String> {
 
 #[test]
 fn ctrl_c_cancels_run_and_kills_external_process_group() {
+    signal_cancels_run_and_kills_external_process_group("INT");
+}
+
+#[test]
+fn sigterm_cancels_run_and_kills_external_process_group() {
+    signal_cancels_run_and_kills_external_process_group("TERM");
+}
+
+#[test]
+fn sighup_cancels_run_and_kills_external_process_group() {
+    signal_cancels_run_and_kills_external_process_group("HUP");
+}
+
+fn signal_cancels_run_and_kills_external_process_group(signal: &str) {
     let wd = WorkDir::new();
     let pid_file = wd.path().join("grandchild.pid");
     // The pid file path is `$1` (quoted), written atomically so `read_pid` never sees it partial.
@@ -75,11 +68,11 @@ fn ctrl_c_cancels_run_and_kills_external_process_group() {
     }
     let grandchild = grandchild.unwrap();
 
-    let sigint = Command::new("kill")
-        .args(["-INT", &mallops.id().to_string()])
+    let sent = Command::new("kill")
+        .args([&format!("-{signal}"), &mallops.id().to_string()])
         .status()
         .unwrap();
-    assert!(sigint.success());
+    assert!(sent.success());
 
     let exited = wait_until(Duration::from_secs(10), || {
         mallops.try_wait().unwrap().is_some()
@@ -87,12 +80,12 @@ fn ctrl_c_cancels_run_and_kills_external_process_group() {
     if !exited {
         let _ = mallops.kill();
         let _ = Command::new("kill").args(["-9", &grandchild]).status();
-        panic!("mallops did not exit within 10 s of SIGINT");
+        panic!("mallops did not exit within 10 s of SIG{signal}");
     }
     let out = mallops.wait_with_output().unwrap();
-    assert_ne!(
+    assert_eq!(
         out.status.code(),
-        Some(0),
+        Some(1),
         "stdout:\n{}",
         String::from_utf8_lossy(&out.stdout)
     );
@@ -105,6 +98,6 @@ fn ctrl_c_cancels_run_and_kills_external_process_group() {
     let dead = wait_until(Duration::from_secs(5), || !alive(&grandchild));
     if !dead {
         let _ = Command::new("kill").args(["-9", &grandchild]).status();
-        panic!("grandchild {grandchild} survived Ctrl-C");
+        panic!("grandchild {grandchild} survived SIG{signal}");
     }
 }

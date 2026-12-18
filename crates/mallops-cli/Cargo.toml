@@ -18,11 +18,19 @@ path = "src/main.rs"
 [lints]
 workspace = true
 
+[features]
+# Release binaries are built without extra flags (`build-binaries.yml`), so remote stores are default.
+default = ["store-remote", "ingest-remote"]
+# `store: { kind: object, path: "s3://…" }` (also `gs://`, `az://`).
+store-remote = ["mallops-std/store-s3", "mallops-std/store-gcs", "mallops-std/store-azure"]
+# `path: "https://…"` (also `http://`, `s3://`, `gs://`, `az://`) in `std/ingest.csv` and `std/ingest.parquet`.
+ingest-remote = ["mallops-std/ingest-remote", "store-remote"]
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
-mallops-core = { path = "../mallops-core", version = "0.1.0" }
-mallops-std = { path = "../mallops-std", version = "0.1.0", features = ["external", "train-smartcore", "evaluate", "predict-smartcore", "predict-external", "package", "serve-http", "validate", "predict-batch"] }
+mallops-core = { path = "../mallops-core", version = "0.2.0" }
+mallops-std = { path = "../mallops-std", version = "0.2.0", features = ["external", "train-smartcore", "evaluate", "explain", "predict-smartcore", "predict-external", "predict-onnx", "package", "serve-grpc", "deploy-local", "deploy-docker", "validate", "predict-batch", "predict-forecast", "join", "lineage-sqlite", "lineage-openlineage", "lineage-mlflow"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }

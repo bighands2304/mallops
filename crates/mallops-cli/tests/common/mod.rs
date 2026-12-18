@@ -3,6 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -96,7 +97,150 @@ pub fn stderr(out: &Output) -> String {
     String::from_utf8_lossy(&out.stderr).into_owned()
 }
 
+/// Runs the CLI in `wd`, asserting exit code 0, and returns stdout.
+#[allow(dead_code)] // used by gc.rs and models.rs
+pub fn ok(wd: &WorkDir, args: &[&str]) -> String {
+    let out = run_cli(wd.path(), args);
+    assert!(out.status.success(), "{args:?}: {}", stderr(&out));
+    stdout(&out)
+}
+
 #[allow(dead_code)] // used by ingest.rs
 pub fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).expect("json file must exist")).unwrap()
+}
+
+/// Starts `mallops serve --port 0` in `cwd` and returns the child with the served package id and
+/// `host:port`, read from its `serving <id> on http://<addr>` line.
+#[cfg(unix)]
+#[allow(dead_code)] // used by serve.rs
+pub fn spawn_serve(cwd: &Path) -> (std::process::Child, String, String) {
+    use std::io::{BufRead as _, BufReader};
+    use std::process::Stdio;
+
+    let mut child = Command::new(BIN)
+        .current_dir(cwd)
+        .args(["serve", "--port", "0"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let (id, addr) = line
+        .trim()
+        .strip_prefix("serving ")
+        .and_then(|r| r.split_once(" on http://"))
+        .unwrap_or_else(|| panic!("stdout: {line:?}"));
+    let (id, addr) = (id.to_owned(), addr.to_owned());
+    (child, id, addr)
+}
+
+/// Sends a raw HTTP request to `addr` and returns the whole response.
+#[cfg(unix)]
+#[allow(dead_code)] // used by serve.rs
+pub fn http(addr: &str, req: &str) -> String {
+    use std::io::{Read as _, Write as _};
+
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(req.as_bytes()).unwrap();
+    let mut res = String::new();
+    s.read_to_string(&mut res).unwrap();
+    res
+}
+
+/// Synthetic binary-classification CSV whose `x1` column is offset by `shift`.
+#[allow(dead_code)] // used by gc.rs, models.rs and deploy*.rs
+pub fn csv_shift(shift: f64) -> String {
+    let mut s = String::from("x1,x2,y\n");
+    for i in 0..40 {
+        let y = i % 2;
+        s += &format!(
+            "{},{},{y}\n",
+            f64::from(y) * 2.0 + f64::from(i) / 40.0 + shift,
+            f64::from(i % 7) / 7.0
+        );
+    }
+    s
+}
+
+/// Training data of the deploy tests; `extra` adds a row (another package).
+#[allow(dead_code)] // used by deploy*.rs
+pub fn csv(extra: bool) -> String {
+    let mut s = csv_shift(0.0);
+    if extra {
+        s += "0.5,0.5,1\n";
+    }
+    s
+}
+
+/// Polls `cond` every 50 ms until it holds or `limit` elapses.
+#[allow(dead_code)] // used by ctrl_c.rs and deploy.rs
+pub fn wait_until(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
+    let deadline = Instant::now() + limit;
+    while Instant::now() < deadline {
+        if cond() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    cond()
+}
+
+/// Returns whether process `pid` exists (`kill -0`).
+#[cfg(unix)]
+#[allow(dead_code)] // used by ctrl_c.rs and deploy.rs
+pub fn alive(pid: impl std::fmt::Display) -> bool {
+    Command::new("kill")
+        .args(["-0", &pid.to_string()])
+        .stderr(std::process::Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+/// A TCP port nobody listens on (right now).
+#[allow(dead_code)] // used by deploy*.rs
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// Pipeline up to `std/package` plus the `deploy` block `deploy_with` (its `use:` and `with:`).
+#[allow(dead_code)] // used by deploy*.rs
+pub fn deploy_pipeline(deploy_with: &str) -> String {
+    format!(
+        r#"version: 1
+name: deploy-e2e
+blocks:
+  raw: {{ use: std/ingest.csv, with: {{ path: d.csv }} }}
+  features:
+    use: std/preprocess.tabular
+    in: {{ data: raw.dataset }}
+    with: {{ target: y, steps: [ {{ split: {{ test: 0.25, seed: 1 }} }} ] }}
+  model:
+    use: std/train.smartcore
+    in: {{ train: features.train }}
+    with: {{ algorithm: logistic_regression, target: y }}
+  package:
+    use: std/package
+    in: {{ model: model.model, preprocess: features.transform }}
+  deploy:
+    in: {{ package: package.package }}
+    {deploy_with}
+"#
+    )
+}
+
+/// The record of deployment `t` in `wd`.
+#[allow(dead_code)] // used by deploy*.rs
+pub fn deploy_record(wd: &WorkDir) -> Value {
+    let b = std::fs::read(wd.path().join(".mallops-deploy/t.json")).unwrap();
+    serde_json::from_slice(&b).unwrap()
 }

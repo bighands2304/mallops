@@ -1,0 +1,22 @@
+version: 1
+name: python-sdk
+store: { path: .mallops/python-sdk }
+blocks:
+  make:
+    use: std/external
+    with:
+      command: ["python3", "./make.py"]
+      inputs: {}
+      outputs: { data: dataset }
+      params: { rows: 5 }
+      env: [PYTHONPATH]
+      watch_files: [make.py]
+  stats:
+    use: std/external
+    in: { data: make.data }
+    with:
+      command: ["python3", "./stats.py"]
+      inputs: { data: dataset }
+      outputs: { metrics: metrics }
+      env: [PYTHONPATH]
+      watch_files: [stats.py]

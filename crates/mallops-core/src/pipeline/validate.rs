@@ -1,6 +1,5 @@
 //! The single-pass pipeline validator behind [`PipelineConfig::validate`].
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ValidatedNode, ValidatedPipeline};
@@ -47,6 +46,14 @@ fn split_ref(r: &str) -> Option<(&str, &str)> {
         .filter(|(n, p)| !n.is_empty() && !p.is_empty())
 }
 
+/// Node ids are `[A-Za-z0-9_-]+`: no `.` (it separates `<node>.<output>`), no spaces.
+fn is_valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
 fn describe(p: &Port) -> String {
     format!(
         "kind `{}`, formats {:?}, flavors {:?}",
@@ -54,28 +61,6 @@ fn describe(p: &Port) -> String {
         p.formats,
         p.flavors
     )
-}
-
-/// Which of `kind`/`format`/`flavor` make `input` reject `output` (empty if it accepts).
-fn mismatches(input: &Port, output: &Port) -> Vec<&'static str> {
-    if input.accepts(output) {
-        return Vec::new();
-    }
-    if input.kind != output.kind {
-        return vec!["kind"];
-    }
-    // same rule as `Port::accepts`: empty accepted list = any, empty produced never satisfies.
-    let bad = |acc: &[Cow<'static, str>], prod: &[Cow<'static, str>]| {
-        !acc.is_empty() && (prod.is_empty() || !prod.iter().all(|p| acc.contains(p)))
-    };
-    let mut dims = Vec::new();
-    if bad(&input.formats, &output.formats) {
-        dims.push("format");
-    }
-    if bad(&input.flavors, &output.flavors) {
-        dims.push("flavor");
-    }
-    dims
 }
 
 /// Returns the strongly connected component of `n` (reachable both ways) in `adj`.
@@ -115,6 +100,13 @@ impl PipelineConfig {
         // 1. blocks, `with:` config and ports.
         let mut ok: BTreeMap<&str, Resolved> = BTreeMap::new();
         for (id, cfg) in &self.blocks {
+            if !is_valid_id(id) {
+                errs.push(ValidationError::new(
+                    format!("blocks.{id}"),
+                    format!("invalid node id `{id}`: use only letters, digits, `_` and `-`"),
+                ));
+                continue;
+            }
             let Some(block) = registry.get(&cfg.r#use) else {
                 errs.push(ValidationError::new(
                     format!("blocks.{id}.use"),
@@ -186,7 +178,7 @@ impl PipelineConfig {
                     continue;
                 };
                 if let Some((_, Some(inp))) = input {
-                    let dims = mismatches(inp, output);
+                    let dims = inp.mismatches(output);
                     if !dims.is_empty() {
                         errs.push(ValidationError::new(
                             path,
@@ -300,6 +292,19 @@ impl PipelineConfig {
                         }
                     }
                 }
+            }
+        }
+
+        // 5. register.
+        if let Some(reg) = &self.register {
+            if self.serve.is_none() {
+                errs.push(ValidationError::new(
+                    "register",
+                    "needs a `serve:` section (its package is the one registered)",
+                ));
+            }
+            if let Err(e) = crate::models::validate_name(&reg.model) {
+                errs.push(ValidationError::new("register.model", e.to_string()));
             }
         }
 
@@ -518,7 +523,9 @@ mod tests {
                 package: p.into(),
                 host: "h".into(),
                 port: 1,
+                transport: Default::default(),
             }),
+            register: None,
         }
     }
 
@@ -539,6 +546,18 @@ mod tests {
             .find(|e| e.path == path)
             .unwrap()
             .message
+    }
+
+    #[test]
+    fn validate_rejects_invalid_node_ids() {
+        for bad in ["prep.v2", "a b", ""] {
+            let p = pipe(vec![(bad, node("t/src", &[]))], None);
+            let path = format!("blocks.{bad}");
+            assert_eq!(paths(&p), std::slice::from_ref(&path), "id `{bad}`");
+            assert!(msg(&p, &path).contains("invalid node id"), "id `{bad}`");
+        }
+        let p = pipe(vec![("Prep_1-b", node("t/src", &[]))], None);
+        assert!(p.validate(&registry()).is_ok());
     }
 
     #[test]
@@ -837,6 +856,23 @@ mod tests {
             None,
         );
         assert_eq!(paths(&p), ["blocks.f.with", "blocks.n.use"]);
+    }
+
+    #[test]
+    fn validate_register_needs_serve_and_valid_name() {
+        use crate::config::RegisterConfig;
+        let nodes = || vec![("pkg", node("t/pkg", &[]))];
+        let reg = |m: &str| Some(RegisterConfig { model: m.into() });
+        let mut p = pipe(nodes(), None);
+        p.register = reg("churn");
+        let e = errors(&p);
+        assert!(e.iter().any(|e| e.path == "register"), "{e:?}");
+        let mut p = pipe(nodes(), Some("pkg.out"));
+        p.register = reg("Bad Name");
+        let e = errors(&p);
+        assert!(e.iter().any(|e| e.path == "register.model"), "{e:?}");
+        p.register = reg("churn");
+        assert!(p.validate(&registry()).is_ok());
     }
 
     #[test]

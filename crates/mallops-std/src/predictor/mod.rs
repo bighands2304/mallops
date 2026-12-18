@@ -5,6 +5,8 @@
 pub mod conformance;
 #[cfg(feature = "predict-external")]
 pub mod external;
+#[cfg(feature = "predict-onnx")]
+pub mod onnx;
 #[cfg(feature = "predict-smartcore")]
 pub mod smartcore;
 
@@ -14,6 +16,8 @@ use mallops_core::{Artifact, BoxFuture, Error};
 
 #[cfg(feature = "predict-external")]
 pub use external::ExternalPythonPredictor;
+#[cfg(feature = "predict-onnx")]
+pub use onnx::OnnxPredictor;
 #[cfg(feature = "predict-smartcore")]
 pub use smartcore::SmartcorePredictor;
 
@@ -147,7 +151,211 @@ pub fn register_std_predictors(registry: &mut PredictorRegistry) -> Result<(), E
     registry.register(Arc::new(SmartcorePredictor::new()))?;
     #[cfg(feature = "predict-external")]
     registry.register(Arc::new(ExternalPythonPredictor::new()))?;
+    #[cfg(feature = "predict-onnx")]
+    registry.register(Arc::new(OnnxPredictor::new()))?;
     Ok(())
+}
+
+/// Resolves the predictor for `artifact`'s `flavor` under a block's trusted-pipeline policy
+/// (ADR-0007 D7: code-executing flavors are allowed).
+#[cfg(any(feature = "evaluate", feature = "predict-batch"))]
+pub(crate) fn resolve_for_block(
+    registry: &PredictorRegistry,
+    artifact: &Artifact,
+) -> Result<Arc<dyn Predictor>, Error> {
+    let flavor = artifact.manifest().flavor.as_deref().ok_or_else(|| {
+        Error::Runtime(format!(
+            "{} artifact has no `flavor`",
+            artifact.manifest().kind
+        ))
+    })?;
+    // The pipeline is trusted at run time (ADR-0007 D7): code-executing flavors allowed.
+    registry.get(flavor, true)
+}
+
+/// Reads one prediction input as a feature row in `features` order: a JSON object with exactly
+/// those keys, each a finite number or a boolean (`true` = `1.0`); anything else is an
+/// [`Error::Runtime`].
+#[cfg(any(feature = "predict-smartcore", feature = "predict-onnx"))]
+pub(crate) fn feature_row(features: &[String], input: PredictInput) -> Result<Vec<f64>, Error> {
+    let map = match input {
+        PredictInput::Json(serde_json::Value::Object(map)) => map,
+        PredictInput::Json(_) => {
+            return Err(Error::Runtime(
+                "predictor expects a JSON object of feature values".into(),
+            ));
+        }
+        _ => {
+            return Err(Error::Runtime("predictor expects JSON input".into()));
+        }
+    };
+    let row = features
+        .iter()
+        .map(|name| {
+            let raw = map
+                .get(name)
+                .ok_or_else(|| Error::Runtime(format!("missing feature `{name}`")))?;
+            raw.as_f64()
+                .or_else(|| raw.as_bool().map(f64::from))
+                .filter(|v| v.is_finite())
+                .ok_or_else(|| {
+                    Error::Runtime(format!(
+                        "feature `{name}` must be a finite number or boolean"
+                    ))
+                })
+        })
+        .collect::<Result<Vec<f64>, Error>>()?;
+    if map.len() != features.len() {
+        let extra = map
+            .keys()
+            .find(|k| !features.iter().any(|f| f == *k))
+            .map_or("<unknown>", String::as_str);
+        return Err(Error::Runtime(format!("unexpected feature `{extra}`")));
+    }
+    Ok(row)
+}
+
+/// The `probabilities` key of a class: its string form.
+#[cfg(any(feature = "predict-smartcore", feature = "predict-onnx"))]
+pub(crate) fn class_key(class: &serde_json::Value) -> String {
+    class
+        .as_str()
+        .map_or_else(|| class.to_string(), str::to_owned)
+}
+
+#[cfg(any(
+    feature = "predict-external",
+    feature = "predict-smartcore",
+    feature = "predict-onnx"
+))]
+/// Errors unless `manifest` describes a model whose flavor is one of `flavors`.
+pub(crate) fn expect_model(
+    manifest: &mallops_core::Manifest,
+    flavors: &[&str],
+) -> Result<(), Error> {
+    if manifest.kind != mallops_core::ArtifactKind::Model {
+        return Err(Error::Config(format!(
+            "expected a model artifact, got `{}`",
+            manifest.kind
+        )));
+    }
+    if !manifest
+        .flavor
+        .as_deref()
+        .is_some_and(|f| flavors.contains(&f))
+    {
+        return Err(Error::Config(format!(
+            "unsupported flavor {:?}",
+            manifest.flavor
+        )));
+    }
+    Ok(())
+}
+
+/// `v` as a JSON number; non-finite values are an [`Error::Runtime`].
+#[cfg(any(feature = "predict-smartcore", feature = "predict-onnx"))]
+pub(crate) fn number(v: f64) -> Result<serde_json::Value, Error> {
+    serde_json::Number::from_f64(v)
+        .map(serde_json::Value::Number)
+        .ok_or_else(|| Error::Runtime("prediction produced a non-finite value".into()))
+}
+
+/// `dir/<preferred>` if it exists, else the only regular file in `payload_dir`.
+#[cfg(any(feature = "predict-external", feature = "predict-onnx"))]
+pub(crate) fn model_file(dir: &Path, preferred: &str) -> Result<std::path::PathBuf, Error> {
+    let path = dir.join(preferred);
+    if path.is_file() {
+        return Ok(path);
+    }
+    let io = |e: std::io::Error| Error::Runtime(format!("{}: {e}", dir.display()));
+    let files: Vec<std::path::PathBuf> = std::fs::read_dir(dir)
+        .map_err(io)?
+        .filter_map(|e| e.ok().map(|e| e.path()).filter(|p| p.is_file()))
+        .collect();
+    <[std::path::PathBuf; 1]>::try_from(files)
+        .map(|[f]| f)
+        .map_err(|files| {
+            Error::Runtime(format!(
+                "{}: expected {preferred} or exactly one file, found {} files",
+                dir.display(),
+                files.len()
+            ))
+        })
+}
+
+/// Runs the CPU-bound `f` on tokio's blocking pool, so a prediction never stalls an async worker.
+#[cfg(any(feature = "predict-onnx", feature = "predict-smartcore"))]
+pub(crate) async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> Result<T, Error> + Send + 'static,
+) -> Result<T, Error> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| Error::Runtime(format!("blocking task failed: {e}")))?
+}
+
+/// Asserts that `predict` and `predict_batch` of the model `load` returns run on tokio's blocking
+/// pool: with its only thread busy, neither can finish on the calling task.
+#[cfg(all(test, any(feature = "predict-onnx", feature = "predict-smartcore")))]
+pub(crate) fn assert_predicts_off_the_runtime(
+    load: BoxFuture<'_, Result<Box<dyn LoadedPredictor>, Error>>,
+    input: PredictInput,
+) {
+    use std::task::{Context, Poll, Waker};
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    rt.block_on(async {
+        let loaded = load.await.unwrap();
+        for batch in [false, true] {
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let gate = tokio::task::spawn_blocking(move || rx.recv());
+            let mut fut: BoxFuture<'_, Result<(), Error>> = if batch {
+                Box::pin(async { loaded.predict_batch(vec![input.clone()]).await.map(drop) })
+            } else {
+                Box::pin(async { loaded.predict(input.clone()).await.map(drop) })
+            };
+            let pending = fut.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert!(
+                matches!(pending, Poll::Pending),
+                "batch={batch}: ran on the caller"
+            );
+            tx.send(()).unwrap();
+            gate.await.unwrap().unwrap();
+            fut.await.unwrap();
+        }
+    });
+}
+
+/// Names in `io_schema.input` (strings, or `{"name", "type"}` objects), `None` when the manifest
+/// declares no input. The single parser: a malformed `input` is an error, not "no input".
+#[cfg(any(
+    feature = "predict-external",
+    feature = "predict-onnx",
+    feature = "evaluate",
+    feature = "predict-batch",
+    all(feature = "serve-http", feature = "preprocess-tabular")
+))]
+pub(crate) fn feature_names(
+    io_schema: Option<&serde_json::Value>,
+) -> Result<Option<Vec<String>>, Error> {
+    let Some(input) = io_schema.and_then(|s| s.get("input")) else {
+        return Ok(None);
+    };
+    let bad = |why: String| Error::Runtime(format!("io_schema.input {why}"));
+    input
+        .as_array()
+        .ok_or_else(|| bad("must be a list of names or {\"name\", \"type\"}".into()))?
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            f.as_str()
+                .or_else(|| f.get("name")?.as_str())
+                .map(str::to_owned)
+                .ok_or_else(|| bad(format!("element {i} has no name")))
+        })
+        .collect::<Result<_, _>>()
+        .map(Some)
 }
 
 /// Predictions parsed from the predictor's outputs.
@@ -310,7 +518,8 @@ mod tests {
         let second = register_std_predictors(&mut r);
         if cfg!(any(
             feature = "predict-smartcore",
-            feature = "predict-external"
+            feature = "predict-external",
+            feature = "predict-onnx"
         )) {
             assert!(matches!(second, Err(Error::Validation(_))), "{second:?}");
         } else {

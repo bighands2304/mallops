@@ -1,7 +1,8 @@
 //! `run` (with `runs/latest.json`) and `store verify` (task 10.2).
 
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
 
@@ -11,6 +12,8 @@ use mallops_core::{
     ArtifactId, ArtifactStore, CancelSource, JsonSink, LineageSink, LocalStore, MemoryStore,
     RelPath, RunSummary, Runtime, RuntimeConfig, Status, ValidatedPipeline,
 };
+use mallops_core::{EnvSecretProvider, SecretProvider};
+use mallops_std::{MlflowSink, OpenLineageSink, SqliteSink};
 
 /// Store metadata key of the latest successful run pointer (SPEC §4.1, ARCHITECTURE §6.1).
 pub(crate) const LATEST_PATH: &str = "runs/latest.json";
@@ -18,33 +21,235 @@ pub(crate) const LATEST_PATH: &str = "runs/latest.json";
 /// Schema version of `runs/latest.json`.
 const LATEST_DOC_VERSION: u32 = 1;
 
+pub(crate) const NO_RUN: &str = "no successful run: run `mallops run` first";
+
+/// Parses the content of `runs/latest.json`, if any.
+pub(crate) fn parse_latest(bytes: Option<&[u8]>) -> anyhow::Result<Option<serde_json::Value>> {
+    bytes
+        .map(serde_json::from_slice)
+        .transpose()
+        .context("cannot parse runs/latest.json")
+}
+
+/// Reads output `reference` of `latest` (parsed `runs/latest.json`) if it belongs to pipeline
+/// `name`.
+pub(crate) fn latest_package(
+    name: &str,
+    reference: &str,
+    latest: Option<&serde_json::Value>,
+) -> anyhow::Result<ArtifactId> {
+    let doc = latest.context(NO_RUN)?;
+    if doc["pipeline"] != name {
+        anyhow::bail!(NO_RUN);
+    }
+    let (block, port) = reference
+        .split_once('.')
+        .with_context(|| format!("invalid serve.package `{reference}`"))?;
+    let id = doc["outputs"][block][port]
+        .as_str()
+        .with_context(|| format!("runs/latest.json has no output `{reference}`"))?;
+    id.parse()
+        .with_context(|| format!("invalid artifact id `{id}` in runs/latest.json"))
+}
+
 enum StoreKind {
     Local,
     Memory,
+    /// Remote object store addressed by a URL in `store.path` (`s3://`, `gs://`, `az://`).
+    #[cfg(feature = "store-remote")]
+    Object,
 }
 
 fn parse_store_kind(kind: &str) -> anyhow::Result<StoreKind> {
     match kind {
         "local" => Ok(StoreKind::Local),
         "memory" => Ok(StoreKind::Memory),
-        other => anyhow::bail!("unsupported store kind `{other}` (supported: `local`, `memory`)"),
+        #[cfg(feature = "store-remote")]
+        "object" => Ok(StoreKind::Object),
+        #[cfg(not(feature = "store-remote"))]
+        "object" => anyhow::bail!(
+            "store kind `object` needs a `mallops` built with the `store-remote` feature"
+        ),
+        other => anyhow::bail!(
+            "unsupported store kind `{other}` (supported: `local`, `memory`, `object`)"
+        ),
     }
 }
 
-fn parse_lineage_sinks(lineage: &LineageConfig) -> anyhow::Result<usize> {
-    match lineage {
-        LineageConfig::Off => Ok(0),
-        LineageConfig::Sinks(sinks) => {
-            for sink in sinks {
-                if sink.sink != "json" {
-                    anyhow::bail!(
-                        "unsupported lineage sink `{}` (supported: `json`)",
-                        sink.sink
-                    );
-                }
-            }
-            Ok(sinks.len())
+/// A validated lineage sink of `mallops.yaml`.
+enum SinkKind {
+    Json,
+    /// SQLite database, relative to the pipeline directory.
+    Sqlite(PathBuf),
+    /// OpenLineage HTTP endpoint; the secret is resolved only when the sink is built.
+    OpenLineage {
+        url: String,
+        namespace: String,
+        api_key_secret: Option<String>,
+        timeout_secs: u64,
+    },
+    /// MLflow tracking server; the token secret is resolved only when the sink is built.
+    Mlflow {
+        tracking_uri: String,
+        experiment: String,
+        token_secret: Option<String>,
+        timeout_secs: u64,
+    },
+}
+
+/// `with` of sink `sink` as a map (null is empty); keys outside `allowed` are errors.
+fn with_map(sink: &str, with: &serde_json::Value, allowed: &[&str]) -> anyhow::Result<WithMap> {
+    let map = match with {
+        serde_json::Value::Null => serde_json::Map::new(),
+        serde_json::Value::Object(map) => map.clone(),
+        _ => anyhow::bail!("lineage sink `{sink}`: `with` must be a mapping"),
+    };
+    if let Some(key) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        let supported = allowed.join("`, `");
+        anyhow::bail!("lineage sink `{sink}`: unknown key `with.{key}` (supported: `{supported}`)");
+    }
+    Ok(map)
+}
+
+type WithMap = serde_json::Map<String, serde_json::Value>;
+
+/// String option `with.<key>` of sink `sink`, if set.
+fn opt_str(sink: &str, map: &WithMap, key: &str) -> anyhow::Result<Option<String>> {
+    match map.get(key) {
+        None => Ok(None),
+        Some(serde_json::Value::String(s)) => Ok(Some(s.clone())),
+        Some(_) => anyhow::bail!("lineage sink `{sink}`: `{key}` must be a string"),
+    }
+}
+
+/// Required string option `with.<key>` of sink `sink`.
+fn req_str(sink: &str, map: &WithMap, key: &str) -> anyhow::Result<String> {
+    opt_str(sink, map, key)?.with_context(|| format!("lineage sink `{sink}`: needs `with.{key}`"))
+}
+
+/// Secret name `with.<key>` of sink `sink`, if set; never read here, never empty.
+fn secret_name(sink: &str, map: &WithMap, key: &str) -> anyhow::Result<Option<String>> {
+    let name = opt_str(sink, map, key)?;
+    if name.as_deref().is_some_and(|k| k.trim().is_empty()) {
+        anyhow::bail!("lineage sink `{sink}`: `{key}` must not be empty");
+    }
+    Ok(name)
+}
+
+/// `with.timeout_secs` of sink `sink`, default 5.
+fn timeout_secs(sink: &str, map: &WithMap) -> anyhow::Result<u64> {
+    match map.get("timeout_secs") {
+        None => Ok(5),
+        Some(v) => v.as_u64().with_context(|| {
+            format!("lineage sink `{sink}`: `timeout_secs` must be a positive integer")
+        }),
+    }
+}
+
+/// `sink: openlineage` options; unknown keys and invalid values are errors, the secret is not read.
+fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
+    const SINK: &str = "openlineage";
+    let map = with_map(
+        SINK,
+        with,
+        &["url", "namespace", "api_key_secret", "timeout_secs"],
+    )?;
+    let url = req_str(SINK, &map, "url")?;
+    let namespace = opt_str(SINK, &map, "namespace")?.unwrap_or_else(|| "mallops".into());
+    let api_key_secret = secret_name(SINK, &map, "api_key_secret")?;
+    let timeout_secs = timeout_secs(SINK, &map)?;
+    OpenLineageSink::check_config(&url, &namespace, timeout_secs, api_key_secret.is_some())
+        .map_err(|e| anyhow::anyhow!("lineage sink `{SINK}`: {e}"))?;
+    Ok(SinkKind::OpenLineage {
+        url,
+        namespace,
+        api_key_secret,
+        timeout_secs,
+    })
+}
+
+/// `sink: mlflow` options; unknown keys and invalid values are errors, the secret is not read.
+fn parse_mlflow(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<SinkKind> {
+    const SINK: &str = "mlflow";
+    let map = with_map(
+        SINK,
+        with,
+        &["tracking_uri", "experiment", "token_secret", "timeout_secs"],
+    )?;
+    let tracking_uri = req_str(SINK, &map, "tracking_uri")?;
+    let experiment = opt_str(SINK, &map, "experiment")?.unwrap_or_else(|| cfg.name.clone());
+    let token_secret = secret_name(SINK, &map, "token_secret")?;
+    let timeout_secs = timeout_secs(SINK, &map)?;
+    MlflowSink::check_config(
+        &tracking_uri,
+        &experiment,
+        timeout_secs,
+        token_secret.is_some(),
+    )
+    .map_err(|e| anyhow::anyhow!("lineage sink `{SINK}`: {e}"))?;
+    Ok(SinkKind::Mlflow {
+        tracking_uri,
+        experiment,
+        token_secret,
+        timeout_secs,
+    })
+}
+
+/// Database path of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
+fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
+    let path = opt_str("sqlite", &with_map("sqlite", with, &["path"])?, "path")?;
+    match path {
+        Some(path) if path.contains("${secret:") => {
+            anyhow::bail!("lineage sink `sqlite`: `path` cannot reference a secret")
         }
+        Some(path) if path.trim().is_empty() => {
+            anyhow::bail!("lineage sink `sqlite`: `path` must not be empty")
+        }
+        Some(path) => Ok(PathBuf::from(path)),
+        None if matches!(parse_store_kind(&cfg.store.kind)?, StoreKind::Local) => {
+            Ok(Path::new(&cfg.store.path).join("lineage.db"))
+        }
+        None => {
+            anyhow::bail!("lineage sink `sqlite` needs `with.path` when the store is not `local`")
+        }
+    }
+}
+
+/// Where `mallops <command>` reads lineage events from: `Some(path)` is the `sqlite` sink (relative
+/// to the pipeline directory), `None` the `json` sink in the store. Only these two sinks are
+/// looked at (remote sinks are neither validated nor built); `sqlite` wins over `json`.
+pub(crate) fn events_source(
+    cfg: &PipelineConfig,
+    command: &str,
+) -> anyhow::Result<Option<PathBuf>> {
+    let sinks = match &cfg.lineage {
+        LineageConfig::Sinks(sinks) => sinks.as_slice(),
+        _ => &[],
+    };
+    if let Some(sink) = sinks.iter().find(|s| s.sink == "sqlite") {
+        return parse_sqlite_path(cfg, &sink.with).map(Some);
+    }
+    if sinks.iter().any(|s| s.sink == "json") {
+        return Ok(None);
+    }
+    anyhow::bail!("mallops {command} needs a `json` or `sqlite` lineage sink")
+}
+
+fn parse_lineage_sinks(cfg: &PipelineConfig) -> anyhow::Result<Vec<SinkKind>> {
+    match &cfg.lineage {
+        LineageConfig::Off => Ok(Vec::new()),
+        LineageConfig::Sinks(sinks) => sinks
+            .iter()
+            .map(|sink| match sink.sink.as_str() {
+                "json" => Ok(SinkKind::Json),
+                "sqlite" => parse_sqlite_path(cfg, &sink.with).map(SinkKind::Sqlite),
+                "openlineage" => parse_openlineage(&sink.with),
+                "mlflow" => parse_mlflow(cfg, &sink.with),
+                other => anyhow::bail!(
+                    "unsupported lineage sink `{other}` (supported: `json`, `sqlite`, `openlineage`, `mlflow`)"
+                ),
+            })
+            .collect(),
         _ => anyhow::bail!("unsupported lineage configuration"),
     }
 }
@@ -52,7 +257,17 @@ fn parse_lineage_sinks(lineage: &LineageConfig) -> anyhow::Result<usize> {
 /// Verifies that the store kind and lineage sinks configured in `cfg` are supported by the CLI.
 pub(crate) fn check_backends(cfg: &PipelineConfig) -> anyhow::Result<()> {
     parse_store_kind(&cfg.store.kind)?;
-    parse_lineage_sinks(&cfg.lineage)?;
+    parse_lineage_sinks(cfg)?;
+    Ok(())
+}
+
+/// Fails with `<what> needs a persistent store` for `memory` stores (also `object` on `memory://`).
+pub(crate) fn require_persistent(cfg: &PipelineConfig, what: &str) -> anyhow::Result<()> {
+    if cfg.store.kind == "memory"
+        || (cfg.store.kind == "object" && cfg.store.path.starts_with("memory://"))
+    {
+        anyhow::bail!("{what} needs a persistent store");
+    }
     Ok(())
 }
 
@@ -71,6 +286,10 @@ pub(crate) fn open_store(
     match parse_store_kind(&cfg.store.kind)? {
         StoreKind::Local => Ok(Arc::new(LocalStore::new(base.join(&cfg.store.path))?)),
         StoreKind::Memory => Ok(Arc::new(MemoryStore::new())),
+        #[cfg(feature = "store-remote")]
+        StoreKind::Object => Ok(Arc::new(mallops_std::store::ObjectArtifactStore::from_url(
+            &cfg.store.path,
+        )?)),
     }
 }
 
@@ -88,14 +307,74 @@ pub(crate) fn open_existing_store(
     open_store(base, cfg)
 }
 
+/// Node id to `with:` as written in the YAML (`${env:…}` and `${secret:…}` literal), the node
+/// params sent to MLflow. The `${env:…}` values used in `with:` travel separately, as run params.
+fn raw_params(raw: &PipelineConfig) -> Vec<(String, serde_json::Value)> {
+    raw.blocks
+        .iter()
+        .map(|(id, b)| (id.clone(), b.with.clone()))
+        .collect()
+}
+
 fn build_lineage(
     cfg: &PipelineConfig,
+    raw: &PipelineConfig,
+    env: &BTreeMap<String, String>,
     store: &Arc<dyn ArtifactStore>,
 ) -> anyhow::Result<Vec<Arc<dyn LineageSink>>> {
-    let count = parse_lineage_sinks(&cfg.lineage)?;
-    Ok((0..count)
-        .map(|_| Arc::new(JsonSink::new(Arc::clone(store))) as Arc<dyn LineageSink>)
-        .collect())
+    parse_lineage_sinks(cfg)?
+        .into_iter()
+        .map(|kind| match kind {
+            SinkKind::Json => {
+                Ok(Arc::new(JsonSink::new(Arc::clone(store))) as Arc<dyn LineageSink>)
+            }
+            SinkKind::Sqlite(path) => SqliteSink::open(&path)
+                .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
+                .map_err(|e| anyhow::anyhow!("lineage sink sqlite: {}: {e}", path.display())),
+            SinkKind::OpenLineage {
+                url,
+                namespace,
+                api_key_secret,
+                timeout_secs,
+            } => api_key_secret
+                .map(|name| EnvSecretProvider.get(&name))
+                .transpose()
+                .and_then(|key| {
+                    OpenLineageSink::new(&url, &namespace, &cfg.name, key.as_ref(), timeout_secs)
+                })
+                .map(|sink| Arc::new(sink) as Arc<dyn LineageSink>)
+                .map_err(|e| anyhow::anyhow!("lineage sink openlineage: {e}")),
+            SinkKind::Mlflow {
+                tracking_uri,
+                experiment,
+                token_secret,
+                timeout_secs,
+            } => {
+                let params = raw_params(raw);
+                token_secret
+                    .map(|name| EnvSecretProvider.get(&name))
+                    .transpose()
+                    .and_then(|token| {
+                        MlflowSink::new(
+                            &tracking_uri,
+                            &experiment,
+                            &cfg.name,
+                            params,
+                            Arc::clone(store),
+                            token.as_ref(),
+                            timeout_secs,
+                        )
+                    })
+                    .map(|sink| {
+                        let sink = sink.with_run_params(
+                            env.iter().map(|(k, v)| (format!("env.{k}"), v.clone())),
+                        );
+                        Arc::new(sink) as Arc<dyn LineageSink>
+                    })
+                    .map_err(|e| anyhow::anyhow!("lineage sink mlflow: {e}"))
+            }
+        })
+        .collect()
 }
 
 /// Best-effort `git rev-parse HEAD` in `base`; only called by `run`.
@@ -113,16 +392,6 @@ fn git_commit(base: &Path) -> Option<String> {
     let stdout = String::from_utf8(out.stdout).ok()?;
     let trimmed = stdout.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_owned())
-}
-
-fn status_label(status: Status) -> &'static str {
-    match status {
-        Status::Succeeded => "succeeded",
-        Status::Failed => "failed",
-        Status::Skipped => "skipped",
-        Status::Cancelled => "cancelled",
-        _ => "unknown",
-    }
 }
 
 fn print_summary(pipeline: &ValidatedPipeline, summary: &RunSummary) {
@@ -144,7 +413,7 @@ fn print_summary(pipeline: &ValidatedPipeline, summary: &RunSummary) {
             Status::Cancelled => cancelled += 1,
             _ => {}
         }
-        let status = status_label(ns.status);
+        let status = ns.status.as_str();
         let cached_tag = if ns.cached { " (cached)" } else { "" };
         let ms = ns.duration.as_millis();
         let err_str = ns.error.as_ref().map(ToString::to_string);
@@ -190,12 +459,90 @@ fn latest_json(pipeline_name: &str, summary: &RunSummary) -> anyhow::Result<Vec<
     serde_json::to_vec(&doc).context("cannot serialize runs/latest.json")
 }
 
+/// The config as written in `src`: every `${env:NAME}` stays literal.
+fn raw_config(src: &str, origin: &str) -> anyhow::Result<PipelineConfig> {
+    Ok(PipelineConfig::from_yaml_str(src, origin, &|n| {
+        Some(format!("${{env:{n}}}"))
+    })?)
+}
+
+/// Collects every `${env:NAME}` named in the string values of `v` (never in object keys).
+fn env_refs(v: &serde_json::Value, out: &mut BTreeSet<String>) {
+    match v {
+        serde_json::Value::String(s) => {
+            let mut rest = s.as_str();
+            while let Some(i) = rest.find("${env:") {
+                rest = &rest[i + 6..];
+                if let Some(end) = rest.find('}') {
+                    out.insert(rest[..end].to_string());
+                    rest = &rest[end..];
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter().for_each(|x| env_refs(x, out)),
+        serde_json::Value::Object(o) => o.values().for_each(|x| env_refs(x, out)),
+        _ => {}
+    }
+}
+
+/// The `${env:…}` values the run read and the `with:` of a block uses, by name. `${env:…}` values
+/// are non-secret by contract; names with the secret prefix are dropped with a warning.
+fn used_env(raw: &PipelineConfig, read: BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut names = BTreeSet::new();
+    raw.blocks
+        .values()
+        .for_each(|b| env_refs(&b.with, &mut names));
+    read.into_iter()
+        .filter(|(k, _)| {
+            if !names.contains(k) {
+                return false;
+            }
+            let secret = k.to_ascii_uppercase().starts_with("MALLOPS_SECRET_");
+            if secret {
+                eprintln!("warning: ${{env:{k}}} is not recorded: use ${{secret:…}} for secrets");
+            }
+            !secret
+        })
+        .collect()
+}
+
+/// Writes `runs/<id>/config.json`: the blocks as written in the YAML (`${env:…}` and
+/// `${secret:…}` stay literal) plus the `${env:…}` values the `with:` sections used.
+async fn write_config(
+    store: &dyn ArtifactStore,
+    raw: &PipelineConfig,
+    env: &BTreeMap<String, String>,
+    summary: &RunSummary,
+) -> anyhow::Result<()> {
+    let doc = serde_json::json!({"v": 1, "pipeline": raw.name, "blocks": raw.blocks, "env": env});
+    let key = RelPath::parse(&format!("runs/{}/config.json", summary.run_id))?;
+    store.put_meta(&key, &serde_json::to_vec(&doc)?).await?;
+    Ok(())
+}
+
 /// Executes the batch DAG of `file`, prints a summary and records `runs/latest.json` when every
 /// node succeeds.
 pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::Result<()> {
-    let pipeline = crate::load(file)?;
+    // The file is read once: the validated config feeds the run, a second parse that leaves
+    // `${env:…}` unresolved feeds `config.json` and the MLflow params; only the `${env:…}` values
+    // used in `with:` (non-secret by contract) are recorded, never `${secret:…}`.
+    let origin = file.display().to_string();
+    let src = std::fs::read_to_string(file)
+        .map_err(|e| mallops_core::Error::Config(format!("{origin}: {e}")))?;
+    let read = RefCell::new(BTreeMap::new());
+    let config = PipelineConfig::from_yaml_str(&src, &origin, &|n| {
+        let v = std::env::var(n).ok();
+        if let Some(v) = &v {
+            read.borrow_mut().insert(n.to_string(), v.clone());
+        }
+        v
+    })?;
+    let pipeline = config.validate(&crate::registry_with(Some((file, &config)))?)?;
     let cfg = pipeline.config();
     check_backends(cfg)?;
+    if cfg.register.is_some() {
+        require_persistent(cfg, "register:")?;
+    }
 
     // Relative paths in block configs (e.g. `std/ingest.csv` `path`) resolve like `store.path`:
     // against the directory of `mallops.yaml`.
@@ -204,7 +551,9 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
         .with_context(|| format!("cannot enter pipeline directory {}", dir.display()))?;
     let base = Path::new(".");
     let store = open_store(base, cfg)?;
-    let lineage = build_lineage(cfg, &store)?;
+    let raw = raw_config(&src, &origin)?;
+    let env = used_env(&raw, read.into_inner());
+    let lineage = build_lineage(cfg, &raw, &env, &store)?;
 
     let mut rt_cfg = RuntimeConfig::new(Arc::clone(&store));
     if let Some(max_jobs) = jobs {
@@ -214,18 +563,42 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
     rt_cfg.lineage = lineage;
     rt_cfg.git_commit = git_commit(base);
 
-    // Ctrl-C cancels the run cooperatively, so blocks can stop their children (e.g. the process
-    // group of `std/external`, which no longer receives the terminal's SIGINT).
+    // Ctrl-C, SIGTERM or SIGHUP cancel the run cooperatively, so blocks can stop their children
+    // (e.g. the process group of `std/external`, which no longer receives the terminal's SIGINT).
+    // Without the handlers those signals would kill `mallops` and orphan that group.
     let cancel = CancelSource::new();
     rt_cfg.cancel = cancel.token();
 
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
+    let (shutdown, mut hangup) = {
+        let _rt = rt.enter();
+        (
+            crate::shutdown_signal().context("cannot install signal handlers")?,
+            crate::Hangup::install().context("cannot install the SIGHUP handler")?,
+        )
+    };
     rt.spawn(async move {
+        tokio::select! {
+            () = shutdown => {}
+            Some(()) = hangup.recv() => {}
+        }
+        cancel.cancel();
+        // A second Ctrl-C force-quits a block that ignores the cancel. `exit` skips the
+        // `std/external` process-group kill, so if it lands before that kill, children
+        // can be left orphaned.
         if tokio::signal::ctrl_c().await.is_ok() {
-            cancel.cancel();
+            std::process::exit(130);
         }
     });
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;
+
+    // Every status gets a config.json; a failed write never fails the run.
+    if let Err(e) = rt.block_on(write_config(&*store, &raw, &env, &summary)) {
+        eprintln!(
+            "warning: cannot write runs/{}/config.json: {e:#}",
+            summary.run_id
+        );
+    }
 
     print_summary(&pipeline, &summary);
 
@@ -247,6 +620,48 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
     let bytes = latest_json(&cfg.name, &summary)?;
     rt.block_on(store.put_meta(&latest_key, &bytes))
         .context("all nodes succeeded but runs/latest.json could not be written")?;
+
+    if let (Some(reg), Some(serve)) = (&cfg.register, &cfg.serve) {
+        rt.block_on(register_package(
+            &*store,
+            &reg.model,
+            &serve.package,
+            &summary,
+        ))
+        .with_context(|| format!("run succeeded but register of model `{}` failed", reg.model))?;
+    }
+    Ok(())
+}
+
+/// Registers the `<node>.<port>` package of `summary` as a new version of `model`, unless any
+/// existing version already holds that package.
+async fn register_package(
+    store: &dyn mallops_core::ArtifactStore,
+    model: &str,
+    package_ref: &str,
+    summary: &RunSummary,
+) -> anyhow::Result<()> {
+    let (node, port) = package_ref
+        .split_once('.')
+        .context("invalid serve.package reference")?;
+    let pkg = summary
+        .nodes
+        .get(node)
+        .and_then(|n| n.outputs.get(port))
+        .with_context(|| format!("run has no output `{package_ref}`"))?;
+    let existing = mallops_core::models::load(store, model).await?;
+    if let Some(v) = existing
+        .as_ref()
+        .and_then(|m| m.versions.iter().find(|v| v.package == *pkg))
+    {
+        println!(
+            "{model}: package already version {}, not registered",
+            v.number
+        );
+        return Ok(());
+    }
+    let n = mallops_core::models::register(store, model, pkg, Some(summary.run_id)).await?;
+    println!("{model}: registered version {n}");
     Ok(())
 }
 
@@ -256,8 +671,7 @@ pub(crate) fn verify(file: &Path, id: &str) -> anyhow::Result<()> {
         .parse()
         .with_context(|| format!("invalid artifact id `{id}`"))?;
     let cfg = PipelineConfig::from_yaml_file(file, &|n| std::env::var(n).ok())?;
-    parse_store_kind(&cfg.store.kind)?;
-    parse_lineage_sinks(&cfg.lineage)?;
+    check_backends(&cfg)?;
 
     let store = open_existing_store(base_dir(file), &cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
@@ -270,8 +684,43 @@ pub(crate) fn verify(file: &Path, id: &str) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn env_refs_scans_string_values_only_and_used_env_filters() {
+        let yaml = "version: 1\nname: p\nstore: { path: \"${env:SP}\" }\nblocks:\n  n: { use: core/noop, with: { a: \"${env:A}\", b: \"${env:mallops_secret_x}\" } }\n";
+        let raw = raw_config(yaml, "t").unwrap();
+        let read = ["SP", "A", "B", "mallops_secret_x"]
+            .map(|k| (k.to_owned(), "v".to_owned()))
+            .into();
+        let env = used_env(&raw, read);
+        assert_eq!(env.keys().collect::<Vec<_>>(), ["A"]);
+
+        let mut names = BTreeSet::new();
+        env_refs(
+            &serde_json::json!({
+                "${env:KEY}": "x",
+                "list": ["a ${env:IN_ARRAY}", 1],
+                "two": "${env:A}-${env:B}",
+                "secret": "${secret:TOK}",
+            }),
+            &mut names,
+        );
+        let names: Vec<_> = names.into_iter().collect();
+        assert_eq!(names, ["A", "B", "IN_ARRAY"]);
+    }
+
     fn parse_cfg(yaml: &str) -> PipelineConfig {
         PipelineConfig::from_yaml_str(yaml, "test.yaml", &|_| None).unwrap()
+    }
+
+    #[test]
+    fn mlflow_params_keep_env_and_secret_references_literal() {
+        let src = "version: 1\nname: p\nblocks:\n  a: { use: core/noop, with: { x: \"${env:P}\", t: \"${secret:TOK}\" } }\n";
+        let raw = raw_config(src, "t.yaml").unwrap();
+        let params = raw_params(&raw);
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0].0, "a");
+        assert_eq!(params[0].1["x"], "${env:P}");
+        assert_eq!(params[0].1["t"], "${secret:TOK}");
     }
 
     #[test]
@@ -294,10 +743,137 @@ mod tests {
         let err = check_backends(&bad_store).unwrap_err().to_string();
         assert!(err.contains("s3"), "{err}");
 
+        let sqlite = parse_cfg(
+            "version: 1\nname: p\nlineage: [{ sink: sqlite, with: { path: l.db } }]\nblocks: {}\n",
+        );
+        assert!(check_backends(&sqlite).is_ok());
+
         let bad_sink = parse_cfg(
-            "version: 1\nname: p\nlineage: [{ sink: json }, { sink: openlineage }]\nblocks: {}\n",
+            "version: 1\nname: p\nlineage: [{ sink: json }, { sink: kafka }]\nblocks: {}\n",
         );
         let err = check_backends(&bad_sink).unwrap_err().to_string();
-        assert!(err.contains("openlineage"), "{err}");
+        assert!(err.contains("kafka"), "{err}");
+        assert!(err.contains("`openlineage`"), "{err}");
+    }
+
+    fn openlineage_err(with: &str) -> String {
+        let cfg = parse_cfg(&format!(
+            "version: 1\nname: p\nlineage: [{{ sink: openlineage, with: {with} }}]\nblocks: {{}}\n"
+        ));
+        check_backends(&cfg).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn run_openlineage_parser() {
+        let ok = parse_cfg(
+            "version: 1\nname: p\nlineage: [{ sink: openlineage, with: { url: \"https://h/api/v1/lineage\", api_key_secret: K } }]\nblocks: {}\n",
+        );
+        assert!(check_backends(&ok).is_ok());
+        let local = parse_cfg(
+            "version: 1\nname: p\nlineage: [{ sink: openlineage, with: { url: \"http://localhost:5000/api/v1/lineage\", api_key_secret: K } }]\nblocks: {}\n",
+        );
+        assert!(check_backends(&local).is_ok());
+
+        let err = openlineage_err("{ url: \"not a url\" }");
+        assert!(
+            err.contains("not a valid URL") && !err.contains("not a url"),
+            "{err}"
+        );
+        assert!(openlineage_err("{ }").contains("needs `with.url`"));
+        let err = openlineage_err("{ url: \"http://h/x\", colour: red }");
+        assert!(err.contains("`with.colour`"), "{err}");
+        let err = openlineage_err("{ url: \"http://example.com/x\", api_key_secret: K }");
+        assert!(err.contains("https"), "{err}");
+        assert!(
+            openlineage_err("{ url: \"http://h/x\", timeout_secs: 0 }").contains("timeout_secs")
+        );
+    }
+
+    fn mlflow_err(with: &str) -> String {
+        let cfg = parse_cfg(&format!(
+            "version: 1\nname: p\nlineage: [{{ sink: mlflow, with: {with} }}]\nblocks: {{}}\n"
+        ));
+        check_backends(&cfg).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn run_mlflow_parser() {
+        for with in [
+            "{ tracking_uri: \"https://h/mlflow\", token_secret: K }",
+            "{ tracking_uri: \"http://localhost:5000\", experiment: e, token_secret: K }",
+        ] {
+            let ok = parse_cfg(&format!(
+                "version: 1\nname: p\nlineage: [{{ sink: mlflow, with: {with} }}]\nblocks: {{}}\n"
+            ));
+            assert!(check_backends(&ok).is_ok(), "{with}");
+        }
+        let err = mlflow_err("{ tracking_uri: \"not a url\" }");
+        assert!(
+            err.contains("not a valid URL") && !err.contains("not a url"),
+            "{err}"
+        );
+        assert!(mlflow_err("{ }").contains("needs `with.tracking_uri`"));
+        assert!(
+            mlflow_err("{ tracking_uri: \"http://h\", colour: red }").contains("`with.colour`")
+        );
+        let err = mlflow_err("{ tracking_uri: \"http://example.com\", token_secret: K }");
+        assert!(err.contains("https"), "{err}");
+        assert!(
+            mlflow_err("{ tracking_uri: \"http://h\", timeout_secs: 0 }").contains("timeout_secs")
+        );
+        assert!(
+            mlflow_err("{ tracking_uri: \"http://h\", experiment: \"${secret:E}\" }")
+                .contains("secret")
+        );
+    }
+
+    #[test]
+    fn run_object_store_kind_opens_memory_url_and_rejects_credentials() {
+        let ok = parse_cfg(
+            "version: 1\nname: p\nstore: { kind: object, path: \"memory://\" }\nblocks: {}\n",
+        );
+        assert_eq!(check_backends(&ok).is_ok(), cfg!(feature = "store-remote"));
+        #[cfg(feature = "store-remote")]
+        {
+            assert!(open_store(Path::new("."), &ok).is_ok());
+            let secret = "s3://AKIDEXAMPLE:topsecret@bucket/p";
+            let bad = parse_cfg(&format!(
+                "version: 1\nname: p\nstore: {{ kind: object, path: \"{secret}\" }}\nblocks: {{}}\n"
+            ));
+            let err = open_store(Path::new("."), &bad).err().unwrap().to_string();
+            assert!(err.contains("credentials"), "{err}");
+            assert!(
+                !err.contains("topsecret") && !err.contains("AKIDEXAMPLE"),
+                "{err}"
+            );
+        }
+    }
+
+    #[cfg(feature = "store-remote")]
+    #[test]
+    fn run_object_store_rerun_is_full_cache_hit() {
+        let yaml = "version: 1\nname: p\nblocks:\n  z:\n    use: core/noop\n  a:\n    use: core/noop\n    in:\n      in: z.out\n";
+        let cfg = PipelineConfig::from_yaml_str(yaml, "t.yaml", &|_| None).unwrap();
+        let pipeline = cfg.validate(&crate::registry().unwrap()).unwrap();
+        let store: Arc<dyn ArtifactStore> = Arc::new(
+            mallops_std::store::ObjectArtifactStore::from_url("memory://bucket/pfx").unwrap(),
+        );
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let go = || {
+            let mut c = RuntimeConfig::new(Arc::clone(&store));
+            c.lineage = build_lineage(
+                pipeline.config(),
+                pipeline.config(),
+                &BTreeMap::new(),
+                &store,
+            )
+            .unwrap();
+            rt.block_on(Runtime::new(c).run(&pipeline)).unwrap()
+        };
+        let first = go();
+        assert!(first.is_success() && first.nodes.values().all(|n| !n.cached));
+        let second = go();
+        assert!(second.is_success());
+        assert!(second.nodes.values().all(|n| n.cached), "{second:?}");
     }
 }

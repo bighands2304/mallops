@@ -10,14 +10,14 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
-use mallops_core::{Artifact, ArtifactKind, BoxFuture, Error};
+use mallops_core::{Artifact, BoxFuture, Error};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
 
-use super::{LoadedPredictor, PredictInput, Predictor};
+use super::{LoadedPredictor, PredictInput, Predictor, expect_model, feature_names, model_file};
 
 /// The reference worker, run with `python3 -c`.
 const WORKER: &str = include_str!("worker.py");
@@ -27,6 +27,8 @@ const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const STDERR_TAIL: usize = 4 * 1024;
 /// Longest accepted protocol line; a longer one is a protocol violation.
 const MAX_LINE: u64 = 64 << 20;
+/// Largest `MALLOPS_FEATURES` value: Linux caps one environment string at 128 KiB (`E2BIG`).
+const MAX_FEATURES_ENV: usize = 100 << 10;
 /// How long to wait for the stderr reader after the worker dies, to report its last words.
 const STDERR_DRAIN: Duration = Duration::from_secs(1);
 
@@ -93,27 +95,12 @@ impl Predictor for ExternalPythonPredictor {
     ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
         Box::pin(async move {
             let manifest = artifact.manifest();
-            if manifest.kind != ArtifactKind::Model {
-                return Err(Error::Config(format!(
-                    "expected a model artifact, got `{}`",
-                    manifest.kind
-                )));
-            }
-            if !manifest
-                .flavor
-                .as_deref()
-                .is_some_and(|f| self.flavors().contains(&f))
-            {
-                return Err(Error::Config(format!(
-                    "unsupported flavor {:?}",
-                    manifest.flavor
-                )));
-            }
+            expect_model(manifest, self.flavors())?;
             // No `canonicalize`: its `\\?\` prefix on Windows confuses Python.
             let dir = std::path::absolute(payload_dir)
                 .map_err(|e| Error::Runtime(format!("{}: {e}", payload_dir.display())))?;
-            let model = model_file(&dir)?;
-            let features = feature_names(manifest.io_schema.as_ref())?;
+            let model = model_file(&dir, "model.pkl")?;
+            let features = feature_names(manifest.io_schema.as_ref())?.unwrap_or_default();
             let spec = WorkerSpec {
                 argv: self.command.clone(),
                 env: worker_env(&model, &features, &|name| std::env::var(name).ok())?,
@@ -128,43 +115,6 @@ impl Predictor for ExternalPythonPredictor {
             }) as Box<dyn LoadedPredictor>)
         })
     }
-}
-
-/// `payload_dir/model.pkl` if it exists, else the only regular file in `payload_dir`.
-fn model_file(dir: &Path) -> Result<PathBuf, Error> {
-    let pkl = dir.join("model.pkl");
-    if pkl.is_file() {
-        return Ok(pkl);
-    }
-    let io = |e: std::io::Error| Error::Runtime(format!("{}: {e}", dir.display()));
-    let files: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map_err(io)?
-        .filter_map(|e| e.ok().map(|e| e.path()).filter(|p| p.is_file()))
-        .collect();
-    <[PathBuf; 1]>::try_from(files)
-        .map(|[f]| f)
-        .map_err(|files| {
-            Error::Runtime(format!(
-                "{}: expected model.pkl or exactly one file, found {} files",
-                dir.display(),
-                files.len()
-            ))
-        })
-}
-
-/// Names in `io_schema.input` (`[{"name", "type"}, …]`); empty without one.
-fn feature_names(io_schema: Option<&Value>) -> Result<Vec<String>, Error> {
-    let Some(input) = io_schema.and_then(|s| s.get("input")) else {
-        return Ok(Vec::new());
-    };
-    let bad = || Error::Runtime("io_schema.input must be a list of {\"name\", \"type\"}".into());
-    input
-        .as_array()
-        .ok_or_else(bad)?
-        .iter()
-        .map(|f| f.get("name").and_then(Value::as_str).map(str::to_owned))
-        .collect::<Option<_>>()
-        .ok_or_else(bad)
 }
 
 /// The worker's whole environment: `PATH` (+ `SYSTEMROOT` on Windows) from `lookup`,
@@ -188,7 +138,14 @@ fn worker_env(
         .ok_or_else(|| Error::Runtime(format!("non UTF-8 model path {}", model.display())))?;
     env.push(("MALLOPS_MODEL_FILE".into(), model.to_owned()));
     if !features.is_empty() {
-        env.push(("MALLOPS_FEATURES".into(), json!(features).to_string()));
+        let features = json!(features).to_string();
+        if features.len() > MAX_FEATURES_ENV {
+            return Err(Error::Runtime(format!(
+                "io_schema.input is too large for MALLOPS_FEATURES ({} bytes, limit {MAX_FEATURES_ENV})",
+                features.len()
+            )));
+        }
+        env.push(("MALLOPS_FEATURES".into(), features));
     }
     Ok(env)
 }
@@ -428,32 +385,45 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let d = dir.path();
         // Empty: nothing to load.
-        assert!(matches!(model_file(d), Err(Error::Runtime(_))));
+        assert!(matches!(model_file(d, "model.pkl"), Err(Error::Runtime(_))));
         std::fs::create_dir(d.join("sub")).unwrap(); // directories never count
         std::fs::write(d.join("m.joblib"), "x").unwrap();
-        assert_eq!(model_file(d).unwrap(), d.join("m.joblib"));
+        assert_eq!(model_file(d, "model.pkl").unwrap(), d.join("m.joblib"));
         std::fs::write(d.join("other"), "x").unwrap();
-        let Err(Error::Runtime(m)) = model_file(d) else {
+        let Err(Error::Runtime(m)) = model_file(d, "model.pkl") else {
             panic!("two files must be ambiguous")
         };
         assert!(m.contains("found 2 files"), "{m}");
         std::fs::write(d.join("model.pkl"), "x").unwrap();
-        assert_eq!(model_file(d).unwrap(), d.join("model.pkl"));
+        assert_eq!(model_file(d, "model.pkl").unwrap(), d.join("model.pkl"));
     }
 
     #[test]
     fn external_predictor_feature_names_from_io_schema() {
-        assert!(feature_names(None).unwrap().is_empty());
-        assert!(
-            feature_names(Some(&json!({"output": []})))
-                .unwrap()
-                .is_empty()
-        );
-        let schema = json!({"input": [{"name": "a", "type": "f64"}, {"name": "b", "type": "i64"}]});
-        assert_eq!(feature_names(Some(&schema)).unwrap(), ["a", "b"]);
-        for bad in [json!({"input": "a"}), json!({"input": [{"type": "f64"}]})] {
+        assert_eq!(feature_names(None).unwrap(), None);
+        assert_eq!(feature_names(Some(&json!({"output": []}))).unwrap(), None);
+        let objects =
+            json!({"input": [{"name": "a", "type": "f64"}, {"name": "b", "type": "i64"}]});
+        let strings = json!({"input": ["a", "b"]});
+        for schema in [objects, strings] {
+            assert_eq!(feature_names(Some(&schema)).unwrap().unwrap(), ["a", "b"]);
+        }
+        for bad in [
+            json!({"input": "a"}),
+            json!({"input": [{"type": "f64"}]}),
+            json!({"input": ["a", 1]}),
+        ] {
             assert!(matches!(feature_names(Some(&bad)), Err(Error::Runtime(_))));
         }
+    }
+
+    #[test]
+    fn external_predictor_oversized_feature_list_is_a_clear_error() {
+        let lookup = |_: &str| None;
+        let many: Vec<String> = (0..20_000).map(|i| format!("feature_{i}")).collect();
+        let e = worker_env(Path::new("/m.pkl"), &many, &lookup).unwrap_err();
+        assert!(e.to_string().contains("MALLOPS_FEATURES"), "{e}");
+        assert!(worker_env(Path::new("/m.pkl"), &many[..1000], &lookup).is_ok());
     }
 
     #[test]

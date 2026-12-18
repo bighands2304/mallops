@@ -7,17 +7,32 @@
 //! the model. [`Server::run`] serves until the shutdown future resolves.
 //!
 //! Endpoints:
-//! - `GET /health` → `200 {"status":"ok","package":ID,"flavor":F}`; no auth, timeout or
-//!   concurrency limit, so a liveness probe never gets `503` from a busy server.
+//! - `GET /health` → `200 {"status":"ok","package":ID,"flavor":F,"pid":PID}` (`pid` is the server's process id; `package` and `flavor` are
+//!   `null` until the first package is loaded); no auth, timeout or concurrency limit, so a
+//!   liveness probe never gets `503` from a busy server.
+//! - `GET /ready` → `503 {"status":"loading"}` until the first package is loaded, then
+//!   `200 {"status":"ready","package":ID,"flavor":F}` (also during a hot swap); same exemptions
+//!   as `/health`.
 //! - `POST /predict`: a JSON object is one row and returns one object; an array of objects is a
 //!   batch and returns an array in the same order. With a transform the rows go through
 //!   [`FittedTransform::apply_json`] and the model's `io_schema.input` columns are sent to the
 //!   predictor. Errors are `{"error": msg}`: `400` bad JSON or transform input, `401` missing or
 //!   wrong `Authorization: Bearer` token, `413` body over [`ServeOptions::max_body_bytes`], `503`
-//!   concurrency limit reached, `504` timeout, `500` predictor failure (generic message).
+//!   concurrency limit reached or no package loaded yet, `504` timeout, `500` predictor failure
+//!   (generic message). A `504` does not stop the computation, which keeps its concurrency slot
+//!   until it ends.
+//!
+//! Dynamic batching ([`ServeOptions::max_batch_size`] > 1): `/predict` rows are queued and one
+//! task calls the predictor once per batch (flushed at `max_batch_size` rows or
+//! `max_batch_delay` after the first queued request); each caller gets back its own rows. If a
+//! multi-request batch fails, its requests are retried one by one so a bad request does not fail
+//! the others.
 //!
 //! Request logs (`tracing` INFO) carry only method, path, status, latency and byte sizes, never
 //! bodies; the predictor error of a `500` is logged at WARN and may quote the worker's stderr.
+//!
+//! gRPC (feature `serve-grpc`): [`Server::run_grpc`] serves the same `/predict` logic as
+//! `mallops.v1.Predictor/Predict` plus `grpc.health.v1.Health`; codes and health in `docs/reference/serve.md`.
 //!
 //! Hot swap: [`ServeHandle::swap`] builds the new state completely, then swaps it atomically;
 //! requests in flight finish on the old state, which is freed with its last reference.
@@ -26,26 +41,30 @@ use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use axum::Router;
 use axum::body::{Bytes, HttpBody};
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Request, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
+use axum::{Extension, Router};
 #[cfg(feature = "preprocess-tabular")]
 use mallops_core::Manifest;
 use mallops_core::{ArtifactId, ArtifactStore, Error, Secret};
 use serde_json::{Value, json};
-use tokio::sync::{Mutex, Semaphore};
+use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
+use tokio::time::Instant as TokioInstant;
 
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
 use crate::Package;
 use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry};
 
-/// Options of [`Server::load`].
+#[cfg(feature = "serve-grpc")]
+mod grpc;
+
+/// Options of [`Server::new`] and [`Server::load`].
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ServeOptions {
@@ -63,6 +82,13 @@ pub struct ServeOptions {
     pub trust_unsafe_flavors: bool,
     /// Bearer token required by `/predict`; `None` disables auth.
     pub auth_token: Option<Secret>,
+    /// Dynamic batching: most rows sent to the predictor in one call. `1` (default) disables it;
+    /// `0` is rejected.
+    pub max_batch_size: usize,
+    /// Dynamic batching: longest a request waits in the queue for more rows, counted from the
+    /// first one (default 5 ms). Used only when `max_batch_size > 1`, where it must be below
+    /// [`ServeOptions::timeout`].
+    pub max_batch_delay: Duration,
 }
 
 impl Default for ServeOptions {
@@ -75,6 +101,8 @@ impl Default for ServeOptions {
             max_concurrency: 64,
             trust_unsafe_flavors: false,
             auth_token: None,
+            max_batch_size: 1,
+            max_batch_delay: Duration::from_millis(5),
         }
     }
 }
@@ -110,11 +138,7 @@ impl LoadedState {
             .map(|(_, d)| FittedTransform::from_dir(&d))
             .transpose()?;
         #[cfg(not(feature = "preprocess-tabular"))]
-        if pkg.transform().is_some() {
-            return Err(Error::Config(format!(
-                "package {id} has a transform: build mallops-std with the `preprocess-tabular` feature"
-            )));
-        }
+        pkg.ensure_no_transform(id)?;
         let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
         Ok(Self {
             id: *id,
@@ -147,12 +171,30 @@ impl LoadedState {
     }
 }
 
+/// A queued `/predict` request: rows already transformed for `state`.
+struct Entry {
+    state: Arc<LoadedState>,
+    inputs: Vec<PredictInput>,
+    reply: oneshot::Sender<Result<Vec<PredictInput>, Error>>,
+    _permit: Permit,
+}
+
+/// A `/predict` concurrency slot. The work of a request (parse, prediction task, batch queue entry)
+/// owns it, so a `504` drops the request but the slot is freed only when the computation ends:
+/// otherwise the limit would no longer bound CPU and memory. (`Arc`: axum extensions are `Clone`.)
+type Permit = Arc<OwnedSemaphorePermit>;
+
 /// State shared by the server and its [`ServeHandle`]s.
 struct Shared {
-    current: RwLock<Arc<LoadedState>>,
+    /// `None` until the first package is loaded.
+    current: RwLock<Option<Arc<LoadedState>>>,
     /// Serializes swaps (and the id comparison).
     swapping: Mutex<()>,
     trust: bool,
+    /// Queue of the batching task; `None` when batching is off.
+    queue: Option<mpsc::Sender<Entry>>,
+    /// Becomes `true` at the first successful swap (gRPC health).
+    loaded: watch::Sender<bool>,
 }
 
 /// Swaps the served package while the server runs (cheap to clone).
@@ -160,20 +202,19 @@ struct Shared {
 pub struct ServeHandle(Arc<Shared>);
 
 impl ServeHandle {
-    fn current(&self) -> Arc<LoadedState> {
+    fn current(&self) -> Option<Arc<LoadedState>> {
         // Clone and release: the lock is never held across an await.
-        Arc::clone(
-            &self
-                .0
-                .current
-                .read()
-                .unwrap_or_else(PoisonError::into_inner),
-        )
+        self.0
+            .current
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Loads package `id` with the server's trust policy and swaps it in atomically; requests in
     /// flight finish on the old package. Returns `false` (and does nothing) if `id` is already
-    /// served. Swaps are serialized.
+    /// served. Swaps are serialized. On a server created with [`Server::new`] the first swap is
+    /// the initial load.
     ///
     /// # Errors
     ///
@@ -187,25 +228,37 @@ impl ServeHandle {
     ) -> Result<bool, Error> {
         let _serial = self.0.swapping.lock().await;
         let old = self.current();
-        if old.id == *id {
+        if old.as_ref().is_some_and(|o| o.id == *id) {
             return Ok(false);
         }
         let new = match LoadedState::load(store, id, predictors, self.0.trust).await {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(package = %id, error = %e, "swap failed, still serving {}", old.id);
+                match &old {
+                    Some(o) => {
+                        tracing::warn!(package = %id, error = %e, "swap failed, still serving {}", o.id);
+                    }
+                    None => tracing::warn!(package = %id, error = %e, "initial load failed"),
+                }
                 return Err(e);
             }
         };
-        if new.io_schema != old.io_schema {
-            tracing::warn!(old = %old.id, new = %id, "the new package has a different io_schema");
+        match &old {
+            Some(o) if new.io_schema != o.io_schema => {
+                tracing::warn!(old = %o.id, new = %id, "the new package has a different io_schema");
+            }
+            _ => {}
         }
         *self
             .0
             .current
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Arc::new(new);
-        tracing::info!(old = %old.id, new = %id, "package swapped");
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(new));
+        self.0.loaded.send_replace(true);
+        match &old {
+            Some(o) => tracing::info!(old = %o.id, new = %id, "package swapped"),
+            None => tracing::info!(package = %id, "package loaded"),
+        }
         // ponytail: the last Arc removes the old package dir synchronously on this thread
         // (large models = a short stall); move it to spawn_blocking if that matters.
         Ok(true)
@@ -215,7 +268,7 @@ impl ServeHandle {
 /// Limits of `/predict`, outside the swapped state.
 struct Guard {
     timeout: Duration,
-    permits: Semaphore,
+    permits: Arc<Semaphore>,
     /// BLAKE3 of the token: `Hash` equality is constant-time.
     token: Option<blake3::Hash>,
 }
@@ -224,24 +277,49 @@ struct Guard {
 pub struct Server {
     handle: ServeHandle,
     guard: Arc<Guard>,
+    max_concurrency: usize,
     max_body_bytes: usize,
+    /// Receiver of the batching queue (taken by `run`) with the batch limits.
+    queue_rx: Option<mpsc::Receiver<Entry>>,
+    max_batch_size: usize,
+    max_batch_delay: Duration,
+    /// How long `run` waits for running computations after the shutdown (`DRAIN_LIMIT`).
+    drain_limit: Duration,
 }
+
+/// Longest wait for running computations at shutdown.
+// ponytail: fixed 30 s, an option if a deployment needs another bound.
+const DRAIN_LIMIT: Duration = Duration::from_secs(30);
 
 impl Server {
     /// Loads package `id` from `store` into a temporary directory owned by the server, gates its
-    /// flavor, and loads its transform and model.
+    /// flavor, and loads its transform and model: [`Server::new`] plus the first
+    /// [`ServeHandle::swap`].
     ///
     /// # Errors
     ///
     /// [`Error::Config`] if `id` is not a package, the flavor has no predictor or needs trust,
-    /// the auth token is empty, `max_concurrency` is 0, or the package has a transform without
-    /// the `preprocess-tabular` feature; any other [`Error`] of the load.
+    /// the package has a transform without the `preprocess-tabular` feature, or the options are
+    /// invalid (see [`Server::new`]); any other [`Error`] of the load.
     pub async fn load(
         store: &dyn ArtifactStore,
         id: &ArtifactId,
         predictors: &PredictorRegistry,
         opts: ServeOptions,
     ) -> Result<Self, Error> {
+        let server = Self::new(opts)?;
+        server.handle.swap(store, id, predictors).await?;
+        Ok(server)
+    }
+
+    /// A server with no package yet: `/ready` and `/predict` answer `503` until the first
+    /// [`ServeHandle::swap`] succeeds.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if the auth token is empty, `max_concurrency` or `max_batch_size` is 0,
+    /// or `max_batch_size > 1` with `max_batch_delay >= timeout`.
+    pub fn new(opts: ServeOptions) -> Result<Self, Error> {
         let token = match &opts.auth_token {
             Some(t) if t.expose().trim().is_empty() => {
                 return Err(Error::Config("the auth token is empty".into()));
@@ -252,19 +330,41 @@ impl Server {
         if opts.max_concurrency == 0 {
             return Err(Error::Config("max_concurrency must be at least 1".into()));
         }
-        let state = LoadedState::load(store, id, predictors, opts.trust_unsafe_flavors).await?;
+        if opts.max_batch_size == 0 {
+            return Err(Error::Config("max_batch_size must be at least 1".into()));
+        }
+        let batch = opts.max_batch_size > 1;
+        if batch && opts.max_batch_delay >= opts.timeout {
+            return Err(Error::Config(
+                "max_batch_delay must be below the request timeout".into(),
+            ));
+        }
+        // The queue holds at most one entry per permit: the semaphore is the backpressure.
+        let (queue, queue_rx) = if batch {
+            let (tx, rx) = mpsc::channel(opts.max_concurrency);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
         Ok(Self {
             handle: ServeHandle(Arc::new(Shared {
-                current: RwLock::new(Arc::new(state)),
+                current: RwLock::new(None),
                 swapping: Mutex::new(()),
                 trust: opts.trust_unsafe_flavors,
+                queue,
+                loaded: watch::Sender::new(false),
             })),
             guard: Arc::new(Guard {
                 timeout: opts.timeout,
-                permits: Semaphore::new(opts.max_concurrency),
+                permits: Arc::new(Semaphore::new(opts.max_concurrency)),
                 token,
             }),
+            max_concurrency: opts.max_concurrency,
             max_body_bytes: opts.max_body_bytes,
+            queue_rx,
+            max_batch_size: opts.max_batch_size,
+            max_batch_delay: opts.max_batch_delay,
+            drain_limit: DRAIN_LIMIT,
         })
     }
 
@@ -274,28 +374,92 @@ impl Server {
         self.handle.clone()
     }
 
-    /// Serves on `listener` until `shutdown` resolves, then finishes the requests in flight.
-    /// The package (predictor and directory) is freed when the last [`ServeHandle`] drops.
+    /// Serves on `listener` until `shutdown` resolves, then finishes the requests in flight and
+    /// waits (at most 30 s) for the computations still running, timed-out ones included. The package (predictor
+    /// and directory) is freed when the last [`ServeHandle`] drops.
     ///
     /// # Errors
     ///
     /// [`Error::Runtime`] if the listener fails.
     pub async fn run(
-        self,
+        mut self,
         listener: tokio::net::TcpListener,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), Error> {
+        self.spawn_batcher();
+        let drained = drain(
+            Arc::clone(&self.guard.permits),
+            self.max_concurrency,
+            self.drain_limit,
+        );
         let predict = post(predict)
             .layer(DefaultBodyLimit::max(self.max_body_bytes))
             .layer(from_fn_with_state(self.guard, guard));
         let app = Router::new()
             .route("/health", get(health))
+            .route("/ready", get(ready))
             .route("/predict", predict)
             .with_state(self.handle);
-        axum::serve(listener, app)
+        let res = axum::serve(listener, app)
             .with_graceful_shutdown(shutdown)
             .await
-            .map_err(|e| Error::Runtime(format!("serve: {e}")))
+            .map_err(|e| Error::Runtime(format!("serve: {e}")));
+        drained.await;
+        res
+    }
+
+    /// Like [`Server::run`], over gRPC: `mallops.v1.Predictor` and `grpc.health.v1.Health`
+    /// (see the module docs).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Runtime`] if the listener fails.
+    #[cfg(feature = "serve-grpc")]
+    pub async fn run_grpc(
+        mut self,
+        listener: tokio::net::TcpListener,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), Error> {
+        self.spawn_batcher();
+        let drained = drain(
+            Arc::clone(&self.guard.permits),
+            self.max_concurrency,
+            self.drain_limit,
+        );
+        let res = grpc::run(
+            self.handle,
+            self.guard,
+            self.max_body_bytes,
+            listener,
+            shutdown,
+        )
+        .await;
+        drained.await;
+        res
+    }
+
+    fn spawn_batcher(&mut self) {
+        if let Some(rx) = self.queue_rx.take() {
+            // The task owns only the receiver: it ends when the last sender (in `Shared`) drops.
+            tokio::spawn(batch_loop(rx, self.max_batch_size, self.max_batch_delay));
+        }
+    }
+}
+
+/// Resolves once all `n` permits are back, i.e. no computation is running: `run` returns only then,
+/// while the runtime is still alive for them. After `limit` it warns with the number of
+/// computations still running and returns anyway.
+async fn drain(permits: Arc<Semaphore>, n: usize, limit: Duration) {
+    // `acquire_many` takes a `u32`: more permits than that is not a real configuration.
+    let k = u32::try_from(n).unwrap_or(u32::MAX);
+    if tokio::time::timeout(limit, permits.acquire_many(k))
+        .await
+        .is_err()
+    {
+        tracing::warn!(
+            running = n.saturating_sub(permits.available_permits()),
+            "shutdown: computations still running after {limit:?}, not waiting for them"
+        );
     }
 }
 
@@ -323,8 +487,6 @@ struct ReqBytes(usize);
 async fn guard(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Response {
     let start = Instant::now();
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
-    // ponytail: the timeout is not preemptive for predictors that compute synchronously inside
-    // their future (smartcore); spawn_blocking with the permit moved in if CPU-heavy models need it.
     let resp = match tokio::time::timeout(g.timeout, admit(&g, req, next)).await {
         Ok(r) => r,
         Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "request timed out"),
@@ -341,77 +503,132 @@ async fn guard(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Respons
     resp
 }
 
-async fn admit(g: &Guard, req: Request, next: Next) -> Response {
-    if let Some(want) = &g.token
-        && !authorized(req.headers(), want)
-    {
-        let mut r = error(StatusCode::UNAUTHORIZED, "missing or invalid bearer token");
-        r.headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        return r;
-    }
-    let Ok(_permit) = g.permits.try_acquire() else {
-        return error(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "too many concurrent requests",
-        );
+async fn admit(g: &Guard, mut req: Request, next: Next) -> Response {
+    let bearer = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    let permit = match g.check(bearer) {
+        Ok(p) => p,
+        Err((status, msg)) => {
+            let mut r = error(status, &msg);
+            if status == StatusCode::UNAUTHORIZED {
+                r.headers_mut()
+                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            return r;
+        }
     };
+    req.extensions_mut().insert(Arc::new(permit));
     next.run(req).await
 }
 
-fn authorized(headers: &HeaderMap, want: &blake3::Hash) -> bool {
-    headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.strip_prefix("Bearer "))
-        .is_some_and(|t| blake3::hash(t.as_bytes()) == *want)
+impl Guard {
+    /// Auth (`bearer` = the `Authorization` value) then a concurrency permit, for both transports.
+    fn check(&self, bearer: Option<&str>) -> Result<OwnedSemaphorePermit, Fail> {
+        // The scheme is case-insensitive (RFC 7235).
+        if let Some(want) = &self.token
+            && !bearer
+                .and_then(|v| v.split_once(' '))
+                .is_some_and(|(scheme, t)| {
+                    scheme.eq_ignore_ascii_case("bearer") && blake3::hash(t.as_bytes()) == *want
+                })
+        {
+            let msg = "missing or invalid bearer token";
+            return Err((StatusCode::UNAUTHORIZED, msg.into()));
+        }
+        Arc::clone(&self.permits).try_acquire_owned().map_err(|_| {
+            let msg = "too many concurrent requests";
+            (StatusCode::SERVICE_UNAVAILABLE, msg.into())
+        })
+    }
 }
 
 async fn health(State(h): State<ServeHandle>) -> Response {
     let s = h.current();
-    axum::Json(json!({ "status": "ok", "package": s.id, "flavor": s.flavor })).into_response()
+    let package = s.as_ref().map(|s| s.id);
+    let flavor = s.as_ref().map(|s| s.flavor.as_str());
+    axum::Json(
+        json!({ "status": "ok", "package": package, "flavor": flavor, "pid": std::process::id() }),
+    )
+    .into_response()
 }
 
-async fn predict(State(h): State<ServeHandle>, body: Result<Bytes, BytesRejection>) -> Response {
+async fn ready(State(h): State<ServeHandle>) -> Response {
+    match h.current() {
+        Some(s) => axum::Json(json!({ "status": "ready", "package": s.id, "flavor": s.flavor }))
+            .into_response(),
+        None => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            axum::Json(json!({ "status": "loading" })),
+        )
+            .into_response(),
+    }
+}
+
+async fn predict(
+    State(h): State<ServeHandle>,
+    Extension(permit): Extension<Permit>,
+    body: Result<Bytes, BytesRejection>,
+) -> Response {
     let body = match body {
         Ok(b) => b,
         Err(r) => return error(r.status(), &r.body_text()),
     };
-    let mut resp = match answer(&h, &body).await {
+    let len = body.len();
+    let mut resp = match answer(&h, body, permit).await {
         Ok(v) => axum::Json(v).into_response(),
         Err((status, msg)) => error(status, &msg),
     };
-    resp.extensions_mut().insert(ReqBytes(body.len()));
+    resp.extensions_mut().insert(ReqBytes(len));
     resp
 }
 
-async fn answer(h: &ServeHandle, body: &[u8]) -> Result<Value, Fail> {
-    // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
-    // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")))?;
-    let (rows, single) = match value {
-        Value::Object(_) => (vec![value], true),
-        Value::Array(items) if items.iter().all(Value::is_object) => (items, false),
-        _ => {
-            let msg = "expected a JSON object or an array of objects";
-            return Err((StatusCode::BAD_REQUEST, msg.into()));
-        }
-    };
-    if rows.is_empty() {
+/// The shared `/predict` logic of both transports.
+async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, Fail> {
+    let state = h.current().ok_or_else(|| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "package not loaded".to_owned(),
+        )
+    })?;
+    let task =
+        |e: tokio::task::JoinError| internal(Error::Runtime(format!("prediction task: {e}")));
+    // JSON and transform are CPU-bound: a blocking thread, so the probes and timeouts keep running.
+    let st = Arc::clone(&state);
+    let (parsed, permit) = tokio::task::spawn_blocking(move || (parse(&st, &body), permit))
+        .await
+        .map_err(task)?;
+    let (inputs, single) = parsed?;
+    if inputs.is_empty() {
         return Ok(json!([]));
     }
-    let state = h.current();
-    let inputs = state.inputs(rows)?;
-    let n = inputs.len();
-    let outputs = state.loaded.predict_batch(inputs).await.map_err(internal)?;
-    if outputs.len() != n {
-        return Err(internal(Error::Runtime(format!(
-            "predictor returned {} outputs for {n} rows",
-            outputs.len()
-        ))));
+    let outputs = match &h.0.queue {
+        // A task of its own: a `504` drops this future, not the prediction. CPU-bound predictors
+        // move their work to blocking threads themselves.
+        None => tokio::spawn(async move {
+            let _permit = permit;
+            predict_rows(&state, inputs).await
+        })
+        .await
+        .map_err(task)?,
+        Some(queue) => {
+            let (reply, rx) = oneshot::channel();
+            let entry = Entry {
+                state,
+                inputs,
+                reply,
+                _permit: permit,
+            };
+            let stopped = || Error::Runtime("batcher stopped".into());
+            match queue.send(entry).await {
+                Ok(()) => rx.await.unwrap_or_else(|_| Err(stopped())),
+                Err(_) => Err(stopped()),
+            }
+        }
     }
-    let mut values = Vec::with_capacity(n);
+    .map_err(internal)?;
+    let mut values = Vec::with_capacity(outputs.len());
     for o in outputs {
         let PredictInput::Json(v) = o else {
             return Err(internal(Error::Runtime("non-JSON prediction".into())));
@@ -425,11 +642,114 @@ async fn answer(h: &ServeHandle, body: &[u8]) -> Result<Value, Fail> {
     })
 }
 
+/// The predictor inputs of a `/predict` body and whether it was a single object.
+fn parse(state: &LoadedState, body: &[u8]) -> Result<(Vec<PredictInput>, bool), Fail> {
+    // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
+    // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")))?;
+    let (rows, single) = match value {
+        Value::Object(_) => (vec![value], true),
+        Value::Array(items) if items.iter().all(Value::is_object) => (items, false),
+        _ => {
+            let msg = "expected a JSON object or an array of objects";
+            return Err((StatusCode::BAD_REQUEST, msg.into()));
+        }
+    };
+    if rows.is_empty() {
+        return Ok((Vec::new(), single));
+    }
+    Ok((state.inputs(rows)?, single))
+}
+
+/// One predictor call; checks that it returns one output per input.
+async fn predict_rows(
+    state: &LoadedState,
+    inputs: Vec<PredictInput>,
+) -> Result<Vec<PredictInput>, Error> {
+    let n = inputs.len();
+    let outputs = state.loaded.predict_batch(inputs).await?;
+    if outputs.len() != n {
+        return Err(Error::Runtime(format!(
+            "predictor returned {} outputs for {n} rows",
+            outputs.len()
+        )));
+    }
+    Ok(outputs)
+}
+
+/// The batching task: groups queued entries of the same state up to `max_rows` rows or
+/// `max_delay` after the first, and runs one predictor call at a time. Ends when the queue
+/// closes. No axum types: reusable by other front ends.
+async fn batch_loop(mut rx: mpsc::Receiver<Entry>, max_rows: usize, max_delay: Duration) {
+    let mut carry: Option<Entry> = None;
+    loop {
+        let first = match carry.take() {
+            Some(e) => e,
+            None => match rx.recv().await {
+                Some(e) => e,
+                None => return,
+            },
+        };
+        let mut rows = first.inputs.len();
+        let mut batch = vec![first];
+        let deadline = TokioInstant::now() + max_delay;
+        while rows < max_rows {
+            let Ok(Some(e)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
+                break;
+            };
+            // Rows of another state cannot share a call; an entry that does not fit opens the
+            // next batch (one larger than the max goes alone).
+            if !Arc::ptr_eq(&e.state, &batch[0].state) || rows + e.inputs.len() > max_rows {
+                carry = Some(e);
+                break;
+            }
+            rows += e.inputs.len();
+            batch.push(e);
+        }
+        flush(batch).await;
+    }
+}
+
+/// Runs `batch` (all entries share a state) and answers each caller with its own rows.
+async fn flush(mut batch: Vec<Entry>) {
+    // Callers that already gave up (timeout) are skipped.
+    batch.retain(|e| !e.reply.is_closed());
+    if batch.is_empty() {
+        return;
+    }
+    if batch.len() == 1 {
+        let e = batch.remove(0);
+        let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
+        return;
+    }
+    let state = Arc::clone(&batch[0].state);
+    // ponytail: the rows are cloned to keep them for the one-by-one retry; avoid it if profiling
+    // shows the copy matters.
+    let all: Vec<PredictInput> = batch.iter().flat_map(|e| e.inputs.clone()).collect();
+    match predict_rows(&state, all).await {
+        Ok(mut outputs) => {
+            for e in batch {
+                let _ = e.reply.send(Ok(outputs.drain(..e.inputs.len()).collect()));
+            }
+        }
+        Err(err) => {
+            // One bad request must not fail the others: retry them separately.
+            tracing::debug!(error = %err, requests = batch.len(), "batch failed, retrying one by one");
+            for e in batch {
+                if !e.reply.is_closed() {
+                    let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::net::SocketAddr;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use mallops_core::{
         Artifact, ArtifactKind, Block, BlockOutcome, BoxFuture, CancelSource, Context, Inputs,
@@ -447,7 +767,7 @@ mod tests {
     const MOCK: &str = "mock";
     const UNSAFE: &str = "mock-unsafe";
 
-    struct Mock(&'static [&'static str], bool);
+    struct Mock(&'static [&'static str], bool, Arc<AtomicUsize>);
 
     impl Predictor for Mock {
         fn flavors(&self) -> &[&str] {
@@ -462,13 +782,18 @@ mod tests {
             dir: &'a Path,
         ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
             let file = dir.join("data");
-            Box::pin(async move { Ok(Box::new(MockLoaded(file)) as Box<dyn LoadedPredictor>) })
+            let calls = Arc::clone(&self.2);
+            Box::pin(
+                async move { Ok(Box::new(MockLoaded(file, calls)) as Box<dyn LoadedPredictor>) },
+            )
         }
     }
 
     /// Answers `{"answer": <model payload>}`, read from disk at predict time (after sleeping the
-    /// row's `sleep_ms`), so a removed package dir fails the request; `fail` makes it error.
-    struct MockLoaded(PathBuf);
+    /// row's `sleep_ms`, or computing for its `block_ms` on a blocking thread like a CPU-bound
+    /// predictor), so a removed package dir fails the request; `fail` makes it error. A row's `id`
+    /// is echoed back; `predict_batch` calls are counted.
+    struct MockLoaded(PathBuf, Arc<AtomicUsize>);
 
     impl LoadedPredictor for MockLoaded {
         fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
@@ -479,18 +804,27 @@ mod tests {
                 if let Some(ms) = row.get("sleep_ms").and_then(Value::as_u64) {
                     tokio::time::sleep(Duration::from_millis(ms)).await;
                 }
+                if let Some(ms) = row.get("block_ms").and_then(Value::as_u64) {
+                    let block = move || std::thread::sleep(Duration::from_millis(ms));
+                    tokio::task::spawn_blocking(block).await.unwrap();
+                }
                 if row.get("fail").is_some() {
                     return Err(Error::Runtime("mock failure".into()));
                 }
                 let answer = std::fs::read_to_string(&self.0)
                     .map_err(|e| Error::Runtime(format!("{}: {e}", self.0.display())))?;
-                Ok(PredictInput::Json(json!({ "answer": answer })))
+                let mut out = json!({ "answer": answer });
+                if let Some(id) = row.get("id") {
+                    out["id"] = id.clone();
+                }
+                Ok(PredictInput::Json(out))
             })
         }
         fn predict_batch(
             &self,
             inputs: Vec<PredictInput>,
         ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
+            self.1.fetch_add(1, Ordering::SeqCst);
             Box::pin(async move {
                 let mut out = Vec::new();
                 for i in inputs {
@@ -502,10 +836,18 @@ mod tests {
     }
 
     fn predictors() -> PredictorRegistry {
+        counting().0
+    }
+
+    /// A registry and the number of `predict_batch` calls of its predictors.
+    fn counting() -> (PredictorRegistry, Arc<AtomicUsize>) {
+        let calls = Arc::new(AtomicUsize::new(0));
         let mut r = PredictorRegistry::new();
-        r.register(Arc::new(Mock(&[MOCK], false))).unwrap();
-        r.register(Arc::new(Mock(&[UNSAFE], true))).unwrap();
-        r
+        r.register(Arc::new(Mock(&[MOCK], false, Arc::clone(&calls))))
+            .unwrap();
+        r.register(Arc::new(Mock(&[UNSAFE], true, Arc::clone(&calls))))
+            .unwrap();
+        (r, calls)
     }
 
     fn new_store() -> Arc<dyn ArtifactStore> {
@@ -654,7 +996,7 @@ mod tests {
     }
 
     fn pkg_dir(h: &ServeHandle) -> PathBuf {
-        h.current()._dir.path().to_path_buf()
+        h.current().unwrap()._dir.path().to_path_buf()
     }
 
     #[cfg(all(feature = "predict-smartcore", feature = "preprocess-tabular"))]
@@ -727,7 +1069,7 @@ mod tests {
         let h = health(s.addr).await;
         assert_eq!(
             h,
-            json!({"status": "ok", "package": id, "flavor": "smartcore-logistic"})
+            json!({"status": "ok", "package": id, "flavor": "smartcore-logistic", "pid": std::process::id()})
         );
 
         // offline: transform + predict
@@ -852,8 +1194,9 @@ mod tests {
         let s = serve(&store, &id, opts).await;
         let ok = [("Authorization", "Bearer s3cret")];
 
-        // health needs no token
+        // health and ready need no token
         assert_eq!(health(s.addr).await["package"], json!(id));
+        assert_eq!(get(s.addr, "/ready").await.0, 200);
 
         // auth
         for headers in [
@@ -861,6 +1204,7 @@ mod tests {
             &[("Authorization", "Bearer wrong")][..],
             &[("Authorization", "Basic s3cret")][..],
             &[("Authorization", "Bearer ")][..],
+            &[("Authorization", "Bearer")][..],
         ] {
             let (status, head, body) = call(s.addr, "POST", "/predict", headers, "{}").await;
             assert_eq!(status, 401, "{headers:?}");
@@ -876,6 +1220,11 @@ mod tests {
         let body = json!({ "note": marker }).to_string();
         let (status, v) = post(s.addr, &ok, &body).await;
         assert_eq!((status, v), (200, json!({"answer": "A"})));
+        for scheme in ["bearer", "BEARER"] {
+            let auth = format!("{scheme} s3cret");
+            let (status, v) = post(s.addr, &[("Authorization", &auth)], "{}").await;
+            assert_eq!((status, v), (200, json!({"answer": "A"})), "{scheme}");
+        }
         // 400s carry the payload in serde/transform errors: still not logged
         let (status, v) = post(s.addr, &ok, &format!("{{\"{marker}\": ")).await;
         assert_eq!(status, 400);
@@ -889,9 +1238,21 @@ mod tests {
         assert_eq!(status, 413);
         assert!(v["error"].is_string());
 
-        // timeout
-        let (status, v) = post(s.addr, &ok, r#"{"sleep_ms": 2000}"#).await;
+        // timeout; the computation goes on and keeps the only permit
+        let (status, v) = post(s.addr, &ok, r#"{"sleep_ms": 1000}"#).await;
         assert_eq!(status, 504, "{v}");
+        let (status, v) = post(s.addr, &ok, "{}").await;
+        assert_eq!(status, 503, "{v}");
+        // ... until it ends
+        let t0 = Instant::now();
+        let freed = loop {
+            let r = post(s.addr, &ok, "{}").await;
+            if r.0 != 503 || t0.elapsed() > Duration::from_secs(5) {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(freed, (200, json!({"answer": "A"})));
 
         // concurrency: one slow request holds the only permit
         let addr = s.addr;
@@ -924,6 +1285,106 @@ mod tests {
             assert!(text.contains(want), "missing {want} in logs:\n{text}");
         }
         assert!(!text.contains(marker), "payload logged:\n{text}");
+    }
+
+    /// One worker thread: a long CPU-bound prediction must not stall `/health`. Wall-clock waits:
+    /// the timer and I/O drivers run on the worker, so runtime timers would stall too.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn serve_http_health_during_blocking_prediction() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let s = serve(&store, &id, ServeOptions::default()).await;
+        let addr = s.addr;
+        let slow = tokio::spawn(async move { post(addr, &[], r#"{"block_ms": 2000}"#).await });
+        std::thread::sleep(Duration::from_millis(300));
+        let t0 = Instant::now();
+        assert_eq!(health(s.addr).await["package"], json!(id));
+        assert!(t0.elapsed() < Duration::from_secs(1), "/health stalled");
+        assert_eq!(slow.await.unwrap(), (200, json!({"answer": "A"})));
+        s.stop.send(()).unwrap();
+        s.task.await.unwrap().unwrap();
+    }
+
+    /// Shutdown waits for a computation that outlived its request (`504`), while the runtime and
+    /// the package are still alive.
+    #[tokio::test]
+    async fn serve_http_shutdown_waits_for_timed_out_computation() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let opts = ServeOptions {
+            timeout: Duration::from_millis(100),
+            ..ServeOptions::default()
+        };
+        let s = serve(&store, &id, opts).await;
+        let t0 = Instant::now();
+        assert_eq!(post(s.addr, &[], r#"{"sleep_ms": 1000}"#).await.0, 504);
+        s.stop.send(()).unwrap();
+        s.task.await.unwrap().unwrap();
+        assert!(
+            t0.elapsed() >= Duration::from_millis(1000),
+            "{:?}",
+            t0.elapsed()
+        );
+    }
+
+    /// A computation longer than the drain limit does not hold the shutdown: it warns and returns.
+    #[tokio::test]
+    async fn serve_http_shutdown_gives_up_after_drain_limit() {
+        global_sink();
+        let logs = Logs::default();
+        let w = logs.clone();
+        let sub = tracing_subscriber::fmt()
+            .with_writer(move || w.clone())
+            .with_ansi(false)
+            .with_max_level(tracing::Level::INFO)
+            .finish();
+        let _guard = tracing::subscriber::set_default(sub);
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let opts = ServeOptions {
+            timeout: Duration::from_millis(100),
+            ..ServeOptions::default()
+        };
+        let mut server = Server::load(store.as_ref(), &id, &predictors(), opts)
+            .await
+            .unwrap();
+        server.drain_limit = Duration::from_millis(200);
+        let s = start(server).await;
+        assert_eq!(post(s.addr, &[], r#"{"sleep_ms": 1500}"#).await.0, 504);
+        let t0 = Instant::now();
+        s.stop.send(()).unwrap();
+        s.task.await.unwrap().unwrap();
+        assert!(
+            t0.elapsed() < Duration::from_millis(1000),
+            "{:?}",
+            t0.elapsed()
+        );
+        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("still running"), "{text}");
+    }
+
+    /// With batching too, a `504` keeps the permit (in the queued entry) until the batch ends.
+    #[tokio::test]
+    async fn serve_http_batching_timeout_keeps_permit() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, _) = counting();
+        let opts = ServeOptions {
+            timeout: Duration::from_millis(300),
+            max_concurrency: 1,
+            ..batching(2, Duration::from_millis(5))
+        };
+        let s = serve_with(&store, &id, &reg, opts).await;
+        let t0 = Instant::now();
+        assert_eq!(post(s.addr, &[], r#"{"sleep_ms": 1000}"#).await.0, 504);
+        assert_eq!(post(s.addr, &[], "{}").await.0, 503);
+        s.stop.send(()).unwrap();
+        s.task.await.unwrap().unwrap();
+        assert!(
+            t0.elapsed() >= Duration::from_millis(1000),
+            "{:?}",
+            t0.elapsed()
+        );
     }
 
     #[tokio::test]
@@ -1038,5 +1499,602 @@ mod tests {
 
         assert_eq!(health(s.addr).await["package"], json!(a));
         assert_eq!(answer(s.addr, "{}").await, "A");
+    }
+
+    /// A predictor whose `load` waits for `gate`.
+    struct Gated(Arc<tokio::sync::Notify>);
+
+    impl Predictor for Gated {
+        fn flavors(&self) -> &[&str] {
+            &["mock-gated"]
+        }
+        fn executes_code(&self) -> bool {
+            false
+        }
+        fn load<'a>(
+            &'a self,
+            m: &'a Artifact,
+            dir: &'a Path,
+        ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
+            Box::pin(async move {
+                self.0.notified().await;
+                Mock(&[], false, Arc::default()).load(m, dir).await
+            })
+        }
+    }
+
+    async fn get(addr: SocketAddr, path: &str) -> (u16, Value) {
+        let (status, _, body) = call(addr, "GET", path, &[], "").await;
+        (status, serde_json::from_str(&body).unwrap())
+    }
+
+    #[tokio::test]
+    async fn serve_http_ready_before_load() {
+        let store = new_store();
+        let id = mock_package(&store, "mock-gated", "G").await;
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let mut reg = PredictorRegistry::new();
+        reg.register(Arc::new(Gated(Arc::clone(&gate)))).unwrap();
+        let s = start(Server::new(ServeOptions::default()).unwrap()).await;
+
+        let handle = s.handle.clone();
+        let st = Arc::clone(&store);
+        let load = tokio::spawn(async move { handle.swap(st.as_ref(), &id, &reg).await });
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(!load.is_finished());
+
+        assert_eq!(
+            get(s.addr, "/ready").await,
+            (503, json!({"status": "loading"}))
+        );
+        let (status, v) = post(s.addr, &[], "{}").await;
+        assert_eq!((status, v), (503, json!({"error": "package not loaded"})));
+        assert_eq!(
+            get(s.addr, "/health").await,
+            (
+                200,
+                json!({"status": "ok", "package": null, "flavor": null, "pid": std::process::id()})
+            )
+        );
+
+        gate.notify_one();
+        assert!(load.await.unwrap().unwrap());
+        let (status, v) = get(s.addr, "/ready").await;
+        assert_eq!(status, 200);
+        assert_eq!(v["status"], "ready");
+        assert_eq!(
+            (v["package"].clone(), v["flavor"].clone()),
+            (json!(id), json!("mock-gated"))
+        );
+        assert_eq!(answer(s.addr, "{}").await, "G");
+    }
+
+    fn batching(size: usize, delay: Duration) -> ServeOptions {
+        ServeOptions {
+            max_batch_size: size,
+            max_batch_delay: delay,
+            ..ServeOptions::default()
+        }
+    }
+
+    async fn serve_with(
+        store: &Arc<dyn ArtifactStore>,
+        id: &ArtifactId,
+        reg: &PredictorRegistry,
+        opts: ServeOptions,
+    ) -> Running {
+        start(Server::load(store.as_ref(), id, reg, opts).await.unwrap()).await
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_options() {
+        let d = ServeOptions::default();
+        assert_eq!(
+            (d.max_batch_size, d.max_batch_delay),
+            (1, Duration::from_millis(5))
+        );
+        let err = |o| matches!(Server::new(o), Err(Error::Config(_)));
+        assert!(err(batching(0, Duration::from_millis(5))));
+        // the delay must stay below the timeout, but only matters when batching is on
+        assert!(err(batching(2, d.timeout)));
+        assert!(!err(batching(1, d.timeout)));
+        assert!(!err(batching(2, Duration::from_millis(5))));
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_one_call_own_rows() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, calls) = counting();
+        // flushes by size (4 rows), never by the 10 s delay
+        let s = serve_with(&store, &id, &reg, batching(4, Duration::from_secs(10))).await;
+
+        let bodies = [r#"{"id": 0}"#, r#"[{"id": 1}, {"id": 2}]"#, r#"{"id": 3}"#];
+        let tasks: Vec<_> = bodies
+            .iter()
+            .map(|b| {
+                let (addr, b) = (s.addr, (*b).to_owned());
+                tokio::spawn(async move { post(addr, &[], &b).await })
+            })
+            .collect();
+        let mut got = Vec::new();
+        for t in tasks {
+            got.push(t.await.unwrap());
+        }
+        assert_eq!(got[0], (200, json!({"answer": "A", "id": 0})));
+        assert_eq!(
+            got[1],
+            (
+                200,
+                json!([{"answer": "A", "id": 1}, {"answer": "A", "id": 2}])
+            )
+        );
+        assert_eq!(got[2], (200, json!({"answer": "A", "id": 3})));
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+
+        // a request larger than the max goes alone; `[]` never reaches the predictor
+        let (status, v) = post(
+            s.addr,
+            &[],
+            r#"[{"id": 4}, {"id": 5}, {"id": 6}, {"id": 7}, {"id": 8}]"#,
+        )
+        .await;
+        assert_eq!((status, v.as_array().unwrap().len()), (200, 5));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        assert_eq!(post(s.addr, &[], "[]").await, (200, json!([])));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_flushes_on_delay() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, calls) = counting();
+        let delay = Duration::from_millis(150);
+        let s = serve_with(&store, &id, &reg, batching(8, delay)).await;
+        let t = Instant::now();
+        assert_eq!(answer(s.addr, r#"{"id": 1}"#).await, "A");
+        assert!(t.elapsed() >= delay, "{:?}", t.elapsed());
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_swap_splits_batch() {
+        let store = new_store();
+        let a = mock_package(&store, MOCK, "A").await;
+        let b = mock_package(&store, MOCK, "B").await;
+        let (reg, calls) = counting();
+        let s = serve_with(&store, &a, &reg, batching(2, Duration::from_secs(10))).await;
+
+        // The first request waits (10 s delay) until the swap makes the second one a new state.
+        let addr = s.addr;
+        let first = tokio::spawn(async move { answer(addr, "{}").await });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(s.handle.swap(store.as_ref(), &b, &reg).await.unwrap());
+        let second = answer(s.addr, "{}").await;
+        assert_eq!((first.await.unwrap().as_str(), second.as_str()), ("A", "B"));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_overflow_opens_next_batch() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, calls) = counting();
+        let s = serve_with(&store, &id, &reg, batching(3, Duration::from_secs(10))).await;
+
+        // 2 rows, then 2 rows (do not fit: the first batch flushes, the second opens), then 1
+        // row (completes the second batch by size).
+        let bodies = [
+            r#"[{"id": 1}, {"id": 2}]"#,
+            r#"[{"id": 3}, {"id": 4}]"#,
+            r#"{"id": 5}"#,
+        ];
+        let mut tasks = Vec::new();
+        for b in bodies {
+            let addr = s.addr;
+            tasks.push(tokio::spawn(async move { post(addr, &[], b).await }));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let mut got = Vec::new();
+        for t in tasks {
+            got.push(t.await.unwrap());
+        }
+        let row = |i: u64| json!({"answer": "A", "id": i});
+        assert_eq!(got[0], (200, json!([row(1), row(2)])));
+        assert_eq!(got[1], (200, json!([row(3), row(4)])));
+        assert_eq!(got[2], (200, row(5)));
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn batching_flush_skips_closed_entries() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, calls) = counting();
+        let state = Arc::new(
+            LoadedState::load(store.as_ref(), &id, &reg, false)
+                .await
+                .unwrap(),
+        );
+        let entry = |i: u64| {
+            let (reply, rx) = oneshot::channel();
+            let inputs = vec![PredictInput::Json(json!({ "id": i }))];
+            (
+                Entry {
+                    state: Arc::clone(&state),
+                    inputs,
+                    reply,
+                    _permit: Arc::new(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
+                },
+                rx,
+            )
+        };
+
+        // the caller of the first entry gave up: only the second reaches the predictor
+        let (e1, rx1) = entry(1);
+        let (e2, rx2) = entry(2);
+        drop(rx1);
+        flush(vec![e1, e2]).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        assert_eq!(rx2.await.unwrap().unwrap().len(), 1);
+
+        // all gone: no predictor call at all
+        let (e3, rx3) = entry(3);
+        let (e4, rx4) = entry(4);
+        drop((rx3, rx4));
+        flush(vec![e3, e4]).await;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn serve_http_batching_bad_row_isolated() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let (reg, _) = counting();
+        let s = serve_with(&store, &id, &reg, batching(2, Duration::from_secs(10))).await;
+        let addr = s.addr;
+        let good = tokio::spawn(async move { post(addr, &[], r#"{"id": 1}"#).await });
+        let bad = post(s.addr, &[], r#"{"fail": true}"#).await;
+        assert_eq!(good.await.unwrap(), (200, json!({"answer": "A", "id": 1})));
+        assert_eq!(bad, (500, json!({"error": "prediction failed"})));
+    }
+
+    #[cfg(feature = "serve-grpc")]
+    mod grpc {
+        use tonic::Code;
+        use tonic::transport::Channel;
+        use tonic_health::pb::HealthCheckRequest;
+        use tonic_health::pb::health_check_response::ServingStatus;
+        use tonic_health::pb::health_client::HealthClient;
+
+        use super::*;
+        use crate::serve::grpc::pb::PredictRequest;
+        use crate::serve::grpc::pb::predictor_client::PredictorClient;
+
+        async fn start_grpc(server: Server) -> Running {
+            global_sink();
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let handle = server.handle();
+            let (stop, rx) = oneshot::channel();
+            let task = tokio::spawn(server.run_grpc(listener, async {
+                let _ = rx.await;
+            }));
+            Running {
+                addr,
+                handle,
+                stop,
+                task,
+            }
+        }
+
+        async fn channel(addr: SocketAddr) -> Channel {
+            Channel::from_shared(format!("http://{addr}"))
+                .unwrap()
+                .connect()
+                .await
+                .unwrap()
+        }
+
+        /// `Predict` with `body` and an optional bearer token: the response JSON, or the error.
+        async fn predict(
+            addr: SocketAddr,
+            token: Option<&str>,
+            body: &str,
+        ) -> Result<Value, (Code, String)> {
+            let mut req = tonic::Request::new(PredictRequest {
+                json: body.as_bytes().to_vec(),
+            });
+            if let Some(t) = token {
+                let v = format!("Bearer {t}").parse().unwrap();
+                req.metadata_mut().insert("authorization", v);
+            }
+            PredictorClient::new(channel(addr).await)
+                .predict(req)
+                .await
+                .map(|r| serde_json::from_slice(&r.into_inner().json).unwrap())
+                .map_err(|s| (s.code(), s.message().to_owned()))
+        }
+
+        async fn health(addr: SocketAddr, service: &str) -> ServingStatus {
+            let req = HealthCheckRequest {
+                service: service.into(),
+            };
+            let resp = HealthClient::new(channel(addr).await)
+                .check(req)
+                .await
+                .unwrap();
+            resp.into_inner().status()
+        }
+
+        const SERVICES: [&str; 2] = ["", "mallops.v1.Predictor"];
+
+        #[tokio::test]
+        async fn serve_grpc_same_predictions_as_http() {
+            let store = new_store();
+            let id = mock_package(&store, MOCK, "A").await;
+            let bodies = [
+                r#"{"id": 1}"#,
+                r#"[{"id": 2}, {"id": 3}]"#,
+                "[]",
+                r#"{"x": "é"}"#,
+            ];
+            for opts in [
+                ServeOptions::default(),
+                batching(4, Duration::from_millis(20)),
+            ] {
+                let http = serve(&store, &id, opts.clone()).await;
+                let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
+                    .await
+                    .unwrap();
+                let g = start_grpc(srv).await;
+                for body in bodies {
+                    let (status, want) = post(http.addr, &[], body).await;
+                    assert_eq!(status, 200, "{want}");
+                    assert_eq!(predict(g.addr, None, body).await, Ok(want), "{body}");
+                }
+                for body in ["{", "1", r#"{"fail": true}"#] {
+                    let (status, v) = post(http.addr, &[], body).await;
+                    let (code, msg) = predict(g.addr, None, body).await.unwrap_err();
+                    let want = if status == 400 {
+                        Code::InvalidArgument
+                    } else {
+                        Code::Internal
+                    };
+                    assert_eq!((code, json!(msg)), (want, v["error"].clone()), "{body}");
+                }
+                g.stop.send(()).unwrap();
+                g.task.await.unwrap().unwrap();
+            }
+        }
+
+        #[tokio::test]
+        async fn serve_grpc_batching_one_call_own_rows() {
+            let store = new_store();
+            let id = mock_package(&store, MOCK, "A").await;
+            let (reg, calls) = counting();
+            let srv = Server::load(
+                store.as_ref(),
+                &id,
+                &reg,
+                batching(4, Duration::from_secs(10)),
+            )
+            .await
+            .unwrap();
+            let s = start_grpc(srv).await;
+            let bodies = [r#"{"id": 0}"#, r#"[{"id": 1}, {"id": 2}]"#, r#"{"id": 3}"#];
+            let tasks: Vec<_> = bodies
+                .iter()
+                .map(|b| {
+                    let (addr, b) = (s.addr, (*b).to_owned());
+                    tokio::spawn(async move { predict(addr, None, &b).await })
+                })
+                .collect();
+            let mut got = Vec::new();
+            for t in tasks {
+                got.push(t.await.unwrap().unwrap());
+            }
+            let row = |i: u64| json!({"answer": "A", "id": i});
+            assert_eq!(got, [row(0), json!([row(1), row(2)]), row(3)]);
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn serve_grpc_unsafe_flavor_gate() {
+            let store = new_store();
+            let id = mock_package(&store, UNSAFE, "U").await;
+            let s = start_grpc(Server::new(ServeOptions::default()).unwrap()).await;
+            let err = s
+                .handle
+                .swap(store.as_ref(), &id, &predictors())
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("--trust-unsafe-flavors"), "{err}");
+            assert_eq!(
+                predict(s.addr, None, "{}").await,
+                Err((Code::Unavailable, "package not loaded".into()))
+            );
+            assert_eq!(health(s.addr, "").await, ServingStatus::NotServing);
+
+            let trusted = ServeOptions {
+                trust_unsafe_flavors: true,
+                ..ServeOptions::default()
+            };
+            let srv = Server::load(store.as_ref(), &id, &predictors(), trusted)
+                .await
+                .unwrap();
+            let s = start_grpc(srv).await;
+            assert_eq!(
+                predict(s.addr, None, "{}").await,
+                Ok(json!({"answer": "U"}))
+            );
+        }
+
+        #[tokio::test]
+        async fn serve_grpc_health_not_serving_until_loaded() {
+            let store = new_store();
+            let id = mock_package(&store, "mock-gated", "G").await;
+            let gate = Arc::new(tokio::sync::Notify::new());
+            let mut reg = PredictorRegistry::new();
+            reg.register(Arc::new(Gated(Arc::clone(&gate)))).unwrap();
+            let s = start_grpc(Server::new(ServeOptions::default()).unwrap()).await;
+
+            let handle = s.handle.clone();
+            let st = Arc::clone(&store);
+            let load = tokio::spawn(async move { handle.swap(st.as_ref(), &id, &reg).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert!(!load.is_finished());
+            for svc in SERVICES {
+                assert_eq!(
+                    health(s.addr, svc).await,
+                    ServingStatus::NotServing,
+                    "{svc:?}"
+                );
+            }
+            assert_eq!(
+                predict(s.addr, None, "{}").await,
+                Err((Code::Unavailable, "package not loaded".into()))
+            );
+
+            gate.notify_one();
+            assert!(load.await.unwrap().unwrap());
+            for svc in SERVICES {
+                // set by a task woken by the swap: allow it a moment
+                let mut tries = 0;
+                while health(s.addr, svc).await != ServingStatus::Serving {
+                    tries += 1;
+                    assert!(tries < 100, "{svc:?} never SERVING");
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            }
+            assert_eq!(
+                predict(s.addr, None, "{}").await,
+                Ok(json!({"answer": "G"}))
+            );
+        }
+
+        // current_thread runtime: the thread-local subscriber also sees the server's tasks.
+        #[tokio::test]
+        async fn serve_grpc_hardening() {
+            global_sink();
+            let logs = Logs::default();
+            let w = logs.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+
+            let store = new_store();
+            let id = mock_package(&store, MOCK, "A").await;
+            let opts = ServeOptions {
+                max_body_bytes: 256,
+                timeout: Duration::from_millis(300),
+                max_concurrency: 1,
+                auth_token: Some(Secret::new("s3cret")),
+                ..ServeOptions::default()
+            };
+            let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
+                .await
+                .unwrap();
+            let s = start_grpc(srv).await;
+            let ok = Some("s3cret");
+
+            // health needs no token
+            for svc in SERVICES {
+                assert_eq!(health(s.addr, svc).await, ServingStatus::Serving, "{svc:?}");
+            }
+            // auth
+            for token in [None, Some("wrong"), Some("")] {
+                let (code, _) = predict(s.addr, token, "{}").await.unwrap_err();
+                assert_eq!(code, Code::Unauthenticated, "{token:?}");
+            }
+            assert_eq!(predict(s.addr, ok, "{}").await, Ok(json!({"answer": "A"})));
+            let mut req = tonic::Request::new(PredictRequest {
+                json: b"{}".to_vec(),
+            });
+            let auth = "bearer s3cret".parse().unwrap();
+            req.metadata_mut().insert("authorization", auth);
+            assert!(
+                PredictorClient::new(channel(s.addr).await)
+                    .predict(req)
+                    .await
+                    .is_ok()
+            );
+            // message limit (tonic's own check)
+            let big = json!({ "pad": "x".repeat(1000) }).to_string();
+            assert_eq!(
+                predict(s.addr, ok, &big).await.unwrap_err().0,
+                Code::OutOfRange
+            );
+            // timeout; the computation goes on and keeps the only permit
+            let (code, _) = predict(s.addr, ok, r#"{"sleep_ms": 1000}"#)
+                .await
+                .unwrap_err();
+            assert_eq!(code, Code::DeadlineExceeded);
+            let (code, _) = predict(s.addr, ok, "{}").await.unwrap_err();
+            assert_eq!(code, Code::Unavailable);
+            // ... until it ends
+            let t0 = Instant::now();
+            let freed = loop {
+                let r = predict(s.addr, ok, "{}").await;
+                if r.is_ok() || t0.elapsed() > Duration::from_secs(5) {
+                    break r;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            };
+            assert_eq!(freed, Ok(json!({"answer": "A"})));
+            // concurrency: one slow request holds the only permit
+            let addr = s.addr;
+            let slow = tokio::spawn(async move { predict(addr, ok, r#"{"sleep_ms": 200}"#).await });
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            let (code, _) = predict(s.addr, ok, "{}").await.unwrap_err();
+            assert_eq!(code, Code::Unavailable);
+            assert!(slow.await.unwrap().is_ok());
+
+            s.stop.send(()).unwrap();
+            s.task.await.unwrap().unwrap();
+            let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+            for want in [
+                "path=\"/mallops.v1.Predictor/Predict\"",
+                "code=Unauthenticated",
+                "code=DeadlineExceeded",
+                "code=Unavailable",
+                "latency_ms=",
+            ] {
+                assert!(text.contains(want), "missing {want} in logs:\n{text}");
+            }
+        }
+
+        /// gRPC with batching: a `DEADLINE_EXCEEDED` keeps the permit until the batch ends, and
+        /// shutdown waits for it.
+        #[tokio::test]
+        async fn serve_grpc_batching_timeout_keeps_permit() {
+            let store = new_store();
+            let id = mock_package(&store, MOCK, "A").await;
+            let opts = ServeOptions {
+                timeout: Duration::from_millis(300),
+                max_concurrency: 1,
+                ..batching(2, Duration::from_millis(5))
+            };
+            let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
+                .await
+                .unwrap();
+            let s = start_grpc(srv).await;
+            let t0 = Instant::now();
+            let slow = predict(s.addr, None, r#"{"sleep_ms": 1000}"#).await;
+            assert_eq!(slow.unwrap_err().0, Code::DeadlineExceeded);
+            let next = predict(s.addr, None, "{}").await;
+            assert_eq!(next.unwrap_err().0, Code::Unavailable);
+            s.stop.send(()).unwrap();
+            s.task.await.unwrap().unwrap();
+            assert!(
+                t0.elapsed() >= Duration::from_millis(1000),
+                "{:?}",
+                t0.elapsed()
+            );
+        }
     }
 }

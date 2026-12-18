@@ -17,27 +17,57 @@ workspace = true
 [features]
 default = ["ingest", "preprocess-tabular"]
 ingest = ["ingest-csv", "ingest-parquet"]
-ingest-csv = ["dep:arrow-csv", "_ingest"]
+ingest-csv = ["dep:arrow-csv", "dep:jiff", "_ingest"]
 ingest-parquet = ["_ingest"]
-preprocess-tabular = ["_ingest", "_read_parquet", "dep:arrow-cast", "dep:arrow-ord", "dep:arrow-select"]
+preprocess-tabular = ["_ingest", "_read_parquet", "dep:arrow-ord", "dep:arrow-select"]
+join = ["_ingest", "_read_parquet", "dep:arrow-select"]
 external = ["dep:nix", "dep:tracing", "tokio/io-util", "tokio/process", "tokio/time"]
-train-smartcore = ["_ingest", "_read_parquet", "dep:arrow-cast", "dep:arrow-select", "dep:smartcore"]
+train-smartcore = ["_ingest", "_read_parquet", "dep:arrow-select", "dep:smartcore"]
 predictor = []
 package = []
 evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]
+# Permutation feature importance (`std/explain.permutation`); reuses the evaluate plumbing.
+explain = ["evaluate"]
 predict-batch = ["package", "predictor", "_ingest", "_read_parquet", "dep:arrow-select"]
+# Recursive multi-step forecast on a lag/window/diff package; also registers `std/predict.batch` (shared helpers).
+predict-forecast = ["predict-batch", "preprocess-tabular"]
 validate = ["_ingest", "_read_parquet", "dep:arrow-select"]
 predict-smartcore = ["predictor", "dep:smartcore"]
 predict-external = ["predictor", "tokio/process", "tokio/io-util", "tokio/time"]
+# Pure-Rust ONNX predictor (tract), flavor `onnx`; plus local tree-ensemble ops (`predictor/onnx/ml.rs`).
+predict-onnx = ["predictor", "dep:tract-onnx", "dep:tract-onnx-opl"]
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
 serve-http = ["package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
+# gRPC transport of the same server (`Server::run_grpc`, #129): `mallops.v1.Predictor` + `grpc.health.v1.Health`.
+serve-grpc = ["serve-http", "dep:tonic", "dep:tonic-health", "dep:tonic-prost", "dep:prost"]
+# `std/deploy.local` (`deploy` module, #117): detached `mallops serve`; register with `register_deploy`.
+deploy-local = ["dep:nix", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
+# `std/deploy.docker` (`deploy` module, #117): `docker run` of `mallops serve`; no nix.
+deploy-docker = ["tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
+# SQLite lineage sink (`lineage` module, #109); bundled SQLite, WAL.
+lineage-sqlite = ["dep:rusqlite"]
+# OpenLineage HTTP sink (`openlineage` module, #110); rustls + ring through `install_tls`.
+lineage-openlineage = ["dep:reqwest", "dep:rustls", "dep:tracing", "tokio/time"]
+# MLflow tracking sink (`mlflow` module, #111); REST 2.0 over rustls + ring through `install_tls`.
+lineage-mlflow = ["dep:reqwest", "dep:rustls", "dep:tracing", "dep:tempfile", "tokio/time"]
+# Remote artifact store on object_store (`store` module); alone it has only the in-memory backend.
+store-object = ["dep:object_store"]
+# One cloud backend each; credentials only from the environment / provider chain.
+store-s3 = ["_store-cloud", "object_store/aws-base"]
+store-gcs = ["_store-cloud", "object_store/gcp-base"]
+store-azure = ["_store-cloud", "object_store/azure-base"]
+# `std/ingest.*` `path` as an `http(s)://` URL (HttpStore) or `s3://` / `gs://` / `az://` (with the matching store-* feature).
+# `object_store/http-base` only: `object_store/http` would pull aws-lc.
+ingest-remote = ["_ingest", "_store-cloud", "object_store/http-base", "dep:futures-util", "tokio/time"]
+# HTTPS transport: rustls with the `ring` provider (no aws-lc, no OpenSSL); not a public feature.
+_store-cloud = ["store-object", "object_store/reqwest", "object_store/ring", "dep:reqwest", "dep:rustls"]
 # Reading Parquet back into memory (preprocess, train, evaluate, validate, predict-batch); not a public feature.
 _read_parquet = []
 # Shared Arrow/Parquet plumbing (Parquet writer, schema subset); not a public feature.
-_ingest = ["dep:arrow-array", "dep:arrow-schema", "dep:parquet"]
+_ingest = ["dep:arrow-array", "dep:arrow-cast", "dep:arrow-schema", "dep:parquet"]
 
 [dependencies]
-mallops-core = { path = "../mallops-core", version = "0.1.0" }
+mallops-core = { path = "../mallops-core", version = "0.2.0" }
 blake3.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -52,19 +82,50 @@ arrow-csv = { version = "60", optional = true }
 arrow-ord = { version = "60", optional = true }
 arrow-schema = { version = "60", optional = true }
 arrow-select = { version = "60", optional = true }
+# `timestamp_format` of std/ingest.csv (strftime parsing); no time zone database.
+jiff = { version = "1.1", default-features = false, features = ["std"], optional = true }
 parquet = { version = "60", default-features = false, features = ["arrow", "snap", "lz4", "flate2-zlib-rs", "zstd"], optional = true }
 # Native classic ML for std/train.smartcore and the smartcore predictor (pure Rust, no BLAS).
 # `serde` persists the non-linear models (ADR-0010); `std_rand` stays off: an unset seed is 0.
+# ONNX inference for the `onnx` flavor (pure Rust). `transformers` is off; `tract-onnx-opl` is already a dependency
+# of tract-onnx, named directly for the tree-ensemble types it does not re-export (#78).
+tract-onnx = { version = "0.23", default-features = false, optional = true }
+tract-onnx-opl = { version = "0.23", optional = true }
+# Remote artifact stores (#108). `reqwest`/`rustls` are named only to pick rustls + ring for
+# object_store's HTTP client (`rustls-no-provider` + `ring::default_provider().install_default()`).
+object_store = { version = "0.14", default-features = false, optional = true }
+reqwest = { version = "0.13", default-features = false, features = ["rustls-no-provider"], optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"], optional = true }
 smartcore = { version = "0.7", default-features = false, features = ["std", "serde"], optional = true }
+# Lineage sink on SQLite (#109); `bundled` compiles SQLite (with JSON1) through `cc`, no system library.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled"], optional = true }
+# gRPC serving (#129). The generated code in `src/serve/pb/` is committed: no protoc, no build script.
+# No TLS (as HTTP: terminate it at a reverse proxy), so no client transport or rustls.
+tonic = { version = "0.14.10", default-features = false, features = ["server", "router", "codegen"], optional = true }
+tonic-health = { version = "0.14.10", default-features = false, optional = true }
+tonic-prost = { version = "0.14.10", default-features = false, optional = true }
+prost = { version = "0.14", default-features = false, features = ["std", "derive"], optional = true }
+# Streams the body of a remote ingest source to disk (#114).
+futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
 
 # Process-group kill for external (safe `killpg`; `unsafe_code` is forbidden).
 [target.'cfg(unix)'.dependencies]
 nix = { version = "0.32", default-features = false, features = ["signal"], optional = true }
 
 [dev-dependencies]
+# The store and lineage conformance suites are behind a feature of core.
+mallops-core = { path = "../mallops-core", version = "0.2.0", features = ["conformance"] }
+# Only for the test `ObjectStore` wrapper in `store.rs` (`object_store` does not re-export them).
+async-trait = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 tempfile.workspace = true
-tokio = { workspace = true, features = ["io-util", "macros", "rt-multi-thread"] }
+# `net`: local HTTP server of the remote ingest tests.
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+# gRPC tests: a client channel, and the drift check of the committed generated code (`pb_up_to_date`).
+tonic = { version = "0.14.10", default-features = false, features = ["channel", "codegen"] }
+protox = "0.10"
+tonic-prost-build = "0.14.10"
 
 [[test]]
 name = "predict_external"

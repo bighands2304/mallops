@@ -12,3 +12,20 @@
     })();
   </script>
 {% endblock %}
+
+{# Whitespace control: an empty block hides the bar (base.html tests `self.announce()`). #}
+{% block announce -%}
+  {%- if config.extra.release -%}
+    🍡 mallops v{{ config.extra.release }} is out.
+    <a href="{{ config.repo_url }}/releases/tag/v{{ config.extra.release }}">
+      <strong>Read the release notes.</strong>
+    </a>
+  {%- endif -%}
+{%- endblock %}
+
+{% block outdated %}
+  You're viewing documentation for an unreleased or older version.
+  <a href="{{ '../' ~ base_url }}">
+    <strong>Go to the latest release.</strong>
+  </a>
+{% endblock %}

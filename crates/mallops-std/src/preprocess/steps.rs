@@ -8,14 +8,16 @@ use arrow_array::cast::AsArray;
 use arrow_array::types::{Float64Type, Int64Type};
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Datum, Float64Array, Int64Array, RecordBatch,
-    RecordBatchOptions, StringArray,
+    RecordBatchOptions, Scalar, StringArray, TimestampMillisecondArray,
 };
 use arrow_cast::cast;
 use arrow_ord::cmp;
-use arrow_schema::{ArrowError, DataType, Field, Schema};
+use arrow_schema::{ArrowError, DataType, Field, Schema, TimeUnit};
 use arrow_select::filter::filter_record_batch;
 use mallops_core::Error;
 
+use super::calendar;
+use super::series;
 use super::transform::{Affine, FittedStep};
 use super::{
     EncodeMethod, EncodeStep, FilterOp, FilterStep, ImputeStep, ImputeStrategy, ScaleMethod,
@@ -92,6 +94,22 @@ fn compare_column(
             })?;
             cmp_fn(col, &BooleanArray::new_scalar(b)).map_err(map_err)
         }
+        DataType::Timestamp(TimeUnit::Millisecond, tz) => {
+            let ms = value
+                .as_str()
+                .and_then(crate::ingest::parse_rfc3339_ms)
+                .ok_or_else(|| {
+                    Error::Runtime(format!(
+                        "filter: column '{name}' is timestamp, incompatible value {value} \
+                         (expected an RFC 3339 string)"
+                    ))
+                })?;
+            // The scalar must carry the column's timezone or arrow rejects the comparison.
+            let scalar = Scalar::new(
+                TimestampMillisecondArray::from(vec![ms]).with_timezone_opt(tz.clone()),
+            );
+            cmp_fn(col, &scalar).map_err(map_err)
+        }
         dt => Err(Error::Runtime(format!(
             "filter: column '{name}' has unsupported type {dt:?}"
         ))),
@@ -104,15 +122,17 @@ fn compare_column(
 /// # Errors
 ///
 /// [`Error::Runtime`] if a named column is missing or has an unsupported type;
-/// [`Error::Config`] for `filter` / `split` (not fitted steps).
+/// [`Error::Config`] for `filter`, `split`, `lag`, `window`, `diff`, `calendar` (not fitted steps).
 pub(crate) fn fit(step: &Step, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {
     match step {
         Step::Select(s) => fit_select(s, target, train),
         Step::Impute(s) => fit_impute(s, target, train),
         Step::Scale(s) => fit_scale(s, target, train),
         Step::Encode(s) => fit_encode(s, target, train),
-        Step::Filter(_) => Err(Error::Config("`filter` is not a fitted step".into())),
-        Step::Split(_) => Err(Error::Config("`split` is not a fitted step".into())),
+        _ => Err(Error::Config(format!(
+            "`{}` is not a fitted step",
+            step.name()
+        ))),
     }
 }
 
@@ -173,7 +193,7 @@ fn resolve_columns(
     }
 }
 
-fn to_float64(step_name: &str, name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
+pub(super) fn to_float64(step_name: &str, name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
     match array.data_type() {
         DataType::Float64 => Ok(Arc::clone(array)),
         DataType::Int64 => cast(array.as_ref(), &DataType::Float64)
@@ -334,19 +354,28 @@ fn fit_scale(step: &ScaleStep, target: &str, train: &RecordBatch) -> Result<Fitt
     Ok(FittedStep::Scale { params })
 }
 
+fn to_utf8(name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
+    match array.data_type() {
+        DataType::Utf8 => Ok(Arc::clone(array)),
+        DataType::Int64 => cast(array.as_ref(), &DataType::Utf8)
+            .map_err(|e| Error::Runtime(format!("encode: column '{name}': {e}"))),
+        dt => Err(Error::Runtime(format!(
+            "encode: column '{name}' has unsupported type {dt:?}"
+        ))),
+    }
+}
+
+/// Largest dense `one_hot` output (rows x categories f64 cells, about 1 GiB).
+// ponytail: checked at fit only (train rows); apply on a larger batch is not re-checked.
+const ONE_HOT_MAX_CELLS: usize = 1 << 27;
+
 fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {
     let cols = resolve_columns("encode", step.columns.as_deref(), target, train, is_utf8)?;
     let mut categories = BTreeMap::new();
 
     for (name, idx) in cols {
-        let array = train.column(idx);
-        if array.data_type() != &DataType::Utf8 {
-            return Err(Error::Runtime(format!(
-                "encode: column '{name}' has unsupported type {:?}",
-                array.data_type()
-            )));
-        }
-        let seen: BTreeSet<String> = array
+        let scol = to_utf8(&name, train.column(idx))?;
+        let seen: BTreeSet<String> = scol
             .as_string::<i32>()
             .iter()
             .flatten()
@@ -357,7 +386,19 @@ fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<Fi
 
     Ok(match step.method {
         EncodeMethod::Ordinal => FittedStep::Ordinal { categories },
-        EncodeMethod::OneHot => FittedStep::OneHot { categories },
+        EncodeMethod::OneHot => {
+            let cells = categories
+                .values()
+                .map(Vec::len)
+                .sum::<usize>()
+                .saturating_mul(train.num_rows());
+            if cells > ONE_HOT_MAX_CELLS {
+                return Err(Error::Runtime(format!(
+                    "encode: one_hot would build {cells} cells (rows x categories), over the limit of {ONE_HOT_MAX_CELLS}; use `method: ordinal` or restrict `columns`"
+                )));
+            }
+            FittedStep::OneHot { categories }
+        }
     })
 }
 
@@ -367,16 +408,11 @@ pub(super) fn json_as_exact_i64(v: &serde_json::Value) -> Option<i64> {
         return Some(i);
     }
     let f = v.as_f64()?;
-    if f.is_finite() && f.fract() == 0.0 && f >= (i64::MIN as f64) && f < -(i64::MIN as f64) {
-        let i = f as i64;
-        if (i as f64) == f {
-            return Some(i);
-        }
-    }
-    None
+    // The range check makes the cast exact for a whole-number f64.
+    (f.fract() == 0.0 && f >= (i64::MIN as f64) && f < -(i64::MIN as f64)).then_some(f as i64)
 }
 
-fn build_batch(
+pub(super) fn build_batch(
     fields: Vec<Field>,
     arrays: Vec<ArrayRef>,
     num_rows: usize,
@@ -434,7 +470,8 @@ impl FittedStep {
     }
 
     /// Applies this fitted step to `batch`; when `target` is `Some`, a missing `target` column in
-    /// `Select` is skipped (serving), while any other missing required column returns an error.
+    /// `Select` is skipped (serving), a series step on a missing target fails with a dedicated
+    /// message, and any other missing required column returns an error.
     pub(super) fn apply_with_target(
         &self,
         batch: &RecordBatch,
@@ -446,6 +483,10 @@ impl FittedStep {
             Self::Scale { params } => apply_scale(params, batch),
             Self::Ordinal { categories } => apply_ordinal(categories, batch),
             Self::OneHot { categories } => apply_one_hot(categories, batch),
+            Self::Lag(s) => series::apply_lag(s, target, batch),
+            Self::Window(s) => series::apply_window(s, target, batch),
+            Self::Diff(s) => series::apply_diff(s, target, batch),
+            Self::Calendar(s) => calendar::apply(s, batch),
         }
     }
 }
@@ -597,14 +638,9 @@ fn apply_ordinal(
         batch,
         |field, array, cats, fields, arrays| {
             let name = field.name();
-            if array.data_type() != &DataType::Utf8 {
-                return Err(Error::Runtime(format!(
-                    "encode: column '{name}' has unsupported type {:?}",
-                    array.data_type()
-                )));
-            }
+            let scol = to_utf8(name, array)?;
             let lookup = category_lookup(cats);
-            let out: Int64Array = array
+            let out: Int64Array = scol
                 .as_string::<i32>()
                 .iter()
                 .map(|opt| {
@@ -639,15 +675,10 @@ fn apply_one_hot(
         batch,
         |field, array, cats, fields, arrays| {
             let name = field.name();
-            if array.data_type() != &DataType::Utf8 {
-                return Err(Error::Runtime(format!(
-                    "encode: column '{name}' has unsupported type {:?}",
-                    array.data_type()
-                )));
-            }
+            let scol = to_utf8(name, array)?;
             let lookup = category_lookup(cats);
             let mut buffers = vec![vec![0.0_f64; n_rows]; cats.len()];
-            for (row, opt) in array.as_string::<i32>().iter().enumerate() {
+            for (row, opt) in scol.as_string::<i32>().iter().enumerate() {
                 if let Some(val) = opt
                     && let Some(&cat_idx) = lookup.get(val)
                 {
@@ -868,6 +899,100 @@ mod tests {
         assert_eq!(i64_col(&not_null, "i"), vec![Some(1), Some(2), Some(3)]);
     }
 
+    fn ts_batch() -> RecordBatch {
+        // 2023-12-31T23:00:00Z, 2024-01-01T00:00:00Z, null, 2024-06-01T00:00:00Z
+        let ts = TimestampMillisecondArray::from(vec![
+            Some(1_704_063_600_000),
+            Some(1_704_067_200_000),
+            None,
+            Some(1_717_200_000_000),
+        ])
+        .with_timezone("UTC");
+        batch(&[
+            ("i", Arc::new(Int64Array::from(vec![1, 2, 3, 4]))),
+            ("ts", Arc::new(ts)),
+        ])
+    }
+
+    fn ts_filter(op: FilterOp, value: Option<serde_json::Value>) -> Result<Vec<i64>, Error> {
+        let out = filter(
+            &FilterStep {
+                column: "ts".into(),
+                op,
+                value,
+            },
+            &ts_batch(),
+        )?;
+        Ok(i64_col(&out, "i").into_iter().flatten().collect())
+    }
+
+    #[test]
+    fn preprocess_steps_filter_timestamp() {
+        let z = || Some(json!("2024-01-01T00:00:00Z"));
+        assert_eq!(ts_filter(FilterOp::Ge, z()).unwrap(), [2, 4]);
+        assert_eq!(ts_filter(FilterOp::Eq, z()).unwrap(), [2]);
+        assert_eq!(ts_filter(FilterOp::Lt, z()).unwrap(), [1]);
+        // Same instant expressed with an offset.
+        let off = Some(json!("2024-01-01T02:00:00+02:00"));
+        assert_eq!(ts_filter(FilterOp::Ge, off).unwrap(), [2, 4]);
+        // Date-only value is midnight UTC.
+        assert_eq!(
+            ts_filter(FilterOp::Gt, Some(json!("2024-01-01"))).unwrap(),
+            [4]
+        );
+        assert_eq!(ts_filter(FilterOp::IsNull, None).unwrap(), [3]);
+        assert_eq!(ts_filter(FilterOp::NotNull, None).unwrap(), [1, 2, 4]);
+        for bad in [
+            json!("not a date"),
+            json!(1_704_067_200_000_i64),
+            json!(true),
+        ] {
+            let err = ts_filter(FilterOp::Ge, Some(bad)).unwrap_err();
+            assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+            assert!(err.to_string().contains("'ts'"), "{err}");
+        }
+    }
+
+    #[test]
+    fn preprocess_steps_timestamp_untouched_by_default_and_rejected_when_explicit() {
+        let train = batch(&[
+            ("n", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+            ("s", Arc::new(StringArray::from(vec!["a", "b"]))),
+            (
+                "ts",
+                Arc::new(TimestampMillisecondArray::from(vec![1, 2]).with_timezone("UTC")),
+            ),
+        ]);
+        // Untouched with `columns: None`; rejected by name when listed explicitly.
+        let steps = |columns: Option<Vec<String>>| {
+            [
+                Step::Impute(ImputeStep {
+                    strategy: ImputeStrategy::Median,
+                    value: None,
+                    columns: columns.clone(),
+                }),
+                Step::Scale(ScaleStep {
+                    method: ScaleMethod::Standard,
+                    columns: columns.clone(),
+                }),
+                Step::Encode(EncodeStep {
+                    method: EncodeMethod::Ordinal,
+                    columns,
+                }),
+            ]
+        };
+        for step in &steps(None) {
+            let out = fit(step, "y", &train).unwrap().apply(&train).unwrap();
+            let idx = out.schema().index_of("ts").unwrap();
+            assert_eq!(out.column(idx).as_ref(), train.column(2).as_ref());
+        }
+        for step in &steps(Some(vec!["ts".to_owned()])) {
+            let err = fit(step, "y", &train).unwrap_err();
+            assert!(matches!(err, Error::Runtime(_)), "{step:?}: {err:?}");
+            assert!(err.to_string().contains("ts"), "{err}");
+        }
+    }
+
     #[test]
     fn preprocess_steps_filter_errors_on_bad_types_and_missing_column() {
         let b = batch(&[
@@ -912,10 +1037,18 @@ mod tests {
         let split_step = Step::Split(SplitStep {
             test: 0.2,
             validation: None,
-            seed: 1,
+            seed: Some(1),
+            by: None,
         });
         assert!(matches!(fit(&filter_step, "y", &b), Err(Error::Config(_))));
         assert!(matches!(fit(&split_step, "y", &b), Err(Error::Config(_))));
+        let lag_step = Step::Lag(series::LagStep {
+            column: "x".into(),
+            lags: vec![1],
+            order_by: "t".into(),
+            group_by: None,
+        });
+        assert!(matches!(fit(&lag_step, "y", &b), Err(Error::Config(m)) if m.contains("`lag`")));
     }
 
     #[test]
@@ -1383,9 +1516,13 @@ mod tests {
         assert!(matches!(err, Error::Runtime(_)));
         assert!(err.to_string().contains("a=b=c"), "{err}");
 
-        // Encode errors on non-string, missing, or target column.
+        // Encode errors on unsupported type (float64), missing, or target column.
+        let with_float = batch(&[
+            ("score", Arc::new(Float64Array::from(vec![1.0, 2.0]))),
+            ("y", Arc::new(StringArray::from(vec!["yes", "no"]))),
+        ]);
         for (cols, needle) in [
-            (vec!["id".into()], "id"),
+            (vec!["score".into()], "score"),
             (vec!["missing".into()], "missing"),
             (vec!["y".into()], "y"),
         ] {
@@ -1395,12 +1532,123 @@ mod tests {
                     columns: Some(cols),
                 }),
                 "y",
-                &train,
+                &with_float,
             )
             .unwrap_err();
             assert!(matches!(err, Error::Runtime(_)));
             assert!(err.to_string().contains(needle), "{err}");
         }
+    }
+
+    #[test]
+    fn preprocess_steps_encode_explicit_int64_one_hot_and_ordinal() {
+        let train = batch(&[
+            (
+                "ts_weekday",
+                Arc::new(Int64Array::from(vec![
+                    Some(0),
+                    Some(2),
+                    Some(6),
+                    None,
+                    Some(2),
+                ])),
+            ),
+            (
+                "cat",
+                Arc::new(StringArray::from(vec![
+                    Some("a"),
+                    Some("b"),
+                    Some("a"),
+                    Some("b"),
+                    Some("a"),
+                ])),
+            ),
+            ("y", Arc::new(Int64Array::from(vec![0, 1, 0, 1, 0]))),
+        ]);
+        let test = batch(&[
+            (
+                "ts_weekday",
+                Arc::new(Int64Array::from(vec![Some(6), Some(3), None, Some(0)])),
+            ),
+            (
+                "cat",
+                Arc::new(StringArray::from(vec![
+                    Some("b"),
+                    Some("a"),
+                    Some("c"),
+                    Some("a"),
+                ])),
+            ),
+        ]);
+
+        // Default columns still encodes strings only (int64 untouched).
+        let default_oh = fit(
+            &Step::Encode(EncodeStep {
+                method: EncodeMethod::OneHot,
+                columns: None,
+            }),
+            "y",
+            &train,
+        )
+        .unwrap();
+        let out_default = default_oh.apply(&test).unwrap();
+        assert_eq!(
+            col_names(&out_default),
+            vec!["ts_weekday", "cat=a", "cat=b"]
+        );
+
+        // Explicit columns accepts int64 (e.g. ts_weekday) and casts to Utf8 categories.
+        let explicit_oh = fit(
+            &Step::Encode(EncodeStep {
+                method: EncodeMethod::OneHot,
+                columns: Some(vec!["ts_weekday".into()]),
+            }),
+            "y",
+            &train,
+        )
+        .unwrap();
+        assert_eq!(
+            explicit_oh,
+            FittedStep::OneHot {
+                categories: BTreeMap::from([(
+                    "ts_weekday".into(),
+                    vec!["0".into(), "2".into(), "6".into()],
+                )]),
+            }
+        );
+        let out_oh = explicit_oh.apply(&test).unwrap();
+        assert_eq!(
+            col_names(&out_oh),
+            vec!["ts_weekday=0", "ts_weekday=2", "ts_weekday=6", "cat"]
+        );
+        assert_eq!(
+            f64_col(&out_oh, "ts_weekday=0"),
+            vec![Some(0.0), Some(0.0), Some(0.0), Some(1.0)]
+        );
+        assert_eq!(
+            f64_col(&out_oh, "ts_weekday=2"),
+            vec![Some(0.0), Some(0.0), Some(0.0), Some(0.0)]
+        );
+        assert_eq!(
+            f64_col(&out_oh, "ts_weekday=6"),
+            vec![Some(1.0), Some(0.0), Some(0.0), Some(0.0)]
+        );
+
+        // Ordinal on explicit int64: unseen (3) and null -> -1.
+        let explicit_ord = fit(
+            &Step::Encode(EncodeStep {
+                method: EncodeMethod::Ordinal,
+                columns: Some(vec!["ts_weekday".into()]),
+            }),
+            "y",
+            &train,
+        )
+        .unwrap();
+        let out_ord = explicit_ord.apply(&test).unwrap();
+        assert_eq!(
+            i64_col(&out_ord, "ts_weekday"),
+            vec![Some(2), Some(-1), Some(-1), Some(0)]
+        );
     }
 
     #[test]
@@ -1459,5 +1707,36 @@ mod tests {
             vec![Some(1.0), Some(0.0), Some(0.0)]
         );
         assert_eq!(i64_col(&cur, "y"), vec![Some(0), Some(1), Some(0)]);
+    }
+
+    #[test]
+    fn preprocess_steps_one_hot_cell_limit_sums_columns_and_is_exact() {
+        // 2^13 rows; columns `a` and `b` are all-distinct: (2^13 + 2^13) x 2^13 = 2^27 cells.
+        // Each column alone is 2^26: only the sum over columns reaches the limit.
+        let n = 1_usize << 13;
+        let distinct = |p: &str| StringArray::from_iter_values((0..n).map(|i| format!("{p}{i}")));
+        let one_hot = Step::Encode(EncodeStep {
+            method: EncodeMethod::OneHot,
+            columns: None,
+        });
+        let two = batch(&[
+            ("a", Arc::new(distinct("a"))),
+            ("b", Arc::new(distinct("b"))),
+        ]);
+        assert!(
+            fit(&one_hot, "y", &two).is_ok(),
+            "exactly 2^27 cells is allowed"
+        );
+
+        // A third single-category column makes it 2^27 + 2^13 cells.
+        let three = batch(&[
+            ("a", Arc::new(distinct("a"))),
+            ("b", Arc::new(distinct("b"))),
+            ("k", Arc::new(StringArray::from_iter_values(vec!["k"; n]))),
+        ]);
+        let err = fit(&one_hot, "y", &three).unwrap_err();
+        assert!(matches!(err, Error::Runtime(_)), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("ordinal") && msg.contains("columns"), "{msg}");
     }
 }

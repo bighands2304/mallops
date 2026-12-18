@@ -1,22 +1,26 @@
-//! `mallops serve`: HTTP inference over a `package` artifact (issue #17).
+//! `mallops serve`: HTTP or gRPC inference over a `package` artifact (issues #17, #129).
 
 use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use mallops_core::config::PipelineConfig;
-use mallops_core::{ArtifactId, EnvSecretProvider, RelPath, SecretProvider as _};
+use mallops_core::config::{PipelineConfig, Transport};
+use mallops_core::models;
+use mallops_core::{ArtifactId, ArtifactStore, EnvSecretProvider, RelPath, SecretProvider as _};
 use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
 use mallops_std::serve::{ServeOptions, Server};
 
-use crate::run::{LATEST_PATH, base_dir, open_existing_store};
-
-const NO_RUN: &str = "no successful run: run `mallops run` first";
+use crate::run::{
+    LATEST_PATH, base_dir, latest_package, open_existing_store, parse_latest, require_persistent,
+};
+use crate::{Hangup, shutdown_signal};
 
 /// Flags of `mallops serve`.
 #[derive(clap::Args, Debug)]
 pub(crate) struct Args {
-    /// Package artifact id (default: the `serve.package` output of the latest successful run).
+    /// Package artifact id, or `model:<name>@<version|stage>` for a registry model (stage:
+    /// staging, production, archived; SIGHUP re-resolves it). Default: the `serve.package`
+    /// output of the latest successful run.
     package_id: Option<String>,
     /// Bind host (default: `serve.host`, then 127.0.0.1).
     #[arg(long)]
@@ -24,6 +28,10 @@ pub(crate) struct Args {
     /// Bind port, 0 = OS-assigned (default: `serve.port`, then 8080).
     #[arg(long)]
     port: Option<u16>,
+    /// Wire protocol: `http` (`POST /predict`) or `grpc` (`mallops.v1.Predictor` + health)
+    /// (default: `serve.transport`, then http).
+    #[arg(long, value_parser = ["http", "grpc"])]
+    transport: Option<String>,
     /// Allow model flavors that execute code from the package (e.g. `sklearn-pickle`).
     #[arg(long)]
     trust_unsafe_flavors: bool,
@@ -36,6 +44,13 @@ pub(crate) struct Args {
     /// Concurrent `/predict` requests (default 64).
     #[arg(long)]
     max_concurrency: Option<usize>,
+    /// Dynamic batching: most rows per predictor call, 1 = off (default 1).
+    #[arg(long)]
+    max_batch_size: Option<usize>,
+    /// Dynamic batching: longest wait for more rows, in milliseconds (default 5; ignored
+    /// without `--max-batch-size` above 1; must be below `--timeout`).
+    #[arg(long, value_name = "MS")]
+    max_batch_delay_ms: Option<u64>,
     /// Require `Authorization: Bearer <token>`, token read from `MALLOPS_SECRET_<NAME>`.
     #[arg(long, value_name = "NAME")]
     auth_token_secret: Option<String>,
@@ -44,38 +59,44 @@ pub(crate) struct Args {
 /// Which package to serve.
 #[derive(Debug, PartialEq)]
 enum Source {
-    /// Given on the command line: `SIGHUP` is ignored.
-    Explicit,
+    /// Artifact id given on the command line: `SIGHUP` is ignored.
+    Explicit(ArtifactId),
+    /// Registry model `name` at `selector` (version number or stage), re-resolved on `SIGHUP`.
+    Registry { name: String, selector: String },
     /// Output `reference` (`<block>.<port>`) of the latest run of this pipeline.
     Latest { pipeline: String, reference: String },
 }
 
 /// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
-/// options (without the auth token); `latest` is the content of `runs/latest.json`, if any.
-fn resolve(
-    args: &Args,
-    cfg: &PipelineConfig,
-    latest: Option<&[u8]>,
-) -> anyhow::Result<(ServeOptions, Source, ArtifactId)> {
+/// options (without the auth token), the transport and the package source; the id of a registry
+/// or latest-run source needs the store (see [`package_of`]).
+fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Transport, Source)> {
     let mut o = ServeOptions::default();
     let from_yaml = cfg.serve.as_ref();
-    let (source, id) = match &args.package_id {
-        Some(s) => {
-            let id = s
-                .parse()
-                .with_context(|| format!("invalid artifact id `{s}`"))?;
-            (Source::Explicit, id)
-        }
+    let source = match &args.package_id {
+        Some(s) => match s.strip_prefix("model:") {
+            Some(r) => {
+                let (name, selector) = r.split_once('@').with_context(|| {
+                    format!("invalid model reference `{s}`: expected model:<name>@<version|stage>")
+                })?;
+                Source::Registry {
+                    name: name.to_owned(),
+                    selector: selector.to_owned(),
+                }
+            }
+            None => Source::Explicit(
+                s.parse()
+                    .with_context(|| format!("invalid artifact id `{s}`"))?,
+            ),
+        },
         None => {
             let serve = from_yaml.context(
                 "no `serve:` section in the pipeline file (add one or pass a PACKAGE_ID)",
             )?;
-            let id = latest_package(&cfg.name, &serve.package, latest)?;
-            let source = Source::Latest {
+            Source::Latest {
                 pipeline: cfg.name.clone(),
                 reference: serve.package.clone(),
-            };
-            (source, id)
+            }
         }
     };
     if let Some(host) = args
@@ -97,74 +118,51 @@ fn resolve(
     if let Some(v) = args.max_concurrency {
         o.max_concurrency = v;
     }
+    if let Some(v) = args.max_batch_size {
+        o.max_batch_size = v;
+    }
+    if let Some(v) = args.max_batch_delay_ms {
+        o.max_batch_delay = Duration::from_millis(v);
+    }
     o.trust_unsafe_flavors = args.trust_unsafe_flavors;
-    Ok((o, source, id))
+    let transport = match args.transport.as_deref() {
+        Some("grpc") => Transport::Grpc,
+        Some(_) => Transport::Http, // clap allows only http|grpc
+        None => from_yaml.map(|s| s.transport).unwrap_or_default(),
+    };
+    Ok((o, transport, source))
 }
 
-/// Reads output `reference` of `latest` (`runs/latest.json`) if it belongs to pipeline `name`.
-fn latest_package(
-    name: &str,
-    reference: &str,
-    latest: Option<&[u8]>,
-) -> anyhow::Result<ArtifactId> {
-    let bytes = latest.context(NO_RUN)?;
-    let doc: serde_json::Value =
-        serde_json::from_slice(bytes).context("cannot parse runs/latest.json")?;
-    if doc["pipeline"] != name {
-        anyhow::bail!(NO_RUN);
-    }
-    let (block, port) = reference
-        .split_once('.')
-        .with_context(|| format!("invalid serve.package `{reference}`"))?;
-    let id = doc["outputs"][block][port]
-        .as_str()
-        .with_context(|| format!("runs/latest.json has no output `{reference}`"))?;
-    id.parse()
-        .with_context(|| format!("invalid artifact id `{id}` in runs/latest.json"))
-}
-
-/// `SIGHUP` stream; on non-Unix it never fires.
-struct Hangup(#[cfg(unix)] tokio::signal::unix::Signal);
-
-impl Hangup {
-    fn install() -> std::io::Result<Self> {
-        #[cfg(unix)]
-        return tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).map(Self);
-        #[cfg(not(unix))]
-        Ok(Self())
-    }
-
-    async fn recv(&mut self) -> Option<()> {
-        #[cfg(unix)]
-        return self.0.recv().await;
-        #[cfg(not(unix))]
-        std::future::pending().await
-    }
-}
-
-/// Resolves on Ctrl-C or (Unix) SIGTERM; both handlers are installed when this is called.
-fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
-    #[cfg(unix)]
-    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    Ok(async move {
-        #[cfg(unix)]
-        let term = term.recv();
-        #[cfg(not(unix))]
-        let term = std::future::pending::<Option<()>>();
-        tokio::select! {
-            _ = tokio::signal::ctrl_c() => {}
-            _ = term => {}
+/// Package id of `source`, read from the store now (`SIGHUP` calls it again).
+async fn package_of(source: &Source, store: &dyn ArtifactStore) -> anyhow::Result<ArtifactId> {
+    match source {
+        Source::Explicit(id) => Ok(*id),
+        Source::Latest {
+            pipeline,
+            reference,
+        } => {
+            let latest = store.get_meta(&RelPath::parse(LATEST_PATH)?).await?;
+            let latest = parse_latest(latest.as_deref())?;
+            latest_package(pipeline, reference, latest.as_ref())
         }
-    })
+        Source::Registry { name, selector } => {
+            let model = models::load(store, name)
+                .await?
+                .with_context(|| format!("model `{name}` not found"))?;
+            let version = model
+                .resolve(selector)?
+                .with_context(|| format!("model `{name}` has no version or stage `{selector}`"))?;
+            Ok(version.package)
+        }
+    }
 }
 
-/// Runs the server until Ctrl-C / SIGTERM; `SIGHUP` reloads `runs/latest.json` (Unix).
+/// Runs the server until Ctrl-C / SIGTERM; `SIGHUP` (Unix) re-resolves `runs/latest.json` or
+/// `model:<name>@<selector>`.
 pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
     let pipeline = crate::load(file)?;
     let cfg = pipeline.config();
-    if cfg.store.kind == "memory" {
-        anyhow::bail!("serve needs a persistent store");
-    }
+    require_persistent(cfg, "serve")?;
     let store = open_existing_store(base_dir(file), cfg)?;
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
     rt.block_on(async {
@@ -172,9 +170,8 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let mut hangup = Hangup::install().context("cannot install the SIGHUP handler")?;
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
-        let latest_key = RelPath::parse(LATEST_PATH)?;
-        let latest = store.get_meta(&latest_key).await?;
-        let (mut opts, source, id) = resolve(args, cfg, latest.as_deref())?;
+        let (mut opts, transport, source) = resolve(args, cfg)?;
+        let id = package_of(&source, &*store).await?;
         opts.auth_token = args
             .auth_token_secret
             .as_deref()
@@ -184,26 +181,34 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
 
         let mut predictors = PredictorRegistry::new();
         register_std_predictors(&mut predictors)?;
-        let server = Server::load(&*store, &id, &predictors, opts).await?;
+        let server = Server::new(opts)?;
         let handle = server.handle();
         let listener = tokio::net::TcpListener::bind((host.as_str(), port))
             .await
             .with_context(|| format!("cannot bind {host}:{port}"))?;
-        println!("serving {id} on http://{}", listener.local_addr()?);
-
-        let mut task = tokio::spawn(server.run(listener, shutdown));
+        let addr = listener.local_addr()?;
+        // `/ready` (gRPC health) says loading until the load ends; a failed load returns here
+        // and ends the server.
+        let (mut task, scheme) = match transport {
+            Transport::Http => (tokio::spawn(server.run(listener, shutdown)), "http"),
+            Transport::Grpc => (tokio::spawn(server.run_grpc(listener, shutdown)), "grpc"),
+            other => anyhow::bail!("unsupported transport `{other:?}`"),
+        };
+        handle.swap(&*store, &id, &predictors).await?;
+        if !task.is_finished() {
+            println!("serving {id} on {scheme}://{addr}");
+        }
         let res = loop {
             tokio::select! {
                 res = &mut task => break res,
                 Some(()) = hangup.recv() => {
                     // The reload runs inside this branch, so it is never cut off mid-swap.
-                    let Source::Latest { pipeline, reference } = &source else {
+                    if matches!(source, Source::Explicit(_)) {
                         eprintln!("warning: SIGHUP ignored: package id given on the command line");
                         continue;
-                    };
+                    }
                     let reloaded = async {
-                        let latest = store.get_meta(&latest_key).await?;
-                        let id = latest_package(pipeline, reference, latest.as_deref())?;
+                        let id = package_of(&source, &*store).await?;
                         // `swap` logs its own failures.
                         let _ = handle.swap(&*store, &id, &predictors).await;
                         Ok::<_, anyhow::Error>(())
@@ -223,6 +228,7 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::NO_RUN;
     use clap::Parser as _;
 
     const ID_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
@@ -252,13 +258,15 @@ mod tests {
 
     #[test]
     fn cli_serve_flags_and_config() {
-        let yaml = cfg("serve: { package: package.package, host: 0.0.0.0, port: 9000 }\n");
+        let yaml = cfg(
+            "serve: { package: package.package, host: 0.0.0.0, port: 9000, transport: grpc }\n",
+        );
         let lj = latest("p");
 
         // serve: beats defaults; the package comes from latest.json.
-        let (o, source, id) = resolve(&args(&[]), &yaml, Some(&lj)).unwrap();
+        let (o, transport, source) = resolve(&args(&[]), &yaml).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("0.0.0.0", 9000));
-        assert_eq!(id.to_string(), ID_A);
+        assert_eq!(transport, Transport::Grpc);
         assert_eq!(
             source,
             Source::Latest {
@@ -270,6 +278,10 @@ mod tests {
         assert_eq!(o.max_body_bytes, d.max_body_bytes);
         assert_eq!(o.timeout, d.timeout);
         assert_eq!(o.max_concurrency, d.max_concurrency);
+        assert_eq!(
+            (o.max_batch_size, o.max_batch_delay),
+            (1, d.max_batch_delay)
+        );
         assert!(!o.trust_unsafe_flavors);
 
         // flags beat serve:; an explicit id beats latest.json and is not reloadable.
@@ -286,32 +298,68 @@ mod tests {
             "7",
             "--max-concurrency",
             "2",
+            "--max-batch-size",
+            "16",
+            "--max-batch-delay-ms",
+            "20",
+            "--transport",
+            "http",
         ]);
-        let (o, source, id) = resolve(&a, &yaml, Some(&lj)).unwrap();
+        let (o, transport, source) = resolve(&a, &yaml).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.2", 0));
-        assert_eq!(id.to_string(), ID_B);
-        assert_eq!(source, Source::Explicit);
+        assert_eq!(transport, Transport::Http);
+        assert_eq!(source, Source::Explicit(ID_B.parse().unwrap()));
         assert_eq!(
             (o.max_body_bytes, o.timeout, o.max_concurrency),
             (5, Duration::from_secs(7), 2)
         );
         assert!(o.trust_unsafe_flavors);
+        assert_eq!(
+            (o.max_batch_size, o.max_batch_delay),
+            (16, Duration::from_millis(20))
+        );
+
+        // registry references: the id is resolved later, against the store.
+        for (r, sel) in [("model:x@production", "production"), ("model:x@2", "2")] {
+            let (_, _, source) = resolve(&args(&[r]), &cfg("")).unwrap();
+            assert_eq!(
+                source,
+                Source::Registry {
+                    name: "x".into(),
+                    selector: sel.into()
+                }
+            );
+        }
+        let e = resolve(&args(&["model:x"]), &cfg("")).unwrap_err();
+        assert!(e.to_string().contains("model:<name>@"), "{e}");
 
         // an explicit id needs neither serve: nor latest.json; defaults apply.
-        let (o, ..) = resolve(&args(&[ID_B]), &cfg(""), None).unwrap();
+        let (o, transport, _) = resolve(&args(&[ID_B]), &cfg("")).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.1", 8080));
+        assert_eq!(transport, Transport::Http);
+        let (_, transport, _) = resolve(&args(&[ID_B, "--transport", "grpc"]), &cfg("")).unwrap();
+        assert_eq!(transport, Transport::Grpc);
+        let parse = |a: &[&str]| crate::Cli::try_parse_from(a.iter().copied());
+        assert!(parse(&["mallops", "serve", "--transport", "tcp"]).is_err());
 
         // failures
-        let no_run = format!("{:#}", resolve(&args(&[]), &yaml, None).unwrap_err());
-        assert_eq!(no_run, NO_RUN);
-        let other = latest("other");
-        let e = resolve(&args(&[]), &yaml, Some(&other)).unwrap_err();
+        let pkg = |name, reference, l: Option<&[u8]>| {
+            latest_package(name, reference, parse_latest(l).unwrap().as_ref())
+        };
+        assert_eq!(
+            pkg("p", "package.package", Some(&lj)).unwrap().to_string(),
+            ID_A
+        );
+        let e = pkg("p", "package.package", None).unwrap_err();
         assert_eq!(format!("{e:#}"), NO_RUN);
-        let e = resolve(&args(&[]), &cfg(""), Some(&lj)).unwrap_err();
+        let other = latest("other");
+        let e = pkg("p", "package.package", Some(&other)).unwrap_err();
+        assert_eq!(format!("{e:#}"), NO_RUN);
+        let e = resolve(&args(&[]), &cfg("")).unwrap_err();
         assert!(e.to_string().contains("serve:"), "{e}");
-        let e = resolve(&args(&[]), &cfg("serve: { package: x.y }\n"), Some(&lj)).unwrap_err();
+        let e = pkg("p", "x.y", Some(&lj)).unwrap_err();
         assert!(e.to_string().contains("`x.y`"), "{e}");
-        assert!(resolve(&args(&["nothex"]), &yaml, None).is_err());
+        assert!(resolve(&args(&["nothex"]), &yaml).is_err());
 
         // a `serve` entry placed under `blocks:` is rejected by the loader `serve` uses.
         let dir = tempfile::tempdir().unwrap();

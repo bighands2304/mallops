@@ -15,7 +15,7 @@
   <a href="https://github.com/bighands2304/mallops/actions/workflows/ci.yml"><img src="https://github.com/bighands2304/mallops/actions/workflows/ci.yml/badge.svg?branch=dev" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License"></a>
   <a href="https://crates.io/crates/mallops-core"><img src="https://img.shields.io/crates/v/mallops-core.svg" alt="crates.io"></a>
-  <img src="https://img.shields.io/badge/MSRV-1.88-blue.svg" alt="MSRV 1.88">
+  <img src="https://img.shields.io/badge/MSRV-1.91-blue.svg" alt="MSRV 1.91">
   <img src="https://img.shields.io/badge/status-early%20design-orange" alt="Status">
 </p>
 
@@ -30,6 +30,8 @@
 - **Three ways to use it** — as a Rust library, with plugins (WASM or external processes in any language), or standalone with a YAML file and the `mallops` CLI.
 - **Edge-ready** — local serving, distributed monitoring and federated learning on devices (planned v0.4).
 - **Reproducible** — content-addressed artifacts, lineage for every run, cached re-runs.
+
+> The name is MLOps + marshmallow 🍡: each block is a marshmallow, and a pipeline is the skewer you thread them on.
 
 ## A pipeline at a glance
 
@@ -68,8 +70,8 @@ flowchart LR
 | Version | Focus |
 |---|---|
 | v0.1 | Core runtime, YAML pipelines, CLI, local end-to-end pipeline (incl. data validation and batch inference) |
-| v0.2 | Object stores, model registry & versioning, deploy, gRPC serving, WASM/gRPC plugins, experiment tracking, explainability, streaming |
-| v0.3 | Monitoring, drift detection, retrain triggers, deep-learning training, remote execution |
+| v0.2 | Object stores, model registry & versioning, deploy, gRPC serving, experiment tracking, explainability |
+| v0.3 | Monitoring, drift detection, retrain triggers, deep-learning training, remote execution, WASM/gRPC plugins, OCI packaging, data storage, hyperparameter search, streaming |
 | v0.4 | Edge agent, federated learning, fleet deploy |
 | v1.0 | Stable API and plugin protocol |
 
@@ -77,7 +79,7 @@ flowchart LR
 
 📖 **[bighands2304.github.io/mallops](https://bighands2304.github.io/mallops/)** — full documentation site.
 
-- [Installation](docs/guides/installation.md) (MSRV: Rust 1.88)
+- [Installation](docs/guides/installation.md) (MSRV: Rust 1.91)
 - [Getting started](docs/guides/getting-started.md)
 - [Technical specification](docs/SPEC.md)
 - [Architecture](docs/ARCHITECTURE.md)

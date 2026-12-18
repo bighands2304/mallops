@@ -17,7 +17,7 @@ jobs:
     outputs:
       tag: ${{ steps.t.outputs.tag }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -29,7 +29,9 @@ jobs:
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           n=$(( $(git tag -l "v$v-beta.*" | wc -l) + 1 ))
           tag="v$v-beta.$n"
-          gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
+          # Draft releases have no git tag: create it first; build-binaries publishes the draft.
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$tag" -f sha="$GITHUB_SHA"
+          gh release create "$tag" --verify-tag --draft --prerelease \
             --title "$tag" --generate-notes
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
 
@@ -38,5 +40,13 @@ jobs:
     permissions:
       contents: write
     uses: ./.github/workflows/build-binaries.yml
+    with:
+      tag: ${{ needs.tag.outputs.tag }}
+
+  docs:
+    needs: [tag, binaries]
+    permissions:
+      contents: write
+    uses: ./.github/workflows/docs.yml
     with:
       tag: ${{ needs.tag.outputs.tag }}

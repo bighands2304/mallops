@@ -19,7 +19,7 @@ jobs:
     outputs:
       tag: ${{ steps.v.outputs.tag }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           fetch-depth: 0
@@ -44,9 +44,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ steps.v.outputs.tag }}
-          NOTES_FILE: ${{ steps.notes.outputs.changelog }}
+          CLIFF_NOTES: ${{ steps.notes.outputs.changelog }}
         run: |
-          gh release create "$TAG" --target main --latest \
+          # Notes come from the reviewed CHANGELOG.md section; git-cliff only if it is missing.
+          awk -v h="## [${TAG#v}]" 'index($0, h) == 1 { on = 1; next } on && /^## \[/ { exit } on' CHANGELOG.md > notes.md
+          NOTES_FILE=notes.md
+          grep -q '[^[:space:]]' notes.md || NOTES_FILE="$CLIFF_NOTES"
+          gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$(git rev-parse HEAD)"
+          gh release create "$TAG" --verify-tag --draft \
             --title "$TAG" --notes-file "$NOTES_FILE"
 
   binaries:
@@ -58,7 +63,7 @@ jobs:
       tag: ${{ needs.release.outputs.tag }}
 
   docs:
-    needs: release
+    needs: [release, binaries]
     permissions:
       contents: write
     uses: ./.github/workflows/docs.yml
@@ -66,31 +71,29 @@ jobs:
       tag: ${{ needs.release.outputs.tag }}
 
   publish:
-    needs: release
+    needs: [release, binaries]
     permissions:
       contents: read
+      id-token: write
     environment: release
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: main
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
+      - uses: rust-lang/crates-io-auth-action@3268eb413133e2960fa4ae0e963ca76380c54cd9 # v1.0.6
+        id: auth
       - name: Publish crates
         env:
-          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: |
-          if [ -z "${CARGO_REGISTRY_TOKEN:-}" ]; then
-            echo "CARGO_REGISTRY_TOKEN not set; skipping publish."
-            exit 0
-          fi
-          cargo publish --workspace --locked
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+        run: cargo publish --workspace --locked
 
   back-merge:
-    needs: release
+    needs: [release, binaries]
     permissions:
       pull-requests: write
     runs-on: ubuntu-latest

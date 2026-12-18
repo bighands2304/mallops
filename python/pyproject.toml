@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "mallops"
+version = "0.2.0"
+description = "Python SDK for the mallops std/external CLI contract v1"
+readme = "README.md"
+requires-python = ">=3.9"
+license = { text = "Apache-2.0" }
+dependencies = []
+
+[dependency-groups]
+# Lint and type-check tools (never installed with the package); locked in uv.lock.
+dev = ["ruff==0.17.7", "ty==1.4.0"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+mallops = ["py.typed"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "W", "F", "I", "UP", "B", "D", "ANN", "PL", "RUF"]
+# Optional/Union kept: `X | None` breaks typing.get_type_hints() on Python 3.9.
+# ANN401: Any is used for pyarrow objects (optional dependency).
+ignore = ["UP007", "UP045", "ANN401"]
+
+[tool.ruff.lint.pydocstyle]
+convention = "google"
+
+[tool.ruff.lint.per-file-ignores]
+"**/tests/**" = ["D", "ANN", "PLR2004"]
+
+[tool.ty.analysis]
+# Optional dependency, only for read_table/write_table.
+allowed-unresolved-imports = ["pyarrow", "pyarrow.**"]

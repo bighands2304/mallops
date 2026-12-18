@@ -44,13 +44,13 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::has_secret_ref;
 use crate::ingest::{Column, ColumnType, DATA_FILE, blocking, parse_config, read_parquet_batch};
 use crate::smartcore_model::{
     ALL_FLAVORS, Algorithm, FRAMEWORK_VERSION, MODEL_FILE, MODEL_SCHEMA_VERSION,
     MODEL_SCHEMA_VERSION_2, ModelClasses, ModelPayload, MulticlassLogisticPayload, NativeModel,
-    Task, native::Matrix,
+    Task, linear_value, logistic_logits, logistic_probability, native::Matrix,
 };
+use crate::{has_secret_ref, meta_target, resolve_target};
 use search::SearchConfig;
 
 /// Required input port: training features Parquet.
@@ -88,32 +88,11 @@ pub(crate) enum RidgeSolver {
     Svd,
 }
 
-fn default_alpha() -> f64 {
-    DEFAULT_ALPHA
-}
-
-fn default_l1_ratio() -> f64 {
-    DEFAULT_L1_RATIO
-}
-
-fn default_tol() -> f64 {
-    DEFAULT_TOL
-}
-
-fn default_max_iter() -> usize {
-    DEFAULT_MAX_ITER
-}
-
-fn default_normalize() -> bool {
-    DEFAULT_NORMALIZE
-}
-
 /// Hyperparameters for logistic regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct LogisticHyperparameters {
     /// L2 regularization strength (`>= 0.0`, default `1.0`).
-    #[serde(default = "default_alpha")]
     pub(crate) alpha: f64,
 }
 
@@ -127,25 +106,21 @@ impl Default for LogisticHyperparameters {
 
 /// Hyperparameters for linear regression.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct LinearHyperparameters {
     /// Matrix decomposition solver (`svd` or `qr`, default `svd`).
-    #[serde(default)]
     pub(crate) solver: LinearSolver,
 }
 
 /// Hyperparameters for ridge regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct RidgeHyperparameters {
     /// L2 regularization strength (`>= 0.0`, default `1.0`).
-    #[serde(default = "default_alpha")]
     pub(crate) alpha: f64,
     /// Matrix decomposition solver (`cholesky` or `svd`, default `cholesky`).
-    #[serde(default)]
     pub(crate) solver: RidgeSolver,
     /// Normalize features before fitting (default `true`).
-    #[serde(default = "default_normalize")]
     pub(crate) normalize: bool,
 }
 
@@ -161,19 +136,15 @@ impl Default for RidgeHyperparameters {
 
 /// Hyperparameters for lasso regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct LassoHyperparameters {
     /// L1 regularization strength (`>= 0.0`, default `1.0`).
-    #[serde(default = "default_alpha")]
     pub(crate) alpha: f64,
     /// Normalize features before fitting (default `true`).
-    #[serde(default = "default_normalize")]
     pub(crate) normalize: bool,
     /// Optimization stopping tolerance (`> 0.0`, default `1e-4`).
-    #[serde(default = "default_tol")]
     pub(crate) tol: f64,
     /// Maximum optimizer iterations (`> 0`, default `1000`).
-    #[serde(default = "default_max_iter")]
     pub(crate) max_iter: usize,
 }
 
@@ -190,22 +161,17 @@ impl Default for LassoHyperparameters {
 
 /// Hyperparameters for elastic net regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(deny_unknown_fields, default)]
 pub(crate) struct ElasticNetHyperparameters {
     /// Regularization strength (`>= 0.0`, default `1.0`).
-    #[serde(default = "default_alpha")]
     pub(crate) alpha: f64,
     /// Mixing parameter between L2 (`0.0`) and L1 (`1.0`) penalty (`0.0..=1.0`, default `0.5`).
-    #[serde(default = "default_l1_ratio")]
     pub(crate) l1_ratio: f64,
     /// Normalize features before fitting (default `true`).
-    #[serde(default = "default_normalize")]
     pub(crate) normalize: bool,
     /// Optimization stopping tolerance (`> 0.0`, default `1e-4`).
-    #[serde(default = "default_tol")]
     pub(crate) tol: f64,
     /// Maximum optimizer iterations (`> 0`, default `1000`).
-    #[serde(default = "default_max_iter")]
     pub(crate) max_iter: usize,
 }
 
@@ -281,6 +247,7 @@ fn validate_non_neg_f64(name: &str, v: &mut f64) -> Result<(), Error> {
             "hyperparameters.{name} must be a finite number >= 0, got {v}"
         )));
     }
+    // `-0.0 == 0.0`: not a no-op, it canonicalizes `-0.0` so cache keys and metadata are stable.
     if *v == 0.0 {
         *v = 0.0;
     }
@@ -351,6 +318,7 @@ fn parse_algorithm(
                     hp.l1_ratio
                 )));
             }
+            // Canonicalize `-0.0`, see `validate_non_neg_f64`.
             if hp.l1_ratio == 0.0 {
                 hp.l1_ratio = 0.0;
             }
@@ -532,27 +500,6 @@ impl Block for TrainSmartcore {
     }
 }
 
-fn meta_target(manifest: &Manifest) -> Option<&str> {
-    manifest
-        .metadata
-        .get("target")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-}
-
-fn resolve_target(cfg: &TrainSmartcoreConfig, manifest: &Manifest) -> Result<String, Error> {
-    match (cfg.target.as_deref(), meta_target(manifest)) {
-        (Some(c), Some(m)) if c != m => Err(Error::Runtime(format!(
-            "with.target `{c}` differs from the input's metadata target `{m}`"
-        ))),
-        (Some(c), _) => Ok(c.to_owned()),
-        (None, Some(m)) => Ok(m.to_owned()),
-        (None, None) => Err(Error::Runtime(
-            "target column not specified in `with.target` or input manifest metadata".into(),
-        )),
-    }
-}
-
 fn map_smartcore_err(err: Failed) -> Error {
     if err.error() == FailedError::SolutionFailed
         || err
@@ -603,11 +550,12 @@ fn cast_finite_f64(col: &arrow_array::ArrayRef, role: &str, name: &str) -> Resul
 /// Encodes `values` as indices into their sorted distinct values (the classes).
 fn encode_classes<T: Ord + Clone>(values: impl Iterator<Item = T>) -> (Vec<u32>, Vec<T>) {
     let collected: Vec<T> = values.collect();
+    // Only the distinct classes are cloned.
     let classes: Vec<T> = collected
         .iter()
-        .cloned()
-        .collect::<BTreeSet<_>>()
+        .collect::<BTreeSet<&T>>()
         .into_iter()
+        .cloned()
         .collect();
     let y = collected
         .iter()
@@ -785,68 +733,34 @@ impl FittedModel for LinearFitted {
     fn predict(&self, x: &Matrix) -> Result<Vec<f64>, Error> {
         let (nrows, nfeatures) = x.shape();
         let mut out = Vec::with_capacity(nrows);
-        match self {
-            Self::LogisticBinary {
-                intercept,
-                coefficients,
-                classes,
-            } => {
-                for r in 0..nrows {
-                    let z = (0..nfeatures)
-                        .fold(*intercept, |acc, j| acc + coefficients[j] * *x.get((r, j)));
-                    let p = 1.0 / (1.0 + (-z).exp());
-                    if !p.is_finite() {
-                        return Err(Error::Runtime(
-                            "prediction produced non-finite probability".into(),
-                        ));
-                    }
-                    let class = if p >= DEFAULT_THRESHOLD {
-                        classes[1]
-                    } else {
-                        classes[0]
-                    };
-                    out.push(f64::from(class));
-                }
+        let mut row = vec![0.0; nfeatures];
+        for r in 0..nrows {
+            for (j, v) in row.iter_mut().enumerate() {
+                *v = *x.get((r, j));
             }
-            Self::LogisticMulticlass {
-                intercepts,
-                coefficients_by_class,
-                classes,
-            } => {
-                for r in 0..nrows {
-                    let mut best = 0;
-                    let mut best_z = f64::NEG_INFINITY;
-                    for (c, (&b, coefs)) in intercepts.iter().zip(coefficients_by_class).enumerate()
-                    {
-                        let z = (0..nfeatures).fold(b, |acc, j| acc + coefs[j] * *x.get((r, j)));
-                        if !z.is_finite() {
-                            return Err(Error::Runtime(
-                                "prediction produced non-finite logit".into(),
-                            ));
-                        }
-                        if z > best_z {
-                            best_z = z;
-                            best = c;
-                        }
-                    }
-                    out.push(f64::from(classes[best]));
+            // The same pure rules as the predictor (`smartcore_model`), so CV and serving agree.
+            out.push(match self {
+                Self::LogisticBinary {
+                    intercept,
+                    coefficients,
+                    classes,
+                } => {
+                    let p = logistic_probability(*intercept, coefficients, &row)?;
+                    f64::from(classes[usize::from(p >= DEFAULT_THRESHOLD)])
                 }
-            }
-            Self::Regression {
-                intercept,
-                coefficients,
-            } => {
-                for r in 0..nrows {
-                    let y = (0..nfeatures)
-                        .fold(*intercept, |acc, j| acc + coefficients[j] * *x.get((r, j)));
-                    if !y.is_finite() {
-                        return Err(Error::Runtime(
-                            "prediction produced non-finite value".into(),
-                        ));
-                    }
-                    out.push(y);
+                Self::LogisticMulticlass {
+                    intercepts,
+                    coefficients_by_class,
+                    classes,
+                } => {
+                    let (_, best) = logistic_logits(intercepts, coefficients_by_class, &row)?;
+                    f64::from(classes[best])
                 }
-            }
+                Self::Regression {
+                    intercept,
+                    coefficients,
+                } => linear_value(*intercept, coefficients, &row)?,
+            });
         }
         Ok(out)
     }
@@ -856,6 +770,25 @@ impl FittedModel for LinearFitted {
             "linear family models serialize as canonical ModelPayload, not NativeModel".into(),
         ))
     }
+}
+
+fn values_target<'a>(y: &'a Target, algorithm: &str) -> Result<&'a Vec<f64>, Error> {
+    match y {
+        Target::Values(v) => Ok(v),
+        _ => Err(Error::Runtime(format!(
+            "internal error: {algorithm} requires numeric target"
+        ))),
+    }
+}
+
+/// A fitted single-output regression (`coef` is `nfeatures x 1`), checked finite.
+fn regression(intercept: f64, coef: &Matrix, nfeatures: usize) -> Result<LinearFitted, Error> {
+    let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef.get((j, 0))).collect();
+    check_finite_params(intercept, &coefficients)?;
+    Ok(LinearFitted::Regression {
+        intercept,
+        coefficients,
+    })
 }
 
 fn fit_linear_model(
@@ -920,11 +853,7 @@ fn fit_linear_model(
             }
         }
         AlgorithmConfig::Linear(hp) => {
-            let Target::Values(y_val) = y else {
-                return Err(Error::Runtime(
-                    "internal error: linear_regression requires numeric target".into(),
-                ));
-            };
+            let y_val = values_target(y, "linear_regression")?;
             if nrows < nfeatures + 1 {
                 return Err(Error::Runtime(format!(
                     "linear_regression requires at least n_features + 1 rows ({}), got {nrows}",
@@ -937,21 +866,10 @@ fn fit_linear_model(
             };
             let params = LinearRegressionParameters::default().with_solver(solver);
             let fitted = LinearRegression::fit(x, y_val, params).map_err(map_smartcore_err)?;
-            let intercept = *fitted.intercept();
-            let coef_mat = fitted.coefficients();
-            let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
-            check_finite_params(intercept, &coefficients)?;
-            Ok(LinearFitted::Regression {
-                intercept,
-                coefficients,
-            })
+            regression(*fitted.intercept(), fitted.coefficients(), nfeatures)
         }
         AlgorithmConfig::Ridge(hp) => {
-            let Target::Values(y_val) = y else {
-                return Err(Error::Runtime(
-                    "internal error: ridge requires numeric target".into(),
-                ));
-            };
+            let y_val = values_target(y, "ridge")?;
             let solver = match hp.solver {
                 RidgeSolver::Cholesky => RidgeRegressionSolverName::Cholesky,
                 RidgeSolver::Svd => RidgeRegressionSolverName::SVD,
@@ -961,42 +879,20 @@ fn fit_linear_model(
                 .with_solver(solver)
                 .with_normalize(hp.normalize);
             let fitted = RidgeRegression::fit(x, y_val, params).map_err(map_smartcore_err)?;
-            let intercept = *fitted.intercept();
-            let coef_mat = fitted.coefficients();
-            let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
-            check_finite_params(intercept, &coefficients)?;
-            Ok(LinearFitted::Regression {
-                intercept,
-                coefficients,
-            })
+            regression(*fitted.intercept(), fitted.coefficients(), nfeatures)
         }
         AlgorithmConfig::Lasso(hp) => {
-            let Target::Values(y_val) = y else {
-                return Err(Error::Runtime(
-                    "internal error: lasso requires numeric target".into(),
-                ));
-            };
+            let y_val = values_target(y, "lasso")?;
             let params = LassoParameters::default()
                 .with_alpha(hp.alpha)
                 .with_normalize(hp.normalize)
                 .with_tol(hp.tol)
                 .with_max_iter(hp.max_iter);
             let fitted = Lasso::fit(x, y_val, params).map_err(map_smartcore_err)?;
-            let intercept = *fitted.intercept();
-            let coef_mat = fitted.coefficients();
-            let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
-            check_finite_params(intercept, &coefficients)?;
-            Ok(LinearFitted::Regression {
-                intercept,
-                coefficients,
-            })
+            regression(*fitted.intercept(), fitted.coefficients(), nfeatures)
         }
         AlgorithmConfig::ElasticNet(hp) => {
-            let Target::Values(y_val) = y else {
-                return Err(Error::Runtime(
-                    "internal error: elastic_net requires numeric target".into(),
-                ));
-            };
+            let y_val = values_target(y, "elastic_net")?;
             let params = ElasticNetParameters::default()
                 .with_alpha(hp.alpha)
                 .with_l1_ratio(hp.l1_ratio)
@@ -1004,14 +900,7 @@ fn fit_linear_model(
                 .with_tol(hp.tol)
                 .with_max_iter(hp.max_iter);
             let fitted = ElasticNet::fit(x, y_val, params).map_err(map_smartcore_err)?;
-            let intercept = *fitted.intercept();
-            let coef_mat = fitted.coefficients();
-            let coefficients: Vec<f64> = (0..nfeatures).map(|j| *coef_mat.get((j, 0))).collect();
-            check_finite_params(intercept, &coefficients)?;
-            Ok(LinearFitted::Regression {
-                intercept,
-                coefficients,
-            })
+            regression(*fitted.intercept(), fitted.coefficients(), nfeatures)
         }
         other => Err(Error::Runtime(format!(
             "internal error: `{}` is not a linear-family algorithm",
@@ -1020,109 +909,20 @@ fn fit_linear_model(
     }
 }
 
-fn fit_linear(
-    cfg: &TrainSmartcoreConfig,
-    feature_cols: &[Column],
-    x: &DenseMatrix<f64>,
-    target: &TargetColumn<'_>,
-    cancel: &CancelToken,
-) -> Result<Fitted, Error> {
-    let algorithm = cfg.algorithm.algorithm();
-    let (y, classes, output_ty) = match algorithm.task() {
-        Task::Classification => {
-            let (y, classes, ty) =
-                extract_class_target(algorithm, target.col, target.name, target.dt)?;
-            (Target::Classes(y), Some(classes), ty)
-        }
-        Task::Regression => {
-            let y = extract_numeric_target(algorithm, target.col, target.name, target.dt)?;
-            (Target::Values(y), None, ColumnType::Float64)
-        }
-        Task::Clustering => {
-            return Err(Error::Runtime(format!(
-                "internal error: `{algorithm}` is not a linear-family algorithm"
-            )));
-        }
-    };
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    let seed = cfg.seed_or_default();
-    let (best, search) = match &cfg.search {
-        Some(s) => {
-            let (best, report) = search::run(s, x, &y, seed)?;
-            (best, Some(report))
-        }
-        None => (cfg.algorithm.clone(), None),
-    };
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    let fitted = fit_linear_model(&best, x, &y)?;
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-
-    let features: Vec<String> = feature_cols.iter().map(|c| c.name.clone()).collect();
-    let payload = match fitted {
-        LinearFitted::LogisticBinary {
-            intercept,
-            coefficients,
-            ..
-        } => to_json_bytes(&ModelPayload {
-            v: MODEL_SCHEMA_VERSION,
-            algorithm,
-            features,
-            target: target.name.to_owned(),
-            intercept,
-            coefficients,
-            classes,
-            threshold: Some(DEFAULT_THRESHOLD),
-        })?,
-        LinearFitted::LogisticMulticlass {
-            intercepts,
-            coefficients_by_class,
-            ..
-        } => {
-            let classes = classes.ok_or_else(|| {
-                Error::Runtime("internal error: multiclass logistic missing classes".into())
-            })?;
-            to_json_bytes(&MulticlassLogisticPayload {
-                v: MODEL_SCHEMA_VERSION_2,
-                algorithm,
-                features,
-                target: target.name.to_owned(),
-                intercepts,
-                coefficients_by_class,
-                classes,
-            })?
-        }
-        LinearFitted::Regression {
-            intercept,
-            coefficients,
-        } => to_json_bytes(&ModelPayload {
-            v: MODEL_SCHEMA_VERSION,
-            algorithm,
-            features,
-            target: target.name.to_owned(),
-            intercept,
-            coefficients,
-            classes: None,
-            threshold: None,
-        })?,
-    };
-    Ok(Fitted {
-        payload,
-        output: Column {
-            name: target.name.to_owned(),
-            ty: output_ty,
-        },
-        hyperparameters: best.hyperparameters_json()?,
-        search,
-    })
+/// Linear-family algorithms serialize as their own canonical payload; every other one as a
+/// [`NativeModel`].
+fn is_linear(algorithm: &AlgorithmConfig) -> bool {
+    matches!(
+        algorithm,
+        AlgorithmConfig::Logistic(_)
+            | AlgorithmConfig::Linear(_)
+            | AlgorithmConfig::Ridge(_)
+            | AlgorithmConfig::Lasso(_)
+            | AlgorithmConfig::ElasticNet(_)
+    )
 }
 
-fn fit_native_model(
+fn fit_model(
     cfg: &TrainSmartcoreConfig,
     feature_cols: &[Column],
     x: &Matrix,
@@ -1166,7 +966,7 @@ fn fit_native_model(
     let seed = cfg.seed_or_default();
     let (best, search) = match &cfg.search {
         Some(s) => {
-            let (best, report) = search::run(s, x, &y, seed)?;
+            let (best, report) = search::run(s, x, &y, seed, cancel)?;
             (best, Some(report))
         }
         None => (cfg.algorithm.clone(), None),
@@ -1174,25 +974,86 @@ fn fit_native_model(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let fitted = fit_native(&best, x, &y, seed)?;
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    let payload = NativeModel {
-        v: MODEL_SCHEMA_VERSION_2,
-        algorithm,
-        features: feature_cols.iter().map(|c| c.name.clone()).collect(),
-        target: target.map(|t| t.name.to_owned()),
-        classes,
-        framework_version: FRAMEWORK_VERSION.to_owned(),
-        model: fitted.to_json()?,
+    let features: Vec<String> = feature_cols.iter().map(|c| c.name.clone()).collect();
+    let target_name = target.map(|t| t.name.to_owned());
+    let payload = if is_linear(&best) {
+        let fitted = fit_linear_model(&best, x, &y)?;
+        let target_name = target_name.unwrap_or_default();
+        linear_payload(fitted, algorithm, features, target_name, classes)?
+    } else {
+        let fitted = fit_native(&best, x, &y, seed)?;
+        to_json_bytes(&NativeModel {
+            v: MODEL_SCHEMA_VERSION_2,
+            algorithm,
+            features,
+            target: target_name,
+            classes,
+            framework_version: FRAMEWORK_VERSION.to_owned(),
+            model: fitted.to_json()?,
+        })?
     };
     Ok(Fitted {
-        payload: to_json_bytes(&payload)?,
+        payload,
         output,
         hyperparameters: best.hyperparameters_json()?,
         search,
     })
+}
+
+fn linear_payload(
+    fitted: LinearFitted,
+    algorithm: Algorithm,
+    features: Vec<String>,
+    target: String,
+    classes: Option<ModelClasses>,
+) -> Result<Vec<u8>, Error> {
+    match fitted {
+        LinearFitted::LogisticBinary {
+            intercept,
+            coefficients,
+            ..
+        } => to_json_bytes(&ModelPayload {
+            v: MODEL_SCHEMA_VERSION,
+            algorithm,
+            features,
+            target,
+            intercept,
+            coefficients,
+            classes,
+            threshold: Some(DEFAULT_THRESHOLD),
+        }),
+        LinearFitted::LogisticMulticlass {
+            intercepts,
+            coefficients_by_class,
+            ..
+        } => {
+            let classes = classes.ok_or_else(|| {
+                Error::Runtime("internal error: multiclass logistic missing classes".into())
+            })?;
+            to_json_bytes(&MulticlassLogisticPayload {
+                v: MODEL_SCHEMA_VERSION_2,
+                algorithm,
+                features,
+                target,
+                intercepts,
+                coefficients_by_class,
+                classes,
+            })
+        }
+        LinearFitted::Regression {
+            intercept,
+            coefficients,
+        } => to_json_bytes(&ModelPayload {
+            v: MODEL_SCHEMA_VERSION,
+            algorithm,
+            features,
+            target,
+            intercept,
+            coefficients,
+            classes: None,
+            threshold: None,
+        }),
+    }
 }
 
 fn execute_blocking(
@@ -1208,7 +1069,11 @@ fn execute_blocking(
         // No target: a target declared by the input is only kept out of the features.
         meta_target(train_manifest).map(str::to_owned)
     } else {
-        Some(resolve_target(&cfg, train_manifest)?)
+        Some(resolve_target(
+            cfg.target.as_deref(),
+            train_manifest,
+            "input",
+        )?)
     };
     let batch = read_parquet_batch(&in_file, &cancel)?;
     let schema = batch.schema();
@@ -1233,17 +1098,7 @@ fn execute_blocking(
         _ => None,
     };
 
-    let fitted = match (&cfg.algorithm, &target) {
-        (
-            AlgorithmConfig::Logistic(_)
-            | AlgorithmConfig::Linear(_)
-            | AlgorithmConfig::Ridge(_)
-            | AlgorithmConfig::Lasso(_)
-            | AlgorithmConfig::ElasticNet(_),
-            Some(t),
-        ) => fit_linear(&cfg, &feature_cols, &x, t, &cancel)?,
-        _ => fit_native_model(&cfg, &feature_cols, &x, target.as_ref(), &cancel)?,
-    };
+    let fitted = fit_model(&cfg, &feature_cols, &x, target.as_ref(), &cancel)?;
 
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);

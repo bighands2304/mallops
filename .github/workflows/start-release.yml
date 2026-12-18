@@ -20,7 +20,7 @@ jobs:
       pull-requests: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: dev
           fetch-depth: 0
@@ -45,7 +45,7 @@ jobs:
           fi
           echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
 
-      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
 
@@ -54,6 +54,8 @@ jobs:
           V: ${{ steps.v.outputs.version }}
         run: |
           sed -i "s/^version = \".*\"/version = \"$V\"/" Cargo.toml
+          # Internal path dependencies carry a version requirement too (needed by cargo publish).
+          sed -i -E "s/(path = \"\.\.\/mallops-[a-z]+\", version = )\"[^\"]*\"/\1\"$V\"/" crates/*/Cargo.toml
           cargo update --workspace
 
       - name: Create branch and PR

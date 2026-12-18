@@ -1,0 +1,33 @@
+version: 1
+name: temperature-forecast
+store: { path: .mallops }
+blocks:
+  raw:
+    use: std/ingest.csv
+    with:
+      path: data/temperatures.csv
+      schema:
+        - { name: date, type: date32 }
+        - { name: temp, type: float64 }
+  features:
+    use: std/preprocess.tabular
+    in: { data: raw.dataset }
+    with:
+      target: temp
+      steps:
+        - lag: { column: temp, lags: [1, 2, 7], order_by: date }
+        - window: { column: temp, size: 7, aggs: [mean], order_by: date }
+        - split: { test: 0.2, by: date }
+        - select: { columns: [temp_lag1, temp_lag2, temp_lag7, temp_mean7] }
+        - impute: { strategy: mean }
+  model:
+    use: std/train.smartcore
+    in: { train: features.train }
+    with: { algorithm: linear_regression }
+  package:
+    use: std/package
+    in: { model: model.model, preprocess: features.transform }
+  forecast:
+    use: std/predict.forecast
+    in: { package: package.package, history: raw.dataset }
+    with: { horizon: 7, step_size: 1d }

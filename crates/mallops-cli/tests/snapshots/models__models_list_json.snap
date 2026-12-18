@@ -4,6 +4,7 @@ expression: "redact(&ok(&wd, &[\"models\", \"list\", \"--json\"]))"
 ---
 {
   "models": [
-    "churn"
+    "churn",
+    "other"
   ]
 }

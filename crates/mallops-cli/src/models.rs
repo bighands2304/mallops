@@ -7,9 +7,10 @@ use anyhow::Context as _;
 use clap::Subcommand;
 use mallops_core::config::PipelineConfig;
 use mallops_core::models::{self, ModelStage};
-use mallops_core::{ArtifactId, ArtifactKind, ArtifactStore, RelPath, RunId};
+use mallops_core::{ArtifactId, ArtifactStore, RelPath, RunId};
 use serde::Serialize;
 
+use crate::inspect::print_json;
 use crate::run::{
     LATEST_PATH, base_dir, check_backends, latest_package, open_existing_store, parse_latest,
     require_persistent,
@@ -89,9 +90,7 @@ async fn dispatch(store: &dyn ArtifactStore, cfg: &PipelineConfig, cmd: Cmd) -> 
             println!("{name}: registered version {n} (package {package})");
         }
         Cmd::List { json } => {
-            let report = ModelsListReport {
-                models: models::list(store).await?,
-            };
+            let report = list_report(store).await?;
             if json {
                 print_json(&report)?;
             } else {
@@ -99,7 +98,9 @@ async fn dispatch(store: &dyn ArtifactStore, cfg: &PipelineConfig, cmd: Cmd) -> 
             }
         }
         Cmd::Show { name, json } => {
-            let report = show_report(store, &name).await?;
+            let report = show_report(store, &name)
+                .await?
+                .with_context(|| format!("model `{name}` not found"))?;
             if json {
                 print_json(&report)?;
             } else {
@@ -184,19 +185,24 @@ pub(crate) struct ModelReport {
     history: Vec<HistoryReport>,
 }
 
-fn print_json(report: &impl Serialize) -> anyhow::Result<()> {
-    println!("{}", serde_json::to_string_pretty(report)?);
-    Ok(())
+pub(crate) async fn list_report(store: &dyn ArtifactStore) -> anyhow::Result<ModelsListReport> {
+    Ok(ModelsListReport {
+        models: models::list(store).await?,
+    })
 }
 
 fn render_list(report: &ModelsListReport) -> String {
     report.models.iter().map(|n| format!("{n}\n")).collect()
 }
 
-async fn show_report(store: &dyn ArtifactStore, name: &str) -> anyhow::Result<ModelReport> {
-    let model = models::load(store, name)
-        .await?
-        .with_context(|| format!("model `{name}` not found"))?;
+/// The registry state of `name`; `None` if the model is not registered.
+pub(crate) async fn show_report(
+    store: &dyn ArtifactStore,
+    name: &str,
+) -> anyhow::Result<Option<ModelReport>> {
+    let Some(model) = models::load(store, name).await? else {
+        return Ok(None);
+    };
     let mut versions = Vec::new();
     for v in &model.versions {
         versions.push(VersionReport {
@@ -205,17 +211,10 @@ async fn show_report(store: &dyn ArtifactStore, name: &str) -> anyhow::Result<Mo
             run: v.run.map(|r| r.to_string()),
             registered_at: v.registered_at.clone(),
             package: v.package.to_string(),
-            inputs: inputs(store, &v.package)
-                .await?
-                .into_iter()
-                .map(|(id, kind)| InputReport {
-                    id: id.to_string(),
-                    kind: kind.to_string(),
-                })
-                .collect(),
+            inputs: inputs(store, &v.package).await?,
         });
     }
-    Ok(ModelReport {
+    Ok(Some(ModelReport {
         name: name.to_owned(),
         production: model.production().map(|v| ProductionReport {
             number: v.number,
@@ -231,34 +230,29 @@ async fn show_report(store: &dyn ArtifactStore, name: &str) -> anyhow::Result<Mo
                 stage: t.stage.to_string(),
             })
             .collect(),
-    })
+    }))
 }
 
 fn render_show(r: &ModelReport) -> String {
-    use std::fmt::Write as _;
     let mut out = format!("model: {}\n", r.name);
     match &r.production {
-        Some(p) => writeln!(out, "production: {} (package {})", p.number, p.package),
-        None => writeln!(out, "production: none"),
+        Some(p) => out += &format!("production: {} (package {})\n", p.number, p.package),
+        None => out += "production: none\n",
     }
-    .ok();
     for v in &r.versions {
         let stage = v.stage.as_deref().unwrap_or("none");
         let run = v.run.as_deref().unwrap_or("-");
-        writeln!(
-            out,
-            "version {}: stage {stage}, run {run}, registered {}",
-            v.number, v.registered_at
-        )
-        .ok();
-        writeln!(out, "  package {}", v.package).ok();
+        out += &format!(
+            "version {}: stage {stage}, run {run}, registered {}\n  package {}\n",
+            v.number, v.registered_at, v.package
+        );
         for i in &v.inputs {
-            writeln!(out, "  input {} ({})", i.id, i.kind).ok();
+            out += &format!("  input {} ({})\n", i.id, i.kind);
         }
     }
-    out.push_str("history:\n");
+    out += "history:\n";
     for t in &r.history {
-        writeln!(out, "  {} version {} -> {}", t.at, t.version, t.stage).ok();
+        out += &format!("  {} version {} -> {}\n", t.at, t.version, t.stage);
     }
     out
 }
@@ -267,7 +261,7 @@ fn render_show(r: &ModelReport) -> String {
 async fn inputs(
     store: &dyn ArtifactStore,
     package: &ArtifactId,
-) -> anyhow::Result<Vec<(ArtifactId, ArtifactKind)>> {
+) -> anyhow::Result<Vec<InputReport>> {
     let mut seen = BTreeSet::from([*package]);
     let mut queue = VecDeque::from([*package]);
     let mut out = Vec::new();
@@ -276,7 +270,10 @@ async fn inputs(
             continue;
         };
         if id != *package {
-            out.push((id, artifact.manifest().kind));
+            out.push(InputReport {
+                id: id.to_string(),
+                kind: artifact.manifest().kind.to_string(),
+            });
         }
         for parent in &artifact.manifest().parents {
             if seen.insert(*parent) {

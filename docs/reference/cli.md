@@ -271,7 +271,7 @@ std/predict.batch            0.1.0    deploy      package:package,data:dataset  
 std/predict.forecast         0.1.0    deploy      package:package,history:dataset                     forecast:dataset
 std/preprocess.tabular       0.2.0    preprocess  data:dataset                                        train:features,test:features,transform:transform
 std/train.smartcore          0.2.0    train       train:features                                      model:model
-std/validate.tabular         0.1.0    preprocess  data:dataset                                        data:dataset,report:metrics
+std/validate.tabular         0.2.0    preprocess  data:dataset                                        data:dataset,report:metrics
 ```
 
 !!! note "Dynamic ports on `std/external`"

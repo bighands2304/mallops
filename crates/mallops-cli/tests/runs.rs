@@ -12,6 +12,23 @@ use serde_json::Value;
 
 const SECRET: &str = "topsecret";
 
+/// Pins the key order of a `--json` report: serde_json without `preserve_order` re-emits a `Value`
+/// with sorted keys, so this fails if the report's keys are not alphabetical. Only keys are compared
+/// (a float does not always survive the round trip through `Value`).
+fn assert_sorted_pretty(out: &[u8]) {
+    let keys = |t: &str| -> Vec<String> {
+        t.lines()
+            .filter_map(|l| l.trim_start().strip_prefix('"')?.split_once("\": "))
+            .map(|(k, _)| k.to_owned())
+            .collect()
+    };
+    let text = String::from_utf8_lossy(out);
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let sorted = serde_json::to_string_pretty(&v).unwrap();
+    assert!(!keys(&text).is_empty());
+    assert_eq!(keys(&text), keys(&sorted));
+}
+
 fn pipeline(sink: &str, alpha: &str, extra: &str) -> String {
     format!(
         r#"version: 1
@@ -99,6 +116,7 @@ fn compare_shows_hyperparameter_diff_and_metric_delta_for_both_sinks() {
         );
 
         let out = run_cli(wd.path(), &["runs", "compare", &a, &b, "--json"]);
+        assert_sorted_pretty(&out.stdout);
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v["a"], a.as_str());
         assert_eq!(v["config"][0]["key"], "model.with.hyperparameters.alpha");
@@ -143,6 +161,7 @@ fn compare_shows_hyperparameter_diff_and_metric_delta_for_both_sinks() {
         assert!(pos(&b) < pos(&a), "newest first: {text}");
 
         let out = run_cli(wd.path(), &["runs", "list", "--json"]);
+        assert_sorted_pretty(&out.stdout);
         let v: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(v.as_array().unwrap().len(), 2);
         assert_eq!(v[0]["run"], b.as_str());
@@ -189,6 +208,7 @@ fn env_values_are_recorded_and_secrets_never_reach_config_or_compare() {
         "{text}"
     );
     let json = stdout(&run_cli(wd.path(), &["runs", "compare", &a, &b, "--json"]));
+    assert_sorted_pretty(json.as_bytes());
     let v: Value = serde_json::from_str(&json).unwrap();
     assert_eq!(
         v["env"][0],
@@ -226,6 +246,7 @@ fn env_in_with_changes_data_and_shows_in_compare_for_both_sinks() {
             "{sink}: {text}"
         );
         let json = stdout(&run_cli(wd.path(), &["runs", "compare", &a, &b, "--json"]));
+        assert_sorted_pretty(json.as_bytes());
         let v: Value = serde_json::from_str(&json).unwrap();
         assert_eq!(
             v["env"][0],
@@ -325,6 +346,9 @@ fn old_config_json_without_env_falls_back_to_config_differs() {
     }
     let text = stdout(&run_cli(wd.path(), &["runs", "compare", &a, &b]));
     assert!(text.contains("tok: config differs"), "{text}");
+    let json = stdout(&run_cli(wd.path(), &["runs", "compare", &a, &b, "--json"]));
+    assert_sorted_pretty(json.as_bytes());
+    assert!(!json.contains("\"env_changed\": []"), "{json}");
     let list = stdout(&run_cli(wd.path(), &["runs", "list", "--json"]));
     let v: Value = serde_json::from_str(&list).unwrap();
     assert!(v[0]["env"].is_null());

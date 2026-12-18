@@ -190,7 +190,7 @@ pub(crate) fn blocks_report(specs: &[&BlockSpec]) -> Vec<BlockReport> {
         .collect()
 }
 
-fn print_json(report: &impl Serialize) -> anyhow::Result<()> {
+pub(crate) fn print_json(report: &impl Serialize) -> anyhow::Result<()> {
     println!("{}", serde_json::to_string_pretty(report)?);
     Ok(())
 }

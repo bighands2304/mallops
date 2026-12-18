@@ -7,8 +7,10 @@ use anyhow::Context as _;
 use clap::Subcommand;
 use mallops_core::config::PipelineConfig;
 use mallops_core::models::{self, ModelStage};
-use mallops_core::{ArtifactId, ArtifactKind, ArtifactStore, RelPath, RunId};
+use mallops_core::{ArtifactId, ArtifactStore, RelPath, RunId};
+use serde::Serialize;
 
+use crate::inspect::print_json;
 use crate::run::{
     LATEST_PATH, base_dir, check_backends, latest_package, open_existing_store, parse_latest,
     require_persistent,
@@ -29,9 +31,18 @@ pub(crate) enum Cmd {
         run: Option<String>,
     },
     /// List registered models.
-    List,
+    List {
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Show versions, stages, runs, inputs and stage history of NAME.
-    Show { name: String },
+    Show {
+        name: String,
+        /// Print JSON instead of text.
+        #[arg(long)]
+        json: bool,
+    },
     /// Move VERSION of NAME to STAGE (staging, production, archived); rollback = promote an
     /// older version to production.
     Promote {
@@ -78,12 +89,24 @@ async fn dispatch(store: &dyn ArtifactStore, cfg: &PipelineConfig, cmd: Cmd) -> 
             let n = models::register(store, &name, &package, run).await?;
             println!("{name}: registered version {n} (package {package})");
         }
-        Cmd::List => {
-            for name in models::list(store).await? {
-                println!("{name}");
+        Cmd::List { json } => {
+            let report = list_report(store).await?;
+            if json {
+                print_json(&report)?;
+            } else {
+                print!("{}", render_list(&report));
             }
         }
-        Cmd::Show { name } => show(store, &name).await?,
+        Cmd::Show { name, json } => {
+            let report = show_report(store, &name)
+                .await?
+                .with_context(|| format!("model `{name}` not found"))?;
+            if json {
+                print_json(&report)?;
+            } else {
+                print!("{}", render_show(&report));
+            }
+        }
         Cmd::Promote {
             name,
             version,
@@ -110,39 +133,135 @@ fn latest_run(doc: &serde_json::Value, package: &ArtifactId) -> Option<RunId> {
     produced.then(|| doc["run"].as_str()?.parse().ok())?
 }
 
-async fn show(store: &dyn ArtifactStore, name: &str) -> anyhow::Result<()> {
-    let model = models::load(store, name)
-        .await?
-        .with_context(|| format!("model `{name}` not found"))?;
-    println!("model: {name}");
-    match model.production() {
-        Some(v) => println!("production: {} (package {})", v.number, v.package),
-        None => println!("production: none"),
-    }
+/// `mallops models list --json`.
+#[derive(Serialize)]
+pub(crate) struct ModelsListReport {
+    /// Registered model names, sorted.
+    models: Vec<String>,
+}
+
+/// An artifact a package was built from.
+#[derive(Serialize)]
+pub(crate) struct InputReport {
+    id: String,
+    kind: String,
+}
+
+/// One registered version of a model.
+#[derive(Serialize)]
+pub(crate) struct VersionReport {
+    number: u64,
+    /// `None` if never promoted.
+    stage: Option<String>,
+    /// `None` when the producing run is unknown.
+    run: Option<String>,
+    registered_at: String,
+    package: String,
+    /// Transitive parents of the package.
+    inputs: Vec<InputReport>,
+}
+
+/// The version currently in production.
+#[derive(Serialize)]
+pub(crate) struct ProductionReport {
+    number: u64,
+    package: String,
+}
+
+/// One stage transition.
+#[derive(Serialize)]
+pub(crate) struct HistoryReport {
+    at: String,
+    version: u64,
+    stage: String,
+}
+
+/// `mallops models show --json`.
+#[derive(Serialize)]
+pub(crate) struct ModelReport {
+    name: String,
+    production: Option<ProductionReport>,
+    versions: Vec<VersionReport>,
+    history: Vec<HistoryReport>,
+}
+
+pub(crate) async fn list_report(store: &dyn ArtifactStore) -> anyhow::Result<ModelsListReport> {
+    Ok(ModelsListReport {
+        models: models::list(store).await?,
+    })
+}
+
+fn render_list(report: &ModelsListReport) -> String {
+    report.models.iter().map(|n| format!("{n}\n")).collect()
+}
+
+/// The registry state of `name`; `None` if the model is not registered.
+pub(crate) async fn show_report(
+    store: &dyn ArtifactStore,
+    name: &str,
+) -> anyhow::Result<Option<ModelReport>> {
+    let Some(model) = models::load(store, name).await? else {
+        return Ok(None);
+    };
+    let mut versions = Vec::new();
     for v in &model.versions {
-        let stage = v.stage.map_or_else(|| "none".to_owned(), |s| s.to_string());
-        let run = v.run.map_or_else(|| "-".to_owned(), |r| r.to_string());
-        println!(
-            "version {}: stage {stage}, run {run}, registered {}",
-            v.number, v.registered_at
+        versions.push(VersionReport {
+            number: v.number,
+            stage: v.stage.map(|s| s.to_string()),
+            run: v.run.map(|r| r.to_string()),
+            registered_at: v.registered_at.clone(),
+            package: v.package.to_string(),
+            inputs: inputs(store, &v.package).await?,
+        });
+    }
+    Ok(Some(ModelReport {
+        name: name.to_owned(),
+        production: model.production().map(|v| ProductionReport {
+            number: v.number,
+            package: v.package.to_string(),
+        }),
+        versions,
+        history: model
+            .history
+            .iter()
+            .map(|t| HistoryReport {
+                at: t.at.clone(),
+                version: t.version,
+                stage: t.stage.to_string(),
+            })
+            .collect(),
+    }))
+}
+
+fn render_show(r: &ModelReport) -> String {
+    let mut out = format!("model: {}\n", r.name);
+    match &r.production {
+        Some(p) => out += &format!("production: {} (package {})\n", p.number, p.package),
+        None => out += "production: none\n",
+    }
+    for v in &r.versions {
+        let stage = v.stage.as_deref().unwrap_or("none");
+        let run = v.run.as_deref().unwrap_or("-");
+        out += &format!(
+            "version {}: stage {stage}, run {run}, registered {}\n  package {}\n",
+            v.number, v.registered_at, v.package
         );
-        println!("  package {}", v.package);
-        for (id, kind) in inputs(store, &v.package).await? {
-            println!("  input {id} ({kind})");
+        for i in &v.inputs {
+            out += &format!("  input {} ({})\n", i.id, i.kind);
         }
     }
-    println!("history:");
-    for t in &model.history {
-        println!("  {} version {} -> {}", t.at, t.version, t.stage);
+    out += "history:\n";
+    for t in &r.history {
+        out += &format!("  {} version {} -> {}\n", t.at, t.version, t.stage);
     }
-    Ok(())
+    out
 }
 
 /// Transitive `parents` of `package` (breadth-first, read from manifests only).
 async fn inputs(
     store: &dyn ArtifactStore,
     package: &ArtifactId,
-) -> anyhow::Result<Vec<(ArtifactId, ArtifactKind)>> {
+) -> anyhow::Result<Vec<InputReport>> {
     let mut seen = BTreeSet::from([*package]);
     let mut queue = VecDeque::from([*package]);
     let mut out = Vec::new();
@@ -151,7 +270,10 @@ async fn inputs(
             continue;
         };
         if id != *package {
-            out.push((id, artifact.manifest().kind));
+            out.push(InputReport {
+                id: id.to_string(),
+                kind: artifact.manifest().kind.to_string(),
+            });
         }
         for parent in &artifact.manifest().parents {
             if seen.insert(*parent) {

@@ -1,0 +1,45 @@
+---
+source: crates/mallops-cli/tests/models.rs
+expression: "redact(&ok(&wd, &[\"models\", \"show\", \"churn\", \"--json\"]))"
+---
+{
+  "name": "churn",
+  "production": {
+    "number": 1,
+    "package": "[ID]"
+  },
+  "versions": [
+    {
+      "number": 1,
+      "stage": "production",
+      "run": "[RUN]",
+      "registered_at": "[TS]",
+      "package": "[ID]",
+      "inputs": [
+        {
+          "id": "[ID]",
+          "kind": "model"
+        },
+        {
+          "id": "[ID]",
+          "kind": "transform"
+        },
+        {
+          "id": "[ID]",
+          "kind": "features"
+        },
+        {
+          "id": "[ID]",
+          "kind": "dataset"
+        }
+      ]
+    }
+  ],
+  "history": [
+    {
+      "at": "[TS]",
+      "version": 1,
+      "stage": "production"
+    }
+  ]
+}

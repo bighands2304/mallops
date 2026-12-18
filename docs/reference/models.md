@@ -18,8 +18,8 @@ mallops models promote churn 1 production     # rollback
 | Command | What it does |
 |---|---|
 | `register <name> [--package ID] [--run RUN]` | adds the next version; by default the `serve.package` of the last successful run. New versions have no stage |
-| `list` | model names |
-| `show <name>` | versions, stages, history, and what each version was built from |
+| `list [--json]` <!-- md:since 0.3.0 --> | model names; `--json` prints `{"models": [...]}` |
+| `show <name> [--json]` <!-- md:since 0.3.0 --> | versions, stages, history, and what each version was built from; `--json` prints the same data |
 | `promote <name> <version> <stage>` | moves a version to `staging`, `production` or `archived` |
 
 **Names:** lowercase letters, digits, `.`, `_`, `-`, up to 64 characters, starting and ending with a letter or digit.
@@ -58,6 +58,10 @@ history:
 
 The second line is stable for scripts: `production: <N> (package <ID>)` or `production: none`.
 `input` lines list the artifacts the package was built from (model, preprocessing, features, data).
+
+With `--json`, `show` prints `{"name", "production": {"number", "package"} | null, "versions": [{"number", "stage", "run",
+"registered_at", "package", "inputs": [{"id", "kind"}]}], "history": [{"at", "version", "stage"}]}`; `stage` and `run` are
+`null` when unset (text shows `none` and `-`).
 
 ## Notes
 

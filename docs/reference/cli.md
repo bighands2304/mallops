@@ -14,7 +14,7 @@ mallops [-f mallops.yaml] [-v] <command>
 | [`runs`](#mallops-runs) <!-- md:since 0.2.0 --> | lists and compares past runs | |
 | [`gc`](#mallops-gc) <!-- md:since 0.2.0 --> | deletes artifacts no longer needed | |
 | [`deploy stop`](#mallops-deploy) <!-- md:since 0.2.0 --> | stops a deployment started by a deploy block | |
-| [`graph`](#mallops-graph) | prints the pipeline as a Mermaid or Graphviz diagram | |
+| [`graph`](#mallops-graph) | prints the pipeline as a Mermaid or Graphviz diagram, or as JSON | |
 | [`blocks list`](#mallops-blocks-list) | lists the available blocks | |
 | [`store verify`](#mallops-store-verify) | checks that a stored artifact is intact | |
 

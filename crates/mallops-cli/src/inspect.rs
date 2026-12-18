@@ -43,7 +43,7 @@ pub(crate) fn init(dir: &Path) -> anyhow::Result<()> {
 #[derive(Serialize)]
 pub(crate) struct PortReport {
     name: String,
-    kind: String,
+    kind: &'static str,
     required: bool,
 }
 
@@ -51,7 +51,7 @@ pub(crate) struct PortReport {
 pub(crate) struct BlockReport {
     id: String,
     version: String,
-    stage: String,
+    stage: &'static str,
     inputs: Vec<PortReport>,
     outputs: Vec<PortReport>,
     config_schema: Option<serde_json::Value>,
@@ -101,7 +101,7 @@ fn port_reports(ports: &[Port]) -> Vec<PortReport> {
         .iter()
         .map(|p| PortReport {
             name: p.name.to_string(),
-            kind: p.kind.as_str().to_owned(),
+            kind: p.kind.as_str(),
             required: p.required,
         })
         .collect()
@@ -182,7 +182,7 @@ pub(crate) fn blocks_report(specs: &[&BlockSpec]) -> Vec<BlockReport> {
         .map(|s| BlockReport {
             id: s.id.to_string(),
             version: s.version.to_string(),
-            stage: s.stage.as_str().to_owned(),
+            stage: s.stage.as_str(),
             inputs: port_reports(&s.inputs),
             outputs: port_reports(&s.outputs),
             config_schema: s.config_schema.clone(),
@@ -215,11 +215,11 @@ pub(crate) fn validate(file: &Path, json: bool) -> anyhow::Result<bool> {
 
 /// Prints the validated DAG of `file` as Mermaid, DOT or JSON.
 pub(crate) fn graph(file: &Path, format: GraphFormat) -> anyhow::Result<()> {
-    let pipeline = crate::load(file)?;
+    let report = graph_report(&crate::load(file)?);
     match format {
-        GraphFormat::Mermaid => print!("{}", render_mermaid(&graph_report(&pipeline))),
-        GraphFormat::Dot => print!("{}", render_dot(&graph_report(&pipeline))),
-        GraphFormat::Json => print_json(&graph_report(&pipeline))?,
+        GraphFormat::Mermaid => print!("{}", render_mermaid(&report)),
+        GraphFormat::Dot => print!("{}", render_dot(&report)),
+        GraphFormat::Json => print_json(&report)?,
     }
     Ok(())
 }
@@ -321,7 +321,7 @@ fn format_blocks_table(specs: &[BlockReport]) -> String {
         rows.push([
             spec.id.clone(),
             spec.version.clone(),
-            spec.stage.clone(),
+            spec.stage.to_owned(),
             format_ports(&spec.inputs),
             format_ports(&spec.outputs),
         ]);

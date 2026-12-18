@@ -2,6 +2,7 @@
 //!
 //! `validate` and `graph` never execute blocks or spawn processes (SPEC §4.1).
 
+mod api;
 mod deploy;
 mod gc;
 mod inspect;
@@ -57,6 +58,8 @@ enum Cmd {
     },
     /// Serve a packaged model over HTTP (Ctrl-C or SIGTERM stops; SIGHUP reloads on Unix).
     Serve(serve::Args),
+    /// HTTP control API for the pipeline (token always required; Ctrl-C or SIGTERM stops).
+    Api(api::Args),
     /// Print the validated DAG without executing anything.
     Graph {
         #[arg(long, value_enum, default_value_t = GraphFormat::Mermaid)]
@@ -220,6 +223,7 @@ fn main() -> ExitCode {
         },
         Cmd::Run { jobs, no_cache } => run::run(&cli.file, jobs, no_cache),
         Cmd::Serve(args) => serve::serve(&cli.file, &args),
+        Cmd::Api(args) => api::api(&cli.file, &args),
         Cmd::Graph { format } => inspect::graph(&cli.file, format),
         Cmd::Blocks {
             cmd: BlocksCmd::List { json },

@@ -1886,6 +1886,11 @@ mkdocs<span class="w"> </span>build<span class="w"> </span>--strict<span class="
 <td>"Experimental"</td>
 <td>may change in a minor release</td>
 </tr>
+<tr>
+<td><code>{{ mallops.version }}</code></td>
+<td>the workspace version from <code>Cargo.toml</code></td>
+<td>install snippets and dependency examples; works inside code blocks too</td>
+</tr>
 </tbody>
 </table>
 <p><code>since</code> and <code>changed</code> are highlighted while their <code>X.Y</code> is at or above that of the last stable tag (<code>git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*'</code>) and fade in later versions. The same tag drives the dismissible announcement bar ("mallops vX.Y.Z is out", linking the release notes). Mark only new or changed features, not text fixes. Self-check: <code>python3 overrides/hooks/badges.py</code>.</p>

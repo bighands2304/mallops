@@ -1616,10 +1616,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#8-edge-and-federated-learning-v04" class="md-nav__link">
+  <a href="#8-edge-and-federated-learning-v03v04" class="md-nav__link">
     <span class="md-ellipsis">
       
-        8. Edge and federated learning (v0.4)
+        8. Edge and federated learning (v0.3–v0.4)
       
     </span>
   </a>
@@ -1707,7 +1707,7 @@
 │   ├── mallops-core/   # traits, artifacts, store &amp; lineage contracts, config, runtime
 │   ├── mallops-cli/    # `mallops` binary              (v0.1)
 │   ├── mallops-std/    # standard blocks, feature-gated (v0.1)
-│   └── mallops-edge/   # edge agent + FL aggregator     (v0.4)
+│   └── mallops-edge/   # edge agent + FL aggregator     (v0.3–v0.4)
 ├── python/             # Python SDK for std/external (#121)
 ├── docs/
 └── examples/
@@ -1947,7 +1947,7 @@
 <tr>
 <td>WASM</td>
 <td>portable, untrusted, light compute</td>
-<td>strong (sandboxed, v0.3)</td>
+<td>strong (sandboxed, v0.5)</td>
 <td>low</td>
 </tr>
 <tr>
@@ -2164,7 +2164,7 @@
 <li><strong>Docker</strong> bind-mounts the local store read-only (hence "local store only"), a generated store-only pipeline file (<code>&lt;name&gt;.pipeline.yaml</code>) and optionally a host <code>mallops</code> binary; the record also keeps <code>container</code> and <code>image</code>, and a changed <code>image</code> redeploys; secrets are forwarded by name (<code>-e MALLOPS_SECRET_&lt;NAME&gt;</code>), never by value.</li>
 <li><strong>GC.</strong> <code>mallops gc</code> (<code>#130</code>) reads <code>.mallops-deploy/*.json</code> next to <code>-f</code> and treats each record's <code>package</code> as a root; deployments on other machines or from other pipelines sharing the same store are not visible to <code>gc</code>.</li>
 </ul>
-<h2 id="8-edge-and-federated-learning-v04">8. Edge and federated learning (v0.4)<a class="headerlink" href="#8-edge-and-federated-learning-v04" title="Permanent link">&para;</a></h2>
+<h2 id="8-edge-and-federated-learning-v03v04">8. Edge and federated learning (v0.3–v0.4)<a class="headerlink" href="#8-edge-and-federated-learning-v03v04" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart TB
     subgraph Cloud
         AGG[FL aggregator]

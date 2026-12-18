@@ -1593,7 +1593,9 @@ name = "mallops-cli"
 version = "0.2.0"
 dependencies = [
  "anyhow",
+ "axum",
  "clap",
+ "getrandom 0.3.4",
  "insta",
  "mallops-core",
  "mallops-std",

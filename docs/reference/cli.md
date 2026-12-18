@@ -10,6 +10,7 @@ mallops [-f mallops.yaml] [-v] <command>
 | [`validate`](#mallops-validate) | checks a pipeline | |
 | [`run`](#mallops-run) | runs a pipeline | ✓ |
 | [`serve`](serve.md) | serves a packaged model over HTTP or gRPC | ✓ |
+| [`api`](#mallops-api) <!-- md:since 0.3.0 --> | HTTP control API for tools and dashboards | |
 | [`models`](models.md) <!-- md:since 0.2.0 --> | model registry: register, list, show, promote | |
 | [`runs`](#mallops-runs) <!-- md:since 0.2.0 --> | lists and compares past runs | |
 | [`gc`](#mallops-gc) <!-- md:since 0.2.0 --> | deletes artifacts no longer needed | |
@@ -173,6 +174,33 @@ over, so `deploy stop` removes it. `PID` shows the container name for docker. Wi
 `no deployments`. Like `deploy stop`, it reads only the folder of `--file`, not the YAML.
 
 `--json` prints `{"deployments": [{name, block, package, endpoint, pid?, container?, status}]}`, sorted by name.
+
+## `mallops api`
+
+<!-- md:since 0.3.0 -->
+
+```bash
+mallops api [--host 127.0.0.1] [--port 7700] [--token-secret NAME] [--allow-write] [--cors-origin ORIGIN]...
+```
+
+```text
+listening on http://127.0.0.1:7700
+token: 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28
+```
+
+Starts the HTTP control API for the pipeline of `--file` (one pipeline per process) until `Ctrl-C` or `SIGTERM`.
+`--port 0` lets the OS pick a free port; the first line shows the real address. Endpoints so far: `GET /v1/health`.
+
+- **Token:** every request, reads included, needs `Authorization: Bearer <token>`, otherwise `401`. With
+  `--token-secret NAME` the token is read from `MALLOPS_SECRET_<NAME>` and never printed; without it a random token
+  is generated at startup and printed only on the second line above.
+- **Host check:** the `Host` header must name the bound host, `localhost`, `127.0.0.1` or `[::1]` (any port),
+  otherwise `400` (`host_not_allowed`), against DNS rebinding. Bind the address your clients use: binding a
+  non-loopback host prints a warning, and there is no TLS (put a reverse proxy in front).
+- **Writes** are off unless `--allow-write`: write endpoints answer `403` (`write_disabled`).
+- **CORS** is off unless `--cors-origin`, which allows one exact origin (repeatable; `*` is refused). Preflight
+  requests from an allowed origin get `204` without the token.
+- Request bodies over 1 MiB get `413`. Errors are JSON: `{"error": {"code", "message", "details"}}`.
 
 ## `mallops graph`
 

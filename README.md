@@ -28,7 +28,7 @@
 - **Every MLOps step is a block** — ingestion, data storage, preprocessing, training, model engineering, evaluation, packaging, versioning, deploy, serving, monitoring, retrain. Add, remove or replace any of them.
 - **Bring any model, any library** — ONNX, safetensors, TorchScript, pickle, GGUF, XGBoost, your own format. Train in Rust, Python, or anything that runs in a process.
 - **Three ways to use it** — as a Rust library, with plugins (WASM or external processes in any language), or standalone with a YAML file and the `mallops` CLI.
-- **Edge-ready** — local serving, distributed monitoring and federated learning on devices (planned v0.4).
+- **Edge-ready** — inference on devices over HTTP and MQTT (planned v0.3); distributed monitoring, fleet deploy and federated learning (planned v0.4).
 - **Reproducible** — content-addressed artifacts, lineage for every run, cached re-runs.
 
 > The name is MLOps + marshmallow 🍡: each block is a marshmallow, and a pipeline is the skewer you thread them on.
@@ -71,8 +71,9 @@ flowchart LR
 |---|---|
 | v0.1 | Core runtime, YAML pipelines, CLI, local end-to-end pipeline (incl. data validation and batch inference) |
 | v0.2 | Object stores, model registry & versioning, deploy, gRPC serving, experiment tracking, explainability |
-| v0.3 | Monitoring, drift detection, retrain triggers, deep-learning training, remote execution, WASM/gRPC plugins, OCI packaging, data storage, hyperparameter search, streaming |
-| v0.4 | Edge agent, federated learning, fleet deploy |
+| v0.3 | Monitoring, drift detection, retrain triggers, HTTP control API, MQTT, inference-only edge build, artifact signing |
+| v0.4 | Edge agent, federated learning, fleet deploy, canary/shadow |
+| v0.5 | WASM/gRPC plugins, deep-learning training, remote execution, data storage and database/Kafka ingest, OCI packaging, hyperparameter search, streaming |
 | v1.0 | Stable API and plugin protocol |
 
 ## Documentation

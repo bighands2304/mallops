@@ -16,7 +16,7 @@ The block waits until the server is ready, then the run ends and the server keep
 | `std/deploy.local` | a background `mallops serve` process on this machine | Unix |
 | `std/deploy.docker` | a container running `mallops serve` | `docker`, a `local` store, an image with `mallops` ≥ 0.2.0 |
 
-`std/deploy.docker` runs an image you provide; mallops does not build images yet (planned for v0.3).
+`std/deploy.docker` runs an image you provide; mallops does not build images yet (planned for v0.5).
 
 ```yaml
 deploy:

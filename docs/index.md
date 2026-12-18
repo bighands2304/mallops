@@ -5,33 +5,36 @@
 
 # mallops
 
-**Modular MLOps in Rust — from data ingestion to edge devices, one block at a time.**
+**Modular MLOps in Rust: from data ingestion to serving, one block at a time.**
+
+Every lifecycle step is a **block**: ingest, validate, preprocess, train, evaluate, package, deploy.
+Wire blocks together in a `mallops.yaml` and run them with the `mallops` CLI, or use them as a Rust library.
 
 !!! tip "Why mallops?"
-    MLOps + marshmallow 🍡. Every block is a marshmallow; skewer them together (in a line, in branches, joined back up) and you have a pipeline.
+    MLOps + marshmallow 🍡. Every block is a marshmallow; skewer them together and you have a pipeline.
 
-!!! warning "Early stage"
-    mallops is in the design phase. The specification and architecture are open for feedback.
+!!! warning "Pre-1.0"
+    mallops is usable but young: the YAML format and the Rust API can still change between minor releases.
 
-## Why mallops
+## What you get
 
-- **Every MLOps step is a block** — ingestion, data storage, preprocessing, training, model engineering, evaluation, packaging, versioning, deploy, serving, monitoring, retrain. Add, remove or replace any of them.
-- **Bring any model, any library** — ONNX, safetensors, TorchScript, pickle, GGUF, XGBoost, your own format.
-- **Three ways to use it** — Rust library, plugins (WASM or external processes in any language), or standalone with YAML and the `mallops` CLI.
-- **Edge-ready** — local serving, distributed monitoring and federated learning on devices (planned v0.4).
-- **Reproducible** — content-addressed artifacts, lineage for every run, cached re-runs.
+- **Composable blocks.** Add, remove or replace any step. Write your own in Rust, or in any language as an external process.
+- **Any model format.** Native Rust models (smartcore), ONNX, scikit-learn, or your own `flavor`.
+- **Reproducible runs.** Every output is a content-addressed artifact; unchanged steps come from the cache; every run records its lineage.
+- **From run to endpoint.** `mallops serve` exposes the packaged model over HTTP or gRPC; deploy blocks start it as a local process or a Docker container.
 
 ```mermaid
 flowchart LR
-    I[Ingest] --> S[(Data storage)] --> P[Preprocess] --> T[Train] --> E[Evaluate]
-    E -->|gate| K[Package] --> V[Version] --> D[Deploy] --> SV[Serve]
-    SV --> M[Monitor] -->|drift| R[Retrain] --> T
-    D --> EDGE[Edge devices] -. federated updates .-> T
+    I[Ingest] --> V[Validate] --> P[Preprocess] --> T[Train] --> E[Evaluate]
+    E -->|gate| K[Package] --> D[Deploy] --> SV[Serve]
 ```
 
 ## Where to start
 
-- [Technical specification](SPEC.md) — what mallops does.
-- [Architecture](ARCHITECTURE.md) — how it is built.
-- [Decisions](adr/README.md) — why it is built that way.
-- [API reference](https://docs.rs/mallops-core) — Rust docs on docs.rs.
+1. [Install](guides/installation.md) the `mallops` CLI.
+2. Follow [Getting started](guides/getting-started.md): validate, run and serve an example pipeline.
+3. Learn the [pipeline YAML](guides/pipeline-yaml.md) format, then browse the blocks in the Reference.
+
+Building on mallops? See [Write a Rust block](guides/write-rust-block.md), [Write an external block](guides/write-external-block.md)
+and the [API reference](https://docs.rs/mallops-core).
+Design documents: [specification](SPEC.md), [architecture](ARCHITECTURE.md), [decisions](adr/README.md).

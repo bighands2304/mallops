@@ -217,8 +217,8 @@ pub(crate) fn validate(file: &Path, json: bool) -> anyhow::Result<bool> {
 pub(crate) fn graph(file: &Path, format: GraphFormat) -> anyhow::Result<()> {
     let pipeline = crate::load(file)?;
     match format {
-        GraphFormat::Mermaid => print!("{}", render_mermaid(&pipeline)),
-        GraphFormat::Dot => print!("{}", render_dot(&pipeline)),
+        GraphFormat::Mermaid => print!("{}", render_mermaid(&graph_report(&pipeline))),
+        GraphFormat::Dot => print!("{}", render_dot(&graph_report(&pipeline))),
         GraphFormat::Json => print_json(&graph_report(&pipeline))?,
     }
     Ok(())
@@ -231,7 +231,7 @@ pub(crate) fn blocks_list(json: bool) -> anyhow::Result<()> {
     if json {
         return print_json(&blocks_report(&specs));
     }
-    print!("{}", format_blocks_table(&specs));
+    print!("{}", format_blocks_table(&blocks_report(&specs)));
     Ok(())
 }
 
@@ -243,65 +243,55 @@ fn escape_dot(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-/// Yields `(upstream_node, input_port, downstream_node)` edges in topological node order.
-fn edges(pipeline: &ValidatedPipeline) -> impl Iterator<Item = (&str, &str, &str)> {
-    pipeline.nodes().iter().flat_map(|node| {
-        node.config.r#in.iter().filter_map(move |(port, target)| {
-            let (up, _) = target.split_once('.')?;
-            Some((up, port.as_str(), node.id.as_str()))
-        })
-    })
-}
-
 /// Nodes get synthetic ids (`n0`, `n1`, …): a node named `end` or `graph` would break Mermaid.
-fn render_mermaid(pipeline: &ValidatedPipeline) -> String {
+fn render_mermaid(report: &GraphReport) -> String {
     let mut out = String::from("flowchart TD\n");
-    let index: HashMap<&str, usize> = pipeline
-        .nodes()
+    let index: HashMap<&str, usize> = report
+        .nodes
         .iter()
         .enumerate()
         .map(|(i, n)| (n.id.as_str(), i))
         .collect();
-    for (i, node) in pipeline.nodes().iter().enumerate() {
+    for (i, node) in report.nodes.iter().enumerate() {
         let id = escape_mermaid(&node.id);
-        let block_use = escape_mermaid(&node.config.r#use.to_string());
+        let block_use = escape_mermaid(&node.block);
         let _ = writeln!(out, "  n{i}[\"{id}<br/>{block_use}\"]");
     }
-    for (up, port, down) in edges(pipeline) {
+    for e in &report.edges {
         let _ = writeln!(
             out,
             "  n{} -->|{}| n{}",
-            index[up],
-            escape_mermaid(port),
-            index[down]
+            index[e.from.node.as_str()],
+            escape_mermaid(&e.to.port),
+            index[e.to.node.as_str()]
         );
     }
     out
 }
 
-fn render_dot(pipeline: &ValidatedPipeline) -> String {
+fn render_dot(report: &GraphReport) -> String {
     let mut out = String::new();
-    let name = escape_dot(&pipeline.config().name);
+    let name = escape_dot(&report.name);
     let _ = writeln!(out, "digraph \"{name}\" {{");
-    for node in pipeline.nodes() {
+    for node in &report.nodes {
         let id = escape_dot(&node.id);
-        let block_use = escape_dot(&node.config.r#use.to_string());
+        let block_use = escape_dot(&node.block);
         let _ = writeln!(out, "  \"{id}\" [label=\"{id}\\n{block_use}\"];");
     }
-    for (up, port, down) in edges(pipeline) {
+    for e in &report.edges {
         let _ = writeln!(
             out,
             "  \"{}\" -> \"{}\" [label=\"{}\"];",
-            escape_dot(up),
-            escape_dot(down),
-            escape_dot(port),
+            escape_dot(&e.from.node),
+            escape_dot(&e.to.node),
+            escape_dot(&e.to.port),
         );
     }
     out.push_str("}\n");
     out
 }
 
-fn format_ports(ports: &[Port]) -> String {
+fn format_ports(ports: &[PortReport]) -> String {
     if ports.is_empty() {
         return "-".to_owned();
     }
@@ -309,16 +299,16 @@ fn format_ports(ports: &[Port]) -> String {
         .iter()
         .map(|p| {
             if p.required {
-                format!("{}:{}", p.name, p.kind.as_str())
+                format!("{}:{}", p.name, p.kind)
             } else {
-                format!("{}?:{}", p.name, p.kind.as_str())
+                format!("{}?:{}", p.name, p.kind)
             }
         })
         .collect::<Vec<_>>()
         .join(",")
 }
 
-fn format_blocks_table(specs: &[&BlockSpec]) -> String {
+fn format_blocks_table(specs: &[BlockReport]) -> String {
     let mut rows: Vec<[String; 5]> = Vec::with_capacity(specs.len() + 1);
     rows.push([
         "ID".to_owned(),
@@ -329,9 +319,9 @@ fn format_blocks_table(specs: &[&BlockSpec]) -> String {
     ]);
     for spec in specs {
         rows.push([
-            spec.id.to_string(),
-            spec.version.to_string(),
-            spec.stage.as_str().to_owned(),
+            spec.id.clone(),
+            spec.version.clone(),
+            spec.stage.clone(),
             format_ports(&spec.inputs),
             format_ports(&spec.outputs),
         ]);
@@ -368,7 +358,7 @@ mod tests {
         builder.block("b", noop).input("in", "a.out");
         let pipeline = builder.build(&crate::registry().unwrap()).unwrap();
 
-        let dot = render_dot(&pipeline);
+        let dot = render_dot(&graph_report(&pipeline));
         assert!(dot.starts_with("digraph \"pipe \\\"quoted\\\"\" {\n"));
     }
 
@@ -380,7 +370,7 @@ mod tests {
         builder.block("graph", noop.clone()).input("in", "end.out");
         builder.block("a-b_c", noop).input("in", "graph.out");
         let pipeline = builder.build(&crate::registry().unwrap()).unwrap();
-        let m = render_mermaid(&pipeline);
+        let m = render_mermaid(&graph_report(&pipeline));
         assert!(m.contains("n0[\"end<br/>core/noop\"]"), "{m}");
         assert!(m.contains("n1[\"graph<br/>core/noop\"]"), "{m}");
         assert!(m.contains("n2[\"a-b_c<br/>core/noop\"]"), "{m}");
@@ -395,7 +385,10 @@ mod tests {
             Port::new("data", ArtifactKind::Dataset),
             Port::new("opt", ArtifactKind::Blob).optional(),
         ];
-        assert_eq!(format_ports(&ports), "data:dataset,opt?:blob");
+        assert_eq!(
+            format_ports(&port_reports(&ports)),
+            "data:dataset,opt?:blob"
+        );
 
         let s1 = BlockSpec::new("core/a", "1.0.0", Stage::Ingest)
             .with_output(Port::new("out", ArtifactKind::Dataset));
@@ -403,7 +396,7 @@ mod tests {
             .with_input(Port::new("train", ArtifactKind::Features))
             .with_input(Port::new("val", ArtifactKind::Features).optional())
             .with_output(Port::new("model", ArtifactKind::Model));
-        let table = format_blocks_table(&[&s1, &s2]);
+        let table = format_blocks_table(&blocks_report(&[&s1, &s2]));
         let expected = "\
 ID              VERSION  STAGE   INPUTS                        OUTPUTS
 core/a          1.0.0    ingest  -                             out:dataset

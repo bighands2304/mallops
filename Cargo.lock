@@ -1590,7 +1590,7 @@ dependencies = [
 
 [[package]]
 name = "mallops-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1605,7 +1605,7 @@ dependencies = [
 
 [[package]]
 name = "mallops-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "schemars",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "mallops-std"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "arrow-array",
  "arrow-cast",

@@ -1,17 +1,12 @@
 # Writing a native Rust block
 
-Native Rust blocks implement [`mallops_core::Block`](../ARCHITECTURE.md#3-core-abstractions) and
-run in-process on `tokio` without serialization overhead. They stay format-agnostic
-([ADR-0004](../adr/0004-agnostic-artifacts-and-flavors.md)), register explicitly in a local
-`BlockRegistry` ([ADR-0007 D8](../adr/0007-core-contracts-revision.md#d8-explicit-blockregistry-in-v01-no-inventory)),
-and compose with standard blocks in library mode via `PipelineBuilder` and `Runtime`.
-
-Think of it as making your own marshmallow 🍡: once it fits the `Block` contract, it slides onto any pipeline skewer.
+A native block is a Rust type that implements [`mallops_core::Block`](https://docs.rs/mallops-core).
+It runs in-process, can be mixed with the standard blocks, and can be used from Rust code (library mode)
+or registered in your own `mallops` build.
 
 ## Dependencies
 
-Requires Rust 1.91+ (edition 2024) <!-- md:changed 0.2.0 -->. `PipelineBuilder` and `Runtime` work with
-`default-features = false` on `mallops-core` (no YAML parser needed):
+Rust 1.91+ <!-- md:changed 0.2.0 -->. Library mode does not need the YAML parser, so `default-features = false` is enough:
 
 ```toml
 [dependencies]
@@ -23,32 +18,26 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
 tempfile = "3" # only needed for the tempdir demo below
 ```
 
-## The `Block` contract and `BlockSpec`
+## The `Block` trait
 
-`Block` is a dyn-compatible trait (`Send + Sync`, stored as `Arc<dyn Block>`). Async methods return
-`BoxFuture<'a, Result<..., Error>>` rather than using `async-trait`
-([ADR-0007 D2](../adr/0007-core-contracts-revision.md#d2-explicit-mallops-core-dependency-allowlist-yaml-parser-and-schema-isolation)):
+| Method | Required | What it does |
+|---|:---:|---|
+| `spec()` | yes | id, version, stage, input and output ports |
+| `run(ctx, inputs)` | yes | does the work and returns output drafts, or `Skipped` |
+| `validate_config(with)` | | rejects a bad `with:` during `mallops validate` |
+| `resolve_ports(with)` | | adds ports that depend on `with:` |
+| `cache_policy(ctx)` | | cacheable (default), cacheable plus a hash of external files, or never cached |
 
-| Method | Default | Role |
-|---|---|---|
-| `spec(&self) -> &BlockSpec` | required | Static metadata: `id`, `version`, `stage`, `inputs`/`outputs`, optional `config_schema`. |
-| `validate_config(&self, config: &Value) -> Result<(), Error>` | `Ok(())` | Validates `with:` during pipeline validation without executing the block. |
-| `resolve_ports(&self, config: &Value) -> Result<ResolvedPorts, Error>` | `ResolvedPorts::from(self.spec())` | Derives config-dependent ports during validation. |
-| `cache_policy(&self, ctx: &Context) -> BoxFuture<...>` | `Deterministic { extra_hash: None }` | Declares cacheability and any `extra_hash` of external state. |
-| `run(&self, ctx: &Context, inputs: Inputs) -> BoxFuture<...>` | required | Runs the step and returns `Produced(OutputDrafts)` or `Skipped`. |
+Rules for `BlockSpec`:
 
-Key `BlockSpec` / `Port` rules:
-
-- **`id`** (`<namespace>/<stage>[.<variant>]`): validated as a `BlockRef` on registration; `wasm:`, `grpc:`, and `plugin/` prefixes are reserved in v0.1 (`Error::Config`).
-- **`version`**: part of the cache key — bump whenever output semantics or serialization change.
-- **`stage`**: `Stage::Serve` is rejected inside `blocks:` ([ADR-0007 D5](../adr/0007-core-contracts-revision.md#d5-serve-outside-the-batch-dag)).
-- **`inputs` / `outputs`**: `Port::new(name, kind)` accepts any format/flavor; narrow with `.with_format(...)`, `.with_flavor(...)`, or `.optional()`. An unconstrained output does not satisfy a constrained input.
+- **`id`** is `<namespace>/<stage>[.<variant>]`, e.g. `acme/ingest.lines`.
+- **`version`** is part of the cache key: **bump it whenever the output can change** for the same inputs and `with:`.
+- **Ports**: `Port::new(name, kind)` accepts any format; narrow it with `.with_format(..)`, `.with_flavor(..)`, or make it `.optional()`.
 
 ## Implementing a block
 
-This minimal block validates `with:` strictly (`validate_config`), adds an optional `stats` output
-port (`resolve_ports`), hashes an external source file into `cache_policy`, and returns
-`BlockOutcome::Produced(OutputDrafts)`:
+A block that copies a text file. It rejects unknown `with:` keys, adds a `stats` output when
+`emit_stats: true`, and re-runs when the source file changes:
 
 ```rust
 use std::path::PathBuf;
@@ -187,46 +176,24 @@ async fn main() -> Result<(), Error> {
 }
 ```
 
-- **Non-execution & cancellation:** `PipelineConfig::validate` / `PipelineBuilder::build` only call
-  `validate_config` and `resolve_ports`, never `cache_policy` or `run`. Offload heavy CPU or I/O
-  with `tokio::task::spawn_blocking`, check `ctx.cancel().is_cancelled()`, and return
-  `Err(Error::Cancelled)` when signalled.
-- **Reading inputs:** use `inputs.get("port")?` (required) or `inputs.try_get("port")` (optional),
-  and materialize payloads into `ctx.workdir()` with `ctx.store().fetch(&artifact.id(), &dest).await?`.
+- **Validation never runs your code**: only `validate_config` and `resolve_ports` are called.
+- **Heavy work** goes in `tokio::task::spawn_blocking`; check `ctx.cancel()` and return `Error::Cancelled` when set.
+- **Inputs**: `inputs.get("port")?` (required) or `inputs.try_get("port")` (optional); copy the payload into
+  `ctx.workdir()` with `ctx.store().fetch(&artifact.id(), &dest).await?`.
 
-## Runtime-owned commits and skipping
+## Outputs, skipping and caching
 
-Blocks **never** call `ctx.store().put(...)`, emit lineage events, or set `Manifest.parents`
-([ARCHITECTURE §3](../ARCHITECTURE.md#3-core-abstractions),
-[ADR-0007 D4](../adr/0007-core-contracts-revision.md#d4-core-signatures-blockspec-block-context-error-non_exhaustive-transform-io_schema)).
-Returning `BlockOutcome::Produced(OutputDrafts)` lets the runtime validate every draft against
-`ResolvedPorts`, enforce `ctx.workdir()` confinement for `DraftPayload::File`/`Dir` (in-memory
-alternatives are `DraftPayload::Bytes` and `DraftPayload::Files`), inject sorted input `parents`,
-commit atomically, and emit `LineageEvent::ArtifactProduced`. Keep manifests and payloads
-deterministic (no timestamps or `ctx.run_id()`).
-
-Returning `BlockOutcome::Skipped { reason, outputs }` (as in
-[`std/package`](../reference/package.md#execution-and-directory-layout)) skips downstream nodes with
-required inputs from this node, while nodes with optional inputs still run; skipped runs are never
-cached.
-
-## Caching (`cache_policy`)
-
-The BLAKE3 cache key combines `spec.id`, `spec.version`, canonical `with:` JSON (with
-`${secret:NAME}` kept literal), node `seed`, sorted `(input_port, ArtifactId)` pairs, and
-`extra_hash`. Node IDs are excluded, so renaming a node preserves cache hits.
-
-- `CachePolicy::Deterministic { extra_hash: None }` (default): pure function of inputs, `with:`, `seed`, and `version`.
-- `CachePolicy::Deterministic { extra_hash: Some(digest) }`: hash external files or scripts so edits invalidate the cache.
-- `CachePolicy::Uncacheable`: non-deterministic or side-effecting blocks.
-- **Never** mix secret values into `extra_hash` ([SPEC NFR-4](../SPEC.md#4-non-functional-requirements)).
+- **Return drafts, do not store them.** A block never calls `ctx.store().put(..)` and never writes lineage: it returns
+  `BlockOutcome::Produced(drafts)` and mallops checks, stores and records them. Files must be inside `ctx.workdir()`.
+- **Keep outputs deterministic**: no timestamps or run ids in payloads or manifests, or the cache never hits.
+- **Skip** with `BlockOutcome::Skipped { reason, outputs }`: nodes that need your outputs are skipped too; skipped runs are not cached.
+- **Cache key** = block id + `version` + `with:` + node `seed` + input artifacts + optional `extra_hash`.
+  Use `extra_hash` for files outside the store, `CachePolicy::Uncacheable` for side effects. Never hash a secret.
 
 ## Secrets (`ctx.secret()`)
 
-Resolve secrets on demand via `ctx.secret(name)` (the CLI reads `MALLOPS_SECRET_<NAME>` via
-`EnvSecretProvider`; tests use `MemorySecretProvider`). `Secret` formats as `"***"` for both
-`Debug` and `Display`, does not implement `serde::Serialize`, and requires `.expose()` to read
-`&str`. Never write exposed secrets into manifests, outputs, `extra_hash`, logs, or errors.
+`ctx.secret(name)` returns a `Secret` (the CLI reads it from `MALLOPS_SECRET_<NAME>`). It prints as `***`, cannot be
+serialized, and gives its value only through `.expose()`. Never put that value in outputs, manifests, logs or errors.
 
 ```rust
 use std::sync::Arc;
@@ -258,9 +225,7 @@ fn main() -> Result<(), Error> {
 
 ## Registration (`BlockRegistry`) and library mode (`PipelineBuilder`)
 
-`BlockRegistry` is explicit and instance-local (no global registry or `inventory`). Register your
-blocks alongside standard blocks (`mallops_std::register_std`), build a `ValidatedPipeline` with
-`PipelineBuilder`, and execute it with `Runtime`:
+Register your blocks next to the standard ones, build a pipeline in code and run it:
 
 ```rust
 use std::sync::Arc;

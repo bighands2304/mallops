@@ -1,6 +1,6 @@
 # 0014 — HTTP control API
 
-- Status: Proposed · 2026-12-18
+- Status: Accepted · 2026-12-18
 - Refines: [0001](0001-modular-workspace.md), [0007](0007-core-contracts-revision.md)
 
 ## Context

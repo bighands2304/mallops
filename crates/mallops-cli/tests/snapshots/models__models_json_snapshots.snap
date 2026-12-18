@@ -1,0 +1,9 @@
+---
+source: crates/mallops-cli/tests/models.rs
+expression: "redact(&ok(&wd, &[\"models\", \"list\", \"--json\"]))"
+---
+{
+  "models": [
+    "churn"
+  ]
+}

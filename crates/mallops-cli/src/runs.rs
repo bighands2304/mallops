@@ -8,7 +8,8 @@ use anyhow::Context as _;
 use clap::Subcommand;
 use mallops_core::config::PipelineConfig;
 use mallops_core::{ArtifactId, ArtifactStore, RelPath};
-use serde_json::{Value, json};
+use serde::Serialize;
+use serde_json::Value;
 
 use crate::run::{base_dir, events_source, open_existing_store, require_persistent};
 
@@ -29,6 +30,62 @@ pub(crate) enum Cmd {
         #[arg(long)]
         json: bool,
     },
+}
+
+/// One row of `mallops runs list --json`.
+#[derive(Serialize)]
+pub(crate) struct RunRow {
+    run: String,
+    started_at: String,
+    status: String,
+    pipeline: Option<String>,
+    env: Value,
+    metrics: BTreeMap<String, f64>,
+}
+
+/// A changed configuration leaf.
+#[derive(Serialize)]
+pub(crate) struct ConfigDiff {
+    key: String,
+    a: Option<Value>,
+    b: Option<Value>,
+}
+
+/// A changed environment variable.
+#[derive(Serialize)]
+pub(crate) struct EnvDiff {
+    name: String,
+    a: Option<String>,
+    b: Option<String>,
+}
+
+/// A node whose artifacts differ.
+#[derive(Serialize)]
+pub(crate) struct ArtifactDiff {
+    node: String,
+    a: BTreeSet<String>,
+    b: BTreeSet<String>,
+}
+
+/// A metric in either run.
+#[derive(Serialize)]
+pub(crate) struct MetricDiff {
+    name: String,
+    a: Option<f64>,
+    b: Option<f64>,
+    delta: Option<f64>,
+}
+
+/// `mallops runs compare --json`.
+#[derive(Serialize)]
+pub(crate) struct CompareReport {
+    a: String,
+    b: String,
+    config: Vec<ConfigDiff>,
+    env: Vec<EnvDiff>,
+    env_changed: Vec<String>,
+    artifacts: Vec<ArtifactDiff>,
+    metrics: Vec<MetricDiff>,
 }
 
 /// What the lineage says about one run.
@@ -195,7 +252,7 @@ async fn config(store: &dyn ArtifactStore, run: &str) -> anyhow::Result<Option<V
 
 async fn list(store: &dyn ArtifactStore, mut all: Vec<Run>, as_json: bool) -> anyhow::Result<()> {
     all.sort_by(|a, b| (&b.started_at, &b.id).cmp(&(&a.started_at, &a.id)));
-    let mut rows = Vec::new();
+    let mut rows: Vec<RunRow> = Vec::new();
     // ponytail: metrics are read per run and per artifact on every list (O(run x metrics
     // artifacts)); upgrade = cache them in config.json or a SQLite column.
     for run in &all {
@@ -204,31 +261,33 @@ async fn list(store: &dyn ArtifactStore, mut all: Vec<Run>, as_json: bool) -> an
             .as_ref()
             .and_then(|c| c["pipeline"].as_str().map(str::to_owned));
         let env = c.map_or(Value::Null, |c| c["env"].clone());
-        rows.push((run, pipeline, env, metrics(store, run).await));
+        rows.push(RunRow {
+            run: run.id.clone(),
+            started_at: run.started_at.clone(),
+            status: run.status.clone(),
+            pipeline,
+            env,
+            metrics: metrics(store, run).await,
+        });
     }
     if as_json {
-        let doc: Vec<Value> = rows
-            .iter()
-            .map(|(r, p, e, m)| {
-                json!({"run": r.id, "started_at": r.started_at, "status": r.status,
-                       "pipeline": p, "env": e, "metrics": m})
-            })
-            .collect();
+        let doc = &rows;
         println!("{}", serde_json::to_string_pretty(&doc)?);
         return Ok(());
     }
     let cells: Vec<[String; 5]> = rows
         .iter()
-        .map(|(r, p, _, m)| {
-            let ms = m
+        .map(|r| {
+            let ms = r
+                .metrics
                 .iter()
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect::<Vec<_>>();
             [
-                r.id.clone(),
+                r.run.clone(),
                 r.started_at.clone(),
                 r.status.clone(),
-                p.clone().unwrap_or_else(|| "-".into()),
+                r.pipeline.clone().unwrap_or_else(|| "-".into()),
                 if ms.is_empty() {
                     "-".into()
                 } else {
@@ -382,14 +441,44 @@ async fn compare(
     let delta = |x: Option<f64>, y: Option<f64>| Some(y? - x?);
 
     if as_json {
-        let doc = json!({
-            "a": a, "b": b,
-            "config": cfg_diff.iter().map(|(k, x, y)| json!({"key": k, "a": x, "b": y})).collect::<Vec<_>>(),
-            "env": env_diff.iter().map(|(k, x, y)| json!({"name": k, "a": x, "b": y})).collect::<Vec<_>>(),
-            "env_changed": env_changed,
-            "artifacts": arts.iter().map(|(n, x, y)| json!({"node": n, "a": x, "b": y})).collect::<Vec<_>>(),
-            "metrics": mets.iter().map(|(n, x, y)| json!({"name": n, "a": x, "b": y, "delta": delta(*x, *y)})).collect::<Vec<_>>(),
-        });
+        let doc = CompareReport {
+            a: a.to_owned(),
+            b: b.to_owned(),
+            config: cfg_diff
+                .iter()
+                .map(|(k, x, y)| ConfigDiff {
+                    key: k.clone(),
+                    a: x.clone(),
+                    b: y.clone(),
+                })
+                .collect(),
+            env: env_diff
+                .iter()
+                .map(|(k, x, y)| EnvDiff {
+                    name: k.clone(),
+                    a: x.clone(),
+                    b: y.clone(),
+                })
+                .collect(),
+            env_changed,
+            artifacts: arts
+                .iter()
+                .map(|(n, x, y)| ArtifactDiff {
+                    node: n.clone(),
+                    a: x.clone(),
+                    b: y.clone(),
+                })
+                .collect(),
+            metrics: mets
+                .iter()
+                .map(|(n, x, y)| MetricDiff {
+                    name: n.clone(),
+                    a: *x,
+                    b: *y,
+                    delta: delta(*x, *y),
+                })
+                .collect(),
+        };
         println!("{}", serde_json::to_string_pretty(&doc)?);
         return Ok(());
     }
@@ -434,7 +523,7 @@ mod tests {
         let mut out = BTreeMap::new();
         flatten(
             "n",
-            &json!({"with": {}, "seed": 1, "in": {"x": "a.b"}, "list": [1, 2]}),
+            &serde_json::json!({"with": {}, "seed": 1, "in": {"x": "a.b"}, "list": [1, 2]}),
             &mut out,
         );
         let keys: Vec<&str> = out.keys().map(String::as_str).collect();

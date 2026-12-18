@@ -257,3 +257,33 @@ fn run_register_failure_keeps_latest_and_exits_1() {
     );
     assert!(wd.path().join(".mallops/meta/runs/latest.json").exists());
 }
+
+/// Replaces variable values (64-hex artifact ids, 26-char run ids, RFC 3339 timestamps) with
+/// stable placeholders.
+fn redact(s: &str) -> String {
+    s.split('"')
+        .map(|t| {
+            if t.len() == 64 && t.bytes().all(|b| b.is_ascii_hexdigit()) {
+                "[ID]"
+            } else if t.len() == 26 && t.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                "[RUN]"
+            } else if t.len() > 18 && t.as_bytes()[4] == b'-' && t.ends_with('Z') {
+                "[TS]"
+            } else {
+                t
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\"")
+}
+
+#[test]
+fn models_json_snapshots() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", PIPELINE);
+    run(&wd, &csv(0.0));
+    ok(&wd, &["models", "register", "churn"]);
+    ok(&wd, &["models", "promote", "churn", "1", "production"]);
+    insta::assert_snapshot!(redact(&ok(&wd, &["models", "list", "--json"])));
+    insta::assert_snapshot!(redact(&ok(&wd, &["models", "show", "churn", "--json"])));
+}

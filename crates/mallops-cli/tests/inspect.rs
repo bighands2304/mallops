@@ -264,3 +264,57 @@ fn inspect_validate_rejects_unknown_store_and_sink() {
         assert!(stderr.contains(needle), "{section}: {stderr}");
     }
 }
+
+#[test]
+fn inspect_blocks_list_json_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_cli(dir.path(), &["blocks", "list", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_snapshot!("blocks_list_json", String::from_utf8(out.stdout).unwrap());
+}
+
+#[test]
+fn inspect_graph_json_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(run_cli(dir.path(), &["init"]).status.code(), Some(0));
+    let out = run_cli(dir.path(), &["graph", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_snapshot!("graph_json", String::from_utf8(out.stdout).unwrap());
+}
+
+#[test]
+fn inspect_validate_json_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(run_cli(dir.path(), &["init"]).status.code(), Some(0));
+    let ok = run_cli(dir.path(), &["validate", "--json"]);
+    assert_eq!(ok.status.code(), Some(0));
+    let ok = String::from_utf8(ok.stdout).unwrap();
+
+    let yaml = "\
+version: 1
+name: broken
+
+blocks:
+  unknown_block:
+    use: std/missing
+  bad_input:
+    use: core/noop
+    in:
+      in: nonexistent.out
+";
+    fs::write(dir.path().join("mallops.yaml"), yaml).unwrap();
+    let bad = run_cli(dir.path(), &["validate", "--json"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(bad.stderr.is_empty());
+    let bad = String::from_utf8(bad.stdout).unwrap();
+
+    fs::write(dir.path().join("mallops.yaml"), "version: [not a number\n").unwrap();
+    let parse = run_cli(dir.path(), &["validate", "--json"]);
+    assert_eq!(parse.status.code(), Some(1));
+    let parse: serde_json::Value = serde_json::from_slice(&parse.stdout).unwrap();
+    assert_eq!(parse["valid"], false);
+    assert_eq!(parse["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(parse["errors"][0]["path"], "");
+
+    assert_snapshot!("validate_json", format!("{ok}---\n{bad}"));
+}

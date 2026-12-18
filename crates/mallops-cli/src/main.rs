@@ -41,7 +41,11 @@ enum Cmd {
     /// Scaffold a minimal runnable `mallops.yaml` in DIR (default: current directory).
     Init { dir: Option<PathBuf> },
     /// Parse and validate the pipeline without executing anything.
-    Validate,
+    Validate {
+        /// Print `{"valid", "errors"}` as JSON on stdout.
+        #[arg(long)]
+        json: bool,
+    },
     /// Execute the batch DAG.
     Run {
         /// Maximum concurrent blocks (default: available parallelism).
@@ -91,7 +95,11 @@ enum Cmd {
 #[derive(Subcommand)]
 enum BlocksCmd {
     /// List registered blocks.
-    List,
+    List {
+        /// Print the blocks as JSON.
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -105,6 +113,7 @@ enum StoreCmd {
 pub(crate) enum GraphFormat {
     Mermaid,
     Dot,
+    Json,
 }
 
 /// Blocks available to the CLI without a pipeline (`blocks list`): the deploy blocks register
@@ -204,13 +213,17 @@ fn main() -> ExitCode {
         .init();
     let res = match cli.cmd {
         Cmd::Init { dir } => inspect::init(dir.as_deref().unwrap_or(Path::new("."))),
-        Cmd::Validate => inspect::validate(&cli.file),
+        Cmd::Validate { json } => match inspect::validate(&cli.file, json) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(e) => Err(e),
+        },
         Cmd::Run { jobs, no_cache } => run::run(&cli.file, jobs, no_cache),
         Cmd::Serve(args) => serve::serve(&cli.file, &args),
         Cmd::Graph { format } => inspect::graph(&cli.file, format),
         Cmd::Blocks {
-            cmd: BlocksCmd::List,
-        } => inspect::blocks_list(),
+            cmd: BlocksCmd::List { json },
+        } => inspect::blocks_list(json),
         Cmd::Models { cmd } => models::models(&cli.file, cmd),
         Cmd::Runs { cmd } => runs::runs(&cli.file, cmd),
         Cmd::Deploy { cmd } => deploy::deploy(&cli.file, cmd),

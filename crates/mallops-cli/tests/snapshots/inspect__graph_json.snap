@@ -1,0 +1,57 @@
+---
+source: crates/mallops-cli/tests/inspect.rs
+expression: "String::from_utf8(out.stdout).unwrap()"
+---
+{
+  "name": "hello",
+  "nodes": [
+    {
+      "id": "hello",
+      "block": "core/noop",
+      "inputs": [
+        {
+          "name": "in",
+          "kind": "blob",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "kind": "blob",
+          "required": true
+        }
+      ]
+    },
+    {
+      "id": "world",
+      "block": "core/noop",
+      "inputs": [
+        {
+          "name": "in",
+          "kind": "blob",
+          "required": false
+        }
+      ],
+      "outputs": [
+        {
+          "name": "out",
+          "kind": "blob",
+          "required": true
+        }
+      ]
+    }
+  ],
+  "edges": [
+    {
+      "from": {
+        "node": "hello",
+        "port": "out"
+      },
+      "to": {
+        "node": "world",
+        "port": "in"
+      }
+    }
+  ]
+}

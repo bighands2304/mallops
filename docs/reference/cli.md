@@ -40,7 +40,14 @@ The generated pipeline has two chained `core/noop` blocks and runs as is.
 ```bash
 mallops validate
 # ok: churn-python (8 blocks)
+
+mallops validate --json
+# {"valid": true, "errors": []}
 ```
+
+| Option | Meaning |
+|---|---|
+| `--json` <!-- md:since 0.3.0 --> | print `{"valid", "errors": [{"path", "message"}]}` on stdout instead of text; any failure (also a parse error, with `path` empty) is an entry in `errors`; exit code `1` when `valid` is `false` |
 
 Checks YAML syntax, block wiring, every `with:`, `serve:`, `register:`, and the store and lineage settings.
 After the YAML is parsed, **all** errors are reported at once. See [common errors](../guides/pipeline-yaml.md#common-errors).
@@ -149,7 +156,7 @@ Stops a deployment started by [`std/deploy.local` or `std/deploy.docker`](deploy
 ## `mallops graph`
 
 ```bash
-mallops graph [--format mermaid|dot]
+mallops graph [--format mermaid|dot|json]
 ```
 
 ```text
@@ -161,7 +168,17 @@ flowchart TD
 
 Each node shows its name and block. `serve:` is not drawn, because it is not a block.
 
+| Format | Output |
+|---|---|
+| `mermaid` | Mermaid `flowchart TD` (default) |
+| `dot` | Graphviz DOT |
+| `json` <!-- md:since 0.3.0 --> | `{"name", "nodes": [{"id", "block", "inputs", "outputs"}], "edges": [{"from": {"node", "port"}, "to": {"node", "port"}}]}`, nodes in topological order, ports as `{"name", "kind", "required"}` |
+
 ## `mallops blocks list`
+
+```bash
+mallops blocks list [--json]
+```
 
 ```text
 ID                           VERSION  STAGE       INPUTS                                              OUTPUTS
@@ -185,6 +202,8 @@ std/validate.tabular         0.2.0    preprocess  data:dataset                  
 ```
 
 Ports are `name:kind`; `?` marks an optional input. `std/external` shows `-` because its ports come from its `with:`.
+
+`--json` <!-- md:since 0.3.0 --> prints an array sorted by id instead: `{"id", "version", "stage", "inputs", "outputs", "config_schema"}` per block, ports as `{"name", "kind", "required"}`, `config_schema` `null` when the block has none.
 
 ## `mallops store verify`
 

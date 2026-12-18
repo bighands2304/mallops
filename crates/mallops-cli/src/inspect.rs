@@ -7,6 +7,7 @@ use std::io::{self, Write as _};
 use std::path::Path;
 
 use mallops_core::{BlockSpec, Port, ValidatedPipeline};
+use serde::Serialize;
 
 use crate::GraphFormat;
 
@@ -39,8 +40,169 @@ pub(crate) fn init(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[derive(Serialize)]
+pub(crate) struct PortReport {
+    name: String,
+    kind: String,
+    required: bool,
+}
+
+#[derive(Serialize)]
+pub(crate) struct BlockReport {
+    id: String,
+    version: String,
+    stage: String,
+    inputs: Vec<PortReport>,
+    outputs: Vec<PortReport>,
+    config_schema: Option<serde_json::Value>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ValidateError {
+    path: String,
+    message: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct ValidateReport {
+    valid: bool,
+    errors: Vec<ValidateError>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct NodeReport {
+    id: String,
+    block: String,
+    inputs: Vec<PortReport>,
+    outputs: Vec<PortReport>,
+}
+
+#[derive(Serialize)]
+pub(crate) struct EdgeEnd {
+    node: String,
+    port: String,
+}
+
+#[derive(Serialize)]
+pub(crate) struct EdgeReport {
+    from: EdgeEnd,
+    to: EdgeEnd,
+}
+
+#[derive(Serialize)]
+pub(crate) struct GraphReport {
+    name: String,
+    nodes: Vec<NodeReport>,
+    edges: Vec<EdgeReport>,
+}
+
+fn port_reports(ports: &[Port]) -> Vec<PortReport> {
+    ports
+        .iter()
+        .map(|p| PortReport {
+            name: p.name.to_string(),
+            kind: p.kind.as_str().to_owned(),
+            required: p.required,
+        })
+        .collect()
+}
+
+/// Loads and checks `file`; every failure becomes a report error.
+pub(crate) fn validate_report(file: &Path) -> ValidateReport {
+    let res = crate::load(file).and_then(|p| crate::run::check_backends(p.config()));
+    match res {
+        Ok(()) => ValidateReport {
+            valid: true,
+            errors: Vec::new(),
+        },
+        Err(e) => {
+            let errors = match e.downcast_ref::<mallops_core::Error>() {
+                Some(mallops_core::Error::Validation(errs)) => errs
+                    .iter()
+                    .map(|v| ValidateError {
+                        path: v.path.clone(),
+                        message: v.message.clone(),
+                    })
+                    .collect(),
+                _ => vec![ValidateError {
+                    path: String::new(),
+                    message: crate::format_error_chain(&e),
+                }],
+            };
+            ValidateReport {
+                valid: false,
+                errors,
+            }
+        }
+    }
+}
+
+/// Builds the serializable DAG of `pipeline`, nodes in topological order.
+pub(crate) fn graph_report(pipeline: &ValidatedPipeline) -> GraphReport {
+    let nodes = pipeline
+        .nodes()
+        .iter()
+        .map(|n| NodeReport {
+            id: n.id.clone(),
+            block: n.config.r#use.to_string(),
+            inputs: port_reports(&n.ports.inputs),
+            outputs: port_reports(&n.ports.outputs),
+        })
+        .collect();
+    let edges = pipeline
+        .nodes()
+        .iter()
+        .flat_map(|node| {
+            node.config.r#in.iter().filter_map(move |(port, target)| {
+                let (up, up_port) = target.split_once('.')?;
+                Some(EdgeReport {
+                    from: EdgeEnd {
+                        node: up.to_owned(),
+                        port: up_port.to_owned(),
+                    },
+                    to: EdgeEnd {
+                        node: node.id.clone(),
+                        port: port.clone(),
+                    },
+                })
+            })
+        })
+        .collect();
+    GraphReport {
+        name: pipeline.config().name.clone(),
+        nodes,
+        edges,
+    }
+}
+
+/// Builds the serializable list of registered blocks, sorted by id.
+pub(crate) fn blocks_report(specs: &[&BlockSpec]) -> Vec<BlockReport> {
+    specs
+        .iter()
+        .map(|s| BlockReport {
+            id: s.id.to_string(),
+            version: s.version.to_string(),
+            stage: s.stage.as_str().to_owned(),
+            inputs: port_reports(&s.inputs),
+            outputs: port_reports(&s.outputs),
+            config_schema: s.config_schema.clone(),
+        })
+        .collect()
+}
+
+fn print_json(report: &impl Serialize) -> anyhow::Result<()> {
+    println!("{}", serde_json::to_string_pretty(report)?);
+    Ok(())
+}
+
 /// Parses and validates `file`; prints `ok` or returns every validation error.
-pub(crate) fn validate(file: &Path) -> anyhow::Result<()> {
+/// With `json`, prints a [`ValidateReport`] instead; returns whether the pipeline is valid.
+pub(crate) fn validate(file: &Path, json: bool) -> anyhow::Result<bool> {
+    if json {
+        let report = validate_report(file);
+        print_json(&report)?;
+        return Ok(report.valid);
+    }
     let pipeline = crate::load(file)?;
     crate::run::check_backends(pipeline.config())?;
     println!(
@@ -48,24 +210,28 @@ pub(crate) fn validate(file: &Path) -> anyhow::Result<()> {
         pipeline.config().name,
         pipeline.nodes().len()
     );
-    Ok(())
+    Ok(true)
 }
 
-/// Prints the validated DAG of `file` as Mermaid or DOT.
+/// Prints the validated DAG of `file` as Mermaid, DOT or JSON.
 pub(crate) fn graph(file: &Path, format: GraphFormat) -> anyhow::Result<()> {
     let pipeline = crate::load(file)?;
-    let out = match format {
-        GraphFormat::Mermaid => render_mermaid(&pipeline),
-        GraphFormat::Dot => render_dot(&pipeline),
-    };
-    print!("{out}");
+    match format {
+        GraphFormat::Mermaid => print!("{}", render_mermaid(&pipeline)),
+        GraphFormat::Dot => print!("{}", render_dot(&pipeline)),
+        GraphFormat::Json => print_json(&graph_report(&pipeline))?,
+    }
     Ok(())
 }
 
 /// Lists registered blocks (`id`, `version`, `stage`, ports), sorted by id.
-pub(crate) fn blocks_list() -> anyhow::Result<()> {
+pub(crate) fn blocks_list(json: bool) -> anyhow::Result<()> {
     let reg = crate::registry()?;
-    print!("{}", format_blocks_table(&reg.list()));
+    let specs = reg.list();
+    if json {
+        return print_json(&blocks_report(&specs));
+    }
+    print!("{}", format_blocks_table(&specs));
     Ok(())
 }
 

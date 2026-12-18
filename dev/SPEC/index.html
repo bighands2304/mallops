@@ -2216,20 +2216,20 @@
 <td>Writes a minimal runnable <code>mallops.yaml</code> (two <code>core/noop</code> nodes, <code>hello</code> → <code>world</code>) into <code>DIR</code> (default <code>.</code>, creating missing parent directories); fails if <code>mallops.yaml</code> already exists.</td>
 </tr>
 <tr>
-<td><code>mallops validate</code></td>
-<td>Parses and validates <code>mallops.yaml</code> (including <code>serve:</code> and <code>register:</code> if present) and checks supported store/lineage backends without executing blocks or spawning processes. Prints <code>ok: &lt;name&gt; (&lt;N&gt; blocks)</code> on stdout, or every validation error (<code>error: &lt;path&gt;: &lt;message&gt;</code>) on stderr.</td>
+<td><code>mallops validate [--json]</code></td>
+<td>Parses and validates <code>mallops.yaml</code> (including <code>serve:</code> and <code>register:</code> if present) and checks supported store/lineage backends without executing blocks or spawning processes. Prints <code>ok: &lt;name&gt; (&lt;N&gt; blocks)</code> on stdout, or every validation error (<code>error: &lt;path&gt;: &lt;message&gt;</code>) on stderr. <code>--json</code> prints <code>{"valid", "errors": [{"path", "message"}]}</code> on stdout instead (any load or backend failure is one error with an empty <code>path</code>); exit <code>1</code> when <code>valid</code> is <code>false</code>.</td>
 </tr>
 <tr>
 <td><code>mallops run [--jobs N] [--no-cache]</code></td>
 <td>Validates and executes the batch DAG (<code>blocks:</code> only; ignores <code>serve:</code> except for <code>register:</code>). If <code>register:</code> is set, requires a persistent store before executing any block. Changes the working directory to the directory of <code>mallops.yaml</code> so relative paths in block configs (such as <code>std/ingest.*</code> <code>path</code>) resolve against the pipeline directory, matching <code>store.path</code>. <code>--jobs N</code> overrides <code>RuntimeConfig::max_jobs</code> (default: available parallelism; <code>0</code> counts as <code>1</code>); <code>--no-cache</code> bypasses the cache. Populates <code>git_commit</code> via best-effort <code>git rev-parse HEAD</code> in the <code>mallops.yaml</code> directory. Prints one line per node in topological order (<code>&lt;node&gt; &lt;status&gt;[ (cached)] &lt;ms&gt;ms[: &lt;reason/error&gt;]</code>) followed by <code>run &lt;run-id&gt;: &lt;E&gt; executed, &lt;C&gt; cached, &lt;F&gt; failed, &lt;S&gt; skipped, &lt;X&gt; cancelled</code> (<code>executed</code> = non-cached <code>Succeeded</code>). Writes <code>runs/latest.json</code> only when every node is <code>Succeeded</code> (if any node is <code>Skipped</code>, prints <code>latest.json not updated: &lt;S&gt; skipped</code> and exits <code>0</code>); when <code>register:</code> is configured, also registers <code>serve.package</code> under <code>register.model</code> with the run id (idempotent if any version already holds that package, no auto-promote; exits <code>1</code> with <code>run succeeded but register of model `&lt;model&gt;` failed</code> on error); exits <code>1</code> on failure. Ctrl-C (SIGINT) or, on Unix, SIGTERM or SIGHUP cancel the run cooperatively through the run's <code>CancelToken</code>: running nodes end <code>Cancelled</code> (<code>std/external</code> kills its child's process group), the summary is printed and the exit code is <code>1</code>. A second Ctrl-C exits immediately with code <code>130</code> (for a block that ignores the cancel).</td>
 </tr>
 <tr>
-<td><code>mallops graph [--format mermaid\|dot]</code></td>
-<td>Prints the validated DAG in topological order as Mermaid (<code>flowchart TD</code>, default) or Graphviz DOT (<code>digraph</code>), with edges labeled by input port name, without executing blocks or spawning processes.</td>
+<td><code>mallops graph [--format mermaid\|dot\|json]</code></td>
+<td>Prints the validated DAG in topological order as Mermaid (<code>flowchart TD</code>, default), Graphviz DOT (<code>digraph</code>) or JSON (<code>{name, nodes:[{id, block, inputs, outputs}], edges:[{from:{node,port}, to:{node,port}}]}</code>), with text edges labeled by input port name, without executing blocks or spawning processes.</td>
 </tr>
 <tr>
-<td><code>mallops blocks list</code></td>
-<td>Prints registered blocks (<code>ID</code>, <code>VERSION</code>, <code>STAGE</code>, <code>INPUTS</code>, <code>OUTPUTS</code>; optional inputs suffixed with <code>?</code>, empty port list shown as <code>-</code>), sorted by block id.</td>
+<td><code>mallops blocks list [--json]</code></td>
+<td>Prints registered blocks (<code>ID</code>, <code>VERSION</code>, <code>STAGE</code>, <code>INPUTS</code>, <code>OUTPUTS</code>; optional inputs suffixed with <code>?</code>, empty port list shown as <code>-</code>), sorted by block id. <code>--json</code> prints an array of <code>{id, version, stage, inputs, outputs, config_schema}</code> instead.</td>
 </tr>
 <tr>
 <td><code>mallops store verify &lt;ID&gt;</code></td>

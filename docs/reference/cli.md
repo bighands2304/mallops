@@ -194,12 +194,14 @@ Starts the HTTP control API for the pipeline of `--file` (one pipeline per proce
 - **Token:** every request, reads included, needs `Authorization: Bearer <token>`, otherwise `401`. With
   `--token-secret NAME` the token is read from `MALLOPS_SECRET_<NAME>` and never printed; without it a random token
   is generated at startup and printed only on the second line above.
-- **Host check:** the `Host` header must name the bound host, `localhost`, `127.0.0.1` or `[::1]` (any port),
-  otherwise `400` (`host_not_allowed`), against DNS rebinding. Bind the address your clients use: binding a
-  non-loopback host prints a warning, and there is no TLS (put a reverse proxy in front).
+- **Host check:** against DNS rebinding, the `Host` header (any port) must be `localhost`, a loopback address, the
+  `--host` name or the bound address; with `--host 0.0.0.0` or `::`, any IP address. Otherwise, and always for
+  `0.0.0.0` or `::`, the answer is `400` (`host_not_allowed`). Binding a non-loopback host prints a warning, and
+  there is no TLS (put a reverse proxy in front).
 - **Writes** are off unless `--allow-write`: write endpoints answer `403` (`write_disabled`).
-- **CORS** is off unless `--cors-origin`, which allows one exact origin (repeatable; `*` is refused). Preflight
-  requests from an allowed origin get `204` without the token.
+- **CORS** is off unless `--cors-origin`, which allows one exact origin such as `http://localhost:5173`
+  (repeatable; `*`, `null` and a trailing `/` are refused). Preflight requests from an allowed origin get `204`
+  without the token.
 - Request bodies over 1 MiB get `413`. Errors are JSON: `{"error": {"code", "message", "details"}}`.
 
 ## `mallops graph`

@@ -397,6 +397,88 @@ pub async fn stop(state_dir: &Path, name: &str) -> Result<String, Error> {
     Ok(note)
 }
 
+/// Whether a listed deployment is still up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Status {
+    /// The recorded server answers (local) or the owned container runs (docker).
+    Running,
+    /// The record is left over: the server is gone, replaced, or its target is not available.
+    Stale,
+}
+
+/// One deployment record of a state directory, as listed by [`list`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[non_exhaustive]
+pub struct Deployment {
+    /// Deployment name (`name:` of the block).
+    pub name: String,
+    /// Block that made it, `std/deploy.<target>`.
+    pub block: String,
+    /// Package artifact id it serves.
+    pub package: String,
+    /// Address the server answers on.
+    pub endpoint: String,
+    /// Process id of the server (`local`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
+    /// Container name (`docker`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub container: Option<String>,
+    /// Whether it is still up.
+    pub status: Status,
+}
+
+/// The deployments recorded in `state_dir`, sorted by name; a missing directory is an empty list.
+/// Only `*.json` files count (not logs or staging files).
+///
+/// # Errors
+///
+/// [`Error::Runtime`] naming the path if the directory or a record cannot be read.
+pub async fn list(state_dir: &Path) -> Result<Vec<Deployment>, Error> {
+    let fail =
+        |p: &Path, e: &dyn std::fmt::Display| Error::Runtime(format!("{}: {e}", p.display()));
+    let entries = match std::fs::read_dir(state_dir) {
+        Ok(d) => d,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(fail(state_dir, &e)),
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let path = entry.map_err(|e| fail(state_dir, &e))?.path();
+        if path.extension().is_some_and(|e| e == "json")
+            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
+        {
+            names.push(stem.to_owned());
+        }
+    }
+    names.sort();
+    let mut out = Vec::new();
+    for name in names {
+        let Some(r) = read_record(state_dir, &name)? else {
+            continue;
+        };
+        let up = match r.target.as_str() {
+            #[cfg(feature = "deploy-local")]
+            "local" => local::is_running(&r).await,
+            #[cfg(feature = "deploy-docker")]
+            "docker" => docker::is_running(&r, state_dir).await,
+            _ => false,
+        };
+        out.push(Deployment {
+            block: format!("std/deploy.{}", r.target),
+            name: r.name,
+            package: r.package,
+            endpoint: r.endpoint,
+            pid: r.pid,
+            container: r.container,
+            status: if up { Status::Running } else { Status::Stale },
+        });
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use mallops_core::{CancelSource, MemorySecretProvider, MemoryStore, RunId};
@@ -433,6 +515,23 @@ mod tests {
         write_record(dir.path(), &record("p2")).unwrap();
         assert_eq!(read_record(dir.path(), "a").unwrap().unwrap().package, "p2");
         assert!(!tmp.exists());
+    }
+
+    #[tokio::test]
+    async fn list_is_sorted_skips_other_files_and_flags_stale() {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("none");
+        assert!(list(&missing).await.unwrap().is_empty());
+        for n in ["b", "a"] {
+            write_record(dir.path(), &common(n, 1).record("local", "P")).unwrap();
+        }
+        std::fs::write(state_file(dir.path(), "a", "log"), "x").unwrap();
+        let l = list(dir.path()).await.unwrap();
+        let names: Vec<_> = l.iter().map(|d| (d.name.as_str(), d.status)).collect();
+        assert_eq!(names, [("a", Status::Stale), ("b", Status::Stale)]);
+        std::fs::write(state_file(dir.path(), "c", "json"), "{").unwrap();
+        let e = list(dir.path()).await.unwrap_err();
+        assert!(e.to_string().contains("c.json"), "{e}");
     }
 
     #[test]

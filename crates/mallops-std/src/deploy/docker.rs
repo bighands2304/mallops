@@ -323,6 +323,17 @@ async fn deploy(
     Ok(record)
 }
 
+/// Whether the container of `record` exists, runs and is owned by `state_dir`.
+pub(super) async fn is_running(record: &Record, state_dir: &Path) -> bool {
+    let Some(container) = record.container.as_deref() else {
+        return false;
+    };
+    matches!(
+        inspect(container).await,
+        Ok(Some((l, true))) if is_ours(&l, &owner_label(state_dir))
+    )
+}
+
 /// Removes the container of `record` if it is owned by `state_dir`; see [`super::stop`].
 pub(super) async fn stop(record: &Record, state_dir: &Path) -> Result<String, Error> {
     let name = &record.name;

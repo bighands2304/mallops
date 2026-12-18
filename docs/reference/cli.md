@@ -14,6 +14,7 @@ mallops [-f mallops.yaml] [-v] <command>
 | [`runs`](#mallops-runs) <!-- md:since 0.2.0 --> | lists and compares past runs | |
 | [`gc`](#mallops-gc) <!-- md:since 0.2.0 --> | deletes artifacts no longer needed | |
 | [`deploy stop`](#mallops-deploy) <!-- md:since 0.2.0 --> | stops a deployment started by a deploy block | |
+| [`deploy list`](#mallops-deploy-list) <!-- md:since 0.3.0 --> | lists the deployments of a pipeline | |
 | [`graph`](#mallops-graph) | prints the pipeline as a Mermaid or Graphviz diagram, or as JSON | |
 | [`blocks list`](#mallops-blocks-list) | lists the available blocks | |
 | [`store verify`](#mallops-store-verify) | checks that a stored artifact is intact | |
@@ -152,6 +153,26 @@ mallops deploy stop <name>
 ```
 
 Stops a deployment started by [`std/deploy.local` or `std/deploy.docker`](deploy.md) and removes its record.
+
+## `mallops deploy list`
+
+<!-- md:since 0.3.0 -->
+
+```bash
+mallops deploy list [--json]
+```
+
+```text
+NAME   BLOCK             PACKAGE       ENDPOINT               PID    STATUS
+churn  std/deploy.local  3f9a…c1d2     http://127.0.0.1:8080  48213  running
+```
+
+Lists the deployments recorded next to the pipeline file (`.mallops-deploy/`). `STATUS` is `running` when the
+recorded server still answers (local) or its container runs (docker), and `stale` otherwise: the record is left
+over, so `deploy stop` removes it. `PID` shows the container name for docker. With no deployments it prints
+`no deployments`. Like `deploy stop`, it reads only the folder of `--file`, not the YAML.
+
+`--json` prints `{"deployments": [{name, block, package, endpoint, pid?, container?, status}]}`, sorted by name.
 
 ## `mallops graph`
 

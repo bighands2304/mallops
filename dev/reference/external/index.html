@@ -108,8 +108,8 @@
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
               </button>
             
-            🍡 mallops v0.1.0 is out.
-    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.1.0">
+            🍡 mallops v0.2.0 is out.
+    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.2.0">
       <strong>Read the release notes.</strong>
     </a>
           </div>
@@ -1105,21 +1105,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#with" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Ports
+        with:
       
     </span>
   </a>
@@ -1199,17 +1188,6 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#relative-paths-in-command" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Relative paths in command
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#cache" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1221,10 +1199,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
+  <a href="#timeouts-and-cancellation" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Errors
+        Timeouts and cancellation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#containers-and-virtual-environments" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Containers and virtual environments
       
     </span>
   </a>
@@ -1236,28 +1225,6 @@
     <span class="md-ellipsis">
       
         Security
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#what-mallops-does-not-manage" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        What mallops does not manage
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#platform-notes" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Platform notes
       
     </span>
   </a>
@@ -1709,21 +1676,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#with" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Ports
+        with:
       
     </span>
   </a>
@@ -1803,17 +1759,6 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#relative-paths-in-command" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Relative paths in command
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
   <a href="#cache" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1825,10 +1770,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
+  <a href="#timeouts-and-cancellation" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Errors
+        Timeouts and cancellation
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#containers-and-virtual-environments" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Containers and virtual environments
       
     </span>
   </a>
@@ -1840,28 +1796,6 @@
     <span class="md-ellipsis">
       
         Security
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#what-mallops-does-not-manage" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        What mallops does not manage
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#platform-notes" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Platform notes
       
     </span>
   </a>
@@ -1895,176 +1829,145 @@
 
 <h1 id="stdexternal"><code>std/external</code><a class="headerlink" href="#stdexternal" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>external</code></span></p>
-<p>Runs any command (Python, R, Julia, a container…) as a pipeline step — custom preprocessing,
-feature engineering, model training, custom evaluation metrics, report generation, or anything
-else. Behind the optional <code>external</code> Cargo feature of <code>mallops-std</code> (<code>Stage::Custom</code>, version
-<code>0.1.0</code>).</p>
-<p>mallops materializes the input artifacts into a working directory, writes <code>inputs.json</code> and
-<code>config.json</code>, runs the command, and commits what the command declares in <code>outputs.json</code>. No Rust
-bindings are needed. See <a href="../../SPEC/#33-preprocessing-data-features">SPEC FR-PRE-2</a>,
-<a href="../../SPEC/#34-training">FR-TRN-3</a>, <a href="../../SPEC/#36-model-evaluation">FR-EVL-3</a> and
-<a href="../../adr/0003-plugins-wasm-and-grpc/">ADR-0003</a>.</p>
-<p>Generic example (custom feature engineering emitting features and metrics):</p>
-<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">custom_features</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/external</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> dataset</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"python"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"./featurize.py"</span><span class="p p-Indicator">]</span>
-<span class="w">      </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> dataset</span><span class="p">:</span><span class="w"> </span><span class="nv">dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">      </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> features</span><span class="p">:</span><span class="w"> </span><span class="nv">features</span><span class="p p-Indicator">,</span><span class="nt"> metrics</span><span class="p">:</span><span class="w"> </span><span class="nv">metrics</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">      </span><span class="nt">params</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> window</span><span class="p">:</span><span class="w"> </span><span class="nv">7</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<p>Runs any program (Python, R, Julia, a container…) as a pipeline block: custom preprocessing, training, metrics,
+reports. Step-by-step guide: <a href="../../guides/write-external-block/">Write an external block</a>; for Python, the
+<a href="../../guides/python-sdk/">Python SDK</a>.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">model</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/external</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"python"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"./train.py"</span><span class="p p-Indicator">]</span>
+<span class="w">    </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">flavor</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">onnx</span><span class="w">              </span><span class="c1"># or sklearn-pickle</span>
+<span class="w">    </span><span class="nt">params</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> n_estimators</span><span class="p">:</span><span class="w"> </span><span class="nv">200</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">secrets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">MLFLOW_TOKEN</span><span class="p p-Indicator">]</span>
+<span class="w">    </span><span class="nt">timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3600</span>
+<span class="w">    </span><span class="nt">watch_files</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">train.py</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">requirements.txt</span><span class="p p-Indicator">]</span>
 </code></pre></div>
-<p>Training example (emitting a <code>model</code> artifact with a <code>flavor</code> — e.g. <code>onnx</code> for pure-Rust
-in-process serving without <code>--trust-unsafe-flavors</code>, or <code>sklearn-pickle</code> for a Python worker):</p>
-<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">model</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/external</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"python"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"./train.py"</span><span class="p p-Indicator">]</span>
-<span class="w">      </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">      </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">      </span><span class="nt">flavor</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">onnx</span><span class="w">            </span><span class="c1"># or sklearn-pickle</span>
-<span class="w">      </span><span class="nt">params</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> n_estimators</span><span class="p">:</span><span class="w"> </span><span class="nv">200</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">      </span><span class="nt">secrets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">MLFLOW_TOKEN</span><span class="p p-Indicator">]</span>
-<span class="w">      </span><span class="nt">timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">3600</span>
-</code></pre></div>
-<p>Runnable trainers are <code>examples/onnx/train.py</code> (scikit-learn + <code>skl2onnx</code>, <code>flavor: onnx</code>, wired in
-<code>examples/onnx/mallops.yaml</code>) and <code>examples/churn/train.py</code> (scikit-learn, <code>flavor: sklearn-pickle</code>,
-wired in <code>examples/churn/mallops.yaml</code>), both run in CI by the <code>examples-python</code> job.
-<code>examples/python-sdk/</code> (stdlib only, two chained blocks written with the
-<a href="../../guides/python-sdk/">Python SDK</a>) runs in the <code>test</code> matrix.</p>
-<h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
-<p>Unknown fields are rejected.</p>
+<p>Runnable examples: <a href="https://github.com/bighands2304/mallops/tree/dev/examples/onnx"><code>examples/onnx/</code></a> (ONNX),
+<a href="https://github.com/bighands2304/mallops/tree/dev/examples/churn"><code>examples/churn/</code></a> (pickle),
+<a href="https://github.com/bighands2304/mallops/tree/dev/examples/python-sdk"><code>examples/python-sdk/</code></a>.</p>
+<h2 id="with"><code>with:</code><a class="headerlink" href="#with" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
 <th>Field</th>
-<th>Type</th>
 <th>Default</th>
-<th>Meaning</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>command</code></td>
-<td>list of strings</td>
 <td>required</td>
-<td>argv, executed directly (never through a shell). Not empty; <code>command[0]</code> not empty.</td>
+<td>program and arguments, run directly (no shell)</td>
 </tr>
 <tr>
 <td><code>inputs</code></td>
-<td>map port → kind</td>
 <td>required</td>
-<td>Declared input ports (may be <code>{}</code>). Every declared port is required.</td>
+<td>input ports, <code>port: kind</code> (<code>{}</code> for none)</td>
 </tr>
 <tr>
 <td><code>outputs</code></td>
-<td>map port → kind</td>
 <td>required</td>
-<td>Declared output ports (must be non-empty). Every declared port is required.</td>
+<td>output ports, <code>port: kind</code> (at least one)</td>
 </tr>
 <tr>
 <td><code>flavor</code></td>
-<td>string</td>
 <td>none</td>
-<td>Allowed only when at least one declared port has kind <code>model</code>. Sets the flavor of every port of kind <code>model</code> (inputs and outputs); fills model outputs that do not set their own.</td>
+<td>flavor of <code>model</code> ports; only if a port has kind <code>model</code></td>
 </tr>
 <tr>
 <td><code>params</code></td>
-<td>object</td>
 <td><code>{}</code></td>
-<td>Free-form, written to <code>config.json</code>.</td>
+<td>free-form settings, passed in <code>config.json</code></td>
 </tr>
 <tr>
 <td><code>env</code></td>
-<td>list of names</td>
 <td><code>[]</code></td>
-<td>Host environment variables passed to the child; names unset on the host are skipped.</td>
+<td>names of environment variables to pass from your shell</td>
 </tr>
 <tr>
 <td><code>secrets</code></td>
-<td>list of names</td>
 <td><code>[]</code></td>
-<td>Resolved with <code>ctx.secret(name)</code> and passed as env vars of the same name.</td>
+<td>names of secrets to pass as environment variables</td>
 </tr>
 <tr>
 <td><code>timeout_secs</code></td>
-<td>integer &gt; 0</td>
-<td>none (no timeout)</td>
-<td>Kill the process group after this many seconds.</td>
+<td>none</td>
+<td>kill the program after this many seconds</td>
 </tr>
 <tr>
 <td><code>log_cap_bytes</code></td>
-<td>integer &gt; 0</td>
 <td>1 MiB</td>
-<td>Max bytes kept per stream (stdout, stderr); the rest is drained and dropped.</td>
+<td>output kept per stream (stdout, stderr)</td>
 </tr>
 <tr>
 <td><code>watch_files</code></td>
-<td>list of paths</td>
 <td><code>[]</code></td>
-<td>Files that make the block cacheable (see <a href="#cache">Cache</a>).</td>
+<td>files that make the block cacheable, see <a href="#cache">Cache</a></td>
 </tr>
 </tbody>
 </table>
-<p>Validation (<code>mallops validate</code>, which never runs the command):</p>
 <ul>
-<li><code>inputs</code> and <code>outputs</code> are required; <code>outputs</code> must declare at least one port (<code>inputs</code> may be
-  empty <code>{}</code>).</li>
-<li>Port names match <code>[a-z][a-z0-9_]*</code> (also re-checked at run time for input names given through
-  the library API).</li>
-<li><code>flavor</code> is rejected unless at least one declared input or output port has kind <code>model</code>.</li>
-<li><code>env</code> / <code>secrets</code> names match <code>[A-Za-z_][A-Za-z0-9_]*</code>, are disjoint from each other and differ
-  from <code>PATH</code>, <code>SYSTEMROOT</code> and <code>MALLOPS_*</code>.</li>
-<li>Strings containing <code>${secret:</code> in <code>command</code>, <code>flavor</code>, <code>params</code>, <code>env</code>, <code>secrets</code> or
-  <code>watch_files</code> are rejected: use <code>secrets:</code>.</li>
+<li>Port names: lowercase letters, digits and <code>_</code>, starting with a letter. All ports are required.</li>
+<li><code>command</code> arguments starting with <code>./</code> or <code>../</code> are relative to <code>mallops.yaml</code>; other words (<code>python</code>) are looked up in <code>PATH</code>.</li>
+<li><code>${secret:…}</code> is not allowed in <code>with:</code>: list the name in <code>secrets:</code> instead.</li>
+<li><code>mallops validate</code> never runs the program.</li>
 </ul>
-<h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p><code>std/external</code> has <strong>no default ports</strong>: <code>inputs</code> and <code>outputs</code> must always be declared explicitly
-in <code>with:</code> (and are resolved dynamically via <code>Block::resolve_ports</code>).</p>
-<ul>
-<li><code>outputs</code> must contain at least one port; <code>inputs</code> may be empty.</li>
-<li>Every declared input and output port is <strong>required</strong> (there are no optional ports).</li>
-<li>When <code>flavor</code> is set, it applies to every declared port of kind <code>model</code> (inputs and outputs).</li>
-<li>Unknown ports, kind mismatches and missing required outputs are checked by the runtime when it
-  commits the outputs.</li>
-</ul>
+<p>Kinds: <code>dataset</code>, <code>features</code>, <code>transform</code>, <code>model</code>, <code>metrics</code>, <code>package</code>, <code>blob</code>.</p>
 <h2 id="contract-v1">Contract v1<a class="headerlink" href="#contract-v1" title="Permanent link">&para;</a></h2>
-<p>mallops runs the command with the node workdir as cwd (mode <code>0700</code> on Unix; removed as soon as the node ends).
-Every contract file carries <code>"protocol_version": 1</code>; a command must refuse any other value.</p>
-<div class="highlight"><pre><span></span><code>&lt;workdir&gt;/
-  inputs.json        written by mallops
-  config.json        written by mallops
-  inputs/&lt;port&gt;/…    read-only copies of the input files
-  outputs.json       written by the command
-  …                  whatever the command writes (outputs live here)
+<p>The program runs inside a fresh working directory (private to your user, deleted afterwards):</p>
+<div class="highlight"><pre><span></span><code>inputs.json        written by mallops
+config.json        written by mallops
+inputs/&lt;port&gt;/     read-only copies of the input artifacts
+outputs.json       written by the program
 </code></pre></div>
-<p>Input files are materialized read-only (directories stay writable) and made writable again when
-the node ends, whatever the outcome, so the node workdir can be removed (Windows refuses to delete
-read-only files).
-All paths in the contract use <code>/</code> and are relative to the workdir.</p>
+<p>All paths are relative to that directory and use <code>/</code>. Every file has <code>"protocol_version": 1</code>; reject any other value.
+The program must exit with <code>0</code>; otherwise the block fails and the error shows the end of its stderr.</p>
 <h3 id="inputsjson"><code>inputs.json</code><a class="headerlink" href="#inputsjson" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"protocol_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"inputs"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"train"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact id, hex&gt;"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact id&gt;"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"inputs/train"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"features"</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"parquet"</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{},</span>
-<span class="w">        </span><span class="nt">"parents"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
-<span class="w">      </span><span class="p">}</span>
+<span class="w">      </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"features"</span><span class="p">,</span><span class="w"> </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"parquet"</span><span class="p">,</span><span class="w"> </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{},</span><span class="w"> </span><span class="nt">"parents"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span><span class="w"> </span><span class="p">}</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p><code>inputs</code> contains an entry for every declared input port (or <code>{}</code> when <code>with.inputs</code> is empty).
-<code>manifest</code> is the artifact manifest; <code>flavor</code> and <code>io_schema</code> appear only when set.</p>
+<h3 id="configjson"><code>config.json</code><a class="headerlink" href="#configjson" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"protocol_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sklearn-pickle"</span><span class="p">,</span><span class="w"> </span><span class="nt">"params"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"n_estimators"</span><span class="p">:</span><span class="w"> </span><span class="mi">200</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="nt">"run_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;run id&gt;"</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+<p><code>flavor</code> is <code>null</code> when not set. Secrets are never written here.</p>
+<h3 id="outputsjson"><code>outputs.json</code><a class="headerlink" href="#outputsjson" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"protocol_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"produced"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"outputs"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"out/model.onnx"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"onnx"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"onnx"</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"io_schema"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sqft"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float64"</span><span class="w"> </span><span class="p">}],</span><span class="w"> </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"price"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float64"</span><span class="w"> </span><span class="p">}]</span><span class="w"> </span><span class="p">},</span>
+<span class="w">      </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"n_estimators"</span><span class="p">:</span><span class="w"> </span><span class="mi">200</span><span class="w"> </span><span class="p">}</span>
+<span class="w">    </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<ul>
+<li>Each output needs <code>path</code>, <code>kind</code>, <code>format</code>; <code>flavor</code>, <code>io_schema</code>, <code>metadata</code> are optional. A <code>model</code> output without
+  <code>flavor</code> gets <code>with.flavor</code>.</li>
+<li><code>path</code> is a file or a folder inside the working directory: no <code>..</code>, no absolute paths, no symlinks.</li>
+<li><code>"status": "skipped"</code> (with an optional <code>"skip_reason"</code>) produces nothing: the blocks that need these outputs are skipped too.</li>
+<li>For a pickle model: <code>"path": "out/model.pkl"</code>, <code>"format": "pickle"</code>, <code>"flavor": "sklearn-pickle"</code>.</li>
+</ul>
+<details class="note">
+<summary>JSON Schemas</summary>
+<p><code>inputs.json</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"$schema"</span><span class="p">:</span><span class="w"> </span><span class="s2">"https://json-schema.org/draft/2020-12/schema"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"object"</span><span class="p">,</span>
@@ -2078,26 +1981,13 @@ All paths in the contract use <code>/</code> and are relative to the workdir.</p
 <span class="w">        </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"object"</span><span class="p">,</span>
 <span class="w">        </span><span class="nt">"required"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"id"</span><span class="p">,</span><span class="w"> </span><span class="s2">"path"</span><span class="p">,</span><span class="w"> </span><span class="s2">"manifest"</span><span class="p">],</span>
 <span class="w">        </span><span class="nt">"additionalProperties"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="p">,</span>
-<span class="w">        </span><span class="nt">"properties"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">          </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"string"</span><span class="w"> </span><span class="p">},</span>
-<span class="w">          </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"string"</span><span class="w"> </span><span class="p">},</span>
-<span class="w">          </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"object"</span><span class="w"> </span><span class="p">}</span>
-<span class="w">        </span><span class="p">}</span>
+<span class="w">        </span><span class="nt">"properties"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"string"</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"string"</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"object"</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 <span class="w">      </span><span class="p">}</span>
 <span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<h3 id="configjson"><code>config.json</code><a class="headerlink" href="#configjson" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="p">{</span>
-<span class="w">  </span><span class="nt">"protocol_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sklearn-pickle"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"params"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"n_estimators"</span><span class="p">:</span><span class="w"> </span><span class="mi">200</span><span class="w"> </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"run_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;run id&gt;"</span>
-<span class="p">}</span>
-</code></pre></div>
-<p><code>flavor</code> is <code>null</code> when not configured; <code>params</code> is <code>{}</code> when absent. <strong>Secrets are never written
-here.</strong></p>
+<p><code>config.json</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"object"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"required"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"protocol_version"</span><span class="p">,</span><span class="w"> </span><span class="s2">"flavor"</span><span class="p">,</span><span class="w"> </span><span class="s2">"params"</span><span class="p">,</span><span class="w"> </span><span class="s2">"run_id"</span><span class="p">],</span>
@@ -2110,31 +2000,7 @@ here.</strong></p>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<h3 id="outputsjson"><code>outputs.json</code><a class="headerlink" href="#outputsjson" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code><span class="p">{</span>
-<span class="w">  </span><span class="nt">"protocol_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"produced"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"outputs"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">      </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"out/model.onnx"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"format"</span><span class="p">:</span><span class="w"> </span><span class="s2">"onnx"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"onnx"</span><span class="p">,</span>
-<span class="w">      </span><span class="nt">"io_schema"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">        </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"sqft"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float64"</span><span class="w"> </span><span class="p">}],</span>
-<span class="w">        </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"price"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float64"</span><span class="w"> </span><span class="p">}]</span>
-<span class="w">      </span><span class="p">},</span>
-<span class="w">      </span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"n_estimators"</span><span class="p">:</span><span class="w"> </span><span class="mi">200</span><span class="w"> </span><span class="p">}</span>
-<span class="w">    </span><span class="p">}</span>
-<span class="w">  </span><span class="p">}</span>
-<span class="p">}</span>
-</code></pre></div>
-<p>For <code>sklearn-pickle</code>, the output entry uses <code>"path": "out/model.pkl"</code>, <code>"format": "pickle"</code>, and
-<code>"flavor": "sklearn-pickle"</code> (with <code>"io_schema"</code> optional or forwarded from the features manifest).</p>
-<p><code>status</code> is <code>"produced"</code> or <code>"skipped"</code>; a skip may carry <code>"skip_reason": "…"</code> and no outputs.
-Per output: <code>path</code> and <code>kind</code> and <code>format</code> are required; <code>flavor</code>, <code>io_schema</code> and <code>metadata</code> are
-optional. An explicit <code>flavor</code> is accepted on any port; when absent, outputs of kind <code>model</code> get the
-configured <code>with.flavor</code>.</p>
+<p><code>outputs.json</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"object"</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"required"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"protocol_version"</span><span class="p">,</span><span class="w"> </span><span class="s2">"status"</span><span class="p">],</span>
@@ -2162,97 +2028,40 @@ configured <code>with.flavor</code>.</p>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>mallops validates each <code>path</code>: it must be a valid relative path (no <code>..</code>, not absolute), no
-component under the workdir may be a symlink, its canonical path must stay inside the workdir,
-and it must be a regular file (committed as a file artifact) or a directory (committed as a
-directory artifact). A non-zero exit is an error even if
-<code>outputs.json</code> exists.</p>
+</details>
 <h2 id="environment-of-the-child">Environment of the child<a class="headerlink" href="#environment-of-the-child" title="Permanent link">&para;</a></h2>
-<p>The inherited environment is <strong>cleared</strong>. The child always gets:</p>
+<p>The program starts with an <strong>empty environment</strong> plus:</p>
 <ul>
-<li><code>PATH</code> (and <code>SYSTEMROOT</code> on Windows),</li>
-<li><code>MALLOPS_PIPELINE_DIR</code>: mallops' current directory, absolute (the directory of <code>mallops.yaml</code>:
-  the CLI changes into it),</li>
-<li>the host variables listed in <code>env</code> that are set on the host (unset ones are skipped), and the
-  <code>secrets</code> (same name as in the config).</li>
+<li><code>PATH</code> (and <code>SYSTEMROOT</code> on Windows);</li>
+<li><code>MALLOPS_PIPELINE_DIR</code>: the folder of <code>mallops.yaml</code>;</li>
+<li>the variables listed in <code>env</code> that are set in your shell;</li>
+<li>the <code>secrets</code>, as variables with the same name.</li>
 </ul>
-<p>Nothing else leaks in: list what you need (<code>HOME</code>, <code>CUDA_VISIBLE_DEVICES</code>, <code>VIRTUAL_ENV</code>…).</p>
+<p>Anything else (<code>HOME</code>, <code>VIRTUAL_ENV</code>, <code>CUDA_VISIBLE_DEVICES</code>…) must be listed in <code>env</code>.</p>
 <h2 id="secrets">Secrets<a class="headerlink" href="#secrets" title="Permanent link">&para;</a></h2>
-<p>Declare names in <code>secrets:</code>; the value comes from <code>ctx.secret(name)</code> and reaches the child <strong>only
-as an environment variable</strong>. It never appears in <code>config.json</code>, the cache key or lineage, and its
-value is redacted from captured stdout/stderr (including the stderr tail in error messages).</p>
-<h2 id="relative-paths-in-command">Relative paths in <code>command</code><a class="headerlink" href="#relative-paths-in-command" title="Permanent link">&para;</a></h2>
-<p>The child's cwd is the workdir, so a relative script path would not resolve. Every <code>command</code>
-argument starting with <code>./</code> or <code>../</code> is made absolute against mallops' current directory (the
-<code>mallops.yaml</code> directory when run from the CLI). Bare words (<code>python</code>, <code>train.py</code>, <code>-m</code>) are left
-unchanged and looked up through <code>PATH</code>. Hence <code>["python", "./train.py"]</code>, not <code>["python", "train.py"]</code>.</p>
+<p>A secret named in <code>secrets:</code> comes from <code>MALLOPS_SECRET_&lt;NAME&gt;</code> and reaches the program <strong>only</strong> as an environment variable.
+It never appears in <code>config.json</code>, the cache or the lineage, and it is replaced by <code>***</code> in the captured output.</p>
 <h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Without <code>watch_files</code> the block is <strong>uncacheable</strong>: it runs every time.</li>
-<li>With <code>watch_files</code> it is cacheable: the key adds a domain-separated BLAKE3 hash
-  (<code>mallops/external/watch_files/v1</code>) of every watched file's path and content, in a fixed order.
-  A missing file or a directory is an error.</li>
+<li>Without <code>watch_files</code> the block runs every time.</li>
+<li>With <code>watch_files</code> it is re-run only when inputs, <code>with:</code> or the content of those files change.</li>
 </ul>
-<p>Not part of the key: values of host environment variables, the binary or interpreter, and the
-Python (or other) dependencies. Add the script and a lock file to <code>watch_files</code>, and change <code>params</code>
-when you bump the environment.</p>
-<h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
-<table>
-<thead>
-<tr>
-<th>Situation</th>
-<th>Error</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Missing <code>inputs</code> or <code>outputs</code>, empty <code>outputs</code>, <code>flavor</code> without any <code>model</code> port, invalid port / <code>env</code> / <code>secrets</code> name, <code>${secret:</code> in config, unknown field</td>
-<td><code>Error::Config</code> (reported under <code>blocks.&lt;id&gt;.with</code> by <code>mallops validate</code>)</td>
-</tr>
-<tr>
-<td>Timeout</td>
-<td><code>Error::Runtime("timed out after Ns")</code>, process group killed</td>
-</tr>
-<tr>
-<td>Cancellation</td>
-<td><code>Error::Cancelled</code>, process group killed</td>
-</tr>
-<tr>
-<td>Non-zero exit or killed by signal</td>
-<td><code>Error::Runtime</code> with the tail of stderr (secrets redacted)</td>
-</tr>
-<tr>
-<td>Missing/malformed <code>outputs.json</code>, wrong <code>protocol_version</code>, bad path or symlink</td>
-<td><code>Error::Runtime</code> naming the problem</td>
-</tr>
-<tr>
-<td>Unknown port, wrong kind, missing required output</td>
-<td>rejected when the runtime commits outputs</td>
-</tr>
-</tbody>
-</table>
-<h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h2>
-<p>The command is trusted code that runs <strong>with your user's privileges</strong>; this is not a sandbox
-(ADR-0007 D7, <code>mallops.yaml</code> is trusted). Process-group kill, a cleared environment and read-only
-inputs are guard rails against accidents, not isolation. Flavors that execute code on load (e.g.
-<code>sklearn-pickle</code>, joblib, torchscript) additionally require an explicit opt-in to be <strong>served</strong>.
-<code>mallops validate</code> never launches the command.</p>
-<h2 id="what-mallops-does-not-manage">What mallops does not manage<a class="headerlink" href="#what-mallops-does-not-manage" title="Permanent link">&para;</a></h2>
-<p>Python itself, interpreter versions, virtualenvs, dependencies and containers are yours. Point
-<code>command</code> at the interpreter you want (<code>["./.venv/bin/python", "./train.py"]</code>), or use a container:</p>
-<div class="highlight"><pre><span></span><code><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"docker"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"run"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"--rm"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"-e"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"MLFLOW_TOKEN"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"my-runner:1.2"</span><span class="p p-Indicator">]</span>
-<span class="nt">secrets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">MLFLOW_TOKEN</span><span class="p p-Indicator">]</span>
+<p>Installed packages, interpreter versions and environment values are not tracked: add a lock file to <code>watch_files</code>,
+or change a <code>params</code> value, when you upgrade them.</p>
+<h2 id="timeouts-and-cancellation">Timeouts and cancellation<a class="headerlink" href="#timeouts-and-cancellation" title="Permanent link">&para;</a></h2>
+<p>On timeout or cancellation the program's whole process group is killed (on Windows only the program itself, so avoid
+starting detached sub-processes). The kill cannot be caught: write only inside the working directory.</p>
+<h2 id="containers-and-virtual-environments">Containers and virtual environments<a class="headerlink" href="#containers-and-virtual-environments" title="Permanent link">&para;</a></h2>
+<p>mallops does not manage Python, virtual environments or containers. Point <code>command</code> at the interpreter you want
+(<code>["./.venv/bin/python", "./train.py"]</code>), or wrap a container in a script that mounts the working directory:</p>
+<div class="highlight"><pre><span></span><code><span class="ch">#!/bin/sh</span>
+<span class="c1"># run-in-docker.sh, used as command: ["./run-in-docker.sh"]</span>
+<span class="nb">exec</span><span class="w"> </span>docker<span class="w"> </span>run<span class="w"> </span>--rm<span class="w"> </span>-v<span class="w"> </span><span class="s2">"</span><span class="nv">$PWD</span><span class="s2">:/work"</span><span class="w"> </span>-w<span class="w"> </span>/work<span class="w"> </span>-e<span class="w"> </span>MLFLOW_TOKEN<span class="w"> </span>my-runner:1.2
 </code></pre></div>
-<p>Forward env vars explicitly with <code>-e NAME</code>. The container only sees the workdir (inputs, contract
-files, outputs) if you mount it, and its path is not known statically: use a small wrapper script
-(<code>["./run-in-docker.sh"]</code>) that runs <code>docker run -v "$PWD:/work" -w /work …</code>.</p>
-<h2 id="platform-notes">Platform notes<a class="headerlink" href="#platform-notes" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>Library use:</strong> the block spawns processes and timers, so the host needs a tokio runtime built
-  with <code>enable_all()</code>.</li>
-<li><strong>Windows:</strong> only the direct child is killed on timeout or cancellation; there is no process-group
-  kill, so grandchildren may survive. On Unix the whole group is killed.</li>
-</ul>
+<h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h2>
+<p>The program is your code and runs with your user's permissions: this is not a sandbox. The empty environment and
+read-only inputs prevent accidents, not attacks. See <a href="../../security/">Security</a>.</p>
+<p>Using the block from Rust requires a tokio runtime with all features enabled (<code>enable_all()</code>).</p>
 
 
 

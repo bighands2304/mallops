@@ -106,8 +106,8 @@
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
               </button>
             
-            🍡 mallops v0.1.0 is out.
-    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.1.0">
+            🍡 mallops v0.2.0 is out.
+    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.2.0">
       <strong>Read the release notes.</strong>
     </a>
           </div>
@@ -367,10 +367,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#why-mallops" class="md-nav__link">
+  <a href="#what-you-get" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Why mallops
+        What you get
       
     </span>
   </a>
@@ -1565,10 +1565,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#why-mallops" class="md-nav__link">
+  <a href="#what-you-get" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Why mallops
+        What you get
       
     </span>
   </a>
@@ -1617,35 +1617,36 @@
 </p>
 
 <h1 id="mallops">mallops<a class="headerlink" href="#mallops" title="Permanent link">&para;</a></h1>
-<p><strong>Modular MLOps in Rust — from data ingestion to edge devices, one block at a time.</strong></p>
+<p><strong>Modular MLOps in Rust: from data ingestion to serving, one block at a time.</strong></p>
+<p>Every lifecycle step is a <strong>block</strong>: ingest, validate, preprocess, train, evaluate, package, deploy.
+Wire blocks together in a <code>mallops.yaml</code> and run them with the <code>mallops</code> CLI, or use them as a Rust library.</p>
 <div class="admonition tip">
 <p class="admonition-title">Why mallops?</p>
-<p>MLOps + marshmallow 🍡. Every block is a marshmallow; skewer them together (in a line, in branches, joined back up) and you have a pipeline.</p>
+<p>MLOps + marshmallow 🍡. Every block is a marshmallow; skewer them together and you have a pipeline.</p>
 </div>
 <div class="admonition warning">
-<p class="admonition-title">Early stage</p>
-<p>mallops is in the design phase. The specification and architecture are open for feedback.</p>
+<p class="admonition-title">Pre-1.0</p>
+<p>mallops is usable but young: the YAML format and the Rust API can still change between minor releases.</p>
 </div>
-<h2 id="why-mallops">Why mallops<a class="headerlink" href="#why-mallops" title="Permanent link">&para;</a></h2>
+<h2 id="what-you-get">What you get<a class="headerlink" href="#what-you-get" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Every MLOps step is a block</strong> — ingestion, data storage, preprocessing, training, model engineering, evaluation, packaging, versioning, deploy, serving, monitoring, retrain. Add, remove or replace any of them.</li>
-<li><strong>Bring any model, any library</strong> — ONNX, safetensors, TorchScript, pickle, GGUF, XGBoost, your own format.</li>
-<li><strong>Three ways to use it</strong> — Rust library, plugins (WASM or external processes in any language), or standalone with YAML and the <code>mallops</code> CLI.</li>
-<li><strong>Edge-ready</strong> — local serving, distributed monitoring and federated learning on devices (planned v0.4).</li>
-<li><strong>Reproducible</strong> — content-addressed artifacts, lineage for every run, cached re-runs.</li>
+<li><strong>Composable blocks.</strong> Add, remove or replace any step. Write your own in Rust, or in any language as an external process.</li>
+<li><strong>Any model format.</strong> Native Rust models (smartcore), ONNX, scikit-learn, or your own <code>flavor</code>.</li>
+<li><strong>Reproducible runs.</strong> Every output is a content-addressed artifact; unchanged steps come from the cache; every run records its lineage.</li>
+<li><strong>From run to endpoint.</strong> <code>mallops serve</code> exposes the packaged model over HTTP or gRPC; deploy blocks start it as a local process or a Docker container.</li>
 </ul>
 <pre class="mermaid"><code>flowchart LR
-    I[Ingest] --&gt; S[(Data storage)] --&gt; P[Preprocess] --&gt; T[Train] --&gt; E[Evaluate]
-    E --&gt;|gate| K[Package] --&gt; V[Version] --&gt; D[Deploy] --&gt; SV[Serve]
-    SV --&gt; M[Monitor] --&gt;|drift| R[Retrain] --&gt; T
-    D --&gt; EDGE[Edge devices] -. federated updates .-&gt; T</code></pre>
+    I[Ingest] --&gt; V[Validate] --&gt; P[Preprocess] --&gt; T[Train] --&gt; E[Evaluate]
+    E --&gt;|gate| K[Package] --&gt; D[Deploy] --&gt; SV[Serve]</code></pre>
 <h2 id="where-to-start">Where to start<a class="headerlink" href="#where-to-start" title="Permanent link">&para;</a></h2>
-<ul>
-<li><a href="SPEC/">Technical specification</a> — what mallops does.</li>
-<li><a href="ARCHITECTURE/">Architecture</a> — how it is built.</li>
-<li><a href="adr/">Decisions</a> — why it is built that way.</li>
-<li><a href="https://docs.rs/mallops-core">API reference</a> — Rust docs on docs.rs.</li>
-</ul>
+<ol>
+<li><a href="guides/installation/">Install</a> the <code>mallops</code> CLI.</li>
+<li>Follow <a href="guides/getting-started/">Getting started</a>: validate, run and serve an example pipeline.</li>
+<li>Learn the <a href="guides/pipeline-yaml/">pipeline YAML</a> format, then browse the blocks in the Reference.</li>
+</ol>
+<p>Building on mallops? See <a href="guides/write-rust-block/">Write a Rust block</a>, <a href="guides/write-external-block/">Write an external block</a>
+and the <a href="https://docs.rs/mallops-core">API reference</a>.
+Design documents: <a href="SPEC/">specification</a>, <a href="ARCHITECTURE/">architecture</a>, <a href="adr/">decisions</a>.</p>
 
 
 

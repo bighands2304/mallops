@@ -108,8 +108,8 @@
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
               </button>
             
-            🍡 mallops v0.1.0 is out.
-    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.1.0">
+            🍡 mallops v0.2.0 is out.
+    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.2.0">
       <strong>Read the release notes.</strong>
     </a>
           </div>
@@ -1177,10 +1177,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#with" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
+        with:
       
     </span>
   </a>
@@ -1188,10 +1188,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
+  <a href="#result" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Ports
+        Result
       
     </span>
   </a>
@@ -1199,54 +1199,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#execution-and-importance-semantics" class="md-nav__link">
+  <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Execution and importance semantics
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#output-metricsjson-and-manifest" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Output (metrics.json) and manifest
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cache" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cache
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Errors
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#known-limitations" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Known limitations
+        Notes
       
     </span>
   </a>
@@ -1634,10 +1590,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#with" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
+        with:
       
     </span>
   </a>
@@ -1645,10 +1601,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
+  <a href="#result" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Ports
+        Result
       
     </span>
   </a>
@@ -1656,54 +1612,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#execution-and-importance-semantics" class="md-nav__link">
+  <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Execution and importance semantics
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#output-metricsjson-and-manifest" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Output (metrics.json) and manifest
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cache" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cache
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Errors
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#known-limitations" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Known limitations
+        Notes
       
     </span>
   </a>
@@ -1737,238 +1649,85 @@
 
 <h1 id="stdexplainpermutation"><code>std/explain.permutation</code><a class="headerlink" href="#stdexplainpermutation" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span> <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>explain</code></span></p>
-<p>Model-agnostic feature importance block using permutation importance. Measures how much a chosen
-evaluation metric degrades when each feature column is randomly shuffled across the test set,
-working with any <a href="../predictor/"><code>Predictor</code></a> flavor (<code>smartcore-*</code>, <code>onnx</code>, <code>sklearn-pickle</code>, …).
-Behind the optional <code>explain</code> Cargo feature of <code>mallops-std</code> (<code>explain = ["evaluate"]</code>, not in
-<code>default</code>, no new crate dependency — enabling it also enables <a href="../evaluate/"><code>std/evaluate</code></a>;
-enabled in <code>mallops-cli</code>).
-See <a href="../../SPEC/#36-model-evaluation">SPEC FR-EVL-4</a>.</p>
-<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">explain</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/explain.permutation</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">metric</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">f1</span>
-<span class="w">      </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churned</span>
-<span class="w">      </span><span class="nt">positive</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<span class="w">      </span><span class="nt">n_repeats</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
-<span class="w">      </span><span class="nt">seed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">42</span>
+<p>Which features does the model rely on? For each feature, this block shuffles its values in the test set and measures
+how much a metric gets worse. Works with any model flavor.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">explain</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/explain.permutation</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">metric</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">f1</span>
+<span class="w">    </span><span class="nt">n_repeats</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
+<span class="w">    </span><span class="nt">seed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">42</span>
 </code></pre></div>
-<p>For regression, wired to the same <code>model</code> and <code>test</code> outputs as <a href="../evaluate/"><code>std/evaluate.regression</code></a>:</p>
-<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">explain</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/explain.permutation</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">metric</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">rmse</span>
-<span class="w">      </span><span class="nt">n_repeats</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10</span>
-<span class="w">      </span><span class="nt">seed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">0</span>
-<span class="w">      </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">age</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">income</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">tenure</span><span class="p p-Indicator">]</span>
-</code></pre></div>
-<h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
-<p>Unknown fields are rejected (<code>deny_unknown_fields</code>). <code>validate_config</code> uses the same parser as
-<code>run</code>, so <code>mallops validate</code> catches configuration errors before execution.</p>
+<p>Same inputs as <a href="../evaluate/"><code>std/evaluate</code></a>. Output: <code>explanation</code>, a metrics artifact.</p>
+<h2 id="with"><code>with:</code><a class="headerlink" href="#with" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
 <tr>
 <th>Field</th>
-<th>Type</th>
 <th>Default</th>
-<th>Meaning</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>metric</code></td>
-<td>string</td>
 <td>required</td>
-<td>Metric used to measure performance degradation. Must be a classification metric (<code>accuracy</code>, <code>precision</code>, <code>recall</code>, <code>f1</code>, <code>roc_auc</code>) or a regression metric (<code>rmse</code>, <code>mae</code>, <code>r2</code>). Deduces the task (classification or regression) from the metric; clustering metrics are not supported.</td>
+<td>classification: <code>accuracy</code>, <code>precision</code>, <code>recall</code>, <code>f1</code>, <code>roc_auc</code>; regression: <code>rmse</code>, <code>mae</code>, <code>r2</code></td>
 </tr>
 <tr>
 <td><code>target</code></td>
-<td>non-empty string</td>
-<td>none</td>
-<td>Target column name in <code>test</code>. Falls back to <code>metadata["target"]</code> of the <code>test</code> input artifact if omitted; if absent in both, or if both are set and differ, the run fails.</td>
+<td>from preprocessing</td>
+<td>column to predict</td>
 </tr>
 <tr>
 <td><code>positive</code></td>
-<td>JSON scalar (<code>int64</code>, <code>bool</code>, or <code>string</code>)</td>
-<td>none</td>
-<td><strong>Classification only.</strong> Explicit positive class label for binary classification. Rejected on regression metrics (<code>Error::Config</code>) and on multiclass (<code>&gt; 2</code> classes) classification (<code>Error::Runtime</code>).</td>
+<td>greater class</td>
+<td>positive class (binary classification)</td>
 </tr>
 <tr>
 <td><code>n_repeats</code></td>
-<td>integer (<code>1..=100</code>)</td>
 <td><code>5</code></td>
-<td>Number of independent random permutations per feature.</td>
+<td>shuffles per feature (1–100)</td>
 </tr>
 <tr>
 <td><code>seed</code></td>
-<td><code>u64</code></td>
 <td><code>0</code></td>
-<td>Base seed for deterministic per-feature permutations.</td>
+<td>seed of the shuffles</td>
 </tr>
 <tr>
 <td><code>features</code></td>
-<td>non-empty list of strings</td>
-<td>all model features</td>
-<td>Optional subset of model feature columns to explain. Entries must be unique and present in the model's feature columns.</td>
+<td>all</td>
+<td>only these features</td>
 </tr>
 </tbody>
 </table>
-<p>Validation rules (<code>validate_config</code>):</p>
-<ul>
-<li>Unknown fields anywhere in <code>with:</code> are rejected (<code>deny_unknown_fields</code>).</li>
-<li><code>metric</code> must be one of the supported classification or regression metrics; unknown or clustering
-  metrics are rejected.</li>
-<li><code>positive</code> is rejected when <code>metric</code> is a regression metric (<code>rmse</code>, <code>mae</code>, <code>r2</code>).</li>
-<li><code>n_repeats</code> must be in <code>1..=100</code> (<code>0</code> and values <code>&gt; 100</code> are rejected).</li>
-<li><code>features</code>, when provided, must be non-empty and contain no duplicate names.</li>
-<li>Strings containing <code>${secret:</code> anywhere in the config are rejected (as in
-  <a href="../external/"><code>std/external</code></a> and <a href="../evaluate/"><code>std/evaluate</code></a>).</li>
-</ul>
-<h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p><code>version: "0.1.0"</code>, <code>Stage::Evaluate</code>:</p>
-<ul>
-<li><strong>Block ID:</strong> <code>std/explain.permutation</code></li>
-<li><strong>Inputs:</strong></li>
-<li><code>model</code> (required): <code>kind: model</code>, any <code>format</code>, any <code>flavor</code> (dispatched at runtime through
-    <a href="../predictor/#predictorregistry"><code>PredictorRegistry</code></a>).</li>
-<li><code>test</code> (required): <code>kind: features</code>, <code>format: parquet</code>.</li>
-<li><strong>Output:</strong></li>
-<li><code>explanation</code>: <code>kind: metrics</code>, <code>format: json</code>.</li>
-</ul>
-<h2 id="execution-and-importance-semantics">Execution and importance semantics<a class="headerlink" href="#execution-and-importance-semantics" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>Predictor and dataset loading:</strong> shares the same input rules as <a href="../evaluate/#execution-and-input-data-rules"><code>std/evaluate</code></a>:
-  <code>model</code> is dispatched through <code>predictors.get(flavor, true)</code>, the entire <code>test</code> Parquet file is
-  loaded into memory (<code>0</code> rows fails with <code>Error::Runtime</code>), feature columns come from
-  <code>model.manifest.io_schema.input</code> (or all non-target columns of <code>test</code> if absent), and supported
-  Arrow feature types are <code>Int64</code>, <code>Float64</code>, <code>Boolean</code>, and <code>Utf8</code>.</li>
-<li><strong>Baseline:</strong> runs one <code>LoadedPredictor::predict_batch</code> call on the unpermuted <code>test</code> rows and
-  computes the baseline metric (fixing the binary <code>positive</code> class label when applicable). If the
-  configured <code>metric</code> is not produced by the baseline — for example <code>roc_auc</code> when the predictor
-  does not emit <code>probability</code>, when <code>y_true</code> has only one class, or in multiclass classification —
-  the block fails with <code>Error::Config</code> <strong>before</strong> running any permutations.</li>
-<li><strong>Per-feature permutations:</strong> for each explained feature (in lexicographic order of the row keys, i.e. the model's input columns; the values do not depend on the order)
-  and each repeat <code>0..n_repeats</code>:</li>
-<li>A dedicated <code>SplitMix64</code> stream is seeded per feature from the first 8 bytes (little-endian
-    <code>u64</code>) of <code>blake3(seed.to_le_bytes() || feature_name.as_bytes())</code>, so selecting a subset with
-    <code>with.features</code> yields the exact same scores for those features as explaining all features.</li>
-<li>The feature's values are shuffled across the test rows with Fisher-Yates while all other
-    columns stay untouched.</li>
-<li><code>ctx.cancel()</code> is checked before every <code>predict_batch</code> call so cancellation interrupts long
-    loops cleanly.</li>
-<li>Predictions are scored with the same <code>positive</code> class fixed at baseline (a newly appearing
-    class that invalidates the baseline task assumptions fails with a clear error).</li>
-<li><strong>Importance definition (degradation):</strong></li>
-<li>Higher-is-better metrics (<code>accuracy</code>, <code>precision</code>, <code>recall</code>, <code>f1</code>, <code>roc_auc</code>, <code>r2</code>):
-    <code>importance = baseline - permuted</code>.</li>
-<li>Lower-is-better metrics (<code>rmse</code>, <code>mae</code>):
-    <code>importance = permuted - baseline</code>.</li>
-<li>Positive values indicate that shuffling the feature worsens performance (the model relies on
-    it); values near <code>0</code> indicate little effect; small negative values can appear on noisy or small
-    test sets.</li>
-<li><strong>Aggregation:</strong> for each feature, <code>importance_mean</code> is the arithmetic mean across the
-  <code>n_repeats</code> trials and <code>importance_std</code> is the <strong>population standard deviation (<code>ddof = 0</code>)</strong>,
-  matching scikit-learn's <code>permutation_importance</code>.</li>
-<li><strong>Computational cost:</strong> total inference cost is <strong><code>(1 + F · R)</code> calls to <code>predict_batch</code></strong>
-  (where <code>F</code> is the number of explained features and <code>R = n_repeats</code>): <code>1</code> for the baseline plus
-  <code>F × R</code> permuted batches.</li>
-</ul>
-<h2 id="output-metricsjson-and-manifest">Output (<code>metrics.json</code>) and manifest<a class="headerlink" href="#output-metricsjson-and-manifest" title="Permanent link">&para;</a></h2>
-<p>The <code>explanation</code> artifact payload is a single file, <code>metrics.json</code>, containing a flat JSON object
-mapping <code>"baseline"</code>, <code>"&lt;feature&gt;.importance_mean"</code>, and <code>"&lt;feature&gt;.importance_std"</code> to finite
-<code>f64</code> values with keys sorted lexicographically. Because it uses the same flat <code>kind: metrics</code>
-layout as <a href="../evaluate/"><code>std/evaluate</code></a>, lineage sinks such as <a href="../lineage/#mlflow"><code>MlflowSink</code></a>
-log the baseline and every feature's importance automatically (one-hot keys <code>&lt;col&gt;=&lt;cat&gt;</code> are logged as <code>&lt;col&gt;_&lt;cat&gt;</code>, see <a href="../lineage/#mlflow">Keys</a>):</p>
+<h2 id="result">Result<a class="headerlink" href="#result" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"baseline"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.89</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"age.importance_mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.142</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"age.importance_std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.018</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"baseline"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.89</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"income.importance_mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.031</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"income.importance_std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.009</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"tenure.importance_mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"tenure.importance_std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span>
 <span class="p">}</span>
 </code></pre></div>
-<p>Output manifest fields:</p>
 <ul>
-<li><code>kind</code>: <code>metrics</code></li>
-<li><code>format</code>: <code>json</code></li>
-<li><code>metadata</code>:</li>
-<li><code>role</code>: <code>"explanation"</code></li>
-<li><code>method</code>: <code>"permutation"</code></li>
-<li><code>metric</code>: configured metric name (e.g. <code>"f1"</code>, <code>"rmse"</code>)</li>
-<li><code>n_repeats</code>: configured number of repeats</li>
-<li><code>seed</code>: configured base seed</li>
-<li><code>target</code>: resolved target column name</li>
-<li><code>rows</code>: number of evaluated test rows</li>
-<li><code>positive</code>: the positive class used (binary classification only; the explicit <code>with.positive</code> or the one inferred at baseline)</li>
-<li><code>ranking</code>: array of explained feature names sorted by <code>importance_mean</code> descending, with ties
-    broken lexicographically by feature name</li>
-<li>No timestamps, run IDs, or block-written <code>parents</code> (the runtime injects <code>parents</code> on commit).</li>
+<li><code>baseline</code> is the metric without shuffling.</li>
+<li><code>importance_mean</code> is how much the metric gets <strong>worse</strong> on average (for <code>rmse</code> and <code>mae</code>, how much it grows).
+  Around 0 means the model does not use the feature; small negative values are noise.</li>
+<li>The manifest metadata has <code>ranking</code>: features from most to least important.</li>
+<li>Since the result is a metrics artifact, <code>mallops runs</code> and the <a href="../lineage/#mlflow">MLflow sink</a> show it like any other metric.</li>
 </ul>
-<h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
-<p><code>CachePolicy::Deterministic { extra_hash: None }</code>.</p>
+<h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Same inputs (<code>model</code>, <code>test</code>), config (including <code>metric</code>, <code>n_repeats</code>, <code>seed</code>, <code>features</code>),
-  node <code>seed:</code>, and block version hit the cache and produce the same canonical <code>ArtifactId</code>.</li>
-<li>Changing permutation or metric semantics requires bumping <code>BlockSpec.version</code>.</li>
-</ul>
-<h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
-<table>
-<thead>
-<tr>
-<th>Situation</th>
-<th>Error</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Unknown field, unknown or clustering <code>metric</code>, empty <code>target</code>, non-scalar <code>positive</code> (not an integer, boolean or string), <code>positive</code> with a regression metric, <code>n_repeats</code> outside <code>1..=100</code>, empty or duplicate <code>features</code>, a name in <code>with.features</code> that is not an input column of the model, <code>${secret:</code> in config</td>
-<td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated into <code>Error::Validation</code> under <code>blocks.&lt;id&gt;.with</code>)</td>
-</tr>
-<tr>
-<td>Missing predictor for model <code>flavor</code> (including when no <code>predict-*</code> feature is enabled)</td>
-<td><code>Error::Config</code></td>
-</tr>
-<tr>
-<td>Configured <code>metric</code> not produced on the baseline (e.g. <code>roc_auc</code> without probabilities, single-class <code>y_true</code>, or multiclass)</td>
-<td><code>Error::Config</code></td>
-</tr>
-<tr>
-<td>Missing <code>flavor</code> in model manifest, missing <code>target</code>, <code>with.target</code> differing from <code>metadata["target"]</code>, missing target/feature column, or a permuted run whose metric or importance cannot be computed (the message names the feature)</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Unsupported Arrow column type, <code>0</code> rows, invalid target/prediction values, <code>positive</code> on multiclass, single class without <code>with.positive</code>, or non-finite computed metric</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Cancellation via <code>ctx.cancel()</code></td>
-<td><code>Error::Cancelled</code></td>
-</tr>
-</tbody>
-</table>
-<h2 id="known-limitations">Known limitations<a class="headerlink" href="#known-limitations" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>Per-transformed-column importance (one-hot split):</strong> <code>std/explain.permutation</code> operates on the
-  preprocessed <code>test</code> artifact (<code>kind: features</code>) consumed by <code>model</code>. A categorical column expanded
-  by <code>one_hot</code> in <a href="../preprocess/"><code>std/preprocess.tabular</code></a> is therefore split across its dummy
-  columns (<code>&lt;col&gt;=&lt;cat&gt;</code>), and each dummy column is permuted independently rather than as a single
-  original feature. Grouped permutation (<code>with.groups</code>) or a <code>package</code> + raw-dataset variant is
-  planned as a follow-up in v0.3.</li>
-<li><strong>Inference cost <code>(1 + F · R) × predict_batch</code>:</strong> runtime scales linearly with the number of
-  features and repeats, which can be noticeable with external Python predictors; restrict
-  <code>with.features</code> or lower <code>n_repeats</code> when working with wide feature tables.</li>
-<li><strong>Correlated features:</strong> standard permutation importance can understate the importance of
-  strongly correlated features (shuffling one leaves its correlated partner intact) and can probe
-  the model on unrealistic combinations of feature values.</li>
-<li><strong>In-memory test set:</strong> like <a href="../evaluate/"><code>std/evaluate</code></a>, the entire <code>test</code> Parquet file is
-  loaded into memory.</li>
-<li><strong>Classification and regression only:</strong> clustering metrics are not supported.</li>
+<li><strong>Cost</strong>: <code>1 + features × n_repeats</code> prediction calls on the whole test set. Narrow <code>features</code> or lower <code>n_repeats</code>
+  for slow models.</li>
+<li><strong>One-hot columns</strong> are shuffled one by one (<code>contract=month</code>, <code>contract=year</code>), not as one original feature.</li>
+<li><strong>Correlated features</strong> can look less important than they are: shuffling one leaves its twin intact.</li>
+<li>Results are reproducible: the same seed gives the same numbers, also when explaining only some features.</li>
+<li><code>roc_auc</code> needs a binary model that gives probabilities; otherwise the block fails before shuffling.</li>
 </ul>
 
 

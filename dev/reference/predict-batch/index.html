@@ -108,8 +108,8 @@
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
               </button>
             
-            🍡 mallops v0.1.0 is out.
-    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.1.0">
+            🍡 mallops v0.2.0 is out.
+    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.2.0">
       <strong>Read the release notes.</strong>
     </a>
           </div>
@@ -1261,10 +1261,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#output" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
+        Output
       
     </span>
   </a>
@@ -1272,65 +1272,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
+  <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Ports
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#execution-and-input-data-rules" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Execution and input data rules
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#output-dataparquet-and-manifest" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Output (data.parquet) and manifest
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cache" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cache
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Errors
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#known-limitations" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Known limitations
+        Notes
       
     </span>
   </a>
@@ -1626,10 +1571,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#configuration-with" class="md-nav__link">
+  <a href="#output" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Configuration (with:)
+        Output
       
     </span>
   </a>
@@ -1637,65 +1582,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#ports" class="md-nav__link">
+  <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Ports
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#execution-and-input-data-rules" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Execution and input data rules
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#output-dataparquet-and-manifest" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Output (data.parquet) and manifest
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#cache" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Cache
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#errors" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Errors
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#known-limitations" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Known limitations
+        Notes
       
     </span>
   </a>
@@ -1729,237 +1619,68 @@
 
 <h1 id="stdpredictbatch"><code>std/predict.batch</code><a class="headerlink" href="#stdpredictbatch" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>predict-batch</code></span></p>
-<p>Batch inference block inside the DAG. Applies a self-contained <a href="../package/"><code>std/package</code></a>
-(optional fitted preprocessing transform + <code>Predictor</code>) to a raw Parquet <code>dataset</code> and writes the
-predictions as a Parquet <code>dataset</code> artifact. Behind the optional <code>predict-batch</code> Cargo feature of
-<code>mallops-std</code> (<code>predict-batch = ["package", "predictor", "_ingest", "_read_parquet", "dep:arrow-select"]</code>, not in
-<code>default</code>, no new crate dependency (<code>arrow-select</code> 60 is already used by <code>evaluate</code>); enabled in <code>mallops-cli</code> together with <code>predict-smartcore</code> and
-<code>predict-external</code>).
-See <a href="../../SPEC/#310-model-serving">SPEC FR-SRV-5</a>.</p>
-<p>Unlike <a href="../evaluate/"><code>std/evaluate</code></a> (aggregate metrics against labels) and
-<a href="../serve/"><code>mallops serve</code></a> (online server outside the DAG), it emits per-row predictions inside
-the batch DAG.</p>
-<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">raw</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/ingest.csv</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">data/new_customers.csv</span>
-
-<span class="w">  </span><span class="nt">validate</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/validate.tabular</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">min_rows</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
-<span class="w">      </span><span class="nt">schema</span><span class="p">:</span>
-<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">customer_id</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">int64</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">age</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">float64</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">tenure</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">float64</span><span class="w"> </span><span class="p p-Indicator">}</span>
-
-<span class="w">  </span><span class="nt">predictions</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/predict.batch</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">package</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">package.package</span>
-<span class="w">      </span><span class="nt">data</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">validate.data</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">keep_columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">customer_id</span><span class="p p-Indicator">]</span>
+<p>Applies a package (preprocessing + model) to a dataset and writes one prediction per row, inside the pipeline.
+For live predictions use <a href="../serve/"><code>mallops serve</code></a>; for scores against known labels use <a href="../evaluate/"><code>std/evaluate</code></a>.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">score</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/predict.batch</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="p p-Indicator">,</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">holdout.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> keep_columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">customer_id</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
-<h2 id="configuration-with">Configuration (<code>with:</code>)<a class="headerlink" href="#configuration-with" title="Permanent link">&para;</a></h2>
-<p>Unknown fields are rejected (<code>deny_unknown_fields</code>). <code>validate_config</code> uses the same parser as
-<code>run</code>, so <code>mallops validate</code> catches configuration errors before execution.</p>
 <table>
 <thead>
 <tr>
-<th>Field</th>
-<th>Type</th>
+<th>Port</th>
+<th>Kind</th>
+<th></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>package</code> (in)</td>
+<td>package</td>
+<td>from <a href="../package/"><code>std/package</code></a></td>
+</tr>
+<tr>
+<td><code>data</code> (in)</td>
+<td>dataset</td>
+<td><strong>raw</strong> rows: the package applies its own preprocessing</td>
+</tr>
+<tr>
+<td><code>predictions</code> (out)</td>
+<td>dataset (Parquet)</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th><code>with:</code></th>
 <th>Default</th>
-<th>Meaning</th>
+<th>Description</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>keep_columns</code></td>
-<td>list of strings</td>
 <td><code>[]</code></td>
-<td>Input columns copied verbatim from the original (pre-transform) <code>data</code> dataset into the output Parquet file, in the declared order and with their original Arrow types.</td>
+<td>input columns copied to the output (e.g. an id), before the predictions</td>
 </tr>
 </tbody>
 </table>
-<p>Validation rules (<code>validate_config</code>):</p>
+<h2 id="output">Output<a class="headerlink" href="#output" title="Permanent link">&para;</a></h2>
+<p>Columns: the <code>keep_columns</code>, then <code>prediction</code>, then <code>probability</code> if the model gives one for every row.
+Rows keep the input order.</p>
+<p>The type of <code>prediction</code> follows the values: integer if all are integers, float if all are numbers, text or boolean.
+A Python model that returns sometimes <code>1</code> and sometimes <code>1.5</code> can therefore switch between integer and float across runs.</p>
+<h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
-<li>Unknown fields anywhere in <code>with:</code> are rejected (<code>deny_unknown_fields</code>).</li>
-<li>Empty or duplicate column names in <code>keep_columns</code> are rejected (<code>Error::Config</code>).</li>
-<li>Reserved output column names (<code>prediction</code>, <code>probability</code>) in <code>keep_columns</code> are rejected
-  (<code>Error::Config</code>).</li>
-<li>Strings containing <code>${secret:</code> anywhere in the config are rejected (<code>Error::Config</code>, as in
-  <a href="../external/"><code>std/external</code></a>, <a href="../evaluate/"><code>std/evaluate</code></a>, and
-  <a href="../validate/"><code>std/validate.tabular</code></a>).</li>
-</ul>
-<h2 id="ports">Ports<a class="headerlink" href="#ports" title="Permanent link">&para;</a></h2>
-<p><code>version: "0.1.0"</code>, <code>Stage::Deploy</code>:</p>
-<ul>
-<li><strong>Block ID:</strong> <code>std/predict.batch</code></li>
-<li><strong>Inputs:</strong></li>
-<li><code>package</code> (required): <code>kind: package</code>, <code>format: dir</code> (produced by <a href="../package/"><code>std/package</code></a>).</li>
-<li><code>data</code> (required): <code>kind: dataset</code>, <code>format: parquet</code> — raw dataset only (not <code>features</code>, so a
-    bundled preprocessing transform is never applied twice).</li>
-<li><strong>Output:</strong></li>
-<li><code>predictions</code>: <code>kind: dataset</code>, <code>format: parquet</code>.</li>
-</ul>
-<h2 id="execution-and-input-data-rules">Execution and input data rules<a class="headerlink" href="#execution-and-input-data-rules" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>Package loading and trust policy:</strong> <code>package</code> is verified and materialized into <code>package/</code>
-  inside <code>ctx.workdir()</code> via <a href="../package/#loading-packages-mallops_stdpackage"><code>Package::load</code></a>
-  (which calls <code>store.verify</code> before fetching and validates <code>package.json</code>). The predictor is
-  resolved via <code>predictors.get(flavor, true)</code>: <code>mallops run</code> executes trusted pipeline definitions
-  (<a href="../../SPEC/#41-trust-model">SPEC §4.1</a>), so code-executing flavors such as <code>sklearn-pickle</code> are
-  allowed during batch inference (unlike <a href="../serve/"><code>mallops serve</code></a>, which requires
-  <code>--trust-unsafe-flavors</code>). Without any <code>predict-*</code> feature enabled in <code>mallops-std</code>, the block
-  still registers but fails at runtime with <code>Error::Config</code> (no predictor for flavor).</li>
-<li><strong>Input dataset and <code>keep_columns</code> check:</strong> <code>data</code> is fetched into <code>data/</code> inside <code>ctx.workdir()</code>
-  and loaded into memory via the shared <code>ingest</code> Parquet reader. Empty datasets (<code>0</code> rows) fail with
-  <code>Error::Runtime</code> because the output <code>prediction</code> Arrow type cannot be inferred without rows.
-  Missing <code>keep_columns</code> are checked against the original (pre-transform) input batch <strong>before</strong>
-  loading the predictor or running inference, failing fast with <code>Error::Config</code>.</li>
-<li><strong>Transform and feature columns sent to the predictor:</strong></li>
-<li><strong>Package with a bundled transform (<code>transform.json</code>):</strong> replays <code>FittedTransform::apply_batch</code>
-    on the input <code>RecordBatch</code>. Loading a package that bundles a transform fails with
-    <code>Error::Config</code> if <code>mallops-std</code> was compiled without the <code>preprocess-tabular</code> feature (matching
-    <code>mallops serve</code>). Because <code>FittedTransform</code> never replays <code>filter</code> or <code>split</code>, row count and
-    order are preserved. Feature columns are then selected from <code>model.manifest.io_schema.input</code>
-    when declared, otherwise every column of the transformed batch except the transform's <code>target</code>.</li>
-<li><strong>Package without a transform:</strong> feature columns are selected from
-    <code>model.manifest.io_schema.input</code> when declared; otherwise every column of the input <code>data</code> batch
-    except <code>model.manifest.metadata["target"]</code> (when present as a string) is sent. <strong>Note:</strong> when
-    a model has no <code>io_schema.input</code> (such as an opaque <a href="../external/"><code>std/external</code></a> model) and no
-    bundled transform, all other columns — including <code>keep_columns</code> — are sent to the predictor.</li>
-<li>Supported Arrow feature column types are <code>Int64</code>, <code>Float64</code>, <code>Boolean</code>, and <code>Utf8</code>. Nulls and
-    non-finite <code>Float64</code> values (<code>NaN</code>, <code>±inf</code>) are encoded as JSON <code>null</code>; any other Arrow type
-    (including <code>Date32</code> and <code>Timestamp</code>) fails with <code>Error::Runtime</code>.</li>
-<li><strong>Prediction call:</strong> each row is encoded as <code>PredictInput::Json</code> (<code>{ "&lt;col&gt;": &lt;val&gt;, ... }</code>) and
-  evaluated in a single <code>LoadedPredictor::predict_batch</code> call.
-  Output shape violations (see <a href="#errors">Errors</a>) are <code>Error::Runtime</code>.</li>
-<li><strong>Blocking work and cancellation:</strong> synchronous Parquet reading, transform application, row
-  encoding, output array construction, and Parquet writing run on <code>tokio::task::spawn_blocking</code>.
-  <code>ctx.cancel()</code> is checked at run start, after fetching <code>data</code>, immediately before
-  <code>predict_batch</code> and after it; an in-flight <code>predict_batch</code> is not interrupted (an
-  <a href="../predictor/#externalpythonpredictor"><code>ExternalPythonPredictor</code></a> call is bounded by the worker's
-  per-request timeout, default 30 s).</li>
-</ul>
-<h2 id="output-dataparquet-and-manifest">Output (<code>data.parquet</code>) and manifest<a class="headerlink" href="#output-dataparquet-and-manifest" title="Permanent link">&para;</a></h2>
-<p>The output artifact payload is a single uncompressed Parquet file, <code>data.parquet</code>
-(<code>created_by: "mallops-std"</code>), with columns in the following fixed order:</p>
-<ol>
-<li><strong><code>keep_columns</code></strong> (in the exact order declared in <code>with.keep_columns</code>): copied directly from the
-   original pre-transform input <code>RecordBatch</code>, preserving their original Arrow types and values.</li>
-<li><strong><code>prediction</code></strong>: Arrow column whose type is inferred from the predictor's JSON <code>prediction</code>
-   values across all rows:</li>
-<li><code>Int64</code> if and only if <strong>every</strong> value is a JSON integer (<code>is_i64()</code>);</li>
-<li>otherwise <code>Float64</code> if and only if <strong>every</strong> value is a JSON number (mixed integers and floats
-     promote to <code>Float64</code> — not an error);</li>
-<li><code>Utf8</code> if every value is a JSON string;</li>
-<li><code>Boolean</code> if every value is a JSON boolean;</li>
-<li>any other combination (such as string + number, <code>null</code>, arrays, or objects) fails with
-     <code>Error::Runtime</code>.</li>
-<li><strong><code>probability</code></strong> (<code>Float64</code>, optional): included <strong>only</strong> when the predictor returns
-   <code>probability</code> on every row.</li>
-</ol>
-<blockquote>
-<p><strong>External predictors and <code>Int64</code> vs <code>Float64</code>:</strong> if an external predictor emits JSON numbers that
-happen to be all whole integers on one run and include a fractional value on another, the inferred
-Arrow type of <code>prediction</code> switches between <code>Int64</code> and <code>Float64</code> across runs. Keep this in mind
-if a downstream <a href="../validate/"><code>std/validate.tabular</code></a> block asserts a fixed schema on
-<code>predictions</code>.</p>
-</blockquote>
-<p>Output manifest fields:</p>
-<ul>
-<li><code>kind</code>: <code>dataset</code> — follows the <code>std/predict.*</code> predictions convention (<a href="../../SPEC/#6-artifact-contract">SPEC §6</a>): no separate <code>predictions</code> <code>ArtifactKind</code> exists in v0.1, so downstream consumers requiring predictions check <code>metadata.role</code> at runtime (<code>Error::Config</code>), while general dataset blocks such as <a href="../validate/"><code>std/validate.tabular</code></a> consume it directly.</li>
-<li><code>format</code>: <code>parquet</code></li>
-<li><code>flavor</code>: none (omitted; <code>flavor</code> selects a predictor and lives on the parent <code>package</code> artifact)</li>
-<li><code>metadata</code>:</li>
-<li><code>role</code>: <code>"predictions"</code></li>
-<li><code>rows</code>: number of predicted rows</li>
-<li>No <code>flavor</code>, package ID, timestamps, run IDs, or block-written <code>parents</code> (the runtime injects
-    <code>parents</code> pointing to <code>package</code> and <code>data</code> on commit).</li>
-</ul>
-<h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
-<p><code>CachePolicy::Deterministic { extra_hash: None }</code>.</p>
-<ul>
-<li>Same <code>package</code> and <code>data</code> inputs, config (<code>keep_columns</code>), node <code>seed:</code>, and block version hit the
-  cache.</li>
-<li><strong>Predictor environment changes:</strong> the cache key does not capture the external predictor runtime
-  environment (for example Python or <code>scikit-learn</code> versions for <code>predict-external</code>, or predictor
-  implementation changes). After changing the predictor environment, bump <code>BlockSpec.version</code>, run
-  with <code>--no-cache</code> (or <code>cache: false</code> on the node), or clear the cache so stale predictions are not
-  reused.</li>
-</ul>
-<h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
-<table>
-<thead>
-<tr>
-<th>Situation</th>
-<th>Error</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Unknown field, empty or duplicate entries in <code>keep_columns</code>, reserved name (<code>prediction</code> or <code>probability</code>) in <code>keep_columns</code>, <code>${secret:</code> in config</td>
-<td><code>Error::Config</code> (in <code>mallops validate</code>, aggregated into <code>Error::Validation</code> under <code>blocks.&lt;id&gt;.with</code>)</td>
-</tr>
-<tr>
-<td>A column listed in <code>keep_columns</code> is missing from the original input <code>data</code> dataset</td>
-<td><code>Error::Config</code></td>
-</tr>
-<tr>
-<td>Package artifact manifest without <code>flavor</code></td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Missing predictor for package <code>flavor</code> (including when no <code>predict-*</code> feature is enabled)</td>
-<td><code>Error::Config</code></td>
-</tr>
-<tr>
-<td>Package bundles a transform but <code>mallops-std</code> was compiled without <code>preprocess-tabular</code></td>
-<td><code>Error::Config</code></td>
-</tr>
-<tr>
-<td><code>Package::load</code>: missing package artifact or wrong kind/format</td>
-<td><code>Error::Config</code></td>
-</tr>
-<tr>
-<td><code>Package::load</code>: store corruption or tampering detected by <code>store.verify(id)</code></td>
-<td><code>Error::Store</code></td>
-</tr>
-<tr>
-<td><code>Package::load</code>: invalid <code>package.json</code>, mismatched metadata, or missing bundled subdir</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Empty input dataset (<code>0</code> rows), unreadable Parquet file, missing feature column, or unsupported Arrow feature column type</td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td><code>outputs.len() != rows</code>, non-object predictor output, missing <code>prediction</code>, incompatible mixed <code>prediction</code> types (e.g. string + number), or <code>null</code>/array/object <code>prediction</code></td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td><code>probability</code> present in only some rows, non-numeric, non-finite, or outside <code>[0.0, 1.0]</code></td>
-<td><code>Error::Runtime</code></td>
-</tr>
-<tr>
-<td>Cancellation via <code>ctx.cancel()</code></td>
-<td><code>Error::Cancelled</code></td>
-</tr>
-</tbody>
-</table>
-<h2 id="known-limitations">Known limitations<a class="headerlink" href="#known-limitations" title="Permanent link">&para;</a></h2>
-<ul>
-<li><strong>In-memory dataset (v0.1):</strong> the entire input <code>data</code> Parquet file is loaded into memory,
-  transformed in a single <code>RecordBatch</code>, and sent in one <code>predict_batch</code> call. Streaming / chunked
-  out-of-core batch inference is planned for v0.3
-  (<a href="../../SPEC/#4-non-functional-requirements">SPEC NFR-8</a>).</li>
-<li><strong>Shared standard <code>PredictorRegistry</code> in v0.1:</strong> <code>register_std</code> builds a single
-  <code>PredictorRegistry</code> with <code>register_std_predictors</code> and shares it across <code>std/evaluate.*</code> and
-  <code>std/predict.batch</code>; injecting custom predictors from library code is out of scope for v0.1.</li>
+<li>The whole dataset is loaded in memory and sent to the model in one call. An empty dataset is an error.</li>
+<li>Pickle models are allowed (the pipeline is trusted); only <code>mallops serve</code> needs <code>--trust-unsafe-flavors</code>.</li>
+<li>Without preprocessing in the package and without <code>io_schema.input</code> in the model, <strong>every</strong> column except the target
+  is sent to the model, <code>keep_columns</code> included.</li>
+<li>The cache does not know about your Python environment: after upgrading scikit-learn or similar, run with <code>--no-cache</code>.</li>
+<li><code>keep_columns</code> that do not exist in the data, or named <code>prediction</code>/<code>probability</code>, are rejected before running the model.</li>
 </ul>
 
 

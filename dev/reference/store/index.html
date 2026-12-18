@@ -108,8 +108,8 @@
                 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
               </button>
             
-            🍡 mallops v0.1.0 is out.
-    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.1.0">
+            🍡 mallops v0.2.0 is out.
+    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.2.0">
       <strong>Read the release notes.</strong>
     </a>
           </div>
@@ -844,43 +844,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#urls" class="md-nav__link">
+  <a href="#remote-stores" class="md-nav__link">
     <span class="md-ellipsis">
       
-        URLs
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#features" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Features
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#credentials" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Credentials
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#behavior" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Behavior
+        Remote stores
       
     </span>
   </a>
@@ -899,10 +866,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#limits" class="md-nav__link">
+  <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Limits
+        Notes
       
     </span>
   </a>
@@ -1623,43 +1590,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#urls" class="md-nav__link">
+  <a href="#remote-stores" class="md-nav__link">
     <span class="md-ellipsis">
       
-        URLs
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#features" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Features
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#credentials" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Credentials
-      
-    </span>
-  </a>
-  
-</li>
-      
-        <li class="md-nav__item">
-  <a href="#behavior" class="md-nav__link">
-    <span class="md-ellipsis">
-      
-        Behavior
+        Remote stores
       
     </span>
   </a>
@@ -1678,10 +1612,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#limits" class="md-nav__link">
+  <a href="#notes" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Limits
+        Notes
       
     </span>
   </a>
@@ -1715,95 +1649,69 @@
 
 <h1 id="artifact-stores">Artifact stores<a class="headerlink" href="#artifact-stores" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
-<p>The <code>store:</code> section of <a href="../../guides/pipeline-yaml/"><code>mallops.yaml</code></a> picks where artifacts, the cache index,
-lineage and <code>runs/latest.json</code> live (<a href="../../SPEC/">SPEC FR-STO-3</a>, <a href="../../ARCHITECTURE/#61-artifact-store">ARCHITECTURE §6.1</a>).</p>
+<p>The artifact store holds everything a pipeline produces: artifacts, the cache, run records, the model registry.
+Choose it with <code>store:</code> in <a href="../../guides/pipeline-yaml/"><code>mallops.yaml</code></a>.</p>
 <table>
 <thead>
 <tr>
 <th><code>kind</code></th>
 <th><code>path</code></th>
-<th>Notes</th>
+<th></th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>local</code> (default)</td>
-<td>directory, relative to <code>mallops.yaml</code> (default <code>.mallops</code>)</td>
-<td>Persistent; read-only payloads.</td>
+<td>folder, relative to <code>mallops.yaml</code> (default <code>.mallops</code>)</td>
+<td>persistent</td>
 </tr>
 <tr>
 <td><code>memory</code></td>
 <td>ignored</td>
-<td>Ephemeral: gone when the process exits. <code>mallops serve</code> refuses it.</td>
+<td>lost when the command ends: for tests. <code>serve</code>, <code>models</code>, <code>runs</code>, <code>gc</code> refuse it</td>
 </tr>
 <tr>
 <td><code>object</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
-<td>URL</td>
-<td>Remote store on S3, GCS or Azure.</td>
+<td><code>s3://bucket/prefix</code>, <code>gs://bucket/prefix</code>, <code>az://container/prefix</code></td>
+<td>remote</td>
 </tr>
 </tbody>
 </table>
 <div class="highlight"><pre><span></span><code><span class="nt">store</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">kind</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">object</span>
-<span class="w">  </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="s">"s3://my-bucket/mallops/churn"</span><span class="w">   </span><span class="c1"># also gs://bucket/prefix, az://container/prefix</span>
+<span class="w">  </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="s">"s3://my-bucket/mallops/churn"</span>
 </code></pre></div>
-<h2 id="urls">URLs<a class="headerlink" href="#urls" title="Permanent link">&para;</a></h2>
-<p><code>s3://bucket/prefix</code>, <code>gs://bucket/prefix</code> and <code>az://container/prefix</code>; <code>memory://</code> gives an in-process
-store for tests (not persistent, so <code>mallops serve</code> rejects it). <code>file://</code> is not supported: use <code>kind: local</code>.
-<code>path</code> supports <code>${env:NAME}</code> interpolation.</p>
-<p>A URL with user info (<code>s3://key:secret@bucket</code>, anywhere in the URL), a query or a fragment is rejected, and so is a
-bucket/container name other than letters, digits, <code>.</code>, <code>-</code> and <code>_</code>. Errors never echo any part of the URL.</p>
-<h2 id="features">Features<a class="headerlink" href="#features" title="Permanent link">&para;</a></h2>
-<p>In <code>mallops-std</code>, <code>ObjectArtifactStore</code> lives in <code>mallops_std::store</code>, one Cargo feature per backend:
-<code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>. In <code>mallops-cli</code>, the <code>store-remote</code> feature enables all three and is on
-by default, so release binaries include them. Without it, <code>kind: object</code> fails with a clear error (already at <code>mallops validate</code>).
-HTTPS uses rustls with the <code>ring</code> provider (no OpenSSL, no aws-lc).</p>
-<h2 id="credentials">Credentials<a class="headerlink" href="#credentials" title="Permanent link">&para;</a></h2>
-<p>Credentials never go in <code>mallops.yaml</code>, cache keys or lineage. They come only from the environment and the
-provider chain of the <a href="https://docs.rs/object_store"><code>object_store</code></a> crate: the standard <code>AWS_*</code>
-(<code>AWS_ACCESS_KEY_ID</code>, <code>AWS_SECRET_ACCESS_KEY</code>, <code>AWS_REGION</code>, <code>AWS_ENDPOINT</code>, …), <code>GOOGLE_*</code>
-(<code>GOOGLE_SERVICE_ACCOUNT</code>, …) and <code>AZURE_STORAGE_*</code> variables, plus instance or workload identity where the
-backend supports it.</p>
-<h2 id="behavior">Behavior<a class="headerlink" href="#behavior" title="Permanent link">&para;</a></h2>
+<p>Artifacts are <strong>immutable</strong> and named by the hash of their content: the same output is stored once, and
+<code>mallops store verify &lt;id&gt;</code> detects any change.</p>
+<h2 id="remote-stores">Remote stores<a class="headerlink" href="#remote-stores" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Same layout as <code>local</code></strong> under the prefix: <code>artifacts/&lt;hash&gt;/payload/…</code>, <code>artifacts/&lt;hash&gt;/manifest.json</code>
-  and <code>meta/…</code> (cache, <code>runs/&lt;id&gt;/lineage.json</code>, <code>runs/latest.json</code>).</li>
-<li><strong>Immutable.</strong> <code>put</code> is idempotent on an existing id. Payload files are uploaded first and the manifest last:
-  the manifest is the commit, so an interrupted upload is never visible as an artifact.</li>
-<li><strong>Verified.</strong> <code>fetch</code> and <code>mallops store verify</code> download the payload and recompute the artifact digest; a
-  tampered or truncated object is reported as corrupted. <code>fetch</code> always writes a local copy.</li>
-<li>A run and its re-run on the same store are a full cache hit.</li>
+<li><strong>Credentials</strong> never go in <code>mallops.yaml</code>. They come from the usual environment variables (<code>AWS_*</code> such as
+  <code>AWS_ACCESS_KEY_ID</code>, <code>AWS_REGION</code>, <code>AWS_ENDPOINT</code>; <code>GOOGLE_*</code>; <code>AZURE_STORAGE_*</code>) or the machine's identity.</li>
+<li><strong>URLs</strong> with user and password, a query string or a fragment are refused. <code>file://</code> is not supported: use <code>kind: local</code>.</li>
+<li>The layout is the same as <code>local</code>. An interrupted upload never leaves a half-written artifact; downloads are verified.</li>
+<li>Each file is uploaded in a single request: a file must fit in memory and below the service limit (5 GiB on S3).</li>
+<li><code>mallops models register</code> needs conditional writes; some S3-compatible servers lack them.</li>
 </ul>
+<p>The <code>object</code> kind is in the CLI by default (feature <code>store-remote</code>; in <code>mallops-std</code>: <code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>).</p>
 <h2 id="garbage-collection">Garbage collection<a class="headerlink" href="#garbage-collection" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
-<p><a href="../cli/#mallops-gc"><code>mallops gc</code></a> removes unreferenced artifacts from persistent stores (<code>local</code> and <code>object</code>). It runs in dry-run mode by default; pass <code>--delete</code> to modify the store.</p>
+<p>Artifacts are never deleted automatically. <a href="../cli/#mallops-gc"><code>mallops gc</code></a> removes the ones no longer needed:</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>gc<span class="w"> </span>--keep-last<span class="w"> </span><span class="m">10</span><span class="w">            </span><span class="c1"># preview</span>
+mallops<span class="w"> </span>gc<span class="w"> </span>--keep-last<span class="w"> </span><span class="m">10</span><span class="w"> </span>--delete
+</code></pre></div>
+<p>An artifact is kept if it belongs to a kept run, to the last successful run, to a model registry version, or to a
+deployment of this pipeline folder.</p>
 <ul>
-<li><strong>Roots:</strong> <code>artifact_produced</code> events of retained runs (union of <code>runs/*/lineage.json</code> in the store and any configured <code>sqlite</code> sink, deduplicated by run ID; runs without <code>run_finished</code> are always retained), <code>runs/latest.json</code>, <code>package</code> of every model registry version (all stages), and <code>package</code> of every <code>.mallops-deploy/*.json</code> record next to <code>-f</code>. Manifest <code>parents</code> are not followed because packages are self-contained.</li>
-<li><strong>Cache entries are not roots:</strong> every cached output creates a <code>cache/*.json</code> entry, so pinning cache entries would prevent collection. With <code>--delete</code>, <code>mallops gc</code> removes cache entries that point to missing artifacts (deleted in this run or earlier); runtime cache lookups already treat missing artifacts as a miss.</li>
-<li><strong>Ghost runs in <code>mallops runs</code>:</strong> <code>mallops gc</code> keeps <code>runs/&lt;id&gt;/lineage.json</code> and <code>runs/&lt;id&gt;/config.json</code>. Pruned runs remain visible in <code>mallops runs list</code> and <code>compare</code>, even though their artifacts are gone (reading their metrics prints a warning per missing artifact).</li>
-<li><strong>Leftovers:</strong> on <code>local</code>, <code>--delete</code> purges <code>.tmp/</code> entries (interrupted writes or deletes, including read-only directories) older than <code>--grace</code> (default <code>1h</code>). On <code>object</code>, orphaned payload keys without a <code>manifest.json</code> are <strong>not</strong> cleaned up by <code>mallops gc</code>; use bucket lifecycle rules if needed.</li>
-<li><strong>No lock (concurrency):</strong> v0.2 does not lock the store between <code>mallops run</code> and <code>mallops gc</code>. Do <strong>not</strong> run <code>gc</code> while a pipeline run is writing to the same store. The <code>--grace</code> window protects recently written artifacts only; it does not cover deduplicated <code>put</code>s of old artifacts, cache hits, or long single-file writes whose <code>.tmp/</code> mtime does not advance.</li>
-<li><strong>Other machines and pipelines:</strong> see the <a href="../deploy/#limits">deploy limits</a> for what <code>gc</code> cannot see.</li>
+<li><strong>Never run <code>gc</code> while a pipeline is running on the same store</strong>: there is no lock.</li>
+<li>Recent artifacts (<code>--grace</code>, default 1 hour) are never deleted.</li>
+<li>Deleted runs still appear in <code>mallops runs</code>, without their artifacts.</li>
+<li>On <code>local</code>, <code>--delete</code> also cleans up leftovers of interrupted writes. On <code>object</code>, such leftovers are not removed:
+  use the bucket's lifecycle rules.</li>
 </ul>
-<h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
+<h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
-<li>One payload file is held in memory at a time, and uploads are single requests (no multipart): a file must fit
-  in memory and in the backend's single-PUT limit (5 GiB on S3).</li>
-<li>A single <code>put_meta</code> is atomic (last write wins), but the <code>ArtifactStore</code> rule that a metadata key cannot be a
-  prefix of another (<code>a</code> vs <code>a/b</code>) is checked before writing, so it can race with a concurrent writer of a
-  conflicting key; run one pipeline per store prefix at a time.</li>
-<li><code>put_meta_if_absent</code> (used by <code>mallops models register</code>) needs a conditional put: on <code>object</code> it fails with
-  <code>Unsupported</code> where the backend lacks one (e.g. S3-compatible servers with <code>AWS_CONDITIONAL_PUT=disabled</code>). On
-  <code>local</code> it publishes with a hard link, so the store directory must be on a filesystem that supports hard links
-  (not FAT32/exFAT or some FUSE/NFS mounts).</li>
-<li>On <code>local</code>, metadata writes are atomic against a process crash but only some are fsynced: see
-  <a href="../../ARCHITECTURE/#61-artifact-store">metadata durability</a>.</li>
-<li>Deleting artifacts (<a href="../cli/#mallops-gc"><code>mallops gc</code></a>, <a href="../../adr/0013-store-delete-list-and-cas/">ADR-0013</a>) is not
-  safe while a run writes to the same store (no lock in v0.2). On <code>object</code>, a delete racing a <code>put</code> of the same
-  artifact can leave it committed but incomplete (reported as corrupted until deleted again).</li>
-<li>Leftovers of interrupted writes or deletes are not artifacts and are never listed: <code>.tmp/stage-*</code>, <code>.tmp/del-*</code> and
-  <code>.tmp/meta-*</code> on <code>local</code> (read-only directories, so a plain <code>rm -rf</code> may fail; purged by <code>mallops gc --delete</code> once
-  older than <code>--grace</code>), and payload objects without a manifest on <code>object</code> (not managed by <code>mallops gc</code>).</li>
+<li>On <code>local</code>, the store folder must support hard links (not FAT32/exFAT or some network mounts) for <code>mallops models register</code>.</li>
+<li>Run one pipeline at a time per store prefix.</li>
 </ul>
 
 

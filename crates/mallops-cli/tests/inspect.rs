@@ -241,7 +241,7 @@ blocks:
         "expected Block::run to execute in positive control: {}",
         String::from_utf8_lossy(&run.stdout)
     );
-    // ponytail: unix only. On Windows `Command::new("git")` resolves only `git.exe`, so a
+    // shortcut: unix only. On Windows `Command::new("git")` resolves only `git.exe`, so a
     // script shim is never found; the TMPDIR, store and `Block::run` checks still apply there.
     #[cfg(unix)]
     assert!(marker.exists(), "positive control: run must spawn git");

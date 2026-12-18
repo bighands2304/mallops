@@ -559,7 +559,7 @@ fn encode_classes<T: Ord + Clone>(values: impl Iterator<Item = T>) -> (Vec<u32>,
         .collect();
     let y = collected
         .iter()
-        // ponytail: `as u32` truncates only past 4 billion classes (rows), never in memory.
+        // shortcut: `as u32` truncates only past 4 billion classes (rows), never in memory.
         .map(|v| classes.binary_search(v).unwrap_or_default() as u32)
         .collect();
     (y, classes)

@@ -72,7 +72,7 @@ pub(crate) fn gc(file: &Path, args: &Args) -> anyhow::Result<()> {
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
     let sqlite = sqlite.map(|p| base.join(p));
     rt.block_on(sweep(file, &*store, sqlite.as_deref(), args))?;
-    // ponytail: `.tmp/` is purged only on `--delete` (a dry run does not count it) and only for
+    // shortcut: `.tmp/` is purged only on `--delete` (a dry run does not count it) and only for
     // `local`; payload keys left by an interrupted `put` on `object` are not cleaned.
     if args.delete && cfg.store.kind == "local" {
         let n = LocalStore::new(base.join(&cfg.store.path))?.purge_tmp(args.grace)?;

@@ -351,7 +351,7 @@ pub(super) fn apply_window(
     let vals = float_values("window", &step.column, src)?;
     let tl = Timeline::new("window", batch, &step.order_by, step.group_by.as_deref())?;
     let size = step.size;
-    // ponytail: O(n * size) per aggregate; switch to running sums if windows get large.
+    // shortcut: O(n * size) per aggregate; switch to running sums if windows get large.
     let window = |i: usize| -> Option<Vec<f64>> {
         let lo = tl.back(i, size)?;
         (lo..i).map(|j| vals[tl.perm[j]]).collect()

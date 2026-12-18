@@ -174,7 +174,7 @@ pub(crate) fn write_parquet(
 ///
 /// The batch size is the file's row count, so the reader decodes every row group into one batch:
 /// the peak is 1x the data, with no per-batch copies to concatenate.
-// ponytail: a corrupt footer declaring a huge `num_rows` makes the reader reserve that capacity in
+// shortcut: a corrupt footer declaring a huge `num_rows` makes the reader reserve that capacity in
 // one go (before, batches of at most 1024 rows capped it); cap or fall back to batches if
 // untrusted Parquet must be read here.
 #[cfg(feature = "_read_parquet")]

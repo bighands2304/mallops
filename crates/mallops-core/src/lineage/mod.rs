@@ -142,7 +142,7 @@ impl HostInfo {
     /// Describes the current host.
     #[must_use]
     pub fn current() -> Self {
-        // ponytail: hostname from env only (no unsafe/libc); "unknown" when unset (common on macOS).
+        // shortcut: hostname from env only (no unsafe/libc); "unknown" when unset (common on macOS).
         let hostname = std::env::var("HOSTNAME")
             .ok()
             .filter(|s| !s.is_empty())
@@ -273,9 +273,9 @@ struct LineageDocument<'a> {
 /// shared sink should be recreated after an aborted run.
 pub struct JsonSink {
     store: Arc<dyn ArtifactStore>,
-    // ponytail: single sink-wide lock serializes writes across different runs too;
+    // shortcut: single sink-wide lock serializes writes across different runs too;
     // split into per-run locks if multi-run throughput ever requires it.
-    // ponytail: a run's events are freed only by its `RunFinished`; if the caller drops the
+    // shortcut: a run's events are freed only by its `RunFinished`; if the caller drops the
     // future of `Runtime::run` (timeout, `select!`) they stay until the sink is dropped, so a
     // long-lived shared sink should be recreated (or dropped) after an aborted run.
     runs: Mutex<HashMap<RunId, Vec<LineageEvent>>>,
@@ -305,7 +305,7 @@ impl LineageSink for JsonSink {
             let is_finished = matches!(event, LineageEvent::RunFinished { .. });
             let path = RelPath::parse(&format!("runs/{run}/lineage.json"))?;
 
-            // ponytail: O(n^2) full rewrite on every event is accepted for local runs so
+            // shortcut: O(n^2) full rewrite on every event is accepted for local runs so
             // runs/<run-id>/lineage.json stays valid JSON even after a crash.
             let mut runs = self.runs.lock().await;
             let events = runs.entry(run).or_default();

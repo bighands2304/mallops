@@ -8,7 +8,7 @@
 //! store. Because it needs the `mallops` binary, blocks are registered with
 //! [`register_deploy`], not by `register_std`.
 
-// ponytail: `deploy.local` is Unix-only, so with only that feature on another OS the shared
+// shortcut: `deploy.local` is Unix-only, so with only that feature on another OS the shared
 // probe/readiness helpers have no caller; one allow instead of a cfg on each of them.
 #![cfg_attr(
     not(any(unix, feature = "deploy-docker")),
@@ -136,7 +136,7 @@ pub(crate) struct Common {
     pub(crate) mallops_bin: Option<String>,
 }
 
-// ponytail: duplicated on purpose (same default as `serve`); no public core API for it.
+// shortcut: duplicated on purpose (same default as `serve`); no public core API for it.
 fn default_host() -> String {
     "127.0.0.1".into()
 }

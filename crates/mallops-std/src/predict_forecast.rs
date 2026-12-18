@@ -18,7 +18,7 @@
 //! `order_by`. `step_size`: an integer for an int64 `order_by`, `<n>d` for a date, `<n>{s,min,h,d}`
 //! for a timestamp (no months or years: variable length).
 //!
-//! ponytail: the transform is replayed on the growing `history + forecasts` batch at every step,
+//! shortcut: the transform is replayed on the growing `history + forecasts` batch at every step,
 //! O(horizon · (rows + horizon · series)) (quadratic in `horizon`, bounded by `MAX_HORIZON`); fine
 //! for edge-sized histories, keep only the last `required_rows` per series if it gets slow.
 

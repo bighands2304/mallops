@@ -259,7 +259,7 @@ impl ServeHandle {
             Some(o) => tracing::info!(old = %o.id, new = %id, "package swapped"),
             None => tracing::info!(package = %id, "package loaded"),
         }
-        // ponytail: the last Arc removes the old package dir synchronously on this thread
+        // shortcut: the last Arc removes the old package dir synchronously on this thread
         // (large models = a short stall); move it to spawn_blocking if that matters.
         Ok(true)
     }
@@ -288,7 +288,7 @@ pub struct Server {
 }
 
 /// Longest wait for running computations at shutdown.
-// ponytail: fixed 30 s, an option if a deployment needs another bound.
+// shortcut: fixed 30 s, an option if a deployment needs another bound.
 const DRAIN_LIMIT: Duration = Duration::from_secs(30);
 
 impl Server {
@@ -724,7 +724,7 @@ async fn flush(mut batch: Vec<Entry>) {
         return;
     }
     let state = Arc::clone(&batch[0].state);
-    // ponytail: the rows are cloned to keep them for the one-by-one retry; avoid it if profiling
+    // shortcut: the rows are cloned to keep them for the one-by-one retry; avoid it if profiling
     // shows the copy matters.
     let all: Vec<PredictInput> = batch.iter().flat_map(|e| e.inputs.clone()).collect();
     match predict_rows(&state, all).await {

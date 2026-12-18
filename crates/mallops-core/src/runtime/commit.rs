@@ -56,7 +56,7 @@ pub(crate) async fn commit_outputs(
     workdir: &Path,
     produced: bool,
 ) -> Result<BTreeMap<String, ArtifactId>, Error> {
-    // ponytail: sync canonicalize/stat on the async thread, a few syscalls per output
+    // shortcut: sync canonicalize/stat on the async thread, a few syscalls per output
     // (like the per-node `create_dir` in the scheduler).
     let root = fs::canonicalize(workdir).map_err(|e| {
         Error::Runtime(format!(

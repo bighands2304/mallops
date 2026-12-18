@@ -282,7 +282,7 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<std::sync::Mutex<Vec<u8>>>
 /// A model served by a worker; restarted on the next request after a failure.
 struct Loaded {
     spec: WorkerSpec,
-    // ponytail: one worker, requests serialized; a pool of workers if throughput matters.
+    // shortcut: one worker, requests serialized; a pool of workers if throughput matters.
     worker: Mutex<Option<Worker>>,
     next_id: AtomicU64,
 }

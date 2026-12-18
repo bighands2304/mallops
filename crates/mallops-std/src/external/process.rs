@@ -119,7 +119,7 @@ pub(crate) async fn run_child(spec: ChildSpec, cancel: &CancelToken) -> Result<C
         spawn_reader(child.stderr.take(), capture_cap),
     ];
 
-    // ponytail: hand-rolled select, `tokio::select!` needs the `macros` feature.
+    // shortcut: hand-rolled select, `tokio::select!` needs the `macros` feature.
     let waited = {
         let mut cancelled = pin!(cancel.cancelled());
         let mut exited = pin!(child.wait());
@@ -259,7 +259,7 @@ fn redact_and_truncate(
     }
 
     let truncated = overflowed || text.len() > log_cap;
-    // ponytail: `str::floor_char_boundary` is stable only above MSRV 1.85.
+    // shortcut: `str::floor_char_boundary` is stable only above MSRV 1.85.
     let end = (0..=log_cap.min(text.len()))
         .rev()
         .find(|&i| text.is_char_boundary(i))

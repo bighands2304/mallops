@@ -190,7 +190,7 @@ impl Algorithm {
 /// The `snake_case` name used in `with.algorithm` and in `model.json`.
 impl fmt::Display for Algorithm {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // ponytail: reuse the serde name instead of a second name table.
+        // shortcut: reuse the serde name instead of a second name table.
         match serde_json::to_value(self) {
             Ok(serde_json::Value::String(name)) => f.write_str(&name),
             _ => Err(fmt::Error),

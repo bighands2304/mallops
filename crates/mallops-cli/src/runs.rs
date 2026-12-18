@@ -196,7 +196,7 @@ async fn config(store: &dyn ArtifactStore, run: &str) -> anyhow::Result<Option<V
 async fn list(store: &dyn ArtifactStore, mut all: Vec<Run>, as_json: bool) -> anyhow::Result<()> {
     all.sort_by(|a, b| (&b.started_at, &b.id).cmp(&(&a.started_at, &a.id)));
     let mut rows = Vec::new();
-    // ponytail: metrics are read per run and per artifact on every list (O(run x metrics
+    // shortcut: metrics are read per run and per artifact on every list (O(run x metrics
     // artifacts)); upgrade = cache them in config.json or a SQLite column.
     for run in &all {
         let c = config(store, &run.id).await?;

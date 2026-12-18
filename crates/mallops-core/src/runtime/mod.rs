@@ -571,7 +571,7 @@ async fn execute(
     workdir: PathBuf,
     env: &NodeEnv,
 ) -> Result<Executed, Error> {
-    // ponytail: sync mkdir on the async thread, one cheap syscall per node.
+    // shortcut: sync mkdir on the async thread, one cheap syscall per node.
     std::fs::create_dir(&workdir).map_err(|e| {
         Error::Runtime(format!(
             "cannot create node workdir {}: {e}",

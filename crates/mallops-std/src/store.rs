@@ -34,7 +34,7 @@ const MANIFEST: &str = "manifest.json";
 /// and the manifest last; `fetch` and `verify` download and recompute the [`ArtifactId`], so a
 /// tampered object yields [`StoreError::Corrupted`].
 ///
-/// ponytail: one file at a time in memory and single-request uploads (no multipart), so a payload
+/// shortcut: one file at a time in memory and single-request uploads (no multipart), so a payload
 /// file must fit in memory and in the backend's single-PUT limit (5 GiB on S3); switch to
 /// `put_multipart` + streaming when artifacts outgrow that.
 pub struct ObjectArtifactStore {
@@ -177,7 +177,7 @@ impl ObjectArtifactStore {
 
     /// The object key of metadata `key`, after the prefix-conflict check of `put_meta`.
     ///
-    /// ponytail: check-then-write, not atomic against a concurrent writer of a conflicting key (no
+    /// shortcut: check-then-write, not atomic against a concurrent writer of a conflicting key (no
     /// conditional put expresses "no prefix exists"); fine for one runtime per store.
     async fn meta_target(&self, key: &RelPath) -> Result<Path, Error> {
         let conflict = || {
@@ -402,7 +402,7 @@ impl ArtifactStore for ObjectArtifactStore {
                 return Ok(id);
             }
             // Pass 2: upload (re-read, must match pass 1), then the manifest as the commit.
-            // ponytail: local files are read twice; avoids a staging prefix + server-side copy.
+            // shortcut: local files are read twice; avoids a staging prefix + server-side copy.
             for ((rel, entry), expected) in entries.iter().zip(&files) {
                 let bytes = entry.read().await?;
                 if PayloadFile::from_bytes(rel.clone(), &bytes) != *expected {
@@ -442,7 +442,7 @@ impl ArtifactStore for ObjectArtifactStore {
             let keys = self.payload_keys(id).await?;
             // Downloads stream one file at a time to a blocking writer with the `fetch` checks
             // on `dest`; the id is checked once everything is written.
-            // ponytail: on Corrupted, `dest` keeps the bad files (as on any fetch error).
+            // shortcut: on Corrupted, `dest` keeps the bad files (as on any fetch error).
             let (tx, mut rx) = tokio::sync::mpsc::channel(1);
             let out = dest.to_path_buf();
             let writer = tokio::task::spawn_blocking(move || {
@@ -488,7 +488,7 @@ impl ArtifactStore for ObjectArtifactStore {
     fn list<'a>(&'a self) -> BoxFuture<'a, Result<Vec<(ArtifactId, SystemTime)>, Error>> {
         Box::pin(async move {
             let mut out = Vec::new();
-            // ponytail: one HEAD per artifact (N+1 requests); switch to a flat streaming listing
+            // shortcut: one HEAD per artifact (N+1 requests); switch to a flat streaming listing
             // (`futures-util` under `store-object`) when stores hold very many artifacts.
             for dir in self
                 .children(&self.key("artifacts")?)

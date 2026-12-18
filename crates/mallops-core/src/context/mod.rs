@@ -150,7 +150,7 @@ pub struct Context {
 
 impl Context {
     /// Creates a new block execution [`Context`].
-    // ponytail: 6 positional arguments, switch to a builder when a 7th arrives
+    // shortcut: 6 positional arguments, switch to a builder when a 7th arrives
     pub fn new(
         run_id: RunId,
         workdir: PathBuf,

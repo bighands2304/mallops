@@ -176,7 +176,7 @@ async fn stream_to(
             return Err(too_big());
         }
         hasher.update(&chunk);
-        // ponytail: blocking write on the async thread, one chunk (~8 KiB-1 MiB) at a time.
+        // shortcut: blocking write on the async thread, one chunk (~8 KiB-1 MiB) at a time.
         file.write_all(&chunk).map_err(|e| fail(&e))?;
     }
     if total != size {
@@ -223,7 +223,7 @@ async fn download(ctx: &Context, remote: &Remote, dest: &FsPath) -> Result<Diges
 }
 
 /// Cache policy of a remote source: downloads into the workdir and hashes the content.
-// ponytail: a cache hit still downloads the whole object; an ETag/Last-Modified shortcut is v0.3.
+// shortcut: a cache hit still downloads the whole object; an ETag/Last-Modified shortcut is v0.3.
 pub(crate) async fn policy(ctx: &Context, remote: &Remote) -> Result<CachePolicy, Error> {
     let digest = download(ctx, remote, &ctx.workdir().join(SOURCE_FILE)).await?;
     Ok(CachePolicy::Deterministic {

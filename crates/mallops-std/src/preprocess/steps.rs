@@ -366,7 +366,7 @@ fn to_utf8(name: &str, array: &ArrayRef) -> Result<ArrayRef, Error> {
 }
 
 /// Largest dense `one_hot` output (rows x categories f64 cells, about 1 GiB).
-// ponytail: checked at fit only (train rows); apply on a larger batch is not re-checked.
+// shortcut: checked at fit only (train rows); apply on a larger batch is not re-checked.
 const ONE_HOT_MAX_CELLS: usize = 1 << 27;
 
 fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<FittedStep, Error> {

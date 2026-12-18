@@ -1,6 +1,6 @@
 //! `std/deploy.local`: a detached `mallops serve` in its own process group.
 
-// ponytail: the Unix-only implementation is cfg-gated below; the rest is unused elsewhere.
+// shortcut: the Unix-only implementation is cfg-gated below; the rest is unused elsewhere.
 #![cfg_attr(not(unix), allow(dead_code, unused_imports))]
 
 use std::path::Path;
@@ -114,7 +114,7 @@ async fn deploy(
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(io)?)
         .stderr(log)
-        // ponytail: own group (not setsid, which needs unsafe `pre_exec`); a terminal's SIGHUP
+        // shortcut: own group (not setsid, which needs unsafe `pre_exec`); a terminal's SIGHUP
         // still reaches it through the session.
         .process_group(0);
     // Other `MALLOPS_SECRET_*` of the pipeline are not the server's business.

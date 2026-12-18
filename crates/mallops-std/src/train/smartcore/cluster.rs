@@ -92,7 +92,7 @@ pub(crate) fn fit(
         max_iter: hyperparameters.max_iter,
         seed: Some(seed),
     };
-    // ponytail: a smartcore panic here (degenerate data) is turned into Error::Runtime by
+    // shortcut: a smartcore panic here (degenerate data) is turned into Error::Runtime by
     // `ingest::blocking`, which runs the whole fit.
     let model =
         Km::fit(x, params).map_err(|e| Error::Runtime(format!("k-means fit failed: {e}")))?;

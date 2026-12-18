@@ -53,7 +53,7 @@ impl PayloadEntry<'_> {
     /// Opens a collected file entry and verifies via `fstat` that the open descriptor still
     /// refers to a regular file with the same `(dev, ino)` observed during collection.
     ///
-    /// ponytail: residual TOCTOU risks accepted for v0.1 without extra dependencies:
+    /// shortcut: residual TOCTOU risks accepted for v0.1 without extra dependencies:
     /// (a) non-Unix targets do not expose a stable `(dev, ino)` pair in `std`;
     /// (b) a file swapped for a FIFO between `collect` and `open` can still block `File::open`,
     /// since passing `O_NONBLOCK` portably would require `libc` (not in the core allowlist);
@@ -110,7 +110,7 @@ impl PayloadEntry<'_> {
     pub async fn read(&self) -> Result<Vec<u8>, Error> {
         let file = match self {
             Self::Bytes(bytes) => return Ok(bytes.to_vec()),
-            // ponytail: open + fstat run inline (cheap); only the read goes to a blocking thread.
+            // shortcut: open + fstat run inline (cheap); only the read goes to a blocking thread.
             Self::File { .. } => self.open_verified()?,
         };
         tokio::task::spawn_blocking(move || read_file(file))

@@ -219,7 +219,7 @@ fn score_fold(
     let values = match y_true {
         Target::Classes(ys) => {
             let truth: Vec<Label> = ys.iter().map(|&c| Label::I64(i64::from(c))).collect();
-            // ponytail: every classifier `FittedModel::predict` returns `f64::from(u32)` indices.
+            // shortcut: every classifier `FittedModel::predict` returns `f64::from(u32)` indices.
             let preds: Vec<Label> = y_pred.iter().map(|&v| Label::I64(v as i64)).collect();
             match positive {
                 Some(_) => metrics::classification(&truth, &preds, None, positive)?.values,

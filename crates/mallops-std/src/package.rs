@@ -117,7 +117,7 @@ impl Package {
         id: &ArtifactId,
         dest: &Path,
     ) -> Result<Self, Error> {
-        // ponytail: `verify` hashes the stored payload and `fetch` reads/copies it a second time,
+        // shortcut: `verify` hashes the stored payload and `fetch` reads/copies it a second time,
         // leaving a small TOCTOU window between the two reads. Acceptable while stores are
         // user-owned; switch to hashing the materialized `dest` once core exposes a dir-hash helper.
         match store.verify(id).await {

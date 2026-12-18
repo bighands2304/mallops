@@ -252,7 +252,7 @@ impl Block for ExplainPermutation {
             let lower_is_better = LOWER_IS_BETTER.contains(&cfg.raw.metric.as_str());
             let mut values = BTreeMap::from([("baseline".to_owned(), baseline)]);
             let mut means: BTreeMap<&str, f64> = BTreeMap::new();
-            // ponytail: `LoadedPredictor::predict_batch` takes owned JSON rows, so each repeat
+            // shortcut: `LoadedPredictor::predict_batch` takes owned JSON rows, so each repeat
             // clones `set.rows` with one column overwritten; a typed/borrowed predictor path would
             // avoid the per-repeat deep copy.
             for feature in &features {

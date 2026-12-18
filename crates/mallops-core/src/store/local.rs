@@ -130,7 +130,7 @@ enum OwnedPayloadSource {
 }
 
 impl OwnedPayloadSource {
-    /// ponytail: copies in-memory payloads once more (2x RAM peak), accepted; see docs/reference/store.md.
+    /// shortcut: copies in-memory payloads once more (2x RAM peak), accepted; see docs/reference/store.md.
     fn from_borrowed(source: PayloadSource<'_>) -> Self {
         match source {
             PayloadSource::File(path) => Self::File(path.to_path_buf()),
@@ -365,7 +365,7 @@ fn put_sync(
 
     let mut payload_files = Vec::with_capacity(entries.len());
 
-    // ponytail: per-file copy + fsync, duplicates detected only after the copy; accepted, see docs/reference/store.md.
+    // shortcut: per-file copy + fsync, duplicates detected only after the copy; accepted, see docs/reference/store.md.
     for (rel, entry) in &entries {
         let dest_path = payload_stage.join(rel.as_path());
         if let Some(parent) = dest_path.parent() {
@@ -413,7 +413,7 @@ fn put_sync(
         match fs::rename(&staging_path, &final_dir) {
             Ok(()) => {
                 sync_dir(&artifacts_root)?;
-                // ponytail: best-effort chmod after publish; the artifact is already atomically
+                // shortcut: best-effort chmod after publish; the artifact is already atomically
                 // live, so failing here would abort a succeeded put(). Must run after rename
                 // because moving a directory updates its `..` entry.
                 let _ = set_dir_readonly(&final_dir);
@@ -562,7 +562,7 @@ fn delete_sync(root: &Path, id: ArtifactId) -> Result<(), Error> {
             if let Some(parent) = dir.parent() {
                 sync_dir(parent)?;
             }
-            // ponytail: the artifact is already gone; a failed cleanup leaves garbage in `.tmp`.
+            // shortcut: the artifact is already gone; a failed cleanup leaves garbage in `.tmp`.
             let _ = remove_readonly_tree(&trash);
             Ok(())
         }
@@ -882,7 +882,7 @@ fn dir_conflict_or(dest: &Path, key: &RelPath, err: io::Error) -> Error {
 /// Publishes the staged file with a hard link, which fails atomically if `dest` exists, and makes
 /// it durable (the registry versions written through it are never rewritten).
 ///
-/// ponytail: needs hard links, no fallback (it would weaken create-only); see ARCHITECTURE §6.1.
+/// shortcut: needs hard links, no fallback (it would weaken create-only); see ARCHITECTURE §6.1.
 fn put_meta_if_absent_sync(root: &Path, key: &RelPath, data: &[u8]) -> Result<bool, Error> {
     let (dest, tmp) = stage_meta(root, key, data, true)?;
     match fs::hard_link(tmp.path(), &dest) {

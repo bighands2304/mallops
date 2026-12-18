@@ -493,7 +493,7 @@ impl Block for Evaluate {
         Config::parse(self.task, config).map(|_| ())
     }
 
-    // ponytail: the registry is read here and again in `run` (the block is stateless, there is no
+    // shortcut: the registry is read here and again in `run` (the block is stateless, there is no
     // channel between the two); a promote in between lets the cache key and the verdict disagree
     // for that one run. Same window as the ingest source TOCTOU (ARCHITECTURE).
     fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {

@@ -323,7 +323,7 @@ impl LoadedNative {
             let mut obj = Map::new();
             match &self.outputs {
                 Outputs::Classes(classes) => {
-                    // ponytail: class indices are small non-negative integers stored as f64.
+                    // shortcut: class indices are small non-negative integers stored as f64.
                     let class = classes
                         .get(v as usize)
                         .ok_or_else(|| bad("model predicted a class outside `classes`"))?;
@@ -348,7 +348,7 @@ impl LoadedNative {
                     obj.insert("prediction".into(), number(v)?);
                 }
                 Outputs::Clusters => {
-                    // ponytail: cluster ids are small non-negative integers stored as f64.
+                    // shortcut: cluster ids are small non-negative integers stored as f64.
                     obj.insert("prediction".into(), Value::from(v as i64));
                 }
             }

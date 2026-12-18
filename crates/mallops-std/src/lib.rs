@@ -82,7 +82,7 @@ use mallops_core::{BlockRegistry, Error};
 ))]
 pub(crate) fn install_tls() {
     // Fails only when a process-wide provider is already installed, which is then used as is.
-    // ponytail: rustls deprecates the ring provider (no post-quantum key exchange); ring is the
+    // shortcut: rustls deprecates the ring provider (no post-quantum key exchange); ring is the
     // chosen provider (no aws-lc / C toolchain), move to aws-lc-rs if PQ TLS becomes a requirement.
     #[allow(deprecated)]
     let _ = rustls::crypto::ring::default_provider().install_default();

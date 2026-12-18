@@ -5,7 +5,7 @@
 //! The parser is adapted from tract-onnx 0.23.11 `src/ops/ml/tree_ensemble_classifier.rs`
 //! (<https://github.com/sonos/tract>, Copyright Sonos, MIT OR Apache-2.0).
 //
-// ponytail: this whole module is a local patch of tract. It exists because tract-onnx 0.23.11 has no
+// shortcut: this whole module is a local patch of tract. It exists because tract-onnx 0.23.11 has no
 // TreeEnsembleRegressor, rejects binary GradientBoostingClassifier (`base_values` of length 1),
 // labels binary RandomForestClassifier always as class 0, decodes BRANCH_GTE as a leaf, and walks
 // trees with unchecked indexing (malformed ids = UB or an endless loop). Remove it, and the
@@ -147,7 +147,7 @@ fn parse_class_labels(node: &NodeProto) -> TractResult<Arc<Tensor>> {
     }
 }
 
-// ponytail: copy of tract's private `parse_nodes_data` plus the B1 checks; drop it when a sonos/tract
+// shortcut: copy of tract's private `parse_nodes_data` plus the B1 checks; drop it when a sonos/tract
 // release validates ensembles itself (see the module note).
 /// Reads and validates the trees, then packs them in tract-opl's layout. tract-opl evaluates them with
 /// unchecked indexing, so nothing reaches [`TreeEnsemble::build`] unless, in every tree, node ids are
@@ -417,7 +417,7 @@ impl Expansion for Regressor {
     }
 }
 
-// ponytail: tract's `TreeEnsembleClassifier` expansion with the binary path rewritten; drop it when a
+// shortcut: tract's `TreeEnsembleClassifier` expansion with the binary path rewritten; drop it when a
 // sonos/tract release labels binary forests like onnxruntime and accepts one base value (module note).
 #[derive(Clone, Debug)]
 struct Classifier {

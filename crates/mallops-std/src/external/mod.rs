@@ -315,7 +315,7 @@ impl Block for External {
             if cfg.watch_files.is_empty() {
                 return Ok(CachePolicy::Uncacheable);
             }
-            // ponytail: sync reads (streamed) on the async thread, a handful of watched files.
+            // shortcut: sync reads (streamed) on the async thread, a handful of watched files.
             Ok(CachePolicy::Deterministic {
                 extra_hash: Some(hash_watch_files(&cfg.watch_files)?),
             })
@@ -332,7 +332,7 @@ impl Block for External {
                 return Err(Error::Cancelled);
             }
             let cfg = ExternalConfig::parse(ctx.config())?;
-            // ponytail: sync fs calls on the async thread, a handful of small files and dirs.
+            // shortcut: sync fs calls on the async thread, a handful of small files and dirs.
             let workdir = ctx.workdir();
             #[cfg(unix)]
             {

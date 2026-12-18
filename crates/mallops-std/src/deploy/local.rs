@@ -300,3 +300,18 @@ pub(super) async fn stop(_: &Record) -> Result<String, Error> {
         "std/deploy.local is supported on Unix only".into(),
     ))
 }
+
+#[cfg(all(test, unix))]
+mod tests {
+    use serde_json::json;
+
+    use super::is_ours;
+
+    #[test]
+    fn ours_needs_same_pid_and_package_or_loading() {
+        assert!(!is_ours(&json!({"pid": 2, "package": "P"}), 1, "P"));
+        assert!(!is_ours(&json!({"pid": 1, "package": "Q"}), 1, "P"));
+        assert!(is_ours(&json!({"pid": 1, "package": null}), 1, "P"));
+        assert!(is_ours(&json!({"pid": 1, "package": "P"}), 1, "P"));
+    }
+}

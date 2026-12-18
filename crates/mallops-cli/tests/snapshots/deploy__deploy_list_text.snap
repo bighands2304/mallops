@@ -1,6 +1,6 @@
 ---
 source: crates/mallops-cli/tests/deploy.rs
-expression: "redact(common::ok(&wd, &[\"deploy\", \"list\"]))"
+expression: "common::ok(&wd, &[\"deploy\", \"list\"])"
 ---
-NAME  BLOCK             PACKAGE                                                           ENDPOINT                PID     STATUS
-gone  std/deploy.local  abababababababababababababababababababababababababababababababab  http://127.0.0.1:PORT  999999  stale
+NAME  BLOCK             PACKAGE                                                           ENDPOINT            PID     STATUS
+gone  std/deploy.local  abababababababababababababababababababababababababababababababab  http://127.0.0.1:1  999999  stale

@@ -54,7 +54,14 @@ pub(crate) fn launcher(pipeline: Option<(&Path, &PipelineConfig)>) -> anyhow::Re
 #[derive(Serialize)]
 pub(crate) struct ListReport {
     /// Recorded deployments, sorted by name.
-    deployments: Vec<Deployment>,
+    pub(crate) deployments: Vec<Deployment>,
+}
+
+/// The deployments recorded in `state_dir`.
+pub(crate) async fn list_report(state_dir: &Path) -> anyhow::Result<ListReport> {
+    Ok(ListReport {
+        deployments: mallops_std::deploy::list(state_dir).await?,
+    })
 }
 
 fn render_list(report: &ListReport) -> String {
@@ -69,17 +76,13 @@ fn render_list(report: &ListReport) -> String {
             .map(|p| p.to_string())
             .or_else(|| d.container.clone())
             .unwrap_or_else(|| "-".into());
-        let status = serde_json::to_value(d.status)
-            .ok()
-            .and_then(|v| v.as_str().map(String::from))
-            .unwrap_or_default();
         rows.push([
             d.name.clone(),
             d.block.clone(),
             d.package.clone(),
             d.endpoint.clone(),
             pid,
-            status,
+            d.status.as_str().into(),
         ]);
     }
     let widths: Vec<usize> = (0..6)
@@ -103,9 +106,7 @@ pub(crate) fn deploy(file: &Path, cmd: Cmd) -> anyhow::Result<()> {
     match cmd {
         Cmd::Stop { name } => println!("{}", rt.block_on(mallops_std::deploy::stop(&dir, &name))?),
         Cmd::List { json } => {
-            let report = ListReport {
-                deployments: rt.block_on(mallops_std::deploy::list(&dir))?,
-            };
+            let report = rt.block_on(list_report(&dir))?;
             if json {
                 print_json(&report)?;
             } else {

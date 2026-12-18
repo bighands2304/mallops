@@ -183,35 +183,18 @@ fn deploy_list_snapshots() {
     );
     // Not a record: ignored.
     wd.write(".mallops-deploy/old.log", "x");
+    // Nothing listens on port 1.
     wd.write(
         ".mallops-deploy/gone.json",
         &format!(
-            r#"{{"target":"local","name":"gone","package":"{}","endpoint":"http://127.0.0.1:{}","pid":999999}}"#,
-            "ab".repeat(32),
-            free_port()
+            r#"{{"target":"local","name":"gone","package":"{}","endpoint":"http://127.0.0.1:1","pid":999999}}"#,
+            "ab".repeat(32)
         ),
     );
-    let redact = |s: String| {
-        s.lines()
-            .map(|l| match l.rsplit_once(':') {
-                Some((h, p)) if h.contains("127.0.0.1") => {
-                    format!(
-                        "{h}:PORT{}",
-                        p.trim_start_matches(|c: char| c.is_ascii_digit())
-                    )
-                }
-                _ => l.to_owned(),
-            })
-            .collect::<Vec<_>>()
-            .join("\n")
-    };
-    insta::assert_snapshot!(
-        "deploy_list_text",
-        redact(common::ok(&wd, &["deploy", "list"]))
-    );
+    insta::assert_snapshot!("deploy_list_text", common::ok(&wd, &["deploy", "list"]));
     insta::assert_snapshot!(
         "deploy_list_json",
-        redact(common::ok(&wd, &["deploy", "list", "--json"]))
+        common::ok(&wd, &["deploy", "list", "--json"])
     );
 
     wd.write(".mallops-deploy/bad.json", "{");

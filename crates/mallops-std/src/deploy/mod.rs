@@ -408,6 +408,17 @@ pub enum Status {
     Stale,
 }
 
+impl Status {
+    /// `running` or `stale`, as serialized.
+    #[must_use]
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Stale => "stale",
+        }
+    }
+}
+
 /// One deployment record of a state directory, as listed by [`list`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[non_exhaustive]
@@ -437,26 +448,23 @@ pub struct Deployment {
 ///
 /// [`Error::Runtime`] naming the path if the directory or a record cannot be read.
 pub async fn list(state_dir: &Path) -> Result<Vec<Deployment>, Error> {
-    let fail =
-        |p: &Path, e: &dyn std::fmt::Display| Error::Runtime(format!("{}: {e}", p.display()));
     let entries = match std::fs::read_dir(state_dir) {
         Ok(d) => d,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(fail(state_dir, &e)),
+        Err(e) => return Err(Error::Runtime(format!("{}: {e}", state_dir.display()))),
     };
-    let mut names = Vec::new();
-    for entry in entries {
-        let path = entry.map_err(|e| fail(state_dir, &e))?.path();
-        if path.extension().is_some_and(|e| e == "json")
-            && let Some(stem) = path.file_stem().and_then(|s| s.to_str())
-        {
-            names.push(stem.to_owned());
-        }
-    }
-    names.sort();
     let mut out = Vec::new();
-    for name in names {
-        let Some(r) = read_record(state_dir, &name)? else {
+    for entry in entries {
+        let path = entry
+            .map_err(|e| Error::Runtime(format!("{}: {e}", state_dir.display())))?
+            .path();
+        if path.extension().is_none_or(|e| e != "json") {
+            continue;
+        }
+        let Some(name) = path.file_stem().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(r) = read_record(state_dir, name)? else {
             continue;
         };
         let up = match r.target.as_str() {
@@ -476,6 +484,7 @@ pub async fn list(state_dir: &Path) -> Result<Vec<Deployment>, Error> {
             status: if up { Status::Running } else { Status::Stale },
         });
     }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(out)
 }
 

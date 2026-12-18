@@ -69,7 +69,9 @@ For Docker the record has `container` and `image` instead of `pid`.
   already on that port, and it never removes a container it did not create.
 - Secrets reach the server through the environment: never on the command line or in the record.
 
-## Stopping
+## Listing and stopping
+
+See what is deployed, and whether each server is still up, with [`mallops deploy list`](cli.md#mallops-deploy-list).
 
 ```bash
 mallops deploy stop churn

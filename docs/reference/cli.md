@@ -163,8 +163,8 @@ mallops deploy list [--json]
 ```
 
 ```text
-NAME   BLOCK             PACKAGE       ENDPOINT               PID    STATUS
-churn  std/deploy.local  3f9a…c1d2     http://127.0.0.1:8080  48213  running
+NAME   BLOCK             PACKAGE                                                           ENDPOINT               PID    STATUS
+churn  std/deploy.local  abababababababababababababababababababababababababababababababab  http://127.0.0.1:8080  48213  running
 ```
 
 Lists the deployments recorded next to the pipeline file (`.mallops-deploy/`). `STATUS` is `running` when the

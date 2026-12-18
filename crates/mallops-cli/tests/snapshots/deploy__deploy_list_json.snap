@@ -1,6 +1,6 @@
 ---
 source: crates/mallops-cli/tests/deploy.rs
-expression: "redact(common::ok(&wd, &[\"deploy\", \"list\", \"--json\"]))"
+expression: "common::ok(&wd, &[\"deploy\", \"list\", \"--json\"])"
 ---
 {
   "deployments": [
@@ -8,7 +8,7 @@ expression: "redact(common::ok(&wd, &[\"deploy\", \"list\", \"--json\"]))"
       "name": "gone",
       "block": "std/deploy.local",
       "package": "abababababababababababababababababababababababababababababababab",
-      "endpoint": "http://127.0.0.1:PORT",
+      "endpoint": "http://127.0.0.1:1",
       "pid": 999999,
       "status": "stale"
     }

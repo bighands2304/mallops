@@ -1263,10 +1263,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#stopping" class="md-nav__link">
+  <a href="#listing-and-stopping" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Stopping
+        Listing and stopping
       
     </span>
   </a>
@@ -1634,10 +1634,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#stopping" class="md-nav__link">
+  <a href="#listing-and-stopping" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Stopping
+        Listing and stopping
       
     </span>
   </a>
@@ -1810,7 +1810,8 @@ The block waits until the server is ready, then the run ends and the server keep
   already on that port, and it never removes a container it did not create.</li>
 <li>Secrets reach the server through the environment: never on the command line or in the record.</li>
 </ul>
-<h2 id="stopping">Stopping<a class="headerlink" href="#stopping" title="Permanent link">&para;</a></h2>
+<h2 id="listing-and-stopping">Listing and stopping<a class="headerlink" href="#listing-and-stopping" title="Permanent link">&para;</a></h2>
+<p>See what is deployed, and whether each server is still up, with <a href="../cli/#mallops-deploy-list"><code>mallops deploy list</code></a>.</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>deploy<span class="w"> </span>stop<span class="w"> </span>churn
 </code></pre></div>
 <p>Stops the server (local: <code>SIGTERM</code>, then <code>SIGKILL</code> after 10 s) or removes the container, and deletes the record.</p>

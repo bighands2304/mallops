@@ -802,6 +802,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-deploy-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops deploy list
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-graph" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1714,6 +1725,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-deploy-list" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops deploy list
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-graph" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1821,6 +1843,11 @@
 <tr>
 <td><a href="#mallops-deploy"><code>deploy stop</code></a> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
 <td>stops a deployment started by a deploy block</td>
+<td style="text-align: center;"></td>
+</tr>
+<tr>
+<td><a href="#mallops-deploy-list"><code>deploy list</code></a> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>lists the deployments of a pipeline</td>
 <td style="text-align: center;"></td>
 </tr>
 <tr>
@@ -1987,6 +2014,18 @@ running deployment. If something cannot be read, <code>--delete</code> stops wit
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>deploy<span class="w"> </span>stop<span class="w"> </span>&lt;name&gt;
 </code></pre></div>
 <p>Stops a deployment started by <a href="../deploy/"><code>std/deploy.local</code> or <code>std/deploy.docker</code></a> and removes its record.</p>
+<h2 id="mallops-deploy-list"><code>mallops deploy list</code><a class="headerlink" href="#mallops-deploy-list" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>deploy<span class="w"> </span>list<span class="w"> </span><span class="o">[</span>--json<span class="o">]</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>NAME   BLOCK             PACKAGE                                                           ENDPOINT               PID    STATUS
+churn  std/deploy.local  abababababababababababababababababababababababababababababababab  http://127.0.0.1:8080  48213  running
+</code></pre></div>
+<p>Lists the deployments recorded next to the pipeline file (<code>.mallops-deploy/</code>). <code>STATUS</code> is <code>running</code> when the
+recorded server still answers (local) or its container runs (docker), and <code>stale</code> otherwise: the record is left
+over, so <code>deploy stop</code> removes it. <code>PID</code> shows the container name for docker. With no deployments it prints
+<code>no deployments</code>. Like <code>deploy stop</code>, it reads only the folder of <code>--file</code>, not the YAML.</p>
+<p><code>--json</code> prints <code>{"deployments": [{name, block, package, endpoint, pid?, container?, status}]}</code>, sorted by name.</p>
 <h2 id="mallops-graph"><code>mallops graph</code><a class="headerlink" href="#mallops-graph" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>graph<span class="w"> </span><span class="o">[</span>--format<span class="w"> </span>mermaid<span class="p">|</span>dot<span class="p">|</span>json<span class="o">]</span>
 </code></pre></div>

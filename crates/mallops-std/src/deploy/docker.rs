@@ -323,6 +323,22 @@ async fn deploy(
     Ok(record)
 }
 
+/// Whether an `inspect` result (`(label, running)`) is a running container of `label`.
+fn up(state: Option<(String, bool)>, label: &str) -> bool {
+    matches!(state, Some((l, true)) if is_ours(&l, label))
+}
+
+/// Whether the container of `record` exists, runs and is owned by `state_dir`.
+pub(super) async fn is_running(record: &Record, state_dir: &Path) -> bool {
+    let Some(container) = record.container.as_deref() else {
+        return false;
+    };
+    up(
+        inspect(container).await.ok().flatten(),
+        &owner_label(state_dir),
+    )
+}
+
 /// Removes the container of `record` if it is owned by `state_dir`; see [`super::stop`].
 pub(super) async fn stop(record: &Record, state_dir: &Path) -> Result<String, Error> {
     let name = &record.name;
@@ -340,6 +356,16 @@ pub(super) async fn stop(record: &Record, state_dir: &Path) -> Result<String, Er
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn up_needs_an_existing_running_owned_container() {
+        let c = |l: &str, r| Some((l.to_owned(), r));
+        assert!(!super::up(None, "L"));
+        assert!(!super::up(c("L", false), "L"));
+        assert!(!super::up(c("other", true), "L"));
+        assert!(!super::up(c("", true), ""));
+        assert!(super::up(c("L", true), "L"));
+    }
+
     use super::*;
 
     fn cfg() -> Common {

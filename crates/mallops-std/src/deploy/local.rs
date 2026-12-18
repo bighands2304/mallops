@@ -225,28 +225,55 @@ fn kill_group(pid: u32, sig: nix::sys::signal::Signal) {
     }
 }
 
+/// `host:port` to probe, from the endpoint of `record`.
+#[cfg(unix)]
+fn addr_of(record: &Record) -> Result<String, Error> {
+    record
+        .endpoint
+        .strip_prefix("http://")
+        .map(|hp| hp.rsplit_once(':'))
+        .and_then(|hp| hp.map(|(h, p)| (h, p.parse::<u16>().ok())))
+        .and_then(|(h, p)| p.map(|p| probe_addr(h, p)))
+        .ok_or_else(|| Error::Runtime(format!("bad endpoint `{}`", record.endpoint)))
+}
+
+/// Whether the `/health` answer `h` is the server of `pid` for `package`. Loading
+/// (`package: null`) still counts: serve was started for this package.
+#[cfg(unix)]
+fn is_ours(h: &Value, pid: u32, package: &str) -> bool {
+    h["pid"] == pid && (h["package"].is_null() || h["package"] == package)
+}
+
+/// Whether the server of `record` is up and is the recorded process (same rule as `stop`).
+#[cfg(unix)]
+pub(super) async fn is_running(record: &Record) -> bool {
+    let (Ok(addr), Some(pid)) = (addr_of(record), record.pid) else {
+        return false;
+    };
+    health(&addr)
+        .await
+        .is_some_and(|h| is_ours(&h, pid, &record.package))
+}
+
+#[cfg(not(unix))]
+pub(super) async fn is_running(_: &Record) -> bool {
+    false
+}
+
 /// Stops the server of `record`; see [`super::stop`].
 #[cfg(unix)]
 pub(super) async fn stop(record: &Record) -> Result<String, Error> {
     use nix::sys::signal::Signal;
 
     let name = &record.name;
-    let addr = record
-        .endpoint
-        .strip_prefix("http://")
-        .map(|hp| hp.rsplit_once(':'))
-        .and_then(|hp| hp.map(|(h, p)| (h, p.parse::<u16>().ok())))
-        .and_then(|(h, p)| p.map(|p| probe_addr(h, p)))
-        .ok_or_else(|| Error::Runtime(format!("bad endpoint `{}`", record.endpoint)))?;
+    let addr = addr_of(record)?;
     let Some(pid) = record.pid else {
         return Err(Error::Runtime(format!("record of `{name}` has no pid")));
     };
     let Some(h) = health(&addr).await else {
         return Ok(format!("{name}: not running (record removed)"));
     };
-    // Loading (`package: null`) still counts: serve was started for this package.
-    let ours = h["pid"] == pid && (h["package"].is_null() || h["package"] == record.package);
-    if !ours {
+    if !is_ours(&h, pid, &record.package) {
         return Ok(format!(
             "{name}: {addr} is not served by pid {pid}, nothing killed (record removed)"
         ));
@@ -272,4 +299,19 @@ pub(super) async fn stop(_: &Record) -> Result<String, Error> {
     Err(Error::Runtime(
         "std/deploy.local is supported on Unix only".into(),
     ))
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use serde_json::json;
+
+    use super::is_ours;
+
+    #[test]
+    fn ours_needs_same_pid_and_package_or_loading() {
+        assert!(!is_ours(&json!({"pid": 2, "package": "P"}), 1, "P"));
+        assert!(!is_ours(&json!({"pid": 1, "package": "Q"}), 1, "P"));
+        assert!(is_ours(&json!({"pid": 1, "package": null}), 1, "P"));
+        assert!(is_ours(&json!({"pid": 1, "package": "P"}), 1, "P"));
+    }
 }

@@ -100,6 +100,16 @@ fn deploy_local_run_redeploy_stop() {
     );
     assert_eq!(get(&addr, "/health")["pid"].as_u64(), Some(pid2));
 
+    let list = run_cli(wd.path(), &["deploy", "list", "--json"]);
+    assert_eq!(list.status.code(), Some(0), "{}", stderr(&list));
+    let list: Value = serde_json::from_str(&stdout(&list)).unwrap();
+    let d = &list["deployments"][0];
+    assert_eq!(
+        (d["name"].as_str(), d["status"].as_str(), d["pid"].as_u64()),
+        (Some("t"), Some("running"), Some(pid2))
+    );
+    assert_eq!(d["package"], rec2["package"]);
+
     let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(
@@ -160,4 +170,35 @@ fn deploy_local_failed_redeploy_leaves_no_record() {
         wait_until(Duration::from_secs(15), || !alive(pid)),
         "timed out: old server exit"
     );
+}
+
+/// `deploy list` text and JSON: no deployments, then a record whose server is gone (stale).
+#[test]
+fn deploy_list_snapshots() {
+    let wd = WorkDir::new();
+    assert_eq!(common::ok(&wd, &["deploy", "list"]), "no deployments\n");
+    assert_eq!(
+        common::ok(&wd, &["deploy", "list", "--json"]),
+        "{\n  \"deployments\": []\n}\n"
+    );
+    // Not a record: ignored.
+    wd.write(".mallops-deploy/old.log", "x");
+    // Nothing listens on port 1.
+    wd.write(
+        ".mallops-deploy/gone.json",
+        &format!(
+            r#"{{"target":"local","name":"gone","package":"{}","endpoint":"http://127.0.0.1:1","pid":999999}}"#,
+            "ab".repeat(32)
+        ),
+    );
+    insta::assert_snapshot!("deploy_list_text", common::ok(&wd, &["deploy", "list"]));
+    insta::assert_snapshot!(
+        "deploy_list_json",
+        common::ok(&wd, &["deploy", "list", "--json"])
+    );
+
+    wd.write(".mallops-deploy/bad.json", "{");
+    let out = run_cli(wd.path(), &["deploy", "list"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("bad.json"), "{}", stderr(&out));
 }

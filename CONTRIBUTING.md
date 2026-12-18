@@ -105,6 +105,7 @@ mkdocs build --strict # what CI runs on PRs
 | `<!-- md:removed X.Y.Z -->` | "Removed in vX.Y.Z" | migration notes (the feature's own section goes away) |
 | `<!-- md:feature NAME -->` | "Feature `NAME`" (+ "default") | the `mallops-std` Cargo feature of a block; unknown names fail the build |
 | `<!-- md:experimental -->` | "Experimental" | may change in a minor release |
+| `{{ mallops.version }}` | the workspace version from `Cargo.toml` | install snippets and dependency examples; works inside code blocks too |
 
 `since` and `changed` are highlighted while their `X.Y` is at or above that of the last stable tag (`git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*'`) and fade in later versions. The same tag drives the dismissible announcement bar ("mallops vX.Y.Z is out", linking the release notes). Mark only new or changed features, not text fixes. Self-check: `python3 overrides/hooks/badges.py`.
 

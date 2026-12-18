@@ -20,10 +20,10 @@ Each archive unpacks `mallops-<tag>-<target>/` containing `mallops` (`mallops.ex
 
 ### Download and verify (`SHA256SUMS`)
 
-Replace `TAG` and `TARGET` with the release tag (e.g. `v0.1.0`) and your target triple:
+Replace `TAG` and `TARGET` with the release tag (e.g. `v{{ mallops.version }}`) and your target triple:
 
 ```bash
-TAG=v0.1.0
+TAG=v{{ mallops.version }}
 TARGET=x86_64-unknown-linux-gnu
 ARCHIVE="mallops-${TAG}-${TARGET}.tar.gz"
 BASE="https://github.com/bighands2304/mallops/releases/download/${TAG}"

@@ -813,6 +813,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops api
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-graph" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1736,6 +1747,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mallops-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        mallops api
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#mallops-graph" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1824,6 +1846,11 @@
 <td><a href="../serve/"><code>serve</code></a></td>
 <td>serves a packaged model over HTTP or gRPC</td>
 <td style="text-align: center;">✓</td>
+</tr>
+<tr>
+<td><a href="#mallops-api"><code>api</code></a> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>HTTP control API for tools and dashboards</td>
+<td style="text-align: center;"></td>
 </tr>
 <tr>
 <td><a href="../models/"><code>models</code></a> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
@@ -2026,6 +2053,29 @@ recorded server still answers (local) or its container runs (docker), and <code>
 over, so <code>deploy stop</code> removes it. <code>PID</code> shows the container name for docker. With no deployments it prints
 <code>no deployments</code>. Like <code>deploy stop</code>, it reads only the folder of <code>--file</code>, not the YAML.</p>
 <p><code>--json</code> prints <code>{"deployments": [{name, block, package, endpoint, pid?, container?, status}]}</code>, sorted by name.</p>
+<h2 id="mallops-api"><code>mallops api</code><a class="headerlink" href="#mallops-api" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>api<span class="w"> </span><span class="o">[</span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="o">]</span><span class="w"> </span><span class="o">[</span>--port<span class="w"> </span><span class="m">7700</span><span class="o">]</span><span class="w"> </span><span class="o">[</span>--token-secret<span class="w"> </span>NAME<span class="o">]</span><span class="w"> </span><span class="o">[</span>--allow-write<span class="o">]</span><span class="w"> </span><span class="o">[</span>--cors-origin<span class="w"> </span>ORIGIN<span class="o">]</span>...
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>listening on http://127.0.0.1:7700
+token: 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28
+</code></pre></div>
+<p>Starts the HTTP control API for the pipeline of <code>--file</code> (one pipeline per process) until <code>Ctrl-C</code> or <code>SIGTERM</code>.
+<code>--port 0</code> lets the OS pick a free port; the first line shows the real address. Endpoints so far: <code>GET /v1/health</code>.</p>
+<ul>
+<li><strong>Token:</strong> every request, reads included, needs <code>Authorization: Bearer &lt;token&gt;</code>, otherwise <code>401</code>. With
+  <code>--token-secret NAME</code> the token is read from <code>MALLOPS_SECRET_&lt;NAME&gt;</code> and never printed; without it a random token
+  is generated at startup and printed only on the second line above.</li>
+<li><strong>Host check:</strong> against DNS rebinding, the <code>Host</code> header (any port) must be <code>localhost</code>, a loopback address, the
+  <code>--host</code> name or the bound address; with <code>--host 0.0.0.0</code> or <code>::</code>, any IP address. Otherwise, and always for
+  <code>0.0.0.0</code> or <code>::</code>, the answer is <code>400</code> (<code>host_not_allowed</code>). Binding a non-loopback host prints a warning, and
+  there is no TLS (put a reverse proxy in front).</li>
+<li><strong>Writes</strong> are off unless <code>--allow-write</code>: write endpoints answer <code>403</code> (<code>write_disabled</code>).</li>
+<li><strong>CORS</strong> is off unless <code>--cors-origin</code>, which allows one exact origin such as <code>http://localhost:5173</code>
+  (repeatable; <code>*</code>, <code>null</code> and a trailing <code>/</code> are refused). Preflight requests from an allowed origin get <code>204</code>
+  without the token.</li>
+<li>Request bodies over 1 MiB get <code>413</code>. Errors are JSON: <code>{"error": {"code", "message", "details"}}</code>.</li>
+</ul>
 <h2 id="mallops-graph"><code>mallops graph</code><a class="headerlink" href="#mallops-graph" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>graph<span class="w"> </span><span class="o">[</span>--format<span class="w"> </span>mermaid<span class="p">|</span>dot<span class="p">|</span>json<span class="o">]</span>
 </code></pre></div>

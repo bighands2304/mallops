@@ -51,7 +51,7 @@ mallops/
 │   ├── mallops-core/   # traits, artifacts, store & lineage contracts, config, runtime
 │   ├── mallops-cli/    # `mallops` binary              (v0.1)
 │   ├── mallops-std/    # standard blocks, feature-gated (v0.1)
-│   └── mallops-edge/   # edge agent + FL aggregator     (v0.4)
+│   └── mallops-edge/   # edge agent + FL aggregator     (v0.3–v0.4)
 ├── python/             # Python SDK for std/external (#121)
 ├── docs/
 └── examples/
@@ -273,7 +273,7 @@ flowchart TB
 | Kind | Use when | Isolation | Overhead |
 |---|---|---|---|
 | Native | Rust, performance critical | none (trusted) | zero |
-| WASM | portable, untrusted, light compute | strong (sandboxed, v0.3) | low |
+| WASM | portable, untrusted, light compute | strong (sandboxed, v0.5) | low |
 | External | other languages, GPUs, heavy frameworks | process/container (trusted, not a sandbox) | process spawn + IPC |
 
 Distribution ([ADR-0012](adr/0012-plugin-distribution.md)): WASM plugins are fetched from an OCI registry and pinned by digest; gRPC plugins ship as a container or a user installation.
@@ -474,7 +474,7 @@ Behind the `serve-http` (HTTP/1.1 over `axum`) and `serve-grpc` (v0.2, `#129`; i
 - **Docker** bind-mounts the local store read-only (hence "local store only"), a generated store-only pipeline file (`<name>.pipeline.yaml`) and optionally a host `mallops` binary; the record also keeps `container` and `image`, and a changed `image` redeploys; secrets are forwarded by name (`-e MALLOPS_SECRET_<NAME>`), never by value.
 - **GC.** `mallops gc` (`#130`) reads `.mallops-deploy/*.json` next to `-f` and treats each record's `package` as a root; deployments on other machines or from other pipelines sharing the same store are not visible to `gc`.
 
-## 8. Edge and federated learning (v0.4)
+## 8. Edge and federated learning (v0.3–v0.4)
 
 ```mermaid
 flowchart TB

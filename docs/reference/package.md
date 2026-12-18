@@ -64,4 +64,4 @@ let model = predictor.load(pkg.model(), &pkg.model_dir()).await?;
 It does **not** decide whether a code-executing flavor may be loaded: that is the caller's choice, through
 `PredictorRegistry::get` (see [predictors](predictor.md)).
 
-Not available yet: recording Python dependencies in the package, building an OCI image, signing (planned for v0.3).
+Not available yet: recording Python dependencies in the package, building an OCI image (planned for v0.5), signing (planned for v0.3).

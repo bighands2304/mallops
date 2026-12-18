@@ -98,7 +98,7 @@ Validation rules (`validate_config`):
 
 ## Ports
 
-`version: "0.1.0"`, `Stage::Preprocess`:
+`version: "0.2.0"` <!-- md:changed 0.2.0 --> (was `0.1.0`: integer bounds are now compared exactly and timestamp bounds were added, so v0.1 cache entries are recomputed once), `Stage::Preprocess`:
 
 - **Block ID:** `std/validate.tabular`
 - **Input:**

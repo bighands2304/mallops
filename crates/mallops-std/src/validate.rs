@@ -569,7 +569,7 @@ impl ValidateTabular {
     /// Note: bump `BlockSpec.version` when the semantics of a check change.
     pub(crate) fn new() -> Self {
         let dataset = |name| Port::new(name, ArtifactKind::Dataset).with_format("parquet");
-        let spec = BlockSpec::new("std/validate.tabular", "0.1.0", Stage::Preprocess)
+        let spec = BlockSpec::new("std/validate.tabular", "0.2.0", Stage::Preprocess)
             .with_input(dataset(DATA))
             .with_output(dataset(DATA))
             .with_output(Port::new(REPORT, ArtifactKind::Metrics).with_format("json"));

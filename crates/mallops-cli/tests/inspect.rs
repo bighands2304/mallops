@@ -190,6 +190,8 @@ blocks:
             &["validate"][..],
             &["graph", "--format", "mermaid"][..],
             &["graph", "--format", "dot"][..],
+            &["validate", "--json"][..],
+            &["graph", "--format", "json"][..],
         ] {
             let out = Command::new(BIN)
                 .current_dir(dir.path())
@@ -263,4 +265,120 @@ fn inspect_validate_rejects_unknown_store_and_sink() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert!(stderr.contains(needle), "{section}: {stderr}");
     }
+}
+
+#[test]
+fn inspect_blocks_list_json_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_cli(dir.path(), &["blocks", "list", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_snapshot!("blocks_list_json", String::from_utf8(out.stdout).unwrap());
+}
+
+#[test]
+fn inspect_graph_json_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(run_cli(dir.path(), &["init"]).status.code(), Some(0));
+    let out = run_cli(dir.path(), &["graph", "--format", "json"]);
+    assert_eq!(out.status.code(), Some(0));
+    assert_snapshot!("graph_json", String::from_utf8(out.stdout).unwrap());
+}
+
+#[test]
+fn inspect_validate_json_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(run_cli(dir.path(), &["init"]).status.code(), Some(0));
+    let ok = run_cli(dir.path(), &["validate", "--json"]);
+    assert_eq!(ok.status.code(), Some(0));
+    let ok = String::from_utf8(ok.stdout).unwrap();
+
+    let yaml = "\
+version: 1
+name: broken
+
+blocks:
+  unknown_block:
+    use: std/missing
+  bad_input:
+    use: core/noop
+    in:
+      in: nonexistent.out
+";
+    fs::write(dir.path().join("mallops.yaml"), yaml).unwrap();
+    let bad = run_cli(dir.path(), &["validate", "--json"]);
+    assert_eq!(bad.status.code(), Some(1));
+    assert!(bad.stderr.is_empty());
+    let bad = String::from_utf8(bad.stdout).unwrap();
+
+    fs::write(dir.path().join("mallops.yaml"), "version: [not a number\n").unwrap();
+    let parse = run_cli(dir.path(), &["validate", "--json"]);
+    assert_eq!(parse.status.code(), Some(1));
+    let parse_stderr = parse.stderr.clone();
+    let parse: serde_json::Value = serde_json::from_slice(&parse.stdout).unwrap();
+    assert_eq!(parse["valid"], false);
+    assert_eq!(parse["errors"].as_array().unwrap().len(), 1);
+    assert_eq!(parse["errors"][0]["path"], "");
+    assert!(!parse["errors"][0]["message"].as_str().unwrap().is_empty());
+    assert!(parse_stderr.is_empty());
+
+    assert_snapshot!("validate_json", format!("{ok}---\n{bad}"));
+}
+
+#[test]
+fn inspect_validate_json_backend_errors_are_one_pathless_error() {
+    let dir = tempfile::tempdir().unwrap();
+    for section in ["store: { kind: s3 }", "lineage: [{ sink: kafka }]"] {
+        let yaml = format!("version: 1\nname: p\n{section}\nblocks:\n  a: {{ use: core/noop }}\n");
+        fs::write(dir.path().join("mallops.yaml"), yaml).unwrap();
+        let out = run_cli(dir.path(), &["validate", "--json"]);
+        assert_eq!(out.status.code(), Some(1), "{section}");
+        assert!(out.stderr.is_empty(), "{section}");
+        let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["valid"], false);
+        assert_eq!(v["errors"].as_array().unwrap().len(), 1, "{section}");
+        assert_eq!(v["errors"][0]["path"], "");
+        assert!(!v["errors"][0]["message"].as_str().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn inspect_graph_json_uses_resolved_ports() {
+    let dir = tempfile::tempdir().unwrap();
+    let yaml = "\
+version: 1
+name: ports
+blocks:
+  raw:
+    use: std/ingest.csv
+    with: { path: data.csv }
+  features:
+    use: std/preprocess.tabular
+    in: { data: raw.dataset }
+    with:
+      target: y
+      steps:
+        - split: { test: 0.2, validation: 0.1, seed: 1 }
+";
+    fs::write(dir.path().join("mallops.yaml"), yaml).unwrap();
+    let out = run_cli(dir.path(), &["graph", "--format", "json"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let node = v["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|n| n["id"] == "features")
+        .unwrap();
+    let outs: Vec<&str> = node["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["name"].as_str().unwrap())
+        .collect();
+    assert!(outs.contains(&"validation"), "{outs:?}");
 }

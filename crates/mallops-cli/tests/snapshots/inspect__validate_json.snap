@@ -1,0 +1,22 @@
+---
+source: crates/mallops-cli/tests/inspect.rs
+expression: "format!(\"{ok}---\\n{bad}\")"
+---
+{
+  "valid": true,
+  "errors": []
+}
+---
+{
+  "valid": false,
+  "errors": [
+    {
+      "path": "blocks.unknown_block.use",
+      "message": "unknown block `std/missing`"
+    },
+    {
+      "path": "blocks.bad_input.in.in",
+      "message": "unknown upstream node `nonexistent`"
+    }
+  ]
+}

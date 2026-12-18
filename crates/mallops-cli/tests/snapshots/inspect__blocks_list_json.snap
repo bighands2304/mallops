@@ -1,0 +1,382 @@
+---
+source: crates/mallops-cli/tests/inspect.rs
+expression: "String::from_utf8(out.stdout).unwrap()"
+---
+[
+  {
+    "id": "core/noop",
+    "version": "1.0.0",
+    "stage": "custom",
+    "inputs": [
+      {
+        "name": "in",
+        "kind": "blob",
+        "required": false
+      }
+    ],
+    "outputs": [
+      {
+        "name": "out",
+        "kind": "blob",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/deploy.docker",
+    "version": "0.1.0",
+    "stage": "deploy",
+    "inputs": [
+      {
+        "name": "package",
+        "kind": "package",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "deployment",
+        "kind": "blob",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/deploy.local",
+    "version": "0.1.0",
+    "stage": "deploy",
+    "inputs": [
+      {
+        "name": "package",
+        "kind": "package",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "deployment",
+        "kind": "blob",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/evaluate.classification",
+    "version": "0.1.0",
+    "stage": "evaluate",
+    "inputs": [
+      {
+        "name": "model",
+        "kind": "model",
+        "required": true
+      },
+      {
+        "name": "test",
+        "kind": "features",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "metrics",
+        "kind": "metrics",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/evaluate.clustering",
+    "version": "0.1.0",
+    "stage": "evaluate",
+    "inputs": [
+      {
+        "name": "model",
+        "kind": "model",
+        "required": true
+      },
+      {
+        "name": "test",
+        "kind": "features",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "metrics",
+        "kind": "metrics",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/evaluate.regression",
+    "version": "0.1.0",
+    "stage": "evaluate",
+    "inputs": [
+      {
+        "name": "model",
+        "kind": "model",
+        "required": true
+      },
+      {
+        "name": "test",
+        "kind": "features",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "metrics",
+        "kind": "metrics",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/explain.permutation",
+    "version": "0.1.0",
+    "stage": "evaluate",
+    "inputs": [
+      {
+        "name": "model",
+        "kind": "model",
+        "required": true
+      },
+      {
+        "name": "test",
+        "kind": "features",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "explanation",
+        "kind": "metrics",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/external",
+    "version": "0.1.0",
+    "stage": "custom",
+    "inputs": [],
+    "outputs": [],
+    "config_schema": null
+  },
+  {
+    "id": "std/ingest.csv",
+    "version": "0.2.0",
+    "stage": "ingest",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "dataset",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/ingest.parquet",
+    "version": "0.2.0",
+    "stage": "ingest",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "dataset",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/join",
+    "version": "0.1.0",
+    "stage": "preprocess",
+    "inputs": [
+      {
+        "name": "left",
+        "kind": "dataset",
+        "required": true
+      },
+      {
+        "name": "right",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "data",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/package",
+    "version": "0.1.0",
+    "stage": "package",
+    "inputs": [
+      {
+        "name": "model",
+        "kind": "model",
+        "required": true
+      },
+      {
+        "name": "preprocess",
+        "kind": "transform",
+        "required": false
+      },
+      {
+        "name": "metrics",
+        "kind": "metrics",
+        "required": false
+      }
+    ],
+    "outputs": [
+      {
+        "name": "package",
+        "kind": "package",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/predict.batch",
+    "version": "0.1.0",
+    "stage": "deploy",
+    "inputs": [
+      {
+        "name": "package",
+        "kind": "package",
+        "required": true
+      },
+      {
+        "name": "data",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "predictions",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/predict.forecast",
+    "version": "0.1.0",
+    "stage": "deploy",
+    "inputs": [
+      {
+        "name": "package",
+        "kind": "package",
+        "required": true
+      },
+      {
+        "name": "history",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "forecast",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/preprocess.tabular",
+    "version": "0.2.0",
+    "stage": "preprocess",
+    "inputs": [
+      {
+        "name": "data",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "train",
+        "kind": "features",
+        "required": true
+      },
+      {
+        "name": "test",
+        "kind": "features",
+        "required": true
+      },
+      {
+        "name": "transform",
+        "kind": "transform",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/train.smartcore",
+    "version": "0.2.0",
+    "stage": "train",
+    "inputs": [
+      {
+        "name": "train",
+        "kind": "features",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "model",
+        "kind": "model",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  },
+  {
+    "id": "std/validate.tabular",
+    "version": "0.2.0",
+    "stage": "preprocess",
+    "inputs": [
+      {
+        "name": "data",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "data",
+        "kind": "dataset",
+        "required": true
+      },
+      {
+        "name": "report",
+        "kind": "metrics",
+        "required": true
+      }
+    ],
+    "config_schema": null
+  }
+]

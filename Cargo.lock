@@ -1597,6 +1597,7 @@ dependencies = [
  "insta",
  "mallops-core",
  "mallops-std",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

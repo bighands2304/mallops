@@ -7,7 +7,9 @@ mod common;
 use std::io::{BufRead as _, BufReader, Read as _};
 use std::process::{Child, ChildStdout, Command, Stdio};
 
-use common::{BIN, WorkDir, http, run_cli, stderr};
+use common::{BIN, WorkDir, http, run_cli, stderr, stdout};
+use insta::assert_snapshot;
+use serde_json::Value;
 
 struct Api {
     child: Child,
@@ -264,4 +266,210 @@ fn rejects_bad_origins_and_missing_or_blank_secret() {
         "{}",
         stderr(&out)
     );
+}
+
+// ---- read endpoints (issue #196) ----
+
+const TOKEN: &str = "tok-196";
+
+const VALID: &str = "version: 1\nname: hello\nblocks:\n  hello:\n    use: core/noop\n  world:\n    use: core/noop\n    in:\n      in: hello.out\n";
+
+const INVALID: &str = "version: 1\nname: broken\nblocks:\n  good:\n    use: core/noop\n  unknown_block:\n    use: std/missing\n  bad_input:\n    use: core/noop\n    in:\n      in: nonexistent.out\n";
+
+/// `mallops api` on the `mallops.yaml` of `wd`, with the known bearer token.
+fn spawn_read(wd: &WorkDir, env: &[(&str, &str)]) -> Api {
+    let mut all = vec![("MALLOPS_SECRET_API_TOKEN", TOKEN)];
+    all.extend_from_slice(env);
+    spawn(wd, &["--token-secret", "API_TOKEN"], &all)
+}
+
+impl Api {
+    /// `(status, body)` of an authenticated request with `body`.
+    fn call(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+        let req = format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            self.addr,
+            body.len()
+        );
+        let res = http(&self.addr, &req);
+        let (head, body) = res.split_once("\r\n\r\n").unwrap();
+        (
+            head.split(' ').nth(1).unwrap().parse().unwrap(),
+            body.to_owned(),
+        )
+    }
+
+    fn json(&self, method: &str, path: &str, body: &str) -> (u16, Value) {
+        let (status, text) = self.call(method, path, body);
+        let v = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{status}: {text}"));
+        (status, v)
+    }
+}
+
+fn cli_json(wd: &WorkDir, args: &[&str]) -> Value {
+    serde_json::from_str(&stdout(&run_cli(wd.path(), args))).unwrap()
+}
+
+fn pretty(v: &Value) -> String {
+    serde_json::to_string_pretty(v).unwrap()
+}
+
+#[test]
+fn read_endpoints_return_the_cli_json_for_a_valid_and_an_invalid_file() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let api = spawn_read(&wd, &[]);
+
+    let (st, blocks) = api.json("GET", "/v1/blocks", "");
+    assert_eq!(
+        (st, &blocks),
+        (200, &cli_json(&wd, &["blocks", "list", "--json"]))
+    );
+    let (st, schema) = api.json("GET", "/v1/schema", "");
+    assert_eq!(st, 200);
+    assert_eq!(schema["title"], "PipelineConfig");
+    assert_snapshot!("api_schema", pretty(&schema));
+
+    // Valid file.
+    let (st, p) = api.json("GET", "/v1/pipeline", "");
+    assert_eq!(st, 200);
+    assert_eq!(p["source"], VALID);
+    assert_eq!(p["valid"], true);
+    assert_eq!(p["errors"], serde_json::json!([]));
+    assert_eq!(p["graph"], cli_json(&wd, &["graph", "--format", "json"]));
+    assert_snapshot!("api_pipeline", pretty(&p));
+    let (st, v) = api.json("POST", "/v1/pipeline/validate", VALID);
+    assert_eq!((st, &v), (200, &cli_json(&wd, &["validate", "--json"])));
+    // JSON is YAML: the same pipeline as a JSON document.
+    let doc = r#"{"version":1,"name":"hello","blocks":{"a":{"use":"core/noop"}}}"#;
+    let (st, v) = api.json("POST", "/v1/pipeline/validate", doc);
+    assert_eq!((st, v["valid"].as_bool()), (200, Some(true)));
+
+    // Invalid file: `/v1/pipeline` stays 200, validate is 422 with the CLI errors as details.
+    wd.write("mallops.yaml", INVALID);
+    let cli = cli_json(&wd, &["validate", "--json"]);
+    assert_eq!(cli["valid"], false);
+    let (st, p) = api.json("GET", "/v1/pipeline", "");
+    assert_eq!(st, 200);
+    assert_eq!(
+        (p["valid"].as_bool(), &p["graph"]),
+        (Some(false), &Value::Null)
+    );
+    assert_eq!(p["errors"], cli["errors"]);
+    let (st, e) = api.json("POST", "/v1/pipeline/validate", INVALID);
+    assert_eq!(st, 422);
+    assert_eq!(e["error"]["code"], "pipeline_invalid");
+    assert_eq!(e["error"]["details"], cli["errors"]);
+
+    // A syntax error is a report error too, named after the file like the CLI does.
+    let broken = "version: 1\nblocks: [";
+    wd.write("mallops.yaml", broken);
+    let cli = cli_json(&wd, &["validate", "--json"]);
+    let (st, e) = api.json("POST", "/v1/pipeline/validate", broken);
+    assert_eq!(st, 422);
+    assert_eq!(e["error"]["details"], cli["errors"]);
+    api.stop();
+}
+
+#[test]
+fn artifact_endpoint_returns_id_and_manifest_only() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let api = spawn_read(&wd, &[]);
+    let zeros = "0".repeat(64);
+    // No store yet: 404, and the request does not create it.
+    let (st, e) = api.json("GET", &format!("/v1/artifacts/{zeros}"), "");
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (404, Some("artifact_not_found"))
+    );
+    assert!(!wd.path().join(".mallops").exists());
+
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let latest = std::fs::read_to_string(wd.path().join(".mallops/meta/runs/latest.json")).unwrap();
+    let latest: Value = serde_json::from_str(&latest).unwrap();
+    let id = latest["outputs"]["world"]["out"].as_str().unwrap();
+
+    let (st, a) = api.json("GET", &format!("/v1/artifacts/{id}"), "");
+    assert_eq!(st, 200);
+    assert_eq!(a["id"], id);
+    assert_eq!(a["manifest"]["parents"].as_array().unwrap().len(), 1);
+    assert_eq!(a.as_object().unwrap().len(), 2, "{a}");
+    assert_snapshot!("api_artifact", pretty(&a));
+
+    let (st, e) = api.json("GET", &format!("/v1/artifacts/{zeros}"), "");
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (404, Some("artifact_not_found"))
+    );
+    for bad in ["nope", "ABC", &id.to_uppercase(), &id[1..]] {
+        let (st, e) = api.json("GET", &format!("/v1/artifacts/{bad}"), "");
+        assert_eq!(
+            (st, e["error"]["code"].as_str()),
+            (400, Some("invalid_artifact_id")),
+            "{bad}"
+        );
+    }
+
+    // The pipeline file is gone: 404 pipeline_not_found on every endpoint that reads it.
+    std::fs::remove_file(wd.path().join("mallops.yaml")).unwrap();
+    for path in ["/v1/pipeline", &format!("/v1/artifacts/{id}")] {
+        let (st, e) = api.json("GET", path, "");
+        assert_eq!(
+            (st, e["error"]["code"].as_str()),
+            (404, Some("pipeline_not_found")),
+            "{path}"
+        );
+    }
+    // An unparsable one is 422 for the artifact lookup.
+    wd.write("mallops.yaml", "version: 1\nblocks: [");
+    let (st, e) = api.json("GET", &format!("/v1/artifacts/{id}"), "");
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (422, Some("pipeline_invalid"))
+    );
+    assert_eq!(e["error"]["details"].as_array().unwrap().len(), 1);
+    api.stop();
+}
+
+#[test]
+fn secret_values_never_appear_in_a_response() {
+    const SECRET: &str = "uniq-196-secret-value";
+    let yaml = "version: 1\nname: s\nblocks:\n  tok:\n    use: core/noop\n    with:\n      token: ${secret:TOK}\n";
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", yaml);
+    let env = [("MALLOPS_SECRET_TOK", SECRET)];
+    let out = std::process::Command::new(BIN)
+        .current_dir(wd.path())
+        .envs(env)
+        .arg("run")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", stderr(&out));
+    let latest = std::fs::read_to_string(wd.path().join(".mallops/meta/runs/latest.json")).unwrap();
+    let latest: Value = serde_json::from_str(&latest).unwrap();
+    let id = latest["outputs"]["tok"]["out"].as_str().unwrap().to_owned();
+
+    let api = spawn_read(&wd, &env);
+    let mut all = String::new();
+    for (method, path, body) in [
+        ("GET", "/v1/schema".to_owned(), ""),
+        ("GET", "/v1/blocks".to_owned(), ""),
+        ("GET", "/v1/pipeline".to_owned(), ""),
+        ("POST", "/v1/pipeline/validate".to_owned(), yaml),
+        ("GET", format!("/v1/artifacts/{id}"), ""),
+        ("GET", "/v1/artifacts/nope".to_owned(), ""),
+    ] {
+        let (st, text) = api.call(method, &path, body);
+        assert!(st == 200 || st == 400, "{path}: {st} {text}");
+        all += &text;
+    }
+    let (st, p) = api.json("GET", "/v1/pipeline", "");
+    assert_eq!(st, 200);
+    assert!(p["source"].as_str().unwrap().contains("${secret:TOK}"));
+    assert!(!all.contains(SECRET), "{all}");
+    let (_, out, err) = api.stop();
+    assert!(!out.contains(SECRET) && !err.contains(SECRET), "{out}{err}");
 }

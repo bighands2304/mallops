@@ -1,0 +1,16 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: pretty(&a)
+---
+{
+  "id": "1c073afa6ec59e25007282c7efc5eb6f1e988c4274760d55cdbd1b09af6c954b",
+  "manifest": {
+    "format": "noop",
+    "kind": "blob",
+    "metadata": {},
+    "parents": [
+      "d50835e2e352bdbd5578da605f324609397d5429fce94e569d82f3d8da2d8812"
+    ],
+    "schema_version": 1
+  }
+}

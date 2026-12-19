@@ -316,7 +316,11 @@ fn static_file(root: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
         let index = root.join("index.html").canonicalize().ok()?;
         (index.starts_with(root) && index.is_file()).then_some(index)?
     };
-    let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+    let ext = file
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase)
+        .unwrap_or_default();
     // ponytail: small table; an unknown extension is octet-stream, add on request.
     let ct = match ext.as_str() {
         "html" => "text/html; charset=utf-8",

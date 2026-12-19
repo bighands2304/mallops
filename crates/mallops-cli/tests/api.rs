@@ -829,6 +829,7 @@ fn serves_a_static_client_outside_v1() {
     std::fs::write(dir.join("assets/app.js"), "let a=1").unwrap();
     std::fs::write(wd.path().join("secret.txt"), "secret").unwrap();
     std::fs::write(dir.join("a b.txt"), "spaced").unwrap();
+    std::fs::write(dir.join("LICENSE"), "terms").unwrap();
     std::fs::create_dir_all(wd.path().join("ext")).unwrap();
     std::fs::write(wd.path().join("ext/passwd"), "secret").unwrap();
     #[cfg(unix)]
@@ -854,6 +855,10 @@ fn serves_a_static_client_outside_v1() {
         assert!(has(&res, "content-type: text/html"), "{res}");
         assert!(res.ends_with("<p>index</p>"), "{res}");
     }
+    let res = api.req("GET", "/LICENSE", "");
+    assert_eq!(status(&res), "200", "{res}");
+    assert!(has(&res, "content-type: application/octet-stream"), "{res}");
+    assert!(res.ends_with("terms"), "{res}");
     let res = api.req("GET", "/a%20b.txt", "");
     assert!(res.ends_with("spaced"), "{res}");
     // HEAD: same headers, no body; `/v1` HEAD still needs the token.

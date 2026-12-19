@@ -1,6 +1,8 @@
-//! `mallops api`: HTTP control API for one pipeline (ADR-0014 D1, D5; issue #195).
+//! `mallops api`: HTTP control API for one pipeline (ADR-0014; issues #195, #196).
 //!
 //! Every request goes through, outermost first: `Host` check → CORS → bearer token → body size.
+//! The read endpoints (schema, blocks, pipeline, validate, artifacts) reuse the `inspect` reports
+//! of the CLI, so both print the same documents.
 
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
@@ -15,15 +17,15 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use mallops_core::config::{PipelineConfig, pipeline_config_json_schema};
+use mallops_core::config::pipeline_config_json_schema;
 use mallops_core::{Artifact, ArtifactId, Digest, EnvSecretProvider, SecretProvider as _};
 use serde_json::{Value, json};
 
 use crate::inspect::{
-    BlockReport, ValidateError, ValidateReport, blocks_report, checked, graph_report, report,
-    validate_errors,
+    BlockReport, GraphReport, ValidateError, ValidateReport, blocks_report, checked, graph_report,
+    report,
 };
-use crate::run::{base_dir, check_backends, open_existing_store};
+use crate::run::{base_dir, open_existing_store};
 use crate::{load_str, shutdown_signal};
 
 /// Largest accepted request body (ADR-0014 D5).
@@ -51,7 +53,7 @@ pub(crate) struct Args {
     cors_origins: Vec<String>,
 }
 
-/// State shared by the middleware.
+/// State shared by the middleware and the handlers.
 struct Api {
     /// The pipeline file this process serves.
     file: PathBuf,
@@ -241,56 +243,58 @@ async fn schema() -> Json<Value> {
 
 /// `GET /v1/blocks`: the document of `blocks list --json`.
 async fn blocks() -> Result<Json<Vec<BlockReport>>, ApiError> {
-    let reg = blocking(crate::registry)
-        .await?
-        .map_err(ApiError::internal)?;
+    // No I/O: the registry is built in memory.
+    let reg = crate::registry().map_err(ApiError::internal)?;
     Ok(Json(blocks_report(&reg.list())))
 }
 
-/// `GET /v1/pipeline`: the file as written plus its hash, validity, graph and errors. `200`
-/// even when invalid (an editor needs the text to fix it); `${env:…}`/`${secret:…}` stay literal
-/// in `source`.
-async fn pipeline(State(api): State<Arc<Api>>) -> Result<Json<Value>, ApiError> {
+/// `GET /v1/pipeline`.
+#[derive(serde::Serialize)]
+struct PipelineReport {
+    /// The file as written (`${env:…}`/`${secret:…}` literal).
+    source: String,
+    /// BLAKE3 of the file bytes.
+    hash: String,
+    valid: bool,
+    /// The `graph --format json` document; `null` when invalid.
+    graph: Option<GraphReport>,
+    errors: Vec<ValidateError>,
+}
+
+/// `GET /v1/pipeline`: the file plus its hash, validity, graph and errors. `200` even when
+/// invalid (an editor needs the text to fix it).
+async fn pipeline(State(api): State<Arc<Api>>) -> Result<Json<PipelineReport>, ApiError> {
     let file = api.file.clone();
     blocking(move || {
         let bytes = read_pipeline(&file)?;
-        let hash = Digest::hash(&bytes).to_hex();
-        let (source, res) = match String::from_utf8(bytes) {
-            Ok(s) => {
-                let res = checked(load_str(&s, &file));
-                (s, res)
-            }
-            Err(e) => {
-                let message = format!("{}: {e}", file.display());
-                let source = String::from_utf8_lossy(e.as_bytes()).into_owned();
-                let path = String::new();
-                (source, Err(vec![ValidateError { path, message }]))
-            }
-        };
-        let (graph, errors) = match res {
+        let source = String::from_utf8_lossy(&bytes).into_owned();
+        let (graph, errors) = match checked(load_str(&source, &file)) {
             Ok(p) => (Some(graph_report(&p)), Vec::new()),
             Err(errors) => (None, errors),
         };
-        let valid = graph.is_some();
-        Ok(Json(
-            json!({ "source": source, "hash": hash, "valid": valid, "graph": graph, "errors": errors }),
-        ))
+        Ok(Json(PipelineReport {
+            source,
+            hash: Digest::hash(&bytes).to_hex(),
+            valid: graph.is_some(),
+            graph,
+            errors,
+        }))
     })
     .await?
 }
 
 /// `POST /v1/pipeline/validate`: validates the JSON or YAML body like `mallops validate`,
-/// saving nothing.
+/// saving nothing. A body that is not UTF-8 fails the parse (`422`).
 async fn validate(
     State(api): State<Arc<Api>>,
     body: Bytes,
 ) -> Result<Json<ValidateReport>, ApiError> {
-    let Ok(src) = String::from_utf8(body.into()) else {
-        let msg = "request body is not valid UTF-8";
-        return Err(ApiError::new(StatusCode::BAD_REQUEST, "invalid_body", msg));
-    };
     let file = api.file.clone();
-    let rep = blocking(move || report(checked(load_str(&src, &file)).map(drop))).await?;
+    let rep = blocking(move || {
+        let src = String::from_utf8_lossy(&body);
+        report(checked(load_str(&src, &file)).map(drop))
+    })
+    .await?;
     if rep.valid {
         Ok(Json(rep))
     } else {
@@ -313,17 +317,17 @@ async fn artifact(
     };
     let file = api.file.clone();
     let store = blocking(move || {
-        let src = String::from_utf8(read_pipeline(&file)?).map_err(|e| {
-            let e = anyhow::Error::from(e);
-            ApiError::invalid(validate_errors(&e))
-        })?;
-        let origin = file.display().to_string();
-        let cfg = PipelineConfig::from_yaml_str(&src, &origin, &|n| std::env::var(n).ok())
-            .map_err(anyhow::Error::from)
-            .and_then(|c| check_backends(&c).map(|()| c))
-            .map_err(|e| ApiError::invalid(validate_errors(&e)))?;
-        // A store that does not exist has no artifacts: never created here.
-        open_existing_store(base_dir(&file), &cfg).map_err(|e| not_found(&id, e))
+        let src = String::from_utf8_lossy(&read_pipeline(&file)?).into_owned();
+        let p = checked(load_str(&src, &file)).map_err(ApiError::invalid)?;
+        let base = base_dir(&file);
+        // A local store that does not exist has no artifacts: never created here.
+        open_existing_store(base, p.config()).map_err(|e| {
+            if p.config().store.kind == "local" && !base.join(&p.config().store.path).exists() {
+                not_found(&id, "no store")
+            } else {
+                ApiError::internal(e)
+            }
+        })
     })
     .await??;
     match store.get(&id).await {

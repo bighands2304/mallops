@@ -286,13 +286,25 @@ fn spawn_read(wd: &WorkDir, env: &[(&str, &str)]) -> Api {
 impl Api {
     /// `(status, body)` of an authenticated request with `body`.
     fn call(&self, method: &str, path: &str, body: &str) -> (u16, String) {
-        let req = format!(
+        self.call_bytes(method, path, body.as_bytes())
+    }
+
+    fn call_bytes(&self, method: &str, path: &str, body: &[u8]) -> (u16, String) {
+        use std::io::Write as _;
+
+        let mut req = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+             Content-Length: {}\r\nConnection: close\r\n\r\n",
             self.addr,
             body.len()
-        );
-        let res = http(&self.addr, &req);
+        )
+        .into_bytes();
+        req.extend_from_slice(body);
+        let mut s = std::net::TcpStream::connect(&self.addr).unwrap();
+        s.write_all(&req).unwrap();
+        let mut res = Vec::new();
+        s.read_to_end(&mut res).unwrap();
+        let res = String::from_utf8(res).unwrap();
         let (head, body) = res.split_once("\r\n\r\n").unwrap();
         (
             head.split(' ').nth(1).unwrap().parse().unwrap(),
@@ -341,6 +353,14 @@ fn read_endpoints_return_the_cli_json_for_a_valid_and_an_invalid_file() {
     assert_snapshot!("api_pipeline", pretty(&p));
     let (st, v) = api.json("POST", "/v1/pipeline/validate", VALID);
     assert_eq!((st, &v), (200, &cli_json(&wd, &["validate", "--json"])));
+    // Validating saves nothing: not even the posted pipeline.
+    let other = VALID.replace("hello", "other");
+    assert_eq!(api.call("POST", "/v1/pipeline/validate", &other).0, 200);
+    assert_eq!(
+        std::fs::read_to_string(wd.path().join("mallops.yaml")).unwrap(),
+        VALID
+    );
+    assert!(!wd.path().join(".mallops").exists());
     // JSON is YAML: the same pipeline as a JSON document.
     let doc = r#"{"version":1,"name":"hello","blocks":{"a":{"use":"core/noop"}}}"#;
     let (st, v) = api.json("POST", "/v1/pipeline/validate", doc);
@@ -369,6 +389,42 @@ fn read_endpoints_return_the_cli_json_for_a_valid_and_an_invalid_file() {
     let (st, e) = api.json("POST", "/v1/pipeline/validate", broken);
     assert_eq!(st, 422);
     assert_eq!(e["error"]["details"], cli["errors"]);
+
+    // A body that is not UTF-8 fails the parse like any broken YAML.
+    let (st, text) = api.call_bytes(
+        "POST",
+        "/v1/pipeline/validate",
+        b"version: 1\nname: \xff\xfe\n",
+    );
+    assert_eq!(st, 422, "{text}");
+    let e: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(e["error"]["code"], "pipeline_invalid");
+    assert_eq!(e["error"]["details"].as_array().unwrap().len(), 1);
+    api.stop();
+}
+
+#[test]
+fn unsupported_backends_are_report_errors_like_the_cli() {
+    let wd = WorkDir::new();
+    let api = spawn_read(&wd, &[]);
+    for section in ["store: { kind: s3 }", "lineage: [{ sink: kafka }]"] {
+        let yaml = format!("version: 1\nname: p\n{section}\nblocks:\n  a: {{ use: core/noop }}\n");
+        wd.write("mallops.yaml", &yaml);
+        let cli = cli_json(&wd, &["validate", "--json"]);
+        assert_eq!(cli["valid"], false, "{section}");
+        let (st, p) = api.json("GET", "/v1/pipeline", "");
+        assert_eq!(
+            (st, &p["errors"], &p["graph"]),
+            (200, &cli["errors"], &Value::Null)
+        );
+        assert_eq!(p["valid"], false);
+        let (st, e) = api.json("POST", "/v1/pipeline/validate", &yaml);
+        assert_eq!(
+            (st, &e["error"]["details"]),
+            (422, &cli["errors"]),
+            "{section}"
+        );
+    }
     api.stop();
 }
 

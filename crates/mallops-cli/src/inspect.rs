@@ -59,8 +59,8 @@ pub(crate) struct BlockReport {
 
 #[derive(Serialize)]
 pub(crate) struct ValidateError {
-    pub(crate) path: String,
-    pub(crate) message: String,
+    path: String,
+    message: String,
 }
 
 #[derive(Serialize)]
@@ -108,7 +108,7 @@ fn port_reports(ports: &[Port]) -> Vec<PortReport> {
 }
 
 /// The report errors of a failed load or check: every validation error, or the whole chain.
-pub(crate) fn validate_errors(e: &anyhow::Error) -> Vec<ValidateError> {
+fn validate_errors(e: &anyhow::Error) -> Vec<ValidateError> {
     match e.downcast_ref::<mallops_core::Error>() {
         Some(mallops_core::Error::Validation(errs)) => errs
             .iter()

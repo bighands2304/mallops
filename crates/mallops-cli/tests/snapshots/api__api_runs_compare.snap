@@ -1,0 +1,13 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: "redacted(&c, &[a, b])"
+---
+{
+  "a": "RUN0",
+  "artifacts": [],
+  "b": "RUN1",
+  "config": [],
+  "env": [],
+  "env_changed": [],
+  "metrics": []
+}

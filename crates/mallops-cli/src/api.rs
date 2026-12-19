@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use anyhow::Context as _;
 use axum::body::Bytes;
-use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, RawQuery, Request, State};
 use axum::http::uri::Authority;
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
@@ -20,14 +20,23 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use mallops_core::config::{PipelineConfig, pipeline_config_json_schema};
-use mallops_core::{Artifact, ArtifactId, Digest, EnvSecretProvider, SecretProvider as _};
+use mallops_core::{
+    Artifact, ArtifactId, ArtifactStore, Digest, EnvSecretProvider, SecretProvider as _,
+};
 use serde_json::{Value, json};
 
+use crate::deploy::{ListReport as DeployReport, list_report as deploy_report, state_dir};
 use crate::inspect::{
     BlockReport, GraphReport, ValidateError, ValidateReport, blocks_report, checked, graph_report,
     report,
 };
-use crate::run::{base_dir, open_existing_store};
+use crate::models::{ModelReport, list_report as models_report, show_report};
+use crate::run::{
+    base_dir, check_backends, events_source, open_existing_store, require_persistent,
+};
+use crate::runs::{
+    CompareReport, Run, RunRow, compare_report, list_report as runs_report, load_runs,
+};
 use crate::{load_str, shutdown_signal};
 
 /// Largest accepted request body (ADR-0014 D5).
@@ -192,6 +201,12 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/pipeline", get(pipeline))
         .route("/v1/pipeline/validate", post(validate))
         .route("/v1/artifacts/{id}", get(artifact))
+        .route("/v1/runs", get(runs_list))
+        .route("/v1/runs/compare", get(runs_compare))
+        .route("/v1/runs/{id}", get(run_show))
+        .route("/v1/models", get(models_list))
+        .route("/v1/models/{name}", get(model_show))
+        .route("/v1/deployments", get(deployments))
         .fallback(|| async {
             ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
         })
@@ -365,6 +380,230 @@ async fn artifact(
         Ok(None) => Err(not_found(&id, "no such artifact")),
         Err(e) => Err(ApiError::internal(e)),
     }
+}
+
+/// The config of the pipeline file for the registry endpoints, `${env:…}` read through
+/// [`env_lookup`]. With `literal_env` (runs) an unset variable stays `${env:NAME}`, like the
+/// CLI's `runs`; otherwise it is a `422 pipeline_invalid`. Never validated as a DAG, like the CLI.
+fn load_config(file: &Path, literal_env: bool) -> Result<PipelineConfig, ApiError> {
+    let src = String::from_utf8_lossy(&read_pipeline(file)?).into_owned();
+    let lookup = env_lookup(None);
+    let env = |n: &str| match lookup(n) {
+        None if literal_env => Some(format!("${{env:{n}}}")),
+        v => v,
+    };
+    PipelineConfig::from_yaml_str(&src, &file.display().to_string(), &env).map_err(|e| {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "pipeline_invalid",
+            e.to_string(),
+        )
+    })
+}
+
+/// The store of `cfg`: `None` if it is a local store that does not exist (never created here).
+fn open_read_store(
+    file: &Path,
+    cfg: &PipelineConfig,
+) -> Result<Option<Arc<dyn ArtifactStore>>, ApiError> {
+    let base = base_dir(file);
+    if cfg.store.kind == "local" && !base.join(&cfg.store.path).exists() {
+        return Ok(None);
+    }
+    open_existing_store(base, cfg)
+        .map(Some)
+        .map_err(ApiError::internal)
+}
+
+/// `422 store_not_persistent` for a memory store, with the CLI's message.
+fn persistent(cfg: &PipelineConfig, what: &str) -> Result<(), ApiError> {
+    require_persistent(cfg, what).map_err(|e| {
+        ApiError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "store_not_persistent",
+            e.to_string(),
+        )
+    })
+}
+
+/// Runs the future of an async store read on the blocking pool (the lineage sink is read with
+/// blocking I/O).
+async fn blocking_async<T: Send + 'static>(
+    f: impl Future<Output = Result<T, ApiError>> + Send + 'static,
+) -> Result<T, ApiError> {
+    let h = tokio::runtime::Handle::current();
+    blocking(move || h.block_on(f)).await?
+}
+
+/// Store and runs of the lineage; `None` if there is no store (no runs).
+async fn load_all_runs(
+    file: PathBuf,
+) -> Result<Option<(Arc<dyn ArtifactStore>, Vec<Run>)>, ApiError> {
+    blocking_async(async move {
+        let cfg = load_config(&file, true)?;
+        persistent(&cfg, "runs")?;
+        let source = events_source(&cfg, "runs").map_err(|e| {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "lineage_not_configured",
+                e.to_string(),
+            )
+        })?;
+        let Some(store) = open_read_store(&file, &cfg)? else {
+            return Ok(None);
+        };
+        let src = source.map(|p| base_dir(&file).join(p));
+        let (all, _) = load_runs(&*store, src.as_deref(), false)
+            .await
+            .map_err(ApiError::internal)?;
+        Ok(Some((store, all)))
+    })
+    .await
+}
+
+fn run_not_found(id: &str) -> ApiError {
+    ApiError::new(
+        StatusCode::NOT_FOUND,
+        "run_not_found",
+        format!("run not found: {id}"),
+    )
+}
+
+/// `GET /v1/runs`: the document of `runs list --json`.
+async fn runs_list(State(api): State<Arc<Api>>) -> Result<Json<Vec<RunRow>>, ApiError> {
+    let Some((store, all)) = load_all_runs(api.file.clone()).await? else {
+        return Ok(Json(Vec::new()));
+    };
+    Ok(Json(
+        runs_report(&*store, &all)
+            .await
+            .map_err(ApiError::internal)?,
+    ))
+}
+
+/// `GET /v1/runs/{id}`: the row of that run in `runs list --json`.
+async fn run_show(
+    State(api): State<Arc<Api>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<RunRow>, ApiError> {
+    let Some((store, all)) = load_all_runs(api.file.clone()).await? else {
+        return Err(run_not_found(&id));
+    };
+    let run = all
+        .iter()
+        .find(|r| r.id == id)
+        .ok_or_else(|| run_not_found(&id))?;
+    let mut rows = runs_report(&*store, std::slice::from_ref(run))
+        .await
+        .map_err(ApiError::internal)?;
+    Ok(Json(rows.remove(0)))
+}
+
+/// `GET /v1/runs/compare?a=&b=`: the document of `runs compare A B --json`.
+async fn runs_compare(
+    State(api): State<Arc<Api>>,
+    RawQuery(q): RawQuery,
+) -> Result<Json<CompareReport>, ApiError> {
+    let get = |k: &str| {
+        // ponytail: no percent-decoding, run ids are plain ULIDs; add if ids ever need it
+        let q = q.as_deref().unwrap_or_default();
+        q.split('&')
+            .filter_map(|kv| kv.split_once('='))
+            .find_map(|(n, v)| (n == k && !v.is_empty()).then_some(v))
+            .ok_or_else(|| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "missing_parameter",
+                    format!("query parameter `{k}` is required"),
+                )
+            })
+    };
+    let (a, b) = (get("a")?, get("b")?);
+    let Some((store, all)) = load_all_runs(api.file.clone()).await? else {
+        return Err(run_not_found(a));
+    };
+    for id in [a, b] {
+        if !all.iter().any(|r| r.id == *id) {
+            return Err(run_not_found(id));
+        }
+    }
+    Ok(Json(
+        compare_report(&*store, &all, a, b)
+            .await
+            .map_err(ApiError::internal)?,
+    ))
+}
+
+/// Store of the model registry; `None` if there is no store (no models).
+async fn open_models(file: PathBuf) -> Result<Option<Arc<dyn ArtifactStore>>, ApiError> {
+    blocking(move || {
+        let cfg = load_config(&file, false)?;
+        check_backends(&cfg).map_err(|e| {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "pipeline_invalid",
+                e.to_string(),
+            )
+        })?;
+        persistent(&cfg, "the model registry")?;
+        open_read_store(&file, &cfg)
+    })
+    .await?
+}
+
+/// `GET /v1/models`: the document of `models list --json`.
+async fn models_list(State(api): State<Arc<Api>>) -> Result<Json<Value>, ApiError> {
+    let report = match open_models(api.file.clone()).await? {
+        Some(store) => models_report(&*store).await.map_err(ApiError::internal)?,
+        None => return Ok(Json(json!({ "models": [] }))),
+    };
+    serde_json::to_value(report)
+        .map(Json)
+        .map_err(ApiError::internal)
+}
+
+/// `GET /v1/models/{name}`: the document of `models show NAME --json`.
+async fn model_show(
+    State(api): State<Arc<Api>>,
+    UrlPath(name): UrlPath<String>,
+) -> Result<Json<ModelReport>, ApiError> {
+    if let Err(e) = mallops_core::models::validate_name(&name) {
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_model_name",
+            e.to_string(),
+        ));
+    }
+    let not_found = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "model_not_found",
+            format!("model `{name}` not found"),
+        )
+    };
+    let Some(store) = open_models(api.file.clone()).await? else {
+        return Err(not_found());
+    };
+    match show_report(&*store, &name)
+        .await
+        .map_err(ApiError::internal)?
+    {
+        Some(m) => Ok(Json(m)),
+        None => Err(not_found()),
+    }
+}
+
+/// `GET /v1/deployments`: the document of `deploy list --json` (reads the state directory, not
+/// the pipeline file).
+async fn deployments(State(api): State<Arc<Api>>) -> Result<Json<DeployReport>, ApiError> {
+    let file = api.file.clone();
+    let dir = blocking(move || state_dir(&file))
+        .await?
+        .map_err(ApiError::internal)?;
+    deploy_report(&dir)
+        .await
+        .map(Json)
+        .map_err(ApiError::internal)
 }
 
 fn not_found(id: &ArtifactId, why: impl std::fmt::Display) -> ApiError {

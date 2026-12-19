@@ -1,0 +1,9 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: pretty(&m)
+---
+{
+  "models": [
+    "m"
+  ]
+}

@@ -737,6 +737,10 @@ fn runs_models_and_deployments_return_the_cli_json() {
         (404, "run_not_found".into())
     );
     assert_eq!(
+        error(&api, &format!("/v1/runs/compare?a=&b={b}")),
+        (400, "missing_parameter".into())
+    );
+    assert_eq!(
         error(&api, &format!("/v1/runs/compare?a={a}")),
         (400, "missing_parameter".into())
     );
@@ -753,6 +757,7 @@ fn runs_models_and_deployments_return_the_cli_json() {
     );
     assert!(out.status.success(), "{}", stderr(&out));
     let (st, m) = api.json("GET", "/v1/models", "");
+    assert_snapshot!("api_models_list", pretty(&m));
     assert_eq!(
         (st, &m),
         (200, &cli_json(&wd, &["models", "list", "--json"]))
@@ -794,6 +799,20 @@ fn runs_models_and_deployments_return_the_cli_json() {
     }
     let (_, text) = api.call("GET", "/v1/models", "");
     assert!(text.contains("needs a persistent store"), "{text}");
+    let cfg = |lineage: &str, store: &str| {
+        PLAIN.replace("lineage: [{ sink: json }]", &format!("{lineage}\n{store}"))
+    };
+    wd.write("mallops.yaml", &cfg("lineage: off", ""));
+    assert_eq!(
+        error(&api, "/v1/runs"),
+        (422, "lineage_not_configured".into())
+    );
+    wd.write(
+        "mallops.yaml",
+        &cfg("lineage: [{ sink: json }]", "store: { kind: s3 }"),
+    );
+    assert_eq!(error(&api, "/v1/runs"), (422, "pipeline_invalid".into()));
+    assert_eq!(error(&api, "/v1/runs/x"), (422, "pipeline_invalid".into()));
     wd.write("mallops.yaml", RUNS);
     let (st, text) = api.call("GET", "/v1/runs", "");
     assert_eq!(st, 200);

@@ -134,7 +134,7 @@ fn latest_run(doc: &serde_json::Value, package: &ArtifactId) -> Option<RunId> {
 }
 
 /// `mallops models list --json`.
-#[derive(Serialize)]
+#[derive(Serialize, Default)]
 pub(crate) struct ModelsListReport {
     /// Registered model names, sorted.
     models: Vec<String>,

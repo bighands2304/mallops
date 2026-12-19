@@ -1,0 +1,36 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: "redacted(&m, &[a, b])"
+---
+{
+  "history": [],
+  "name": "m",
+  "production": null,
+  "versions": [
+    {
+      "inputs": [
+        {
+          "id": "ID0",
+          "kind": "model"
+        },
+        {
+          "id": "ID1",
+          "kind": "transform"
+        },
+        {
+          "id": "ID2",
+          "kind": "features"
+        },
+        {
+          "id": "ID3",
+          "kind": "dataset"
+        }
+      ],
+      "number": 1,
+      "package": "ID4",
+      "registered_at": "TS",
+      "run": "RUN1",
+      "stage": null
+    }
+  ]
+}

@@ -1,0 +1,16 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: pretty(&d)
+---
+{
+  "deployments": [
+    {
+      "block": "std/deploy.local",
+      "endpoint": "http://127.0.0.1:1",
+      "name": "d",
+      "package": "p",
+      "pid": 2147483000,
+      "status": "stale"
+    }
+  ]
+}

@@ -585,3 +585,237 @@ fn env_references_never_read_secrets_or_variables_the_file_does_not_use() {
     }
     api.stop();
 }
+
+// ---- runs, models, deployments (issue #197) ----
+
+const PLAIN: &str = r#"version: 1
+name: api-197
+lineage: [{ sink: json }]
+blocks:
+  raw: { use: std/ingest.csv, with: { path: d.csv } }
+  features:
+    use: std/preprocess.tabular
+    in: { data: raw.dataset }
+    with: { target: y, steps: [ { split: { test: 0.25, seed: 1 } } ] }
+  model:
+    use: std/train.smartcore
+    in: { train: features.train }
+    with: { algorithm: logistic_regression, target: y }
+  package:
+    use: std/package
+    in: { model: model.model, preprocess: features.transform }
+"#;
+
+/// A file that reads a secret variable through `${env:…}`: the API must leave it literal.
+const RUNS: &str = concat!(
+    "version: 1\nname: api-197\nlineage: [{ sink: json }]\nblocks:\n",
+    "  tok: { use: core/noop, with: { note: \"${env:MALLOPS_SECRET_X_197}\" } }\n",
+);
+
+/// `Value` as pretty JSON with every id of `ids` and the timestamps replaced by a stable name.
+fn redacted(v: &Value, ids: &[&str]) -> String {
+    let mut text = pretty(v);
+    for (i, id) in ids.iter().enumerate() {
+        text = text.replace(id, &format!("RUN{i}"));
+    }
+    let re = text
+        .lines()
+        .map(|l| {
+            let t = l.trim_start();
+            match ["started_at", "registered_at", "at"]
+                .iter()
+                .find(|k| t.starts_with(&format!("\"{k}\": ")))
+            {
+                Some(k) => format!(
+                    "{}\"{k}\": \"TS\"{}",
+                    &l[..l.len() - t.len()],
+                    if l.ends_with(',') { "," } else { "" }
+                ),
+                None => l.to_owned(),
+            }
+        })
+        .collect::<Vec<_>>();
+    let text = re.join("\n");
+    // Content hashes (artifact ids) may differ between platforms: name them by first appearance.
+    let (mut out, mut seen, mut i) = (String::new(), Vec::new(), 0);
+    while i < text.len() {
+        let hex = text
+            .get(i..i + 64)
+            .filter(|h| h.bytes().all(|b| b.is_ascii_hexdigit()));
+        if let Some(h) = hex {
+            let n = seen.iter().position(|s| s == &h).unwrap_or_else(|| {
+                seen.push(h);
+                seen.len() - 1
+            });
+            out += &format!("ID{n}");
+            i += 64;
+        } else {
+            let c = text[i..].chars().next().unwrap();
+            out.push(c);
+            i += c.len_utf8();
+        }
+    }
+    out
+}
+
+fn error(api: &Api, path: &str) -> (u16, String) {
+    let (st, e) = api.json("GET", path, "");
+    (st, e["error"]["code"].as_str().unwrap().to_owned())
+}
+
+#[test]
+fn runs_models_and_deployments_return_the_cli_json() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", RUNS);
+    let api = spawn_read(&wd, &[("MALLOPS_SECRET_X_197", "never-leaked-197")]);
+
+    // No store yet: empty lists, 404 by id, and nothing is created.
+    assert_eq!(
+        api.json("GET", "/v1/runs", ""),
+        (200, serde_json::json!([]))
+    );
+    // Models never leave `${env:…}` unset (like `models` in the CLI): 422.
+    assert_eq!(error(&api, "/v1/models"), (422, "pipeline_invalid".into()));
+    let plain = PLAIN;
+    wd.write("d.csv", &common::csv_shift(0.0));
+    wd.write("mallops.yaml", plain);
+    assert_eq!(
+        api.json("GET", "/v1/models", ""),
+        (200, serde_json::json!({ "models": [] }))
+    );
+    assert_eq!(error(&api, "/v1/models/m"), (404, "model_not_found".into()));
+    wd.write("mallops.yaml", RUNS);
+    assert_eq!(
+        api.json("GET", "/v1/deployments", ""),
+        (200, serde_json::json!({ "deployments": [] }))
+    );
+    assert_eq!(error(&api, "/v1/runs/nope"), (404, "run_not_found".into()));
+    assert_eq!(
+        error(&api, "/v1/runs/compare?a=x&b=y"),
+        (404, "run_not_found".into())
+    );
+    assert!(!wd.path().join(".mallops").exists());
+
+    wd.write("mallops.yaml", plain);
+    for _ in 0..2 {
+        let out = run_cli(wd.path(), &["run"]);
+        assert!(out.status.success(), "{}", stderr(&out));
+    }
+    let latest = std::fs::read_to_string(wd.path().join(".mallops/meta/runs/latest.json")).unwrap();
+    let latest: Value = serde_json::from_str(&latest).unwrap();
+    let package = latest["outputs"]["package"]["package"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Runs: the file reads an unset variable, which stays literal for `runs`.
+    wd.write("mallops.yaml", RUNS);
+    let cli = cli_json(&wd, &["runs", "list", "--json"]);
+    let (st, list) = api.json("GET", "/v1/runs", "");
+    assert_eq!((st, &list), (200, &cli));
+    let rows = cli.as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    let (b, a) = (
+        rows[0]["run"].as_str().unwrap(),
+        rows[1]["run"].as_str().unwrap(),
+    );
+    let (st, row) = api.json("GET", &format!("/v1/runs/{a}"), "");
+    assert_eq!((st, &row), (200, &rows[1]));
+    let cmp = cli_json(&wd, &["runs", "compare", a, b, "--json"]);
+    let (st, c) = api.json("GET", &format!("/v1/runs/compare?a={a}&b={b}"), "");
+    assert_eq!((st, &c), (200, &cmp));
+    assert_snapshot!("api_runs_list", redacted(&list, &[a, b]));
+    assert_snapshot!("api_run", redacted(&row, &[a, b]));
+    assert_snapshot!("api_runs_compare", redacted(&c, &[a, b]));
+    assert_eq!(error(&api, "/v1/runs/nope"), (404, "run_not_found".into()));
+    assert_eq!(
+        error(&api, &format!("/v1/runs/compare?a={a}&b=nope")),
+        (404, "run_not_found".into())
+    );
+    assert_eq!(
+        error(&api, &format!("/v1/runs/compare?a=nope&b={b}")),
+        (404, "run_not_found".into())
+    );
+    assert_eq!(
+        error(&api, &format!("/v1/runs/compare?a=&b={b}")),
+        (400, "missing_parameter".into())
+    );
+    assert_eq!(
+        error(&api, &format!("/v1/runs/compare?a={a}")),
+        (400, "missing_parameter".into())
+    );
+    assert_eq!(
+        error(&api, "/v1/runs/compare"),
+        (400, "missing_parameter".into())
+    );
+
+    // Models.
+    wd.write("mallops.yaml", plain);
+    let out = run_cli(
+        wd.path(),
+        &["models", "register", "m", "--package", &package],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let (st, m) = api.json("GET", "/v1/models", "");
+    assert_snapshot!("api_models_list", pretty(&m));
+    assert_eq!(
+        (st, &m),
+        (200, &cli_json(&wd, &["models", "list", "--json"]))
+    );
+    let (st, m) = api.json("GET", "/v1/models/m", "");
+    assert_eq!(
+        (st, &m),
+        (200, &cli_json(&wd, &["models", "show", "m", "--json"]))
+    );
+    assert_snapshot!("api_model", redacted(&m, &[a, b]));
+    assert_eq!(
+        error(&api, "/v1/models/other"),
+        (404, "model_not_found".into())
+    );
+    assert_eq!(
+        error(&api, "/v1/models/..%2Fx"),
+        (400, "invalid_model_name".into())
+    );
+
+    // Deployments: the records of the state directory, not the pipeline file.
+    let rec = r#"{"target":"local","name":"d","package":"p","endpoint":"http://127.0.0.1:1","pid":2147483000}"#;
+    wd.write(".mallops-deploy/d.json", rec);
+    let cli = cli_json(&wd, &["deploy", "list", "--json"]);
+    let (st, d) = api.json("GET", "/v1/deployments", "");
+    assert_eq!((st, &d), (200, &cli));
+    assert_snapshot!("api_deployments", pretty(&d));
+
+    // A pipeline that fails to load: 422 where the CLI fails; secrets stay out of every body.
+    wd.write(
+        "mallops.yaml",
+        &PLAIN.replace("lineage: [{ sink: json }]", "store: { kind: memory }"),
+    );
+    for path in ["/v1/runs", "/v1/models"] {
+        assert_eq!(
+            error(&api, path),
+            (422, "store_not_persistent".into()),
+            "{path}"
+        );
+    }
+    let (_, text) = api.call("GET", "/v1/models", "");
+    assert!(text.contains("needs a persistent store"), "{text}");
+    let cfg = |lineage: &str, store: &str| {
+        PLAIN.replace("lineage: [{ sink: json }]", &format!("{lineage}\n{store}"))
+    };
+    wd.write("mallops.yaml", &cfg("lineage: off", ""));
+    assert_eq!(
+        error(&api, "/v1/runs"),
+        (422, "lineage_not_configured".into())
+    );
+    wd.write(
+        "mallops.yaml",
+        &cfg("lineage: [{ sink: json }]", "store: { kind: s3 }"),
+    );
+    assert_eq!(error(&api, "/v1/runs"), (422, "pipeline_invalid".into()));
+    assert_eq!(error(&api, "/v1/runs/x"), (422, "pipeline_invalid".into()));
+    wd.write("mallops.yaml", RUNS);
+    let (st, text) = api.call("GET", "/v1/runs", "");
+    assert_eq!(st, 200);
+    assert!(!text.contains("never-leaked-197"), "{text}");
+    api.stop();
+}

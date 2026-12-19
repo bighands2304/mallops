@@ -52,7 +52,7 @@ pub(crate) fn latest_package(
         .with_context(|| format!("invalid artifact id `{id}` in runs/latest.json"))
 }
 
-enum StoreKind {
+pub(crate) enum StoreKind {
     Local,
     Memory,
     /// Remote object store addressed by a URL in `store.path` (`s3://`, `gs://`, `az://`).
@@ -60,7 +60,7 @@ enum StoreKind {
     Object,
 }
 
-fn parse_store_kind(kind: &str) -> anyhow::Result<StoreKind> {
+pub(crate) fn parse_store_kind(kind: &str) -> anyhow::Result<StoreKind> {
     match kind {
         "local" => Ok(StoreKind::Local),
         "memory" => Ok(StoreKind::Memory),

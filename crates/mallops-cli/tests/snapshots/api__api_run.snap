@@ -1,0 +1,12 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: "redacted(&row, &[a, b])"
+---
+{
+  "env": {},
+  "metrics": {},
+  "pipeline": "api-197",
+  "run": "RUN0",
+  "started_at": "TS",
+  "status": "succeeded"
+}

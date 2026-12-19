@@ -529,3 +529,59 @@ fn secret_values_never_appear_in_a_response() {
     let (_, out, err) = api.stop();
     assert!(!out.contains(SECRET) && !err.contains(SECRET), "{out}{err}");
 }
+
+#[test]
+fn env_references_never_read_secrets_or_variables_the_file_does_not_use() {
+    let secrets = [
+        ("MALLOPS_SECRET_TOK", "uniq-196-env-secret"),
+        ("mallops_secret_tok", "uniq-196-lower-secret"),
+        ("OTHER_196", "uniq-196-other-var"),
+    ];
+    let wd = WorkDir::new();
+    let used = "version: 1\nname: p\nblocks:\n  a:\n    use: core/noop\n    with:\n      note: ${env:USED_196}\n";
+    wd.write("mallops.yaml", used);
+    let mut env = vec![("USED_196", "uniq-196-used")];
+    env.extend(secrets);
+    let api = spawn_read(&wd, &env);
+    let join = |name: &str| {
+        format!(
+            "version: 1\nname: probe\nblocks:\n  j:\n    use: std/join\n    with:\n      \
+             on: [\"${{env:{name}}}\", \"${{env:{name}}}\"]\n"
+        )
+    };
+    let leak = |text: &str| secrets.iter().any(|(_, v)| text.contains(v));
+
+    // A name the file does not use, or a secret in any case: 422, no value in the answer.
+    for name in [
+        "MALLOPS_SECRET_TOK",
+        "mallops_secret_tok",
+        "OTHER_196",
+        "UNSET_196",
+    ] {
+        let (st, text) = api.call("POST", "/v1/pipeline/validate", &join(name));
+        assert_eq!(st, 422, "{name}: {text}");
+        assert!(
+            text.contains("pipeline_invalid") && !leak(&text),
+            "{name}: {text}"
+        );
+    }
+    // A variable the file reads still resolves in the body.
+    let body = used.replace("${env:USED_196}", "${env:USED_196}-x");
+    assert_eq!(api.call("POST", "/v1/pipeline/validate", &body).0, 200);
+    let (st, p) = api.json("GET", "/v1/pipeline", "");
+    assert_eq!((st, p["valid"].as_bool()), (200, Some(true)));
+
+    // On-disk files that read a secret: not resolved by the other endpoints either.
+    let zeros = "0".repeat(64);
+    for name in ["MALLOPS_SECRET_TOK", "mallops_secret_tok"] {
+        wd.write("mallops.yaml", &join(name));
+        for path in ["/v1/pipeline".to_owned(), format!("/v1/artifacts/{zeros}")] {
+            let (st, text) = api.call("GET", &path, "");
+            assert!(st == 200 || st == 422, "{path}: {st} {text}");
+            assert!(!leak(&text), "{name} {path}: {text}");
+        }
+        let (_, text) = api.call("POST", "/v1/pipeline/validate", &join(name));
+        assert!(!leak(&text), "{name}: {text}");
+    }
+    api.stop();
+}

@@ -4,6 +4,8 @@
 //! The read endpoints (schema, blocks, pipeline, validate, artifacts) reuse the `inspect` reports
 //! of the CLI, so both print the same documents.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use mallops_core::config::pipeline_config_json_schema;
+use mallops_core::config::{PipelineConfig, pipeline_config_json_schema};
 use mallops_core::{Artifact, ArtifactId, Digest, EnvSecretProvider, SecretProvider as _};
 use serde_json::{Value, json};
 
@@ -236,6 +238,32 @@ fn read_pipeline(file: &Path) -> Result<Vec<u8>, ApiError> {
     })
 }
 
+/// `${env:NAME}` lookup of the API: never a `MALLOPS_SECRET_*` variable (case-insensitive, like
+/// `run`'s `used_env`), and with `allowed` only those names.
+fn env_lookup(allowed: Option<&BTreeSet<String>>) -> impl Fn(&str) -> Option<String> {
+    move |n| {
+        let secret = n.to_ascii_uppercase().starts_with("MALLOPS_SECRET_");
+        if secret || allowed.is_some_and(|a| !a.contains(n)) {
+            return None;
+        }
+        std::env::var(n).ok()
+    }
+}
+
+/// The `${env:NAME}` names the pipeline file reads (none if it does not parse).
+fn file_env_names(file: &Path) -> BTreeSet<String> {
+    let names = RefCell::new(BTreeSet::new());
+    if let Ok(bytes) = std::fs::read(file) {
+        let src = String::from_utf8_lossy(&bytes);
+        let record = |n: &str| {
+            names.borrow_mut().insert(n.to_owned());
+            Some(String::new())
+        };
+        let _ = PipelineConfig::from_yaml_str(&src, "", &record);
+    }
+    names.into_inner()
+}
+
 /// `GET /v1/schema`: the JSON Schema of `mallops.yaml`.
 async fn schema() -> Json<Value> {
     Json(pipeline_config_json_schema())
@@ -268,7 +296,7 @@ async fn pipeline(State(api): State<Arc<Api>>) -> Result<Json<PipelineReport>, A
     blocking(move || {
         let bytes = read_pipeline(&file)?;
         let source = String::from_utf8_lossy(&bytes).into_owned();
-        let (graph, errors) = match checked(load_str(&source, &file)) {
+        let (graph, errors) = match checked(load_str(&source, &file, &env_lookup(None))) {
             Ok(p) => (Some(graph_report(&p)), Vec::new()),
             Err(errors) => (None, errors),
         };
@@ -292,7 +320,9 @@ async fn validate(
     let file = api.file.clone();
     let rep = blocking(move || {
         let src = String::from_utf8_lossy(&body);
-        report(checked(load_str(&src, &file)).map(drop))
+        // The body is client input: it may read only the variables the file already reads.
+        let allowed = file_env_names(&file);
+        report(checked(load_str(&src, &file, &env_lookup(Some(&allowed)))).map(drop))
     })
     .await?;
     if rep.valid {
@@ -318,7 +348,7 @@ async fn artifact(
     let file = api.file.clone();
     let store = blocking(move || {
         let src = String::from_utf8_lossy(&read_pipeline(&file)?).into_owned();
-        let p = checked(load_str(&src, &file)).map_err(ApiError::invalid)?;
+        let p = checked(load_str(&src, &file, &env_lookup(None))).map_err(ApiError::invalid)?;
         let base = base_dir(&file);
         // A local store that does not exist has no artifacts: never created here.
         open_existing_store(base, p.config()).map_err(|e| {

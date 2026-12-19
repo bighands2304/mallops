@@ -143,10 +143,14 @@ pub(crate) fn load(file: &Path) -> anyhow::Result<ValidatedPipeline> {
     validate_config(file, config)
 }
 
-/// Like [`load`] for the text `src` of `file` (JSON is YAML too): errors are named after `file`.
-pub(crate) fn load_str(src: &str, file: &Path) -> anyhow::Result<ValidatedPipeline> {
-    let origin = file.display().to_string();
-    let config = PipelineConfig::from_yaml_str(src, &origin, &|n| std::env::var(n).ok())?;
+/// Like [`load`] for the text `src` of `file` (JSON is YAML too), with `${env:…}` read through
+/// `env`: errors are named after `file`.
+pub(crate) fn load_str(
+    src: &str,
+    file: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<ValidatedPipeline> {
+    let config = PipelineConfig::from_yaml_str(src, &file.display().to_string(), env)?;
     validate_config(file, config)
 }
 

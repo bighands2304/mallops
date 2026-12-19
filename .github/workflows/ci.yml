@@ -151,6 +151,11 @@ jobs:
           languages: rust, actions
           build-mode: none
           queries: security-and-quality
+          # Integration tests print HTTP responses from local test servers in assert
+          # messages: rust/log-injection false positives. Unit tests in src/ stay scanned.
+          config: |
+            paths-ignore:
+              - crates/*/tests
       - uses: github/codeql-action/analyze@1bd86f2fdb4b86187fa4059f16f31a3202acc9ea # v4.39.4
         with:
           output: sarif-results

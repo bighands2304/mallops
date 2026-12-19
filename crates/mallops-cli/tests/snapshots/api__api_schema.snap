@@ -1,0 +1,233 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: pretty(&schema)
+---
+{
+  "$defs": {
+    "BlockConfig": {
+      "additionalProperties": false,
+      "description": "One block of the batch DAG (`blocks.<id>`).",
+      "properties": {
+        "cache": {
+          "default": null,
+          "description": "`cache: false` bypasses caching; `None` means the default.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "in": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "default": {},
+          "description": "Input wiring: port name to `<block>.<output>` (`in:`).",
+          "type": "object"
+        },
+        "seed": {
+          "default": null,
+          "description": "Optional seed for deterministic blocks.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "use": {
+          "description": "Block reference (`use:`).",
+          "type": "string"
+        },
+        "with": {
+          "default": null,
+          "description": "Block-specific configuration (`with:`)."
+        }
+      },
+      "required": [
+        "use"
+      ],
+      "type": "object"
+    },
+    "LineageConfig": {
+      "anyOf": [
+        {
+          "const": "off"
+        },
+        {
+          "items": {
+            "$ref": "#/$defs/LineageSinkConfig"
+          },
+          "type": "array"
+        }
+      ],
+      "description": "`off` or a list of lineage sinks"
+    },
+    "LineageSinkConfig": {
+      "additionalProperties": false,
+      "description": "One lineage sink (`- sink: json`).",
+      "properties": {
+        "sink": {
+          "description": "Sink name (`json`, `openlineage`, ...).",
+          "type": "string"
+        },
+        "with": {
+          "default": null,
+          "description": "Sink-specific configuration."
+        }
+      },
+      "required": [
+        "sink"
+      ],
+      "type": "object"
+    },
+    "RegisterConfig": {
+      "additionalProperties": false,
+      "description": "Registration of the `serve.package` package in the model registry after a successful run.",
+      "properties": {
+        "model": {
+          "description": "Registry model name the package is registered under.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "model"
+      ],
+      "type": "object"
+    },
+    "ServeConfig": {
+      "additionalProperties": false,
+      "description": "Serving settings read by `mallops serve` (not a DAG node).",
+      "properties": {
+        "host": {
+          "default": "127.0.0.1",
+          "description": "Bind host (default `127.0.0.1`).",
+          "type": "string"
+        },
+        "package": {
+          "description": "Package reference, `<block>.<output>`.",
+          "type": "string"
+        },
+        "port": {
+          "default": 8080,
+          "description": "Bind port (default `8080`).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "transport": {
+          "$ref": "#/$defs/Transport",
+          "default": "http",
+          "description": "Wire protocol (default `http`)."
+        }
+      },
+      "required": [
+        "package"
+      ],
+      "type": "object"
+    },
+    "StoreConfig": {
+      "additionalProperties": false,
+      "description": "Artifact store settings (`store:`); defaults to a local store at `./.mallops`.",
+      "properties": {
+        "kind": {
+          "default": "local",
+          "description": "Store kind (`local`, `memory`, `object`, ...).",
+          "type": "string"
+        },
+        "path": {
+          "default": "./.mallops",
+          "description": "Store location: a directory for `local`, a URL (`s3://bucket/prefix`, ...) for `object`.",
+          "type": "string"
+        }
+      },
+      "type": "object"
+    },
+    "Transport": {
+      "description": "Wire protocol of `mallops serve`: one per process.",
+      "oneOf": [
+        {
+          "const": "http",
+          "description": "HTTP/1.1 with JSON bodies (`POST /predict`).",
+          "type": "string"
+        },
+        {
+          "const": "grpc",
+          "description": "gRPC (`mallops.v1.Predictor/Predict`) with the standard `grpc.health.v1.Health` service.",
+          "type": "string"
+        }
+      ]
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Typed `mallops.yaml`.",
+  "properties": {
+    "blocks": {
+      "additionalProperties": {
+        "$ref": "#/$defs/BlockConfig"
+      },
+      "description": "Blocks of the batch DAG, by id.",
+      "type": "object"
+    },
+    "lineage": {
+      "$ref": "#/$defs/LineageConfig",
+      "default": [
+        {
+          "sink": "json",
+          "with": null
+        }
+      ],
+      "description": "Lineage sinks."
+    },
+    "name": {
+      "description": "Pipeline name.",
+      "type": "string"
+    },
+    "register": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/RegisterConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional post-run registration of the served package (needs `serve:`)."
+    },
+    "serve": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ServeConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional serving section."
+    },
+    "store": {
+      "$ref": "#/$defs/StoreConfig",
+      "default": {
+        "kind": "local",
+        "path": "./.mallops"
+      },
+      "description": "Artifact store."
+    },
+    "version": {
+      "description": "Schema version.",
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    }
+  },
+  "required": [
+    "version",
+    "name",
+    "blocks"
+  ],
+  "title": "PipelineConfig",
+  "type": "object"
+}

@@ -1,23 +1,34 @@
-//! `mallops api`: HTTP control API for one pipeline (ADR-0014 D1, D5; issue #195).
+//! `mallops api`: HTTP control API for one pipeline (ADR-0014; issues #195, #196).
 //!
 //! Every request goes through, outermost first: `Host` check → CORS → bearer token → body size.
+//! The read endpoints (schema, blocks, pipeline, validate, artifacts) reuse the `inspect` reports
+//! of the CLI, so both print the same documents.
 
+use std::cell::RefCell;
+use std::collections::BTreeSet;
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::Context as _;
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::body::Bytes;
+use axum::extract::{DefaultBodyLimit, Path as UrlPath, Request, State};
 use axum::http::uri::Authority;
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
-use mallops_core::{Digest, EnvSecretProvider, SecretProvider as _};
-use serde_json::json;
+use mallops_core::config::{PipelineConfig, pipeline_config_json_schema};
+use mallops_core::{Artifact, ArtifactId, Digest, EnvSecretProvider, SecretProvider as _};
+use serde_json::{Value, json};
 
-use crate::shutdown_signal;
+use crate::inspect::{
+    BlockReport, GraphReport, ValidateError, ValidateReport, blocks_report, checked, graph_report,
+    report,
+};
+use crate::run::{base_dir, open_existing_store};
+use crate::{load_str, shutdown_signal};
 
 /// Largest accepted request body (ADR-0014 D5).
 const MAX_BODY: usize = 1 << 20;
@@ -44,10 +55,9 @@ pub(crate) struct Args {
     cors_origins: Vec<String>,
 }
 
-/// State shared by the middleware.
+/// State shared by the middleware and the handlers.
 struct Api {
     /// The pipeline file this process serves.
-    #[expect(dead_code, reason = "read by the pipeline and run endpoints (#192)")]
     file: PathBuf,
     /// BLAKE3 of the bearer token.
     token: Digest,
@@ -63,6 +73,7 @@ pub(crate) struct ApiError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    details: Vec<ValidateError>,
 }
 
 impl ApiError {
@@ -71,15 +82,31 @@ impl ApiError {
             status,
             code,
             message: message.into(),
+            details: Vec::new(),
         }
+    }
+
+    /// `422 pipeline_invalid` with the validation errors as `details`.
+    fn invalid(details: Vec<ValidateError>) -> Self {
+        let mut e = Self::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "pipeline_invalid",
+            "the pipeline is invalid",
+        );
+        e.details = details;
+        e
+    }
+
+    fn internal(e: impl std::fmt::Display) -> Self {
+        Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal", e.to_string())
     }
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        // ponytail: `details` is always empty until validation errors fill it (#192).
-        let body =
-            json!({ "error": { "code": self.code, "message": self.message, "details": [] } });
+        let body = json!({
+            "error": { "code": self.code, "message": self.message, "details": self.details }
+        });
         let mut r = (self.status, Json(body)).into_response();
         if self.status == StatusCode::UNAUTHORIZED {
             r.headers_mut()
@@ -158,8 +185,13 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
 }
 
 fn router(state: Arc<Api>) -> Router {
-    let routes = Router::new()
+    let routes: Router<Arc<Api>> = Router::new()
         .route("/v1/health", get(health))
+        .route("/v1/schema", get(schema))
+        .route("/v1/blocks", get(blocks))
+        .route("/v1/pipeline", get(pipeline))
+        .route("/v1/pipeline/validate", post(validate))
+        .route("/v1/artifacts/{id}", get(artifact))
         .fallback(|| async {
             ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
         })
@@ -167,7 +199,7 @@ fn router(state: Arc<Api>) -> Router {
             let msg = "method not allowed on this endpoint";
             ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", msg)
         });
-    limit_body(routes)
+    limit_body(routes.with_state(Arc::clone(&state)))
         .layer(from_fn_with_state(Arc::clone(&state), auth))
         .layer(from_fn_with_state(Arc::clone(&state), cors))
         .layer(from_fn_with_state(state, check_host))
@@ -183,6 +215,161 @@ fn limit_body(routes: Router) -> Router {
 
 async fn health() -> Json<serde_json::Value> {
     Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
+}
+
+/// Runs blocking work (files, registry, store) off the async runtime.
+async fn blocking<T: Send + 'static>(
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(ApiError::internal)
+}
+
+/// The bytes of the pipeline file: `404 pipeline_not_found` if it does not exist.
+fn read_pipeline(file: &Path) -> Result<Vec<u8>, ApiError> {
+    std::fs::read(file).map_err(|e| {
+        let msg = format!("{}: {e}", file.display());
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ApiError::new(StatusCode::NOT_FOUND, "pipeline_not_found", msg)
+        } else {
+            ApiError::internal(msg)
+        }
+    })
+}
+
+/// `${env:NAME}` lookup of the API: never a `MALLOPS_SECRET_*` variable (case-insensitive, like
+/// `run`'s `used_env`), and with `allowed` only those names.
+fn env_lookup(allowed: Option<&BTreeSet<String>>) -> impl Fn(&str) -> Option<String> {
+    move |n| {
+        let secret = n.to_ascii_uppercase().starts_with("MALLOPS_SECRET_");
+        if secret || allowed.is_some_and(|a| !a.contains(n)) {
+            return None;
+        }
+        std::env::var(n).ok()
+    }
+}
+
+/// The `${env:NAME}` names the pipeline file reads (none if it does not parse).
+fn file_env_names(file: &Path) -> BTreeSet<String> {
+    let names = RefCell::new(BTreeSet::new());
+    if let Ok(bytes) = std::fs::read(file) {
+        let src = String::from_utf8_lossy(&bytes);
+        let record = |n: &str| {
+            names.borrow_mut().insert(n.to_owned());
+            Some(String::new())
+        };
+        let _ = PipelineConfig::from_yaml_str(&src, "", &record);
+    }
+    names.into_inner()
+}
+
+/// `GET /v1/schema`: the JSON Schema of `mallops.yaml`.
+async fn schema() -> Json<Value> {
+    Json(pipeline_config_json_schema())
+}
+
+/// `GET /v1/blocks`: the document of `blocks list --json`.
+async fn blocks() -> Result<Json<Vec<BlockReport>>, ApiError> {
+    // No I/O: the registry is built in memory.
+    let reg = crate::registry().map_err(ApiError::internal)?;
+    Ok(Json(blocks_report(&reg.list())))
+}
+
+/// `GET /v1/pipeline`.
+#[derive(serde::Serialize)]
+struct PipelineReport {
+    /// The file as written (`${env:…}`/`${secret:…}` literal).
+    source: String,
+    /// BLAKE3 of the file bytes.
+    hash: String,
+    valid: bool,
+    /// The `graph --format json` document; `null` when invalid.
+    graph: Option<GraphReport>,
+    errors: Vec<ValidateError>,
+}
+
+/// `GET /v1/pipeline`: the file plus its hash, validity, graph and errors. `200` even when
+/// invalid (an editor needs the text to fix it).
+async fn pipeline(State(api): State<Arc<Api>>) -> Result<Json<PipelineReport>, ApiError> {
+    let file = api.file.clone();
+    blocking(move || {
+        let bytes = read_pipeline(&file)?;
+        let source = String::from_utf8_lossy(&bytes).into_owned();
+        let (graph, errors) = match checked(load_str(&source, &file, &env_lookup(None))) {
+            Ok(p) => (Some(graph_report(&p)), Vec::new()),
+            Err(errors) => (None, errors),
+        };
+        Ok(Json(PipelineReport {
+            source,
+            hash: Digest::hash(&bytes).to_hex(),
+            valid: graph.is_some(),
+            graph,
+            errors,
+        }))
+    })
+    .await?
+}
+
+/// `POST /v1/pipeline/validate`: validates the JSON or YAML body like `mallops validate`,
+/// saving nothing. A body that is not UTF-8 fails the parse (`422`).
+async fn validate(
+    State(api): State<Arc<Api>>,
+    body: Bytes,
+) -> Result<Json<ValidateReport>, ApiError> {
+    let file = api.file.clone();
+    let rep = blocking(move || {
+        let src = String::from_utf8_lossy(&body);
+        // The body is client input: it may read only the variables the file already reads.
+        let allowed = file_env_names(&file);
+        report(checked(load_str(&src, &file, &env_lookup(Some(&allowed)))).map(drop))
+    })
+    .await?;
+    if rep.valid {
+        Ok(Json(rep))
+    } else {
+        Err(ApiError::invalid(rep.errors))
+    }
+}
+
+/// `GET /v1/artifacts/{id}`: id and manifest (parents included), never the payload.
+async fn artifact(
+    State(api): State<Arc<Api>>,
+    UrlPath(id): UrlPath<String>,
+) -> Result<Json<Artifact>, ApiError> {
+    let Ok(id) = id.parse::<ArtifactId>() else {
+        let msg = format!("invalid artifact id `{id}`");
+        return Err(ApiError::new(
+            StatusCode::BAD_REQUEST,
+            "invalid_artifact_id",
+            msg,
+        ));
+    };
+    let file = api.file.clone();
+    let store = blocking(move || {
+        let src = String::from_utf8_lossy(&read_pipeline(&file)?).into_owned();
+        let p = checked(load_str(&src, &file, &env_lookup(None))).map_err(ApiError::invalid)?;
+        let base = base_dir(&file);
+        // A local store that does not exist has no artifacts: never created here.
+        open_existing_store(base, p.config()).map_err(|e| {
+            if p.config().store.kind == "local" && !base.join(&p.config().store.path).exists() {
+                not_found(&id, "no store")
+            } else {
+                ApiError::internal(e)
+            }
+        })
+    })
+    .await??;
+    match store.get(&id).await {
+        Ok(Some(a)) => Ok(Json(a)),
+        Ok(None) => Err(not_found(&id, "no such artifact")),
+        Err(e) => Err(ApiError::internal(e)),
+    }
+}
+
+fn not_found(id: &ArtifactId, why: impl std::fmt::Display) -> ApiError {
+    let msg = format!("artifact {id}: {why}");
+    ApiError::new(StatusCode::NOT_FOUND, "artifact_not_found", msg)
 }
 
 /// `Host` allowlist against DNS rebinding: `400 host_not_allowed` otherwise.

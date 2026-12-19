@@ -140,6 +140,21 @@ pub(crate) fn registry_with(
 /// Parses `file` (with `${env:…}` interpolation) and validates it against [`registry_with`].
 pub(crate) fn load(file: &Path) -> anyhow::Result<ValidatedPipeline> {
     let config = PipelineConfig::from_yaml_file(file, &|n| std::env::var(n).ok())?;
+    validate_config(file, config)
+}
+
+/// Like [`load`] for the text `src` of `file` (JSON is YAML too), with `${env:…}` read through
+/// `env`: errors are named after `file`.
+pub(crate) fn load_str(
+    src: &str,
+    file: &Path,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> anyhow::Result<ValidatedPipeline> {
+    let config = PipelineConfig::from_yaml_str(src, &file.display().to_string(), env)?;
+    validate_config(file, config)
+}
+
+fn validate_config(file: &Path, config: PipelineConfig) -> anyhow::Result<ValidatedPipeline> {
     let registry = registry_with(Some((file, &config)))?;
     Ok(config.validate(&registry)?)
 }

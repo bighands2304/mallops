@@ -1,4 +1,4 @@
-//! `mallops api`: HTTP control API for one pipeline (ADR-0014; issues #195, #196, #197).
+//! `mallops api`: HTTP control API for one pipeline (ADR-0014; issues #195, #196, #197, #198).
 //!
 //! Every request goes through, outermost first: `Host` check → CORS → bearer token → body size.
 //! The read endpoints (schema, blocks, pipeline, validate, artifacts, runs, models, deployments)
@@ -249,8 +249,7 @@ fn limit_body(routes: Router) -> Router {
 
 /// Unknown path: the static client (`GET`/`HEAD` outside `/v1`, with `--static-dir`) or `404`.
 async fn fallback(State(api): State<Arc<Api>>, req: Request) -> Response {
-    if is_static(&api, &req) {
-        let root = api.static_dir.clone().unwrap_or_default();
+    if let Some(root) = api.static_dir.clone().filter(|_| is_static(&api, &req)) {
         let path = req.uri().path().to_owned();
         return match blocking(move || static_file(&root, &path)).await {
             Ok(Some((ct, bytes))) => ([(header::CONTENT_TYPE, ct)], bytes).into_response(),
@@ -277,8 +276,11 @@ fn percent_decode(s: &str) -> Option<String> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' {
-            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
-            out.push(u8::from_str_radix(h, 16).ok()?);
+            let h = b.get(i + 1..i + 3)?;
+            if !h.iter().all(u8::is_ascii_hexdigit) {
+                return None;
+            }
+            out.push(u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()?);
             i += 3;
         } else {
             out.push(b[i]);
@@ -293,40 +295,42 @@ fn percent_decode(s: &str) -> Option<String> {
 fn static_file(root: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
     let rel = percent_decode(path)?;
     let rel = Path::new(rel.trim_start_matches('/'));
-    let clean = !rel.to_string_lossy().contains(['\\', '\0'])
-        && rel
-            .components()
-            .all(|c| matches!(c, std::path::Component::Normal(_)));
-    if !clean {
-        return None;
-    }
-    let inside = |p: PathBuf| {
-        p.canonicalize()
-            .ok()
-            .filter(|p| p.starts_with(root) && p.is_file())
-    };
-    let file = inside(root.join(rel));
-    if file.is_none()
-        && root
-            .join(rel)
-            .canonicalize()
-            .is_ok_and(|p| !p.starts_with(root))
+    if !rel
+        .components()
+        .all(|c| matches!(c, std::path::Component::Normal(_)))
     {
         return None;
     }
-    let file = file.or_else(|| inside(root.join("index.html")))?;
-    let ct = match file.extension().and_then(|e| e.to_str()) {
-        Some("html") => "text/html; charset=utf-8",
-        Some("js" | "mjs") => "text/javascript; charset=utf-8",
-        Some("css") => "text/css; charset=utf-8",
-        Some("json" | "map") => "application/json",
-        Some("svg") => "image/svg+xml",
-        Some("png") => "image/png",
-        Some("jpg") => "image/jpeg",
-        Some("ico") => "image/x-icon",
-        Some("wasm") => "application/wasm",
-        Some("txt") => "text/plain; charset=utf-8",
-        Some("woff2") => "font/woff2",
+    let full = root.join(rel);
+    // The first existing ancestor decides: anything resolving outside `root` (a symlink to an
+    // outside directory included, existing target or not) is a 404.
+    let real = full
+        .ancestors()
+        .find_map(|a| a.canonicalize().ok().map(|c| (a, c)))?;
+    if !real.1.starts_with(root) {
+        return None;
+    }
+    let file = if real.0 == full && real.1.is_file() {
+        real.1
+    } else {
+        let index = root.join("index.html").canonicalize().ok()?;
+        (index.starts_with(root) && index.is_file()).then_some(index)?
+    };
+    let ext = file.extension()?.to_str()?.to_ascii_lowercase();
+    // ponytail: small table; an unknown extension is octet-stream, add on request.
+    let ct = match ext.as_str() {
+        "html" => "text/html; charset=utf-8",
+        "js" | "mjs" => "text/javascript; charset=utf-8",
+        "css" => "text/css; charset=utf-8",
+        "json" | "map" => "application/json",
+        "svg" => "image/svg+xml",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "ico" => "image/x-icon",
+        "wasm" => "application/wasm",
+        "txt" => "text/plain; charset=utf-8",
+        "woff2" => "font/woff2",
         _ => "application/octet-stream",
     };
     Some((ct, std::fs::read(file).ok()?))
@@ -770,19 +774,20 @@ async fn cors(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response
 
 /// `Authorization: Bearer <token>` on every request (scheme case-insensitive, RFC 7235).
 async fn auth(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response {
-    let ok = is_static(&api, &req)
-        || req
-            .headers()
-            .get(header::AUTHORIZATION)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.split_once(' '))
-            .is_some_and(|(scheme, t)| {
-                // Constant time over the digests (`Digest`'s `==` stops at the first difference).
-                let (got, want) = (Digest::hash(t.as_bytes()), api.token);
-                let diff = got.as_bytes().iter().zip(want.as_bytes());
-                scheme.eq_ignore_ascii_case("bearer")
-                    && diff.fold(0, |acc, (a, b)| acc | (a ^ b)) == 0
-            });
+    if is_static(&api, &req) {
+        return next.run(req).await;
+    }
+    let ok = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split_once(' '))
+        .is_some_and(|(scheme, t)| {
+            // Constant time over the digests (`Digest`'s `==` stops at the first difference).
+            let (got, want) = (Digest::hash(t.as_bytes()), api.token);
+            let diff = got.as_bytes().iter().zip(want.as_bytes());
+            scheme.eq_ignore_ascii_case("bearer") && diff.fold(0, |acc, (a, b)| acc | (a ^ b)) == 0
+        });
     if !ok {
         let msg = "missing or invalid bearer token";
         return ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", msg).into_response();

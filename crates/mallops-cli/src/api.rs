@@ -63,6 +63,9 @@ pub(crate) struct Args {
     /// `*`). Repeatable.
     #[arg(long = "cors-origin", value_name = "ORIGIN")]
     cors_origins: Vec<String>,
+    /// Serve a static client from `DIR` at `/` (ADR-0014 D6).
+    #[arg(long, value_name = "DIR")]
+    static_dir: Option<PathBuf>,
 }
 
 /// State shared by the middleware and the handlers.
@@ -76,6 +79,8 @@ struct Api {
     /// The address the listener is bound to.
     local: IpAddr,
     cors_origins: Vec<String>,
+    /// Canonical `--static-dir`.
+    static_dir: Option<PathBuf>,
 }
 
 /// The one error type of the API: `{"error": {"code", "message", "details"}}` (ADR-0014 D3).
@@ -136,6 +141,20 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
              (no `*`, `null`, spaces or trailing `/`)"
         );
     }
+    let static_dir = match &args.static_dir {
+        Some(d) => {
+            let c = d
+                .canonicalize()
+                .with_context(|| format!("--static-dir {}", d.display()))?;
+            anyhow::ensure!(
+                c.is_dir(),
+                "--static-dir {} is not a directory",
+                d.display()
+            );
+            Some(c)
+        }
+        None => None,
+    };
     let (token, generated) = match &args.token_secret {
         Some(name) => {
             let secret = EnvSecretProvider.get(name)?;
@@ -186,6 +205,7 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             host: host.to_owned(),
             local: local.ip(),
             cors_origins: args.cors_origins.clone(),
+            static_dir,
         });
         axum::serve(listener, router(state))
             .with_graceful_shutdown(shutdown)
@@ -208,9 +228,7 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/models", get(models_list))
         .route("/v1/models/{name}", get(model_show))
         .route("/v1/deployments", get(deployments))
-        .fallback(|| async {
-            ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint")
-        })
+        .fallback(fallback)
         .method_not_allowed_fallback(|| async {
             let msg = "method not allowed on this endpoint";
             ApiError::new(StatusCode::METHOD_NOT_ALLOWED, "method_not_allowed", msg)
@@ -227,6 +245,91 @@ fn limit_body(routes: Router) -> Router {
     routes
         .layer(from_fn(body_limit))
         .layer(DefaultBodyLimit::max(MAX_BODY))
+}
+
+/// Unknown path: the static client (`GET`/`HEAD` outside `/v1`, with `--static-dir`) or `404`.
+async fn fallback(State(api): State<Arc<Api>>, req: Request) -> Response {
+    if is_static(&api, &req) {
+        let root = api.static_dir.clone().unwrap_or_default();
+        let path = req.uri().path().to_owned();
+        return match blocking(move || static_file(&root, &path)).await {
+            Ok(Some((ct, bytes))) => ([(header::CONTENT_TYPE, ct)], bytes).into_response(),
+            Ok(None) => StatusCode::NOT_FOUND.into_response(),
+            Err(e) => e.into_response(),
+        };
+    }
+    ApiError::new(StatusCode::NOT_FOUND, "not_found", "no such endpoint").into_response()
+}
+
+/// Whether `req` is served from `--static-dir`, without token: `GET`/`HEAD` outside `/v1`.
+fn is_static(api: &Api, req: &Request) -> bool {
+    let p = req.uri().path();
+    api.static_dir.is_some()
+        && matches!(*req.method(), Method::GET | Method::HEAD)
+        && p != "/v1"
+        && !p.starts_with("/v1/")
+}
+
+/// Decodes `%XX` in a URL path; `None` if the result is not UTF-8.
+fn percent_decode(s: &str) -> Option<String> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let h = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(h, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// The file of URL `path` under canonical `root` and its `Content-Type`: a missing file or a
+/// directory falls back to `index.html`; `None` for a path that leaves `root` or no `index.html`.
+fn static_file(root: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
+    let rel = percent_decode(path)?;
+    let rel = Path::new(rel.trim_start_matches('/'));
+    let clean = !rel.to_string_lossy().contains(['\\', '\0'])
+        && rel
+            .components()
+            .all(|c| matches!(c, std::path::Component::Normal(_)));
+    if !clean {
+        return None;
+    }
+    let inside = |p: PathBuf| {
+        p.canonicalize()
+            .ok()
+            .filter(|p| p.starts_with(root) && p.is_file())
+    };
+    let file = inside(root.join(rel));
+    if file.is_none()
+        && root
+            .join(rel)
+            .canonicalize()
+            .is_ok_and(|p| !p.starts_with(root))
+    {
+        return None;
+    }
+    let file = file.or_else(|| inside(root.join("index.html")))?;
+    let ct = match file.extension().and_then(|e| e.to_str()) {
+        Some("html") => "text/html; charset=utf-8",
+        Some("js" | "mjs") => "text/javascript; charset=utf-8",
+        Some("css") => "text/css; charset=utf-8",
+        Some("json" | "map") => "application/json",
+        Some("svg") => "image/svg+xml",
+        Some("png") => "image/png",
+        Some("jpg") => "image/jpeg",
+        Some("ico") => "image/x-icon",
+        Some("wasm") => "application/wasm",
+        Some("txt") => "text/plain; charset=utf-8",
+        Some("woff2") => "font/woff2",
+        _ => "application/octet-stream",
+    };
+    Some((ct, std::fs::read(file).ok()?))
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -667,17 +770,19 @@ async fn cors(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response
 
 /// `Authorization: Bearer <token>` on every request (scheme case-insensitive, RFC 7235).
 async fn auth(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response {
-    let ok = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|v| v.split_once(' '))
-        .is_some_and(|(scheme, t)| {
-            // Constant time over the digests (`Digest`'s `==` stops at the first difference).
-            let (got, want) = (Digest::hash(t.as_bytes()), api.token);
-            let diff = got.as_bytes().iter().zip(want.as_bytes());
-            scheme.eq_ignore_ascii_case("bearer") && diff.fold(0, |acc, (a, b)| acc | (a ^ b)) == 0
-        });
+    let ok = is_static(&api, &req)
+        || req
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.split_once(' '))
+            .is_some_and(|(scheme, t)| {
+                // Constant time over the digests (`Digest`'s `==` stops at the first difference).
+                let (got, want) = (Digest::hash(t.as_bytes()), api.token);
+                let diff = got.as_bytes().iter().zip(want.as_bytes());
+                scheme.eq_ignore_ascii_case("bearer")
+                    && diff.fold(0, |acc, (a, b)| acc | (a ^ b)) == 0
+            });
     if !ok {
         let msg = "missing or invalid bearer token";
         return ApiError::new(StatusCode::UNAUTHORIZED, "unauthorized", msg).into_response();

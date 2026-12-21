@@ -980,7 +980,8 @@ fn schema_api_is_snapshotted_and_every_endpoint_needs_the_token() {
             .as_str()
             .unwrap()
             .replace("{id}", "x")
-            .replace("{name}", "x");
+            .replace("{name}", "x")
+            .replace("{n}", "1");
         let res = api.req(e["method"].as_str().unwrap(), &path, "");
         assert_eq!(status(&res), "401", "{path}: {res}");
     }
@@ -1238,5 +1239,70 @@ fn register_and_promote_are_visible_through_the_model_endpoint_and_stop_needs_a_
         code(&post("/v1/deployments/BAD!/stop", "")),
         (400, "invalid_deployment_name".into())
     );
+    api.stop();
+}
+
+#[test]
+fn put_pipeline_reads_only_the_variables_the_file_uses_and_never_secrets() {
+    let secrets = [
+        ("MALLOPS_SECRET_TOK", "uniq-200-env-secret"),
+        ("OTHER_200", "uniq-200-other-var"),
+    ];
+    let wd = WorkDir::new();
+    let used = "version: 1\nname: p\nblocks:\n  a:\n    use: core/noop\n    with:\n      note: ${env:USED_200}\n";
+    let file = wd.write("mallops.yaml", used);
+    let api = {
+        let mut env = vec![
+            ("MALLOPS_SECRET_API_TOKEN", TOKEN),
+            ("USED_200", "uniq-200-used"),
+        ];
+        env.extend(secrets);
+        spawn(&wd, &["--token-secret", "API_TOKEN", "--allow-write"], &env)
+    };
+    let hash = |api: &Api| {
+        api.json("GET", "/v1/pipeline", "").1["hash"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let put = |body: &str| {
+        let h = format!("If-Match: {}\r\n", hash(&api));
+        api.call_with("PUT", "/v1/pipeline", &h, body.as_bytes())
+    };
+    let join = |name: &str| {
+        format!(
+            "version: 1\nname: probe\nblocks:\n  j:\n    use: std/join\n    with:\n      \
+             on: [\"${{env:{name}}}\", \"${{env:{name}}}\"]\n"
+        )
+    };
+    for name in ["MALLOPS_SECRET_TOK", "OTHER_200", "UNSET_200"] {
+        let (st, text) = put(&join(name));
+        assert_eq!(st, 422, "{name}: {text}");
+        assert!(text.contains("pipeline_invalid"), "{name}: {text}");
+        assert!(
+            secrets.iter().all(|(_, v)| !text.contains(v)),
+            "{name}: {text}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), used);
+    }
+    let body = used.replace("${env:USED_200}", "${env:USED_200}-x");
+    let (st, text) = put(&body);
+    assert_eq!(st, 200, "{text}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+    api.stop();
+}
+
+#[test]
+fn stopping_a_stale_deployment_removes_its_record() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let rec = r#"{"target":"local","name":"d","package":"p","endpoint":"http://127.0.0.1:1","pid":2147483000}"#;
+    let record = wd.write(".mallops-deploy/d.json", rec);
+    let api = spawn_write(&wd);
+    let (st, v) = api.json("POST", "/v1/deployments/d/stop", "");
+    assert_eq!((st, v["name"].as_str()), (200, Some("d")), "{v}");
+    assert!(!record.exists());
+    assert_snapshot!("api_deployment_stop", pretty(&v));
+    assert_eq!(api.json("POST", "/v1/deployments/d/stop", "").0, 404);
     api.stop();
 }

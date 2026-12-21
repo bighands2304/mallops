@@ -1,0 +1,8 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: pretty(&v)
+---
+{
+  "name": "d",
+  "note": "d: not running (record removed)"
+}

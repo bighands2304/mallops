@@ -869,6 +869,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#write-endpoints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write endpoints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1737,6 +1748,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#write-endpoints" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Write endpoints
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1823,7 +1845,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <tr>
 <td><code>--allow-write</code></td>
 <td>off</td>
-<td>enable write endpoints (none yet)</td>
+<td>enable the write endpoints (without it they answer <code>403 write_disabled</code>)</td>
 </tr>
 <tr>
 <td><code>--cors-origin ORIGIN</code></td>
@@ -1847,7 +1869,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <li>Request bodies are limited to 1 MiB. Secrets are never resolved: <code>${secret:…}</code> stays literal in responses.</li>
 </ul>
 <h2 id="endpoints">Endpoints<a class="headerlink" href="#endpoints" title="Permanent link">&para;</a></h2>
-<p>All <code>GET</code> unless noted, JSON in and out, under <code>/v1</code>.</p>
+<p>All <code>GET</code> unless noted (writes below), JSON in and out, under <code>/v1</code>.</p>
 <table>
 <thead>
 <tr>
@@ -1931,6 +1953,48 @@ when <code>MALLOPS_SECRET_&lt;NAME&gt;</code> exists and is not empty. The respo
 <span class="p">}</span>
 </code></pre></div>
 <p><code>response</code> is a JSON Schema or a <code>$ref</code> into <code>$defs</code>.</p>
+<h2 id="write-endpoints">Write endpoints<a class="headerlink" href="#write-endpoints" title="Permanent link">&para;</a></h2>
+<p>Need <code>--allow-write</code>. Edit the pipeline safely: read the <code>hash</code>, send it back as <code>If-Match</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="nv">H</span><span class="o">=</span><span class="k">$(</span>curl<span class="w"> </span>-s<span class="w"> </span>localhost:7700/v1/pipeline<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span>.hash<span class="k">)</span>
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span>localhost:7700/v1/pipeline<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"If-Match: </span><span class="nv">$H</span><span class="s2">"</span><span class="w"> </span>--data-binary<span class="w"> </span>@mallops.yaml
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:7700/v1/models/churn/versions<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{"package":"&lt;id&gt;"}'</span>
+<span class="c1"># {"name":"churn","version":3,"package":"&lt;id&gt;","run":"01J…"}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Endpoint</th>
+<th>Body</th>
+<th>Answers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>PUT /v1/pipeline</code></td>
+<td>YAML or JSON config; header <code>If-Match: &lt;hash&gt;</code></td>
+<td><code>200</code>, the new <code>GET /v1/pipeline</code> document</td>
+</tr>
+<tr>
+<td><code>POST /v1/models/{name}/versions</code></td>
+<td><code>{"package"?, "run"?}</code>, as <code>models register</code></td>
+<td><code>201 {name, version, package, run?}</code></td>
+</tr>
+<tr>
+<td><code>POST /v1/models/{name}/versions/{n}/stage</code></td>
+<td><code>{"stage"}</code>: <code>staging</code>, <code>production</code> or <code>archived</code></td>
+<td><code>200</code>, as <code>GET /v1/models/{name}</code></td>
+</tr>
+<tr>
+<td><code>POST /v1/deployments/{name}/stop</code></td>
+<td>none</td>
+<td><code>200 {name, note}</code></td>
+</tr>
+</tbody>
+</table>
+<p><code>PUT /v1/pipeline</code> checks the body like <code>POST /v1/pipeline/validate</code> (<code>${env:…}</code> only for variables the current file
+already uses) and replaces the file atomically; an invalid body leaves it byte-identical. Without <code>If-Match</code> it is
+<code>400 if_match_required</code>; if the file changed since that hash, <code>409 pipeline_changed</code>. Edits made outside the API between
+the check and the replacement are not detected.</p>
 <h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
 <p>Every error has the same shape; <code>details</code> is a list (empty unless noted):</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"code"</span><span class="p">:</span><span class="w"> </span><span class="s2">"run_not_found"</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"run not found: 01J…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"details"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
@@ -1945,7 +2009,7 @@ when <code>MALLOPS_SECRET_&lt;NAME&gt;</code> exists and is not empty. The respo
 <tbody>
 <tr>
 <td><code>400</code></td>
-<td><code>host_not_allowed</code>, <code>invalid_artifact_id</code>, <code>missing_parameter</code>, <code>invalid_model_name</code></td>
+<td><code>host_not_allowed</code>, <code>invalid_artifact_id</code>, <code>missing_parameter</code>, <code>invalid_model_name</code>, <code>if_match_required</code>, <code>invalid_body</code>, <code>invalid_run_id</code>, <code>invalid_version</code>, <code>invalid_stage</code>, <code>invalid_deployment_name</code></td>
 </tr>
 <tr>
 <td><code>401</code></td>
@@ -1957,11 +2021,15 @@ when <code>MALLOPS_SECRET_&lt;NAME&gt;</code> exists and is not empty. The respo
 </tr>
 <tr>
 <td><code>404</code></td>
-<td><code>not_found</code> (no such endpoint), <code>pipeline_not_found</code>, <code>artifact_not_found</code>, <code>run_not_found</code>, <code>model_not_found</code></td>
+<td><code>not_found</code> (no such endpoint), <code>pipeline_not_found</code>, <code>artifact_not_found</code>, <code>run_not_found</code>, <code>model_not_found</code>, <code>package_not_found</code>, <code>version_not_found</code>, <code>deployment_not_found</code></td>
 </tr>
 <tr>
 <td><code>405</code></td>
 <td><code>method_not_allowed</code></td>
+</tr>
+<tr>
+<td><code>409</code></td>
+<td><code>pipeline_changed</code>, <code>version_exists</code> (another register took the number: retry)</td>
 </tr>
 <tr>
 <td><code>413</code></td>
@@ -1969,7 +2037,7 @@ when <code>MALLOPS_SECRET_&lt;NAME&gt;</code> exists and is not empty. The respo
 </tr>
 <tr>
 <td><code>422</code></td>
-<td><code>pipeline_invalid</code>, <code>store_not_persistent</code>, <code>lineage_not_configured</code></td>
+<td><code>pipeline_invalid</code>, <code>store_not_persistent</code>, <code>lineage_not_configured</code>, <code>package_unresolved</code></td>
 </tr>
 <tr>
 <td><code>500</code></td>

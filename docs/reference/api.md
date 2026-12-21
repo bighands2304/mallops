@@ -57,8 +57,20 @@ All `GET` unless noted, JSON in and out, under `/v1`.
 | `/v1/models` | registered models |
 | `/v1/models/{name}` | one model with its versions |
 | `/v1/deployments` | deployment records |
+| `/v1/secrets` | the secrets the pipeline refers to: name, `set`, where used (never a value) |
 
 `/v1/runs*` needs a persistent store and a lineage sink of kind `json` or `sqlite`; models need a persistent store.
+
+### `GET /v1/secrets`
+
+Names and status only, sorted by name; `used_by` lists the config paths (array indexes as `.0`) that use the secret. A
+reference is a `${secret:NAME}` in any string of `blocks.*.with` or `lineage.*.with`, or a secret name in a top-level
+`with` field `auth_secret`, `auth_token_secret`, `api_key_secret`, `token_secret` or `secrets` (a list). `set` is `true`
+when `MALLOPS_SECRET_<NAME>` exists and is not empty. The response never has a value, a length or a hash.
+
+```json
+[{ "name": "TOK", "set": true, "used_by": ["blocks.train.with.token", "lineage.1.with.auth_token_secret"] }]
+```
 
 ### `GET /v1/schema/api`
 

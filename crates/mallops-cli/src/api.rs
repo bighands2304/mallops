@@ -5,7 +5,7 @@
 //! reuse the reports of the CLI `--json` commands, so both print the same documents.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,7 +19,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use mallops_core::config::{PipelineConfig, pipeline_config_json_schema};
+use mallops_core::config::{LineageConfig, PipelineConfig, pipeline_config_json_schema};
 use mallops_core::{
     Artifact, ArtifactId, ArtifactStore, Digest, EnvSecretProvider, SecretProvider as _,
 };
@@ -248,6 +248,7 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/models", get(models_list))
         .route("/v1/models/{name}", get(model_show))
         .route("/v1/deployments", get(deployments))
+        .route("/v1/secrets", get(secrets))
         .fallback(fallback)
         .method_not_allowed_fallback(|| async {
             let msg = "method not allowed on this endpoint";
@@ -464,6 +465,7 @@ fn api_schema_doc() -> Value {
         ep("GET", "/v1/models", g.subschema_for::<ModelsListReport>()),
         ep("GET", "/v1/models/{name}", g.subschema_for::<ModelReport>()),
         ep("GET", "/v1/deployments", g.subschema_for::<DeployReport>()),
+        ep("GET", "/v1/secrets", g.subschema_for::<Vec<SecretRow>>()),
     ];
     let error = g.subschema_for::<ErrorBody>();
     json!({
@@ -772,6 +774,119 @@ async fn deployments(State(api): State<Arc<Api>>) -> Result<Json<DeployReport>, 
     .map(Json)
 }
 
+/// One secret the pipeline refers to (`GET /v1/secrets`). Never a value, a length or a hash.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct SecretRow {
+    /// Secret name (`TOK` for `${secret:TOK}`).
+    name: String,
+    /// Whether the provider has a non-empty value (`MALLOPS_SECRET_<NAME>`).
+    set: bool,
+    /// Dotted config paths that use it (array indexes as `.0`), sorted.
+    used_by: Vec<String>,
+}
+
+/// `with` fields whose value is a secret NAME (string) or a list of names (`secrets`).
+// ponytail: fixed field list; upgrade: blocks declare their secret fields (needs an ADR)
+const SECRET_NAME_FIELDS: [&str; 5] = [
+    "auth_secret",
+    "auth_token_secret",
+    "api_key_secret",
+    "token_secret",
+    "secrets",
+];
+
+/// Adds every `${secret:NAME}` found in the strings of `v` (at `path`) to `refs`.
+fn scan_secret_refs(v: &Value, path: &str, refs: &mut BTreeMap<String, BTreeSet<String>>) {
+    match v {
+        Value::String(s) => {
+            for part in s.split("${secret:").skip(1) {
+                if let Some((name, _)) = part.split_once('}')
+                    && is_secret_name(name)
+                {
+                    refs.entry(name.to_owned())
+                        .or_default()
+                        .insert(path.to_owned());
+                }
+            }
+        }
+        Value::Array(a) => {
+            for (i, x) in a.iter().enumerate() {
+                scan_secret_refs(x, &format!("{path}.{i}"), refs);
+            }
+        }
+        Value::Object(m) => {
+            for (k, x) in m {
+                scan_secret_refs(x, &format!("{path}.{k}"), refs);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_secret_name(s: &str) -> bool {
+    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// The secrets the `with` of `path` refers to: `${secret:…}` anywhere, plus the names in
+/// [`SECRET_NAME_FIELDS`].
+fn collect_with(with: &Value, path: &str, refs: &mut BTreeMap<String, BTreeSet<String>>) {
+    scan_secret_refs(with, path, refs);
+    for f in SECRET_NAME_FIELDS {
+        let at = format!("{path}.{f}");
+        let names: Vec<(String, &str)> = match with.get(f) {
+            Some(Value::String(s)) => vec![(at, s)],
+            Some(Value::Array(a)) => a
+                .iter()
+                .enumerate()
+                .filter_map(|(i, x)| Some((format!("{at}.{i}"), x.as_str()?)))
+                .collect(),
+            _ => continue,
+        };
+        for (p, n) in names {
+            if is_secret_name(n) {
+                refs.entry(n.to_owned()).or_default().insert(p);
+            }
+        }
+    }
+}
+
+/// The rows of `GET /v1/secrets` for `cfg`, sorted by name; `is_set` says whether a name has a
+/// non-empty value.
+fn secrets_report(cfg: &PipelineConfig, is_set: impl Fn(&str) -> bool) -> Vec<SecretRow> {
+    let mut refs = BTreeMap::new();
+    for (id, b) in &cfg.blocks {
+        collect_with(&b.with, &format!("blocks.{id}.with"), &mut refs);
+    }
+    if let LineageConfig::Sinks(sinks) = &cfg.lineage {
+        for (i, s) in sinks.iter().enumerate() {
+            collect_with(&s.with, &format!("lineage.{i}.with"), &mut refs);
+        }
+    }
+    refs.into_iter()
+        .map(|(name, used)| SecretRow {
+            set: is_set(&name),
+            name,
+            used_by: used.into_iter().collect(),
+        })
+        .collect()
+}
+
+/// `GET /v1/secrets`: names and status of the secrets the pipeline refers to, read from the
+/// literal config (nothing is resolved); never a value (ADR-0007 D7, ADR-0014 D5).
+async fn secrets(State(api): State<Arc<Api>>) -> Result<Json<Vec<SecretRow>>, ApiError> {
+    let file = api.file.clone();
+    blocking(move || {
+        let cfg = load_config(&file, true)?;
+        let is_set = |n: &str| {
+            EnvSecretProvider
+                .get(n)
+                .is_ok_and(|s| !s.expose().is_empty())
+        };
+        Ok(Json(secrets_report(&cfg, is_set)))
+    })
+    .await?
+}
+
 fn not_found(id: &ArtifactId, why: impl std::fmt::Display) -> ApiError {
     let msg = format!("artifact {id}: {why}");
     ApiError::new(StatusCode::NOT_FOUND, "artifact_not_found", msg)
@@ -1052,5 +1167,37 @@ mod tests {
         let res = call(app, req);
         assert!(res.starts_with("HTTP/1.1 413 "), "{res}");
         assert!(res.contains(r#""code":"payload_too_large""#), "{res}");
+    }
+
+    #[test]
+    fn secret_refs_are_collected_from_with_and_lineage() {
+        let yaml = "version: 1\nname: p\nlineage:\n  - sink: json\n  - sink: x\n    with: { api_key_secret: K, n: [\"a ${secret:K}\"] }\n\
+                    blocks:\n  b:\n    use: core/noop\n    with:\n      h: [\"${secret:A}-${secret:B}\", { t: \"${secret:A}\" }]\n      secrets: [B, \"bad name\"]\n      auth_secret: A\n";
+        let cfg = PipelineConfig::from_yaml_str(yaml, "t", &|_| None).unwrap();
+        let rows = secrets_report(&cfg, |n| n == "A");
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.set, r.used_by.join(",")))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "A",
+                    true,
+                    "blocks.b.with.auth_secret,blocks.b.with.h.0,blocks.b.with.h.1.t".to_owned()
+                ),
+                (
+                    "B",
+                    false,
+                    "blocks.b.with.h.0,blocks.b.with.secrets.0".to_owned()
+                ),
+                (
+                    "K",
+                    false,
+                    "lineage.1.with.api_key_secret,lineage.1.with.n.0".to_owned()
+                ),
+            ]
+        );
     }
 }

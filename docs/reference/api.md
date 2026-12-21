@@ -69,7 +69,7 @@ reference is a `${secret:NAME}` in any string of `blocks.*.with` or `lineage.*.w
 when `MALLOPS_SECRET_<NAME>` exists and is not empty. The response never has a value, a length or a hash.
 
 ```json
-[{ "name": "TOK", "set": true, "used_by": ["blocks.train.with.token", "lineage.1.with.auth_token_secret"] }]
+[{ "name": "TOK", "set": true, "used_by": ["blocks.train.with.token", "lineage.1.with.api_key_secret"] }]
 ```
 
 ### `GET /v1/schema/api`

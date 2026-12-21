@@ -1,7 +1,7 @@
-//! `mallops api`: HTTP control API for one pipeline (ADR-0014; issues #195, #196, #197, #198).
+//! `mallops api`: HTTP control API for one pipeline (ADR-0014; issues #195, #196, #197, #198, #229).
 //!
 //! Every request goes through, outermost first: `Host` check → CORS → bearer token → body size.
-//! The read endpoints (schema, blocks, pipeline, validate, artifacts, runs, models, deployments)
+//! The read endpoints (schema, blocks, pipeline, validate, artifacts, runs, models, deployments, secrets)
 //! reuse the reports of the CLI `--json` commands, so both print the same documents.
 
 use std::cell::RefCell;

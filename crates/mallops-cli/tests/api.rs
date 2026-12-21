@@ -972,7 +972,7 @@ fn schema_api_is_snapshotted_and_every_endpoint_needs_the_token() {
 #[test]
 fn secrets_report_names_and_status_never_values() {
     const VALUE: &str = "uniq-229-secret-value";
-    let yaml = "version: 1\nname: s\nlineage:\n  - sink: json\n  - sink: openlineage\n    with: { auth_token_secret: SET_ONE }\n\
+    let yaml = "version: 1\nname: s\nlineage:\n  - sink: json\n  - sink: openlineage\n    with: { api_key_secret: SET_ONE }\n\
                 blocks:\n  train:\n    use: core/noop\n    with:\n      token: ${secret:SET_ONE}\n      \
                 headers: [\"Bearer ${secret:EMPTY_ONE}:${secret:SET_ONE}\", { k: \"${secret:MISSING_ONE}\" }]\n      secrets: [MISSING_ONE]\n      note: ${env:EVIL_229}\n";
     let wd = WorkDir::new();

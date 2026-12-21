@@ -65,7 +65,7 @@ All `GET` unless noted, JSON in and out, under `/v1`.
 ```json
 {
   "version": "v1",
-  "endpoints": [{ "method": "GET", "path": "/v1/runs", "response": { "$ref": "#/$defs/RunsReport" } }],
+  "endpoints": [{ "method": "GET", "path": "/v1/models", "response": { "$ref": "#/$defs/ModelsListReport" } }],
   "error": { "$ref": "#/$defs/ErrorBody" },
   "$defs": { "...": "..." }
 }
@@ -78,7 +78,7 @@ All `GET` unless noted, JSON in and out, under `/v1`.
 Every error has the same shape; `details` is a list (empty unless noted):
 
 ```json
-{ "error": { "code": "run_not_found", "message": "no run `01J…`", "details": [] } }
+{ "error": { "code": "run_not_found", "message": "run not found: 01J…", "details": [] } }
 ```
 
 | Status | `code` |

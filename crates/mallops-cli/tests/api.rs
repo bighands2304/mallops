@@ -964,4 +964,5 @@ fn schema_api_is_snapshotted_and_every_endpoint_needs_the_token() {
         let res = api.req(e["method"].as_str().unwrap(), &path, "");
         assert_eq!(status(&res), "401", "{path}: {res}");
     }
+    api.stop();
 }

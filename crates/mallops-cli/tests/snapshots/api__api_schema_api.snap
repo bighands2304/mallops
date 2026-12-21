@@ -706,6 +706,32 @@ expression: pretty(&doc)
       ],
       "type": "object"
     },
+    "SecretRow": {
+      "description": "One secret the pipeline refers to (`GET /v1/secrets`). Never a value, a length or a hash.",
+      "properties": {
+        "name": {
+          "description": "Secret name (`TOK` for `${secret:TOK}`).",
+          "type": "string"
+        },
+        "set": {
+          "description": "Whether the provider has a non-empty value (`MALLOPS_SECRET_<NAME>`).",
+          "type": "boolean"
+        },
+        "used_by": {
+          "description": "Dotted config paths that use it (array indexes as `.0`), sorted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "set",
+        "used_by"
+      ],
+      "type": "object"
+    },
     "Status": {
       "description": "Whether a listed deployment is still up.",
       "oneOf": [
@@ -895,6 +921,16 @@ expression: pretty(&doc)
       "path": "/v1/deployments",
       "response": {
         "$ref": "#/$defs/ListReport"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/secrets",
+      "response": {
+        "items": {
+          "$ref": "#/$defs/SecretRow"
+        },
+        "type": "array"
       }
     }
   ],

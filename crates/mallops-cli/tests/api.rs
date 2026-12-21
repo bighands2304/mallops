@@ -968,3 +968,45 @@ fn schema_api_is_snapshotted_and_every_endpoint_needs_the_token() {
     }
     api.stop();
 }
+
+#[test]
+fn secrets_report_names_and_status_never_values() {
+    const VALUE: &str = "uniq-229-secret-value";
+    let yaml = "version: 1\nname: s\nlineage:\n  - sink: json\n  - sink: openlineage\n    with: { api_key_secret: SET_ONE }\n\
+                blocks:\n  train:\n    use: core/noop\n    with:\n      token: ${secret:SET_ONE}\n      \
+                headers: [\"Bearer ${secret:EMPTY_ONE}:${secret:SET_ONE}\", { k: \"${secret:MISSING_ONE}\" }]\n      secrets: [MISSING_ONE]\n      note: ${env:EVIL_229}\n";
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", yaml);
+    let env = [
+        ("MALLOPS_SECRET_SET_ONE", VALUE),
+        ("MALLOPS_SECRET_EMPTY_ONE", ""),
+        // An env value that looks like a reference is never read: EVIL must not show up.
+        ("EVIL_229", "${secret:EVIL}"),
+    ];
+    let api = spawn_read(&wd, &env);
+    let (st, text) = api.call("GET", "/v1/secrets", "");
+    assert!(!text.contains("EVIL"), "{text}");
+    assert_eq!(st, 200, "{text}");
+    assert!(!text.contains(VALUE), "{text}");
+    let v: Value = serde_json::from_str(&text).unwrap();
+    let set: Vec<_> = v
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["name"].as_str().unwrap(), r["set"].as_bool().unwrap()))
+        .collect();
+    assert_eq!(
+        set,
+        [
+            ("EMPTY_ONE", false),
+            ("MISSING_ONE", false),
+            ("SET_ONE", true)
+        ]
+    );
+    assert_snapshot!("api_secrets", pretty(&v));
+    let (ok, out, err) = api.stop();
+    assert!(
+        ok && !out.contains(VALUE) && !err.contains(VALUE),
+        "{out}{err}"
+    );
+}

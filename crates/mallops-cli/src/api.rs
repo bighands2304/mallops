@@ -795,17 +795,24 @@ const SECRET_NAME_FIELDS: [&str; 5] = [
     "secrets",
 ];
 
+type Refs = BTreeMap<String, BTreeSet<String>>;
+
+/// Records that `path` uses the secret `name`, if it is a valid name.
+fn add(refs: &mut Refs, name: &str, path: &str) {
+    if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
+        refs.entry(name.to_owned())
+            .or_default()
+            .insert(path.to_owned());
+    }
+}
+
 /// Adds every `${secret:NAME}` found in the strings of `v` (at `path`) to `refs`.
-fn scan_secret_refs(v: &Value, path: &str, refs: &mut BTreeMap<String, BTreeSet<String>>) {
+fn scan_secret_refs(v: &Value, path: &str, refs: &mut Refs) {
     match v {
         Value::String(s) => {
             for part in s.split("${secret:").skip(1) {
-                if let Some((name, _)) = part.split_once('}')
-                    && is_secret_name(name)
-                {
-                    refs.entry(name.to_owned())
-                        .or_default()
-                        .insert(path.to_owned());
+                if let Some((name, _)) = part.split_once('}') {
+                    add(refs, name, path);
                 }
             }
         }
@@ -823,29 +830,20 @@ fn scan_secret_refs(v: &Value, path: &str, refs: &mut BTreeMap<String, BTreeSet<
     }
 }
 
-fn is_secret_name(s: &str) -> bool {
-    !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
 /// The secrets the `with` of `path` refers to: `${secret:…}` anywhere, plus the names in
 /// [`SECRET_NAME_FIELDS`].
-fn collect_with(with: &Value, path: &str, refs: &mut BTreeMap<String, BTreeSet<String>>) {
+fn collect_with(with: &Value, path: &str, refs: &mut Refs) {
     scan_secret_refs(with, path, refs);
     for f in SECRET_NAME_FIELDS {
         let at = format!("{path}.{f}");
-        let names: Vec<(String, &str)> = match with.get(f) {
-            Some(Value::String(s)) => vec![(at, s)],
-            Some(Value::Array(a)) => a
-                .iter()
-                .enumerate()
-                .filter_map(|(i, x)| Some((format!("{at}.{i}"), x.as_str()?)))
-                .collect(),
-            _ => continue,
-        };
-        for (p, n) in names {
-            if is_secret_name(n) {
-                refs.entry(n.to_owned()).or_default().insert(p);
+        match with.get(f) {
+            Some(Value::String(s)) => add(refs, s, &at),
+            Some(Value::Array(a)) => {
+                for (i, x) in a.iter().enumerate() {
+                    add(refs, x.as_str().unwrap_or(""), &format!("{at}.{i}"));
+                }
             }
+            _ => {}
         }
     }
 }
@@ -877,7 +875,8 @@ async fn secrets(State(api): State<Arc<Api>>) -> Result<Json<Vec<SecretRow>>, Ap
     let file = api.file.clone();
     blocking(move || {
         // The report depends only on the file: no variable is ever read, `${env:…}` stays literal.
-        let src = String::from_utf8_lossy(&read_pipeline(&file)?).into_owned();
+        let bytes = read_pipeline(&file)?;
+        let src = String::from_utf8_lossy(&bytes);
         let literal = |n: &str| Some(format!("${{env:{n}}}"));
         let cfg = PipelineConfig::from_yaml_str(&src, &file.display().to_string(), &literal)
             .map_err(|e| unprocessable("pipeline_invalid", e))?;

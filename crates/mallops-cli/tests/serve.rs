@@ -105,7 +105,7 @@ fn serve_e2e_health_sighup_sigterm() {
     let run = run_cli(wd.path(), &["run"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let (mut child, id, addr) = common::spawn_serve(wd.path());
+    let (mut child, id, addr) = common::spawn_serve(wd.path(), &[]);
     let pid = child.id().to_string();
     let kill = |sig: &str| {
         assert!(
@@ -174,8 +174,6 @@ fn serve_e2e_health_sighup_sigterm() {
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
-/// A `std/external` step (plain `sh`) publishes the `linear.onnx` fixture as an `onnx` model;
-/// serving it needs no `--trust-unsafe-flavors` since ONNX executes no code.
 /// Dropping the guard of a served package without SIGTERM must not leak the server.
 #[cfg(unix)]
 #[test]
@@ -186,13 +184,15 @@ fn drop_kills_the_server() {
     let run = run_cli(wd.path(), &["run"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let (child, _, _) = common::spawn_serve(wd.path());
+    let (child, _, _) = common::spawn_serve(wd.path(), &[]);
     let pid = child.id();
     assert!(common::alive(pid));
     drop(child);
     assert!(!common::alive(pid));
 }
 
+/// A `std/external` step (plain `sh`) publishes the `linear.onnx` fixture as an `onnx` model;
+/// serving it needs no `--trust-unsafe-flavors` since ONNX executes no code.
 #[cfg(unix)]
 #[test]
 fn serve_onnx_without_trust_flag() {
@@ -219,7 +219,7 @@ fn serve_onnx_without_trust_flag() {
     let run = run_cli(wd.path(), &["run"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let (_child, _, addr) = common::spawn_serve(wd.path());
+    let (_child, _, addr) = common::spawn_serve(wd.path(), &[]);
     let http = |req: String| common::http(&addr, &req);
     let health = http("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into());
     assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
@@ -250,8 +250,7 @@ fn serve_onnx_without_trust_flag() {
 #[cfg(unix)]
 #[test]
 fn serve_registry_model_e2e() {
-    use std::io::{BufRead as _, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     // `serve:` is not needed: the model comes from the registry.
     let pipeline = PIPELINE.replace("serve: { package: package.package, port: 0 }\n", "");
@@ -299,28 +298,11 @@ fn serve_registry_model_e2e() {
         .to_owned();
     assert_ne!(pkg, pkg2);
     ok(&["models", "register", "churn", "--package", &pkg2]);
-    let mut child = common::Kill(
-        Command::new(env!("CARGO_BIN_EXE_mallops"))
-            .current_dir(wd.path())
-            .args(["serve", "model:churn@production", "--port", "0"])
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let (served, addr) = line
-        .trim()
-        .strip_prefix("serving ")
-        .and_then(|r| r.split_once(" on http://"))
-        .unwrap_or_else(|| panic!("stdout: {line:?}"));
+    let (child, served, addr) = common::spawn_serve(wd.path(), &["model:churn@production"]);
     assert_eq!(served, pkg);
     let body = r#"{"x1":2.5,"x2":0.3}"#;
     let res = common::http(
-        addr,
+        &addr,
         &format!(
             "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -340,7 +322,7 @@ fn serve_registry_model_e2e() {
     );
     let health = || {
         common::http(
-            addr,
+            &addr,
             "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
         )
     };

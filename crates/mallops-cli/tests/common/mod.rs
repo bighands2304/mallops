@@ -135,11 +135,11 @@ impl Drop for Kill {
     }
 }
 
-/// Starts `mallops serve --port 0` in `cwd` and returns the child with the served package id and
+/// Starts `mallops serve --port 0 <args>` in `cwd` and returns the child with the served package id and
 /// `host:port`, read from its `serving <id> on http://<addr>` line.
 #[cfg(unix)]
 #[allow(dead_code)] // used by serve.rs
-pub fn spawn_serve(cwd: &Path) -> (Kill, String, String) {
+pub fn spawn_serve(cwd: &Path, args: &[&str]) -> (Kill, String, String) {
     use std::io::{BufRead as _, BufReader};
     use std::process::Stdio;
 
@@ -147,6 +147,7 @@ pub fn spawn_serve(cwd: &Path) -> (Kill, String, String) {
         Command::new(BIN)
             .current_dir(cwd)
             .args(["serve", "--port", "0"])
+            .args(args)
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()

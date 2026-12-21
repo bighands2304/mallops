@@ -117,11 +117,30 @@ impl ApiError {
     }
 }
 
+/// The body of every error response.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct ErrorBody {
+    error: ErrorDetail,
+}
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct ErrorDetail {
+    /// Stable machine-readable code (`pipeline_invalid`, `run_not_found`, …).
+    code: &'static str,
+    message: String,
+    /// Validation errors of a `pipeline_invalid`; empty otherwise.
+    details: Vec<ValidateError>,
+}
+
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let body = json!({
-            "error": { "code": self.code, "message": self.message, "details": self.details }
-        });
+        let body = ErrorBody {
+            error: ErrorDetail {
+                code: self.code,
+                message: self.message,
+                details: self.details,
+            },
+        };
         let mut r = (self.status, Json(body)).into_response();
         if self.status == StatusCode::UNAUTHORIZED {
             r.headers_mut()
@@ -218,6 +237,7 @@ fn router(state: Arc<Api>) -> Router {
     let routes: Router<Arc<Api>> = Router::new()
         .route("/v1/health", get(health))
         .route("/v1/schema", get(schema))
+        .route("/v1/schema/api", get(api_schema))
         .route("/v1/blocks", get(blocks))
         .route("/v1/pipeline", get(pipeline))
         .route("/v1/pipeline/validate", post(validate))
@@ -340,8 +360,18 @@ fn static_file(root: &Path, path: &str) -> Option<(&'static str, Vec<u8>)> {
     Some((ct, std::fs::read(file).ok()?))
 }
 
-async fn health() -> Json<serde_json::Value> {
-    Json(json!({ "status": "ok", "version": env!("CARGO_PKG_VERSION") }))
+/// `GET /v1/health`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct HealthReport {
+    status: &'static str,
+    version: &'static str,
+}
+
+async fn health() -> Json<HealthReport> {
+    Json(HealthReport {
+        status: "ok",
+        version: env!("CARGO_PKG_VERSION"),
+    })
 }
 
 /// Runs blocking work (files, registry, store) off the async runtime.
@@ -396,6 +426,47 @@ async fn schema() -> Json<Value> {
     Json(pipeline_config_json_schema())
 }
 
+/// `GET /v1/schema/api`: the JSON Schema of every response (ADR-0014 D7), no runtime data.
+async fn api_schema() -> Json<Value> {
+    Json(api_schema_doc())
+}
+
+fn api_schema_doc() -> Value {
+    let mut g = schemars::SchemaGenerator::default();
+    let ep = |method: &str, path: &str, response: schemars::Schema| json!({ "method": method, "path": path, "response": response });
+    let any = |d: &str| schemars::json_schema!({ "description": d });
+    let endpoints = vec![
+        ep("GET", "/v1/health", g.subschema_for::<HealthReport>()),
+        ep("GET", "/v1/schema", any("JSON Schema of mallops.yaml")),
+        ep("GET", "/v1/schema/api", any("This document")),
+        ep("GET", "/v1/blocks", g.subschema_for::<Vec<BlockReport>>()),
+        ep("GET", "/v1/pipeline", g.subschema_for::<PipelineReport>()),
+        ep(
+            "POST",
+            "/v1/pipeline/validate",
+            g.subschema_for::<ValidateReport>(),
+        ),
+        ep("GET", "/v1/artifacts/{id}", g.subschema_for::<Artifact>()),
+        ep("GET", "/v1/runs", g.subschema_for::<Vec<RunRow>>()),
+        ep(
+            "GET",
+            "/v1/runs/compare",
+            g.subschema_for::<CompareReport>(),
+        ),
+        ep("GET", "/v1/runs/{id}", g.subschema_for::<RunRow>()),
+        ep("GET", "/v1/models", g.subschema_for::<ModelsListReport>()),
+        ep("GET", "/v1/models/{name}", g.subschema_for::<ModelReport>()),
+        ep("GET", "/v1/deployments", g.subschema_for::<DeployReport>()),
+    ];
+    g.subschema_for::<ErrorBody>();
+    json!({
+        "version": "v1",
+        "endpoints": endpoints,
+        "error": { "$ref": "#/$defs/ErrorBody" },
+        "$defs": g.take_definitions(true),
+    })
+}
+
 /// `GET /v1/blocks`: the document of `blocks list --json`.
 async fn blocks() -> Result<Json<Vec<BlockReport>>, ApiError> {
     // No I/O: the registry is built in memory.
@@ -404,7 +475,7 @@ async fn blocks() -> Result<Json<Vec<BlockReport>>, ApiError> {
 }
 
 /// `GET /v1/pipeline`.
-#[derive(serde::Serialize)]
+#[derive(serde::Serialize, schemars::JsonSchema)]
 struct PipelineReport {
     /// The file as written (`${env:…}`/`${secret:…}` literal).
     source: String,
@@ -834,6 +905,35 @@ async fn require_write(State(allow): State<bool>, req: Request, next: Next) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The routes of `router()` and the endpoints of `GET /v1/schema/api` are the same set.
+    #[test]
+    fn schema_lists_exactly_the_routes() {
+        let routes: BTreeSet<(String, String)> = include_str!("api.rs")
+            .lines()
+            .filter_map(|l| l.trim().strip_prefix(".route(\""))
+            .filter(|r| r.starts_with("/v1/"))
+            .filter_map(|r| {
+                let (path, rest) = r.split_once("\", ")?;
+                let (method, _) = rest.split_once('(')?;
+                Some((method.to_ascii_uppercase(), path.to_owned()))
+            })
+            .collect();
+        let doc = api_schema_doc();
+        let listed: BTreeSet<(String, String)> = doc["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["method"].as_str().unwrap().into(),
+                    e["path"].as_str().unwrap().into(),
+                )
+            })
+            .collect();
+        assert!(routes.len() > 10, "{routes:?}");
+        assert_eq!(routes, listed);
+    }
 
     #[test]
     fn host_allowed_by_address() {

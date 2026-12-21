@@ -36,7 +36,7 @@ pub(crate) enum Cmd {
 // Report fields are declared in alphabetical order: that is the key order the former `json!` output
 // had (no `preserve_order`), and `tests/runs.rs` pins it.
 /// One row of `mallops runs list --json`.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct RunRow {
     env: Value,
     metrics: BTreeMap<String, f64>,
@@ -47,7 +47,7 @@ pub(crate) struct RunRow {
 }
 
 /// A changed configuration leaf.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ConfigDiff {
     a: Option<Value>,
     b: Option<Value>,
@@ -55,7 +55,7 @@ pub(crate) struct ConfigDiff {
 }
 
 /// A changed environment variable.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct EnvDiff {
     a: Option<String>,
     b: Option<String>,
@@ -63,7 +63,7 @@ pub(crate) struct EnvDiff {
 }
 
 /// A node whose artifacts differ.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ArtifactDiff {
     a: BTreeSet<String>,
     b: BTreeSet<String>,
@@ -71,7 +71,7 @@ pub(crate) struct ArtifactDiff {
 }
 
 /// A metric in either run.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct MetricDiff {
     a: Option<f64>,
     b: Option<f64>,
@@ -80,7 +80,7 @@ pub(crate) struct MetricDiff {
 }
 
 /// `mallops runs compare --json`.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct CompareReport {
     a: String,
     artifacts: Vec<ArtifactDiff>,

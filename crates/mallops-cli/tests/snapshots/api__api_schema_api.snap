@@ -1,0 +1,905 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: pretty(&doc)
+---
+{
+  "$defs": {
+    "Artifact": {
+      "additionalProperties": false,
+      "description": "An immutable, content-addressed artifact combining its [`ArtifactId`] and [`Manifest`].",
+      "properties": {
+        "id": {
+          "$ref": "#/$defs/ArtifactId"
+        },
+        "manifest": {
+          "$ref": "#/$defs/Manifest"
+        }
+      },
+      "required": [
+        "id",
+        "manifest"
+      ],
+      "type": "object"
+    },
+    "ArtifactDiff": {
+      "description": "A node whose artifacts differ.",
+      "properties": {
+        "a": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "b": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
+        },
+        "node": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "a",
+        "b",
+        "node"
+      ],
+      "type": "object"
+    },
+    "ArtifactId": {
+      "description": "32-byte canonical BLAKE3 artifact identifier encoded as 64 lowercase hexadecimal characters.",
+      "maxLength": 64,
+      "minLength": 64,
+      "pattern": "^[0-9a-f]{64}$",
+      "type": "string"
+    },
+    "ArtifactKind": {
+      "description": "High-level semantic category of an [`Artifact`].",
+      "oneOf": [
+        {
+          "const": "dataset",
+          "description": "Raw or curated dataset (e.g. Parquet, Arrow IPC, CSV, JSON, images).",
+          "type": "string"
+        },
+        {
+          "const": "features",
+          "description": "Preprocessed feature splits derived from a dataset.",
+          "type": "string"
+        },
+        {
+          "const": "transform",
+          "description": "Fitted preprocessor (scaler, imputer, encoder) reused by packaging and serving.",
+          "type": "string"
+        },
+        {
+          "const": "model",
+          "description": "Trained model artifact; `flavor` selects a compatible predictor.",
+          "type": "string"
+        },
+        {
+          "const": "metrics",
+          "description": "Evaluation metrics and optional diagnostic outputs.",
+          "type": "string"
+        },
+        {
+          "const": "package",
+          "description": "Deployable bundle combining a model, transforms, and manifest.",
+          "type": "string"
+        },
+        {
+          "const": "blob",
+          "description": "Opaque escape-hatch artifact for arbitrary payloads.",
+          "type": "string"
+        }
+      ]
+    },
+    "BlockReport": {
+      "properties": {
+        "config_schema": true,
+        "id": {
+          "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/PortReport"
+          },
+          "type": "array"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/PortReport"
+          },
+          "type": "array"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "stage",
+        "inputs",
+        "outputs"
+      ],
+      "type": "object"
+    },
+    "CompareReport": {
+      "description": "`mallops runs compare --json`.",
+      "properties": {
+        "a": {
+          "type": "string"
+        },
+        "artifacts": {
+          "items": {
+            "$ref": "#/$defs/ArtifactDiff"
+          },
+          "type": "array"
+        },
+        "b": {
+          "type": "string"
+        },
+        "config": {
+          "items": {
+            "$ref": "#/$defs/ConfigDiff"
+          },
+          "type": "array"
+        },
+        "env": {
+          "items": {
+            "$ref": "#/$defs/EnvDiff"
+          },
+          "type": "array"
+        },
+        "env_changed": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "metrics": {
+          "items": {
+            "$ref": "#/$defs/MetricDiff"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "a",
+        "artifacts",
+        "b",
+        "config",
+        "env",
+        "env_changed",
+        "metrics"
+      ],
+      "type": "object"
+    },
+    "ConfigDiff": {
+      "description": "A changed configuration leaf.",
+      "properties": {
+        "a": true,
+        "b": true,
+        "key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key"
+      ],
+      "type": "object"
+    },
+    "Deployment": {
+      "description": "One deployment record of a state directory, as listed by [`list`].",
+      "properties": {
+        "block": {
+          "description": "Block that made it, `std/deploy.<target>`.",
+          "type": "string"
+        },
+        "container": {
+          "description": "Container name (`docker`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "endpoint": {
+          "description": "Address the server answers on.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Deployment name (`name:` of the block).",
+          "type": "string"
+        },
+        "package": {
+          "description": "Package artifact id it serves.",
+          "type": "string"
+        },
+        "pid": {
+          "description": "Process id of the server (`local`).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "status": {
+          "$ref": "#/$defs/Status",
+          "description": "Whether it is still up."
+        }
+      },
+      "required": [
+        "name",
+        "block",
+        "package",
+        "endpoint",
+        "status"
+      ],
+      "type": "object"
+    },
+    "EdgeEnd": {
+      "properties": {
+        "node": {
+          "type": "string"
+        },
+        "port": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "node",
+        "port"
+      ],
+      "type": "object"
+    },
+    "EdgeReport": {
+      "properties": {
+        "from": {
+          "$ref": "#/$defs/EdgeEnd"
+        },
+        "to": {
+          "$ref": "#/$defs/EdgeEnd"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "type": "object"
+    },
+    "EnvDiff": {
+      "description": "A changed environment variable.",
+      "properties": {
+        "a": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "b": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ErrorBody": {
+      "description": "The body of every error response.",
+      "properties": {
+        "error": {
+          "$ref": "#/$defs/ErrorDetail"
+        }
+      },
+      "required": [
+        "error"
+      ],
+      "type": "object"
+    },
+    "ErrorDetail": {
+      "properties": {
+        "code": {
+          "description": "Stable machine-readable code (`pipeline_invalid`, `run_not_found`, …).",
+          "type": "string"
+        },
+        "details": {
+          "description": "Validation errors of a `pipeline_invalid`; empty otherwise.",
+          "items": {
+            "$ref": "#/$defs/ValidateError"
+          },
+          "type": "array"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message",
+        "details"
+      ],
+      "type": "object"
+    },
+    "GraphReport": {
+      "properties": {
+        "edges": {
+          "items": {
+            "$ref": "#/$defs/EdgeReport"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "nodes": {
+          "items": {
+            "$ref": "#/$defs/NodeReport"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "nodes",
+        "edges"
+      ],
+      "type": "object"
+    },
+    "HealthReport": {
+      "description": "`GET /v1/health`.",
+      "properties": {
+        "status": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "status",
+        "version"
+      ],
+      "type": "object"
+    },
+    "HistoryReport": {
+      "description": "One stage transition.",
+      "properties": {
+        "at": {
+          "type": "string"
+        },
+        "stage": {
+          "type": "string"
+        },
+        "version": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "at",
+        "version",
+        "stage"
+      ],
+      "type": "object"
+    },
+    "InputReport": {
+      "description": "An artifact a package was built from.",
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "ListReport": {
+      "description": "`mallops deploy list --json`.",
+      "properties": {
+        "deployments": {
+          "description": "Recorded deployments, sorted by name.",
+          "items": {
+            "$ref": "#/$defs/Deployment"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "deployments"
+      ],
+      "type": "object"
+    },
+    "Manifest": {
+      "additionalProperties": false,
+      "description": "Format-agnostic metadata describing an immutable [`Artifact`].\n\nPer-run provenance (`run`, `node`) is intentionally omitted so identical\ndeterministic runs hash to the same [`ArtifactId`].",
+      "properties": {
+        "flavor": {
+          "description": "Optional model flavor tag selecting a compatible predictor.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "format": {
+          "description": "Payload format tag (e.g. `\"parquet\"`, `\"pickle\"`, `\"json\"`).",
+          "type": "string"
+        },
+        "io_schema": {
+          "description": "Optional input/output schema describing data or model signatures."
+        },
+        "kind": {
+          "$ref": "#/$defs/ArtifactKind",
+          "description": "Semantic artifact category."
+        },
+        "metadata": {
+          "additionalProperties": true,
+          "default": {},
+          "description": "Free-form structured metadata associated with the artifact.",
+          "type": "object"
+        },
+        "parents": {
+          "default": [],
+          "description": "Content-addressed IDs of upstream artifacts that produced this artifact.",
+          "items": {
+            "$ref": "#/$defs/ArtifactId"
+          },
+          "type": "array"
+        },
+        "schema_version": {
+          "description": "Manifest schema version (currently [`Manifest::SCHEMA_VERSION`]).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "kind",
+        "format"
+      ],
+      "type": "object"
+    },
+    "MetricDiff": {
+      "description": "A metric in either run.",
+      "properties": {
+        "a": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "b": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "delta": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    },
+    "ModelReport": {
+      "description": "`mallops models show --json`.",
+      "properties": {
+        "history": {
+          "items": {
+            "$ref": "#/$defs/HistoryReport"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": "string"
+        },
+        "production": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProductionReport"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "versions": {
+          "items": {
+            "$ref": "#/$defs/VersionReport"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "name",
+        "versions",
+        "history"
+      ],
+      "type": "object"
+    },
+    "ModelsListReport": {
+      "description": "`mallops models list --json`.",
+      "properties": {
+        "models": {
+          "description": "Registered model names, sorted.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "models"
+      ],
+      "type": "object"
+    },
+    "NodeReport": {
+      "properties": {
+        "block": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "inputs": {
+          "items": {
+            "$ref": "#/$defs/PortReport"
+          },
+          "type": "array"
+        },
+        "outputs": {
+          "items": {
+            "$ref": "#/$defs/PortReport"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "block",
+        "inputs",
+        "outputs"
+      ],
+      "type": "object"
+    },
+    "PipelineReport": {
+      "description": "`GET /v1/pipeline`.",
+      "properties": {
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/ValidateError"
+          },
+          "type": "array"
+        },
+        "graph": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/GraphReport"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The `graph --format json` document; `null` when invalid."
+        },
+        "hash": {
+          "description": "BLAKE3 of the file bytes.",
+          "type": "string"
+        },
+        "source": {
+          "description": "The file as written (`${env:…}`/`${secret:…}` literal).",
+          "type": "string"
+        },
+        "valid": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "source",
+        "hash",
+        "valid",
+        "errors"
+      ],
+      "type": "object"
+    },
+    "PortReport": {
+      "properties": {
+        "kind": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "required": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "kind",
+        "required"
+      ],
+      "type": "object"
+    },
+    "ProductionReport": {
+      "description": "The version currently in production.",
+      "properties": {
+        "number": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "package": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "number",
+        "package"
+      ],
+      "type": "object"
+    },
+    "RunRow": {
+      "description": "One row of `mallops runs list --json`.",
+      "properties": {
+        "env": true,
+        "metrics": {
+          "additionalProperties": {
+            "format": "double",
+            "type": "number"
+          },
+          "type": "object"
+        },
+        "pipeline": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "run": {
+          "type": "string"
+        },
+        "started_at": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "env",
+        "metrics",
+        "run",
+        "started_at",
+        "status"
+      ],
+      "type": "object"
+    },
+    "Status": {
+      "description": "Whether a listed deployment is still up.",
+      "oneOf": [
+        {
+          "const": "running",
+          "description": "The recorded server answers (local) or the owned container runs (docker).",
+          "type": "string"
+        },
+        {
+          "const": "stale",
+          "description": "The record is left over: the server is gone, replaced, or its target is not available.",
+          "type": "string"
+        }
+      ]
+    },
+    "ValidateError": {
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ValidateReport": {
+      "properties": {
+        "errors": {
+          "items": {
+            "$ref": "#/$defs/ValidateError"
+          },
+          "type": "array"
+        },
+        "valid": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "valid",
+        "errors"
+      ],
+      "type": "object"
+    },
+    "VersionReport": {
+      "description": "One registered version of a model.",
+      "properties": {
+        "inputs": {
+          "description": "Transitive parents of the package.",
+          "items": {
+            "$ref": "#/$defs/InputReport"
+          },
+          "type": "array"
+        },
+        "number": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "package": {
+          "type": "string"
+        },
+        "registered_at": {
+          "type": "string"
+        },
+        "run": {
+          "description": "`None` when the producing run is unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "stage": {
+          "description": "`None` if never promoted.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "number",
+        "registered_at",
+        "package",
+        "inputs"
+      ],
+      "type": "object"
+    }
+  },
+  "endpoints": [
+    {
+      "method": "GET",
+      "path": "/v1/health",
+      "response": {
+        "$ref": "#/$defs/HealthReport"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/schema",
+      "response": {
+        "description": "JSON Schema of mallops.yaml"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/schema/api",
+      "response": {
+        "description": "This document"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/blocks",
+      "response": {
+        "items": {
+          "$ref": "#/$defs/BlockReport"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/pipeline",
+      "response": {
+        "$ref": "#/$defs/PipelineReport"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/pipeline/validate",
+      "response": {
+        "$ref": "#/$defs/ValidateReport"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/artifacts/{id}",
+      "response": {
+        "$ref": "#/$defs/Artifact"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs",
+      "response": {
+        "items": {
+          "$ref": "#/$defs/RunRow"
+        },
+        "type": "array"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/compare",
+      "response": {
+        "$ref": "#/$defs/CompareReport"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/{id}",
+      "response": {
+        "$ref": "#/$defs/RunRow"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models",
+      "response": {
+        "$ref": "#/$defs/ModelsListReport"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/models/{name}",
+      "response": {
+        "$ref": "#/$defs/ModelReport"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/deployments",
+      "response": {
+        "$ref": "#/$defs/ListReport"
+      }
+    }
+  ],
+  "error": {
+    "$ref": "#/$defs/ErrorBody"
+  },
+  "version": "v1"
+}

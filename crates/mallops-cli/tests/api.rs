@@ -941,3 +941,27 @@ fn rejects_a_missing_static_dir_and_does_not_serve_without_the_flag() {
     assert_eq!(status(&api.req("GET", "/anything", "")), "404");
     api.stop();
 }
+
+#[test]
+fn schema_api_is_snapshotted_and_every_endpoint_needs_the_token() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let api = spawn_read(&wd, &[]);
+    let (st, doc) = api.json("GET", "/v1/schema/api", "");
+    assert_eq!(st, 200);
+    assert_snapshot!("api_schema_api", pretty(&doc));
+    let (st, health) = api.json("GET", "/v1/health", "");
+    assert_eq!((st, health["status"].as_str()), (200, Some("ok")));
+    let (st, blocks) = api.json("GET", "/v1/blocks", "");
+    assert_eq!(st, 200);
+    assert_snapshot!("api_blocks", pretty(&blocks));
+    for e in doc["endpoints"].as_array().unwrap() {
+        let path = e["path"]
+            .as_str()
+            .unwrap()
+            .replace("{id}", "x")
+            .replace("{name}", "x");
+        let res = api.req(e["method"].as_str().unwrap(), &path, "");
+        assert_eq!(status(&res), "401", "{path}: {res}");
+    }
+}

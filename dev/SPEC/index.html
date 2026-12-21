@@ -724,6 +724,42 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops api
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/models/" class="md-nav__link">
         
   
@@ -1709,6 +1745,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#315-http-control-api" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        3.15 HTTP control API
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2067,6 +2114,16 @@
 <li>FR-LIN-3: multiple sinks can be active at once via <code>RuntimeConfig::lineage</code> (YAML <code>lineage:</code> mapping lives in <code>mallops-cli</code>); an empty sink list (<code>lineage: off</code>) disables lineage entirely while caching still works (it relies on artifact hashes and <code>cache/&lt;key&gt;.json</code>, not on lineage). A sink returning <code>Err</code> from <code>record</code> logs a <code>tracing::warn!</code> and never fails the run; a sink that cannot be opened or built (e.g. <code>SqliteSink::open</code>, <code>OpenLineageSink::new</code>, <code>MlflowSink::new</code>) is a startup error of <code>mallops run</code> (<code>lineage sink sqlite: &lt;path&gt;: &lt;cause&gt;</code>, <code>lineage sink openlineage: &lt;cause&gt;</code>, <code>lineage sink mlflow: &lt;cause&gt;</code>, exit 1, no node runs). <code>OpenLineageSink</code> and <code>MlflowSink</code> never block the run on the network: events are queued and delivered best effort (bounded wait at <code>run_finished</code>), so some may be lost.</li>
 <li>FR-LIN-4: secrets are never written to any sink, log, workdir, or store (verified by <code>lineage_anti_leak_*</code>).</li>
 </ul>
+<h3 id="315-http-control-api">3.15 HTTP control API<a class="headerlink" href="#315-http-control-api" title="Permanent link">&para;</a></h3>
+<ul>
+<li>FR-API-1: <code>mallops api</code> starts an HTTP/JSON control API for the pipeline of <code>-f</code> (one pipeline per process, in <code>mallops-cli</code>, a process and port separate from <code>mallops serve</code>), default <code>127.0.0.1:7700</code> — v0.3 (<a href="../adr/0014-http-control-api/">ADR-0014</a>). See <a href="../reference/api/"><code>mallops api</code></a>.</li>
+<li>FR-API-2: read endpoints under <code>/v1</code>: <code>GET /v1/health</code>, <code>/v1/schema</code>, <code>/v1/schema/api</code>, <code>/v1/blocks</code>, <code>/v1/pipeline</code>, <code>/v1/artifacts/{id}</code> (manifest and parents, never the payload), <code>/v1/runs</code>, <code>/v1/runs/compare?a=&amp;b=</code>, <code>/v1/runs/{id}</code>, <code>/v1/models</code>, <code>/v1/models/{name}</code>, <code>/v1/deployments</code>, and <code>POST /v1/pipeline/validate</code> (validates a submitted config, saves nothing; an invalid pipeline is <code>422 pipeline_invalid</code> with <code>details</code>, never <code>200</code>). Responses are the documents of the matching <code>--json</code> CLI commands.</li>
+<li>FR-API-3: errors are <code>{"error": {"code", "message", "details"}}</code> with a stable snake_case <code>code</code> and the status codes listed in the <a href="../reference/api/#errors">reference</a>.</li>
+<li>FR-API-4 (security, ADR-0014 D5): a bearer token is required on every request (<code>--token-secret NAME</code> from <code>MALLOPS_SECRET_&lt;NAME&gt;</code>, otherwise generated and printed once); write endpoints are disabled unless <code>--allow-write</code>; the <code>Host</code> header is checked against DNS rebinding; CORS is off unless <code>--cors-origin</code> lists exact origins; bodies are limited to 1 MiB; secrets are never resolved in responses.</li>
+<li>FR-API-5 (D6): <code>--static-dir DIR</code> serves a client supplied by the user at <code>/</code>; mallops ships no client.</li>
+<li>FR-API-6 (D7): <code>/v1</code> changes only by addition and clients ignore unknown fields; breaking changes need <code>/v2</code>, served alongside for at least one minor release. <code>GET /v1/schema/api</code> returns the JSON Schemas of the responses.</li>
+<li>FR-API-7: write endpoints, runs started through the API and progress events are planned for v0.3 (ADR-0014 D3, D4); they are not available yet.</li>
+</ul>
 <h2 id="4-non-functional-requirements">4. Non-functional requirements<a class="headerlink" href="#4-non-functional-requirements" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2116,6 +2173,7 @@
 <li><strong>Pipeline definitions (<code>mallops.yaml</code>) are trusted code.</strong> Running <code>mallops run</code> is equivalent to executing a build script: native blocks run in-process, external blocks run arbitrary configured commands (<code>command:</code>), and <code>mallops run</code> spawns <code>git rev-parse HEAD</code> (best-effort, in the directory of <code>mallops.yaml</code>, stderr discarded; failure yields <code>None</code>) to record <code>RunStarted.git_commit</code>. By contrast, <code>mallops validate</code> and <code>mallops graph</code> <strong>never</strong> execute user code, spawn external processes (not even <code>git</code>), or create the artifact store directory. <code>mallops store verify</code> likewise never runs blocks or spawns external processes.</li>
 <li><strong>Plugin isolation boundaries.</strong> Only WASM component plugins (post-v0.1) execute inside a capability-restricted sandbox. Native Rust blocks have no isolation; external CLI and gRPC blocks run as host processes. In v0.1, external CLI blocks execute via <code>argv</code> (never through a shell), with an explicit allowlisted environment and an isolated workdir, but this is process hygiene rather than a security sandbox.</li>
 <li><strong>Model flavor deserialization.</strong> Formats such as <code>pickle</code>, <code>joblib</code>, <code>sklearn-pickle</code>, and <code>torchscript</code> execute arbitrary code when loaded. <code>Predictor</code> implementations declare <code>executes_code(&amp;self) -&gt; bool</code>, and <code>PredictorRegistry::get</code> (used by <code>mallops serve</code>) refuses to load code-executing flavors (<code>Error::Config</code>) unless <code>--trust-unsafe-flavors</code> is explicitly passed. Native <code>smartcore-*</code> flavors deserialize pure data (<code>executes_code = false</code>) and apply structural validation plus <code>catch_unwind</code> to protect serving availability (<a href="../adr/0010-smartcore-model-format/">ADR-0010</a>). "Non-executing" means the model runs no code, not that it is resource-bounded: a crafted <code>onnx</code> or <code>smartcore-*</code> model can use unbounded CPU or memory (no size cap). Prefer non-executing formats (<code>onnx</code>, <code>safetensors</code>, <code>smartcore-*</code>, <code>skops</code>) and, from v0.3, cryptographically signed packages. See the <a href="../reference/predictor/">Predictor contract reference</a>.</li>
+<li><strong>HTTP control API.</strong> <code>mallops api</code> (<a href="../adr/0014-http-control-api/">ADR-0014</a>) requires a bearer token on every request, reads included, so a web page cannot call a loopback API it has no token for. Write endpoints are off unless <code>--allow-write</code>, because <code>mallops.yaml</code> is trusted code: writing it or starting a run is code execution. The <code>Host</code> header is checked and CORS is off by default; there is no TLS (use a reverse proxy).</li>
 <li><strong>Secrets.</strong> <code>${secret:NAME}</code> references are resolved on demand through a <code>SecretProvider</code> (<code>MALLOPS_SECRET_&lt;NAME&gt;</code> environment variable in v0.1) into an opaque <code>Secret</code> newtype whose <code>Debug</code>/<code>Display</code> output is redacted (<code>"***"</code>) and which does not implement <code>Serialize</code>. Secrets never enter <code>Context.config</code>, <code>config.json</code>, cache keys, <code>config_hash</code>, logs, or lineage sinks.</li>
 <li><strong>Store integrity.</strong> <code>ArtifactId</code> (strict 64 lowercase hex chars) and <code>RelPath</code> (relative POSIX UTF-8 path with no <code>..</code> or root prefixes) are strictly validated. <code>ArtifactStore</code> rejects symlinks and special files, stores payloads read-only on <code>LocalStore</code>, and materializes copies on <code>fetch</code> so blocks can never mutate stored artifacts in place.</li>
 </ul>
@@ -2250,6 +2308,10 @@
 <tr>
 <td><code>mallops serve [PACKAGE_ID \| model:&lt;name&gt;@&lt;version\|stage&gt;] [--transport http\|grpc] [--host HOST] [--port PORT] [--trust-unsafe-flavors] [--max-body-bytes N] [--timeout SECS] [--max-concurrency N] [--max-batch-size N] [--max-batch-delay-ms MS] [--auth-token-secret NAME]</code></td>
 <td>Serves a <code>package</code> artifact over HTTP/1.1 (<code>GET /health</code>, <code>GET /ready</code>, <code>POST /predict</code>) or gRPC (v0.2: <code>mallops.v1.Predictor/Predict</code>, <code>grpc.health.v1.Health</code>; one transport per process) as a native process outside the batch DAG (requires a persistent store; logs at <code>INFO</code> by default). Precedence: CLI flags &gt; <code>serve:</code> in <code>mallops.yaml</code> &gt; defaults (<code>http</code>, <code>127.0.0.1:8080</code>, 10 MiB, 30 s, 64, batch size <code>1</code>, batch delay <code>5</code> ms). Without a positional argument, resolves <code>serve.package</code> from <code>runs/latest.json</code> (matching <code>pipeline</code>; otherwise <code>error: no successful run: run \</code>mallops run` first<code>); with</code>model:<name>@<version\|stage><code>(v0.2; stage =</code>staging | production | archived<code>;</code>model:<name><code>without</code>@<code>is an error), resolves the package from the model registry without requiring</code>serve:<code>or</code>runs/latest.json<code>. Binds and serves probes before loading the initial package, prints</code>serving <id> on http://<addr><code>(or</code>grpc://<addr><code>) once loaded, shuts down gracefully on</code>Ctrl-C<code>/</code>SIGTERM<code>, and hot-swaps on Unix</code>SIGHUP<code>by re-reading</code>runs/latest.json<code>or re-resolving</code>model:<name>@<version\|stage><code>(ignored with a warning when an explicit</code>PACKAGE_ID<code>was given). See [</code>mallops serve`](reference/serve.md).</td>
+</tr>
+<tr>
+<td><code>mallops api [--host HOST] [--port PORT] [--token-secret NAME] [--allow-write] [--cors-origin ORIGIN]... [--static-dir DIR]</code></td>
+<td>Starts the HTTP control API (v0.3) for the pipeline of <code>-f</code>, default <code>127.0.0.1:7700</code>, token always required. See <a href="../reference/api/"><code>mallops api</code></a>.</td>
 </tr>
 </tbody>
 </table>

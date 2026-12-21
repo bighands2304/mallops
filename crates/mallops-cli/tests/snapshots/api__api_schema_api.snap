@@ -747,6 +747,23 @@ expression: pretty(&doc)
         }
       ]
     },
+    "StopReport": {
+      "description": "`POST /v1/deployments/{name}/stop`.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "note": {
+          "description": "What was done (the output of `deploy stop`).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "note"
+      ],
+      "type": "object"
+    },
     "ValidateError": {
       "properties": {
         "message": {
@@ -777,6 +794,36 @@ expression: pretty(&doc)
       "required": [
         "valid",
         "errors"
+      ],
+      "type": "object"
+    },
+    "VersionCreated": {
+      "description": "`POST /v1/models/{name}/versions`.",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "package": {
+          "type": "string"
+        },
+        "run": {
+          "description": "Omitted when the producing run is unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "version": {
+          "description": "The new version number.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "name",
+        "version",
+        "package"
       ],
       "type": "object"
     },
@@ -931,6 +978,34 @@ expression: pretty(&doc)
           "$ref": "#/$defs/SecretRow"
         },
         "type": "array"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/pipeline",
+      "response": {
+        "$ref": "#/$defs/PipelineReport"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/models/{name}/versions",
+      "response": {
+        "$ref": "#/$defs/VersionCreated"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/models/{name}/versions/{n}/stage",
+      "response": {
+        "$ref": "#/$defs/ModelReport"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/deployments/{name}/stop",
+      "response": {
+        "$ref": "#/$defs/StopReport"
       }
     }
   ],

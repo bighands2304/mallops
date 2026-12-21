@@ -1,0 +1,10 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: "redacted(&v, &[&package, &run])"
+---
+{
+  "name": "m",
+  "package": "RUN0",
+  "run": "RUN1",
+  "version": 1
+}

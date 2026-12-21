@@ -1,0 +1,63 @@
+---
+source: crates/mallops-cli/tests/api.rs
+expression: pretty(&r)
+---
+{
+  "errors": [],
+  "graph": {
+    "edges": [
+      {
+        "from": {
+          "node": "hello",
+          "port": "out"
+        },
+        "to": {
+          "node": "world",
+          "port": "in"
+        }
+      }
+    ],
+    "name": "renamed",
+    "nodes": [
+      {
+        "block": "core/noop",
+        "id": "hello",
+        "inputs": [
+          {
+            "kind": "blob",
+            "name": "in",
+            "required": false
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "blob",
+            "name": "out",
+            "required": true
+          }
+        ]
+      },
+      {
+        "block": "core/noop",
+        "id": "world",
+        "inputs": [
+          {
+            "kind": "blob",
+            "name": "in",
+            "required": false
+          }
+        ],
+        "outputs": [
+          {
+            "kind": "blob",
+            "name": "out",
+            "required": true
+          }
+        ]
+      }
+    ]
+  },
+  "hash": "ee9efd7c3ba14d83f39daf7b965a8a5ccd294ed4a6339c23fd4fe4ce5d5c897d",
+  "source": "version: 1\nname: renamed\nblocks:\n  hello:\n    use: core/noop\n  world:\n    use: core/noop\n    in:\n      in: hello.out\n",
+  "valid": true
+}

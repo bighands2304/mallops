@@ -14,14 +14,15 @@ use anyhow::Context as _;
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path as UrlPath, RawQuery, Request, State};
 use axum::http::uri::Authority;
-use axum::http::{HeaderValue, Method, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use mallops_core::config::{LineageConfig, PipelineConfig, pipeline_config_json_schema};
+use mallops_core::models::ModelStage;
 use mallops_core::{
-    Artifact, ArtifactId, ArtifactStore, Digest, EnvSecretProvider, SecretProvider as _,
+    Artifact, ArtifactId, ArtifactStore, Digest, EnvSecretProvider, RunId, SecretProvider as _,
 };
 use serde_json::{Value, json};
 
@@ -30,7 +31,10 @@ use crate::inspect::{
     BlockReport, GraphReport, ValidateError, ValidateReport, blocks_report, checked, graph_report,
     report,
 };
-use crate::models::{ModelReport, ModelsListReport, list_report as models_report, show_report};
+use crate::models::{
+    ModelReport, ModelsListReport, list_report as models_report, register as register_model,
+    show_report,
+};
 use crate::run::{
     base_dir, check_backends, events_source, open_existing_store, parse_store_kind,
     require_persistent,
@@ -81,6 +85,10 @@ struct Api {
     cors_origins: Vec<String>,
     /// Canonical `--static-dir`.
     static_dir: Option<PathBuf>,
+    /// `--allow-write`.
+    allow_write: bool,
+    /// Serializes `PUT /v1/pipeline`.
+    pipeline_lock: tokio::sync::Mutex<()>,
 }
 
 /// The one error type of the API: `{"error": {"code", "message", "details"}}` (ADR-0014 D3).
@@ -225,6 +233,8 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             local: local.ip(),
             cors_origins: args.cors_origins.clone(),
             static_dir,
+            allow_write: args.allow_write,
+            pipeline_lock: tokio::sync::Mutex::new(()),
         });
         axum::serve(listener, router(state))
             .with_graceful_shutdown(shutdown)
@@ -234,7 +244,14 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
 }
 
 fn router(state: Arc<Api>) -> Router {
+    let writes: Router<Arc<Api>> = Router::new()
+        .route("/v1/pipeline", put(pipeline_put))
+        .route("/v1/models/{name}/versions", post(model_register))
+        .route("/v1/models/{name}/versions/{n}/stage", post(model_stage))
+        .route("/v1/deployments/{name}/stop", post(deployment_stop));
+    let writes = writes.route_layer(from_fn_with_state(state.allow_write, require_write));
     let routes: Router<Arc<Api>> = Router::new()
+        .merge(writes)
         .route("/v1/health", get(health))
         .route("/v1/schema", get(schema))
         .route("/v1/schema/api", get(api_schema))
@@ -466,6 +483,22 @@ fn api_schema_doc() -> Value {
         ep("GET", "/v1/models/{name}", g.subschema_for::<ModelReport>()),
         ep("GET", "/v1/deployments", g.subschema_for::<DeployReport>()),
         ep("GET", "/v1/secrets", g.subschema_for::<Vec<SecretRow>>()),
+        ep("PUT", "/v1/pipeline", g.subschema_for::<PipelineReport>()),
+        ep(
+            "POST",
+            "/v1/models/{name}/versions",
+            g.subschema_for::<VersionCreated>(),
+        ),
+        ep(
+            "POST",
+            "/v1/models/{name}/versions/{n}/stage",
+            g.subschema_for::<ModelReport>(),
+        ),
+        ep(
+            "POST",
+            "/v1/deployments/{name}/stop",
+            g.subschema_for::<StopReport>(),
+        ),
     ];
     let error = g.subschema_for::<ErrorBody>();
     json!({
@@ -500,22 +533,87 @@ struct PipelineReport {
 /// invalid (an editor needs the text to fix it).
 async fn pipeline(State(api): State<Arc<Api>>) -> Result<Json<PipelineReport>, ApiError> {
     let file = api.file.clone();
+    blocking(move || Ok(Json(pipeline_report(&file, &read_pipeline(&file)?)))).await?
+}
+
+/// The [`PipelineReport`] of `bytes`, the content of `file`.
+fn pipeline_report(file: &Path, bytes: &[u8]) -> PipelineReport {
+    let source = String::from_utf8_lossy(bytes).into_owned();
+    let (graph, errors) = match checked(load_str(&source, file, &env_lookup(None))) {
+        Ok(p) => (Some(graph_report(&p)), Vec::new()),
+        Err(errors) => (None, errors),
+    };
+    PipelineReport {
+        source,
+        hash: Digest::hash(bytes).to_hex(),
+        valid: graph.is_some(),
+        graph,
+        errors,
+    }
+}
+
+/// `PUT /v1/pipeline`: replaces the file with the body if `If-Match` is its current hash and the
+/// body is valid (like `POST /v1/pipeline/validate`); the file is replaced atomically or not
+/// at all. Answers with the new [`PipelineReport`].
+async fn pipeline_put(
+    State(api): State<Arc<Api>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Json<PipelineReport>, ApiError> {
+    let want = headers
+        .get(header::IF_MATCH)
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().trim_matches('"').to_owned())
+        .ok_or_else(|| {
+            let msg = "`If-Match` is required: the `hash` of `GET /v1/pipeline`";
+            ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
+        })?;
+    // ponytail: external edits between the hash check and the rename are not covered; upgrade: flock
+    let _guard = api.pipeline_lock.lock().await;
+    let file = api.file.clone();
     blocking(move || {
-        let bytes = read_pipeline(&file)?;
-        let source = String::from_utf8_lossy(&bytes).into_owned();
-        let (graph, errors) = match checked(load_str(&source, &file, &env_lookup(None))) {
-            Ok(p) => (Some(graph_report(&p)), Vec::new()),
-            Err(errors) => (None, errors),
-        };
-        Ok(Json(PipelineReport {
-            source,
-            hash: Digest::hash(&bytes).to_hex(),
-            valid: graph.is_some(),
-            graph,
-            errors,
-        }))
+        let current = read_pipeline(&file)?;
+        if Digest::hash(&current).to_hex() != want {
+            let msg = "the pipeline file changed: reload it and retry";
+            return Err(ApiError::new(StatusCode::CONFLICT, "pipeline_changed", msg));
+        }
+        let src = std::str::from_utf8(&body).map_err(|_| {
+            ApiError::new(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "pipeline_invalid",
+                "the body is not UTF-8",
+            )
+        })?;
+        let allowed = file_env_names(&file);
+        let rep = report(checked(load_str(src, &file, &env_lookup(Some(&allowed)))).map(drop));
+        if !rep.valid {
+            return Err(ApiError::invalid(rep.errors));
+        }
+        write_atomic(&file, &body)
+            .map_err(|e| ApiError::internal(format!("{}: {e}", file.display())))?;
+        Ok(Json(pipeline_report(&file, &body)))
     })
     .await?
+}
+
+/// Replaces `file` with `bytes` through a synced temporary file in the same directory and a
+/// rename; the temporary file never outlives an error.
+fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut name = file.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = file.with_file_name(name);
+    let res = (|| {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.set_permissions(std::fs::metadata(file)?.permissions())?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        std::fs::rename(&tmp, file)
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// `POST /v1/pipeline/validate`: validates the JSON or YAML body like `mallops validate`,
@@ -712,16 +810,192 @@ async fn runs_compare(
     ))
 }
 
-/// Store of the model registry; `None` if there is no store (no models).
-async fn open_models(file: PathBuf) -> Result<Option<Arc<dyn ArtifactStore>>, ApiError> {
+/// Config and store of the model registry; the store is `None` if there is none (no models).
+async fn open_models_cfg(
+    file: PathBuf,
+) -> Result<(PipelineConfig, Option<Arc<dyn ArtifactStore>>), ApiError> {
     blocking(move || {
         let cfg = load_config(&file, false)?;
         check_backends(&cfg).map_err(|e| unprocessable("pipeline_invalid", e))?;
         require_persistent(&cfg, "the model registry")
             .map_err(|e| unprocessable("store_not_persistent", e))?;
-        open_read_store(&file, &cfg)
+        let store = open_read_store(&file, &cfg)?;
+        Ok((cfg, store))
     })
     .await?
+}
+
+/// Store of the model registry; `None` if there is no store (no models).
+async fn open_models(file: PathBuf) -> Result<Option<Arc<dyn ArtifactStore>>, ApiError> {
+    Ok(open_models_cfg(file).await?.1)
+}
+
+/// `400 invalid_model_name` unless `name` is a valid model name.
+fn check_model_name(name: &str) -> Result<(), ApiError> {
+    mallops_core::models::validate_name(name)
+        .map_err(|e| ApiError::new(StatusCode::BAD_REQUEST, "invalid_model_name", e.to_string()))
+}
+
+fn model_not_found(name: &str) -> ApiError {
+    let msg = format!("model `{name}` not found");
+    ApiError::new(StatusCode::NOT_FOUND, "model_not_found", msg)
+}
+
+/// `POST /v1/models/{name}/versions` body; every field is optional like the flags of
+/// `models register`.
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RegisterBody {
+    /// Package artifact id (default: the `serve.package` output of the latest successful run).
+    package: Option<String>,
+    /// Run that produced the package (default: the latest run, if it has the package).
+    run: Option<String>,
+}
+
+/// `POST /v1/models/{name}/versions`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct VersionCreated {
+    name: String,
+    /// The new version number.
+    version: u64,
+    package: String,
+    /// Omitted when the producing run is unknown.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    run: Option<String>,
+}
+
+/// `POST /v1/models/{name}/versions`: `models register`, `201` with the new version.
+async fn model_register(
+    State(api): State<Arc<Api>>,
+    UrlPath(name): UrlPath<String>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<VersionCreated>), ApiError> {
+    check_model_name(&name)?;
+    let bad = |code, e: &dyn std::fmt::Display| {
+        ApiError::new(StatusCode::BAD_REQUEST, code, e.to_string())
+    };
+    let req: RegisterBody = if body.is_empty() {
+        RegisterBody::default()
+    } else {
+        serde_json::from_slice(&body).map_err(|e| bad("invalid_body", &e))?
+    };
+    let package = req
+        .package
+        .map(|s| s.parse::<ArtifactId>())
+        .transpose()
+        .map_err(|e| bad("invalid_artifact_id", &e))?;
+    let run = req
+        .run
+        .map(|s| s.parse::<RunId>())
+        .transpose()
+        .map_err(|e| bad("invalid_run_id", &e))?;
+    let (cfg, store) = open_models_cfg(api.file.clone()).await?;
+    let Some(store) = store else {
+        return Err(ApiError::new(
+            StatusCode::NOT_FOUND,
+            "package_not_found",
+            "no store: there is no package to register",
+        ));
+    };
+    let (version, package, run) = register_model(&*store, &cfg, &name, package, run)
+        .await
+        .map_err(register_error)?;
+    Ok((
+        StatusCode::CREATED,
+        Json(VersionCreated {
+            name,
+            version,
+            package: package.to_string(),
+            run: run.map(|r| r.to_string()),
+        }),
+    ))
+}
+
+/// The API error of a failed register.
+fn register_error(e: anyhow::Error) -> ApiError {
+    use mallops_core::{Error, StoreError};
+    match e.downcast_ref::<Error>() {
+        Some(Error::Conflict(m)) => ApiError::new(StatusCode::CONFLICT, "version_exists", m),
+        Some(Error::Config(m)) => ApiError::new(StatusCode::NOT_FOUND, "package_not_found", m),
+        Some(_) => ApiError::internal(e),
+        None if e.is::<StoreError>() => ApiError::internal(e),
+        // No `package` given and none to default to (no `serve:` section, no run, no pointer).
+        None => unprocessable("package_unresolved", format!("{e:#}")),
+    }
+}
+
+/// `POST /v1/models/{name}/versions/{n}/stage` body.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StageBody {
+    /// `staging`, `production` or `archived`.
+    stage: String,
+}
+
+/// `POST /v1/models/{name}/versions/{n}/stage`: `models promote`, answers with the model.
+async fn model_stage(
+    State(api): State<Arc<Api>>,
+    UrlPath((name, n)): UrlPath<(String, String)>,
+    body: Bytes,
+) -> Result<Json<ModelReport>, ApiError> {
+    check_model_name(&name)?;
+    let bad = |code, e: &dyn std::fmt::Display| {
+        ApiError::new(StatusCode::BAD_REQUEST, code, e.to_string())
+    };
+    let version = n
+        .parse::<u64>()
+        .map_err(|_| bad("invalid_version", &format!("invalid version `{n}`")))?;
+    let req: StageBody = serde_json::from_slice(&body).map_err(|e| bad("invalid_body", &e))?;
+    let stage: ModelStage = req.stage.parse().map_err(|e| bad("invalid_stage", &e))?;
+    let Some(store) = open_models(api.file.clone()).await? else {
+        return Err(model_not_found(&name));
+    };
+    mallops_core::models::promote(&*store, &name, version, stage)
+        .await
+        .map_err(|e| match e {
+            mallops_core::Error::Config(m) => {
+                ApiError::new(StatusCode::NOT_FOUND, "version_not_found", m)
+            }
+            e => ApiError::internal(e),
+        })?;
+    let model = show_report(&*store, &name)
+        .await
+        .map_err(ApiError::internal)?;
+    model.map(Json).ok_or_else(|| model_not_found(&name))
+}
+
+/// `POST /v1/deployments/{name}/stop`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct StopReport {
+    name: String,
+    /// What was done (the output of `deploy stop`).
+    note: String,
+}
+
+/// `POST /v1/deployments/{name}/stop`: `deploy stop`.
+async fn deployment_stop(
+    State(api): State<Arc<Api>>,
+    UrlPath(name): UrlPath<String>,
+) -> Result<Json<StopReport>, ApiError> {
+    let dir = state_dir(&api.file).map_err(ApiError::internal)?;
+    match mallops_std::deploy::stop(&dir, &name).await {
+        Ok(note) => Ok(Json(StopReport { name, note })),
+        // ponytail: `stop` reports a bad name and a missing record both as `Config`; the
+        // name rule is repeated here. Upgrade: a typed error in mallops-std.
+        Err(mallops_core::Error::Config(m)) => {
+            let valid = !name.is_empty()
+                && name.len() <= 63
+                && name.bytes().all(|b| {
+                    b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_'
+                });
+            Err(if valid {
+                ApiError::new(StatusCode::NOT_FOUND, "deployment_not_found", m)
+            } else {
+                ApiError::new(StatusCode::BAD_REQUEST, "invalid_deployment_name", m)
+            })
+        }
+        Err(e) => Err(ApiError::internal(e)),
+    }
 }
 
 /// `GET /v1/models`: the document of `models list --json`.
@@ -739,27 +1013,14 @@ async fn model_show(
     State(api): State<Arc<Api>>,
     UrlPath(name): UrlPath<String>,
 ) -> Result<Json<ModelReport>, ApiError> {
-    if let Err(e) = mallops_core::models::validate_name(&name) {
-        return Err(ApiError::new(
-            StatusCode::BAD_REQUEST,
-            "invalid_model_name",
-            e.to_string(),
-        ));
-    }
-    let not_found = || {
-        ApiError::new(
-            StatusCode::NOT_FOUND,
-            "model_not_found",
-            format!("model `{name}` not found"),
-        )
-    };
+    check_model_name(&name)?;
     let Some(store) = open_models(api.file.clone()).await? else {
-        return Err(not_found());
+        return Err(model_not_found(&name));
     };
     let model = show_report(&*store, &name)
         .await
         .map_err(ApiError::internal)?;
-    model.map(Json).ok_or_else(not_found)
+    model.map(Json).ok_or_else(|| model_not_found(&name))
 }
 
 /// `GET /v1/deployments`: the document of `deploy list --json` (reads the state directory, not
@@ -1018,7 +1279,6 @@ async fn body_limit(req: Request, next: Next) -> Response {
 }
 
 /// `route_layer` for write endpoints: `403 write_disabled` unless `--allow-write`.
-#[cfg_attr(not(test), expect(dead_code, reason = "first write endpoint: #192"))]
 async fn require_write(State(allow): State<bool>, req: Request, next: Next) -> Response {
     if !allow {
         let msg = "write endpoints are disabled: start `mallops api` with `--allow-write`";
@@ -1049,6 +1309,7 @@ mod tests {
             .skip(1)
             .flat_map(|r| {
                 let (path, rest) = r.split_once("\",").unwrap();
+                let rest = rest.split(';').next().unwrap();
                 let rest = rest.strip_suffix(')').unwrap_or(rest);
                 rest.split(").")
                     .map(|m| {

@@ -819,3 +819,125 @@ fn runs_models_and_deployments_return_the_cli_json() {
     assert!(!text.contains("never-leaked-197"), "{text}");
     api.stop();
 }
+
+#[test]
+fn serves_a_static_client_outside_v1() {
+    let wd = WorkDir::new();
+    let dir = wd.path().join("ui");
+    std::fs::create_dir_all(dir.join("assets")).unwrap();
+    std::fs::write(dir.join("index.html"), "<p>index</p>").unwrap();
+    std::fs::write(dir.join("assets/app.js"), "let a=1").unwrap();
+    std::fs::write(wd.path().join("secret.txt"), "secret").unwrap();
+    std::fs::write(dir.join("a b.txt"), "spaced").unwrap();
+    std::fs::write(dir.join("LICENSE"), "terms").unwrap();
+    std::fs::create_dir_all(wd.path().join("ext")).unwrap();
+    std::fs::write(wd.path().join("ext/passwd"), "secret").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(wd.path().join("secret.txt"), dir.join("leak.txt")).unwrap();
+        symlink(wd.path().join("ext"), dir.join("ext")).unwrap();
+    }
+    let api = spawn(
+        &wd,
+        &["--token-secret", "API_TOKEN", "--static-dir", "ui"],
+        &[("MALLOPS_SECRET_API_TOKEN", TOKEN)],
+    );
+
+    // A file, without token, with its Content-Type; `/` and unknown paths get index.html.
+    let res = api.req("GET", "/assets/app.js", "");
+    assert_eq!(status(&res), "200", "{res}");
+    assert!(has(&res, "content-type: text/javascript"), "{res}");
+    assert!(res.ends_with("let a=1"), "{res}");
+    for p in ["/", "/runs/42", "/assets"] {
+        let res = api.req("GET", p, "");
+        assert_eq!(status(&res), "200", "{p}: {res}");
+        assert!(has(&res, "content-type: text/html"), "{res}");
+        assert!(res.ends_with("<p>index</p>"), "{res}");
+    }
+    let res = api.req("GET", "/LICENSE", "");
+    assert_eq!(status(&res), "200", "{res}");
+    assert!(has(&res, "content-type: application/octet-stream"), "{res}");
+    assert!(res.ends_with("terms"), "{res}");
+    let res = api.req("GET", "/a%20b.txt", "");
+    assert!(res.ends_with("spaced"), "{res}");
+    // HEAD: same headers, no body; `/v1` HEAD still needs the token.
+    let res = api.req("HEAD", "/assets/app.js", "");
+    assert_eq!(status(&res), "200", "{res}");
+    assert!(res.ends_with("\r\n\r\n"), "{res}");
+    assert_eq!(status(&api.req("HEAD", "/v1/health", "")), "401");
+    // `//v1/health` is not `/v1`: the client, never the API.
+    let res = api.req("GET", "//v1/health", "");
+    assert!(res.ends_with("<p>index</p>"), "{res}");
+    // Only GET/HEAD are static; the Host check still applies.
+    assert_eq!(status(&api.req("POST", "/", "")), "401");
+    let res = api.req("GET", "/", "Host: evil.test\r\n");
+    assert_eq!(error_code(&res), "host_not_allowed");
+
+    // `/v1` is unchanged.
+    let res = api.req("GET", "/v1/nope", "");
+    assert_eq!(status(&res), "401", "{res}");
+    assert_eq!(status(&api.req("GET", "/v1", "")), "401");
+    assert_eq!(status(&api.req("GET", "/v1/health", "")), "401");
+    assert_eq!(api.call("GET", "/v1/health", "").0, 200);
+    let (code, body) = api.call("GET", "/v1/nope", "");
+    assert_eq!(code, 404, "{body}");
+    assert!(body.contains("\"not_found\""), "{body}");
+
+    // Traversal and symlink escape.
+    for p in [
+        "/../secret.txt",
+        "/%2e%2e/secret.txt",
+        "/%2E%2E%2Fsecret.txt",
+        "/%+a",
+    ] {
+        let res = api.req("GET", p, "");
+        assert_eq!(status(&res), "404", "{p}: {res}");
+        assert!(!res.contains("secret"), "{res}");
+    }
+    #[cfg(unix)]
+    {
+        let res = api.req("GET", "/leak.txt", "");
+        assert_eq!(status(&res), "404", "{res}");
+        assert!(!res.contains("secret"), "{res}");
+        // A symlink to an outside directory: existing or missing target, both 404.
+        for p in ["/ext/passwd", "/ext/missing"] {
+            let res = api.req("GET", p, "");
+            assert_eq!(status(&res), "404", "{p}: {res}");
+            assert!(!res.contains("secret"), "{res}");
+        }
+    }
+    api.stop();
+}
+
+#[test]
+fn rejects_a_missing_static_dir_and_does_not_serve_without_the_flag() {
+    let wd = WorkDir::new();
+    let out = Command::new(BIN)
+        .current_dir(wd.path())
+        .args(["api", "--port", "0", "--static-dir", "nope"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--static-dir"));
+
+    std::fs::write(wd.path().join("file"), "x").unwrap();
+    let out = Command::new(BIN)
+        .current_dir(wd.path())
+        .args(["api", "--port", "0", "--static-dir", "file"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("not a directory"));
+
+    let api = spawn_read(&wd, &[]);
+    assert_eq!(status(&api.req("GET", "/", "")), "401");
+    assert_eq!(api.call("GET", "/", "").0, 404);
+    api.stop();
+
+    // A directory without index.html: unknown paths are 404.
+    std::fs::create_dir_all(wd.path().join("empty")).unwrap();
+    let api = spawn(&wd, &["--static-dir", "empty"], &[]);
+    assert_eq!(status(&api.req("GET", "/anything", "")), "404");
+    api.stop();
+}

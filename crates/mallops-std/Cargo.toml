@@ -16,8 +16,8 @@ workspace = true
 
 [features]
 default = ["ingest", "preprocess-tabular"]
-# `JsonSchema` of the types the control API returns (`deploy::Deployment`: implies the `deploy` module).
-schema = ["dep:schemars", "deploy-docker"]
+# `JsonSchema` of the types the control API returns (`deploy::Deployment`).
+schema = ["dep:schemars"]
 ingest = ["ingest-csv", "ingest-parquet"]
 ingest-csv = ["dep:arrow-csv", "dep:jiff", "_ingest"]
 ingest-parquet = ["_ingest"]

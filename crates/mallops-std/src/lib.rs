@@ -3,6 +3,13 @@
 //! Blocks are registered explicitly with [`register_std`] (ADR-0007 D8): only the blocks whose
 //! feature is enabled are compiled and registered.
 
+// `schema` alone has no type to derive on (only `deploy::Deployment` uses `schemars`): keeps the
+// dependency from being reported unused.
+#[cfg(all(
+    feature = "schema",
+    not(any(feature = "deploy-local", feature = "deploy-docker"))
+))]
+use schemars as _;
 #[cfg(any(feature = "deploy-local", feature = "deploy-docker"))]
 pub mod deploy;
 #[cfg(feature = "evaluate")]

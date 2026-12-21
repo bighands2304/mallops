@@ -1,0 +1,101 @@
+---
+since: 0.3.0
+---
+
+# `mallops api`
+
+The HTTP control API: read your pipeline, blocks, runs, models and deployments as JSON, so tools and scripts need no
+CLI text parsing. It is a separate process from [`mallops serve`](serve.md), never on the same port. The CLI side of
+the command is in [`mallops commands`](cli.md#mallops-api).
+
+```bash
+mallops api -f mallops.yaml
+# listening on http://127.0.0.1:7700
+# token: 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28
+
+curl -s http://127.0.0.1:7700/v1/runs -H 'Authorization: Bearer 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28'
+```
+
+One process serves one pipeline file. Responses are the same documents as the matching `--json` CLI commands.
+
+## Options
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `--host` | `127.0.0.1` | bind address |
+| `--port` | `7700` | bind port (`0` = any free port) |
+| `--token-secret NAME` | generated | read the token from `MALLOPS_SECRET_NAME`; otherwise a random token is generated and printed once at startup |
+| `--allow-write` | off | enable write endpoints (none yet) |
+| `--cors-origin ORIGIN` | none | allow this exact origin; repeatable, never `*` |
+| `--static-dir DIR` | none | serve the files of `DIR` at `/` (with `index.html` fallback), so a browser client shares the API origin |
+
+## Security
+
+- **Token:** every request, reads included, needs `Authorization: Bearer <token>`; otherwise `401`. No cookies.
+- **Writes** are off unless `--allow-write`. The pipeline file is trusted code, so a write is code execution.
+- **Host check:** the `Host` header must be `localhost`, a loopback address or the bound host (against DNS
+  rebinding); otherwise `400 host_not_allowed`.
+- **CORS** is off unless `--cors-origin` is given. There is no TLS: put a reverse proxy in front of a non-loopback bind.
+- Request bodies are limited to 1 MiB. Secrets are never resolved: `${secret:…}` stays literal in responses.
+
+## Endpoints
+
+All `GET` unless noted, JSON in and out, under `/v1`.
+
+| Endpoint | Returns |
+|---|---|
+| `/v1/health` | liveness |
+| `/v1/schema` | JSON Schema of `mallops.yaml` |
+| `/v1/schema/api` | JSON Schemas of the API responses (see below) |
+| `/v1/blocks` | registered blocks: id, version, ports, `config_schema` |
+| `/v1/pipeline` | the pipeline as written, plus the validated DAG |
+| `POST /v1/pipeline/validate` | validates a submitted config, saves nothing |
+| `/v1/artifacts/{id}` | manifest and lineage parents (never the payload) |
+| `/v1/runs` | runs, as `runs list --json` |
+| `/v1/runs/compare?a=&b=` | comparison of two runs |
+| `/v1/runs/{id}` | one run |
+| `/v1/models` | registered models |
+| `/v1/models/{name}` | one model with its versions |
+| `/v1/deployments` | deployment records |
+
+`/v1/runs*` needs a persistent store and a lineage sink of kind `json` or `sqlite`; models need a persistent store.
+
+### `GET /v1/schema/api`
+
+```json
+{
+  "version": "v1",
+  "endpoints": [{ "method": "GET", "path": "/v1/runs", "response": { "$ref": "#/$defs/RunsReport" } }],
+  "error": { "$ref": "#/$defs/ErrorBody" },
+  "$defs": { "...": "..." }
+}
+```
+
+`response` is a JSON Schema or a `$ref` into `$defs`.
+
+## Errors
+
+Every error has the same shape; `details` is a list (empty unless noted):
+
+```json
+{ "error": { "code": "run_not_found", "message": "no run `01J…`", "details": [] } }
+```
+
+| Status | `code` |
+|---|---|
+| `400` | `host_not_allowed`, `invalid_artifact_id`, `missing_parameter`, `invalid_model_name` |
+| `401` | `unauthorized` |
+| `403` | `write_disabled` |
+| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found` |
+| `405` | `method_not_allowed` |
+| `413` | `payload_too_large` |
+| `422` | `pipeline_invalid`, `store_not_persistent`, `lineage_not_configured` |
+| `500` | `internal` |
+
+`POST /v1/pipeline/validate` with an invalid pipeline answers `422 pipeline_invalid`, never `200` with
+`valid: false`; `details` lists each problem with its `path` (for example `blocks.train.with.model`).
+
+## Versioning
+
+`/v1` changes only by addition: new endpoints and new optional fields, so clients must ignore unknown fields.
+Removing or changing a field or a status code needs `/v2`, served next to `/v1` for at least one minor release.

@@ -876,7 +876,11 @@ fn secrets_report(cfg: &PipelineConfig, is_set: impl Fn(&str) -> bool) -> Vec<Se
 async fn secrets(State(api): State<Arc<Api>>) -> Result<Json<Vec<SecretRow>>, ApiError> {
     let file = api.file.clone();
     blocking(move || {
-        let cfg = load_config(&file, true)?;
+        // The report depends only on the file: no variable is ever read, `${env:…}` stays literal.
+        let src = String::from_utf8_lossy(&read_pipeline(&file)?).into_owned();
+        let literal = |n: &str| Some(format!("${{env:{n}}}"));
+        let cfg = PipelineConfig::from_yaml_str(&src, &file.display().to_string(), &literal)
+            .map_err(|e| unprocessable("pipeline_invalid", e))?;
         let is_set = |n: &str| {
             EnvSecretProvider
                 .get(n)

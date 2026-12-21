@@ -19,15 +19,17 @@ struct Api {
 
 /// Starts `mallops api --port 0 <args>` and reads its `listening on http://<addr>` line.
 fn spawn(wd: &WorkDir, args: &[&str], env: &[(&str, &str)]) -> Api {
-    let mut child = Command::new(BIN)
-        .current_dir(wd.path())
-        .args(["api", "--port", "0"])
-        .args(args)
-        .envs(env.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(wd.path())
+            .args(["api", "--port", "0"])
+            .args(args)
+            .envs(env.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     out.read_line(&mut line).unwrap();
@@ -36,11 +38,7 @@ fn spawn(wd: &WorkDir, args: &[&str], env: &[(&str, &str)]) -> Api {
         .strip_prefix("listening on http://")
         .unwrap_or_else(|| panic!("stdout: {line:?}"))
         .to_owned();
-    Api {
-        child: Kill(child),
-        out,
-        addr,
-    }
+    Api { child, out, addr }
 }
 
 impl Api {

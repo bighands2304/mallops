@@ -70,15 +70,16 @@ fn churn_smartcore_validate_run_cache_serve() {
     assert_eq!(finished, NODES.map(|n| (n, true)));
 
     // No `--trust-unsafe-flavors`: smartcore models are not code-executing.
-    let mut child = Command::new(common::BIN)
-        .current_dir(wd.path())
-        .args(["serve", "-f", YAML, "--port", "0"])
-        .stdout(Stdio::piped())
-        .stderr(fs::File::create(wd.path().join("serve.err")).unwrap())
-        .spawn()
-        .unwrap();
+    let mut child = Kill(
+        Command::new(common::BIN)
+            .current_dir(wd.path())
+            .args(["serve", "-f", YAML, "--port", "0"])
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(wd.path().join("serve.err")).unwrap())
+            .spawn()
+            .unwrap(),
+    );
     let stdout_pipe = child.stdout.take().unwrap();
-    let _guard = Kill(child);
     let mut line = String::new();
     BufReader::new(stdout_pipe).read_line(&mut line).unwrap();
     let addr = line

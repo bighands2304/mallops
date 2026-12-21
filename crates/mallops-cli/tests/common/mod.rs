@@ -143,13 +143,15 @@ pub fn spawn_serve(cwd: &Path) -> (Kill, String, String) {
     use std::io::{BufRead as _, BufReader};
     use std::process::Stdio;
 
-    let mut child = Command::new(BIN)
-        .current_dir(cwd)
-        .args(["serve", "--port", "0"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(cwd)
+            .args(["serve", "--port", "0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
@@ -160,7 +162,7 @@ pub fn spawn_serve(cwd: &Path) -> (Kill, String, String) {
         .and_then(|r| r.split_once(" on http://"))
         .unwrap_or_else(|| panic!("stdout: {line:?}"));
     let (id, addr) = (id.to_owned(), addr.to_owned());
-    (Kill(child), id, addr)
+    (child, id, addr)
 }
 
 /// Sends a raw HTTP request to `addr` and returns the whole response.
@@ -217,7 +219,7 @@ pub fn wait_until(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
 
 /// Returns whether process `pid` exists (`kill -0`).
 #[cfg(unix)]
-#[allow(dead_code)] // used by ctrl_c.rs and deploy.rs
+#[allow(dead_code)] // used by api.rs, ctrl_c.rs, deploy.rs and serve.rs
 pub fn alive(pid: impl std::fmt::Display) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])

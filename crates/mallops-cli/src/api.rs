@@ -127,9 +127,9 @@ struct ErrorBody {
 struct ErrorDetail {
     /// Stable machine-readable code (`pipeline_invalid`, `run_not_found`, …).
     code: &'static str,
-    message: String,
     /// Validation errors of a `pipeline_invalid`; empty otherwise.
     details: Vec<ValidateError>,
+    message: String,
 }
 
 impl IntoResponse for ApiError {
@@ -137,8 +137,8 @@ impl IntoResponse for ApiError {
         let body = ErrorBody {
             error: ErrorDetail {
                 code: self.code,
-                message: self.message,
                 details: self.details,
+                message: self.message,
             },
         };
         let mut r = (self.status, Json(body)).into_response();
@@ -434,11 +434,18 @@ async fn api_schema() -> Json<Value> {
 fn api_schema_doc() -> Value {
     let mut g = schemars::SchemaGenerator::default();
     let ep = |method: &str, path: &str, response: schemars::Schema| json!({ "method": method, "path": path, "response": response });
-    let any = |d: &str| schemars::json_schema!({ "description": d });
     let endpoints = vec![
         ep("GET", "/v1/health", g.subschema_for::<HealthReport>()),
-        ep("GET", "/v1/schema", any("JSON Schema of mallops.yaml")),
-        ep("GET", "/v1/schema/api", any("This document")),
+        ep(
+            "GET",
+            "/v1/schema",
+            schemars::json_schema!({ "description": "JSON Schema of mallops.yaml" }),
+        ),
+        ep(
+            "GET",
+            "/v1/schema/api",
+            schemars::json_schema!({ "description": "This document" }),
+        ),
         ep("GET", "/v1/blocks", g.subschema_for::<Vec<BlockReport>>()),
         ep("GET", "/v1/pipeline", g.subschema_for::<PipelineReport>()),
         ep(
@@ -458,11 +465,11 @@ fn api_schema_doc() -> Value {
         ep("GET", "/v1/models/{name}", g.subschema_for::<ModelReport>()),
         ep("GET", "/v1/deployments", g.subschema_for::<DeployReport>()),
     ];
-    g.subschema_for::<ErrorBody>();
+    let error = g.subschema_for::<ErrorBody>();
     json!({
         "version": "v1",
         "endpoints": endpoints,
-        "error": { "$ref": "#/$defs/ErrorBody" },
+        "error": error,
         "$defs": g.take_definitions(true),
     })
 }
@@ -909,20 +916,35 @@ mod tests {
     /// The routes of `router()` and the endpoints of `GET /v1/schema/api` are the same set.
     #[test]
     fn schema_lists_exactly_the_routes() {
-        let routes: BTreeSet<(String, String)> = include_str!("api.rs")
-            .lines()
-            .filter_map(|l| l.trim().strip_prefix(".route(\""))
-            .filter(|r| r.starts_with("/v1/"))
-            .filter_map(|r| {
-                let (path, rest) = r.split_once("\", ")?;
-                let (method, _) = rest.split_once('(')?;
-                Some((method.to_ascii_uppercase(), path.to_owned()))
+        // The text of `router()` without whitespace: `.route("PATH",get(a).post(b))`, however rustfmt wraps it.
+        let src: String = include_str!("api.rs")
+            .split(".fallback(")
+            .next()
+            .unwrap()
+            .rsplit("fn router(")
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .collect();
+        let routes: BTreeSet<(String, String)> = src
+            .split(".route(\"")
+            .skip(1)
+            .flat_map(|r| {
+                let (path, rest) = r.split_once("\",").unwrap();
+                let rest = rest.strip_suffix(')').unwrap_or(rest);
+                rest.split(").")
+                    .map(|m| {
+                        (
+                            m.split_once('(').unwrap().0.to_ascii_uppercase(),
+                            path.to_owned(),
+                        )
+                    })
+                    .collect::<Vec<_>>()
             })
             .collect();
         let doc = api_schema_doc();
-        let listed: BTreeSet<(String, String)> = doc["endpoints"]
-            .as_array()
-            .unwrap()
+        let endpoints = doc["endpoints"].as_array().unwrap();
+        let listed: BTreeSet<(String, String)> = endpoints
             .iter()
             .map(|e| {
                 (
@@ -933,6 +955,7 @@ mod tests {
             .collect();
         assert!(routes.len() > 10, "{routes:?}");
         assert_eq!(routes, listed);
+        assert_eq!(listed.len(), endpoints.len(), "duplicate endpoints");
     }
 
     #[test]

@@ -31,7 +31,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 
 ## Security
 
-- **Token:** every request, reads included, needs `Authorization: Bearer <token>`; otherwise `401`. No cookies.
+- **Token:** every request, reads included, needs `Authorization: Bearer <token>`; otherwise `401`. No cookies. Exceptions: `GET`/`HEAD` outside `/v1` with `--static-dir`, and CORS preflight `OPTIONS` from an allowed origin.
 - **Writes** are off unless `--allow-write`. The pipeline file is trusted code, so a write is code execution.
 - **Host check:** the `Host` header must be `localhost`, a loopback address or the bound host (against DNS
   rebinding); otherwise `400 host_not_allowed`.

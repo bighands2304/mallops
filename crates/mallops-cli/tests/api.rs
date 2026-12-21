@@ -953,8 +953,10 @@ fn schema_api_is_snapshotted_and_every_endpoint_needs_the_token() {
     let (st, health) = api.json("GET", "/v1/health", "");
     assert_eq!((st, health["status"].as_str()), (200, Some("ok")));
     let (st, blocks) = api.json("GET", "/v1/blocks", "");
-    assert_eq!(st, 200);
-    assert_snapshot!("api_blocks", pretty(&blocks));
+    assert_eq!(
+        (st, &blocks),
+        (200, &cli_json(&wd, &["blocks", "list", "--json"]))
+    );
     for e in doc["endpoints"].as_array().unwrap() {
         let path = e["path"]
             .as_str()

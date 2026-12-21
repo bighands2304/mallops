@@ -2212,7 +2212,7 @@
 <li><strong>GC.</strong> <code>mallops gc</code> (<code>#130</code>) reads <code>.mallops-deploy/*.json</code> next to <code>-f</code> and treats each record's <code>package</code> as a root; deployments on other machines or from other pipelines sharing the same store are not visible to <code>gc</code>.</li>
 </ul>
 <h3 id="72-http-control-api">7.2 HTTP control API<a class="headerlink" href="#72-http-control-api" title="Permanent link">&para;</a></h3>
-<p><code>mallops api</code> (<a href="../adr/0014-http-control-api/">ADR-0014</a>, <a href="../reference/api/">reference</a>) exposes the control plane (pipeline, blocks, runs, models, deployments) as JSON. It is a separate process from <code>mallops serve</code> and never shares its port, so the exposed data plane gains no control-plane powers. Runs started through it (v0.3, later) are child processes of the same binary, not in-process (D4).</p>
+<p><code>mallops api</code> (<a href="../adr/0014-http-control-api/">ADR-0014</a>, <a href="../reference/api/">reference</a>) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from <code>mallops serve</code> and never shares its port, so the exposed data plane gains no control-plane powers. Runs started through it (v0.3, later) are child processes of the same binary, not in-process (D4).</p>
 <pre class="mermaid"><code>flowchart LR
     G[Tool / script] --&gt;|HTTP + token| A[mallops api]
     A --&gt; F[mallops.yaml]

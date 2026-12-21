@@ -842,6 +842,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#get-v1secrets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        GET /v1/secrets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#get-v1schemaapi" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1699,6 +1710,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#get-v1secrets" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        GET /v1/secrets
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#get-v1schemaapi" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1886,9 +1908,20 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <td><code>/v1/deployments</code></td>
 <td>deployment records</td>
 </tr>
+<tr>
+<td><code>/v1/secrets</code></td>
+<td>the secrets the pipeline refers to: name, <code>set</code>, where used (never a value)</td>
+</tr>
 </tbody>
 </table>
 <p><code>/v1/runs*</code> needs a persistent store and a lineage sink of kind <code>json</code> or <code>sqlite</code>; models need a persistent store.</p>
+<h3 id="get-v1secrets"><code>GET /v1/secrets</code><a class="headerlink" href="#get-v1secrets" title="Permanent link">&para;</a></h3>
+<p>Names and status only, sorted by name; <code>used_by</code> lists the config paths (array indexes as <code>.0</code>) that use the secret. A
+reference is a <code>${secret:NAME}</code> in any string of <code>blocks.*.with</code> or <code>lineage.*.with</code>, or a secret name in a top-level
+<code>with</code> field <code>auth_secret</code>, <code>auth_token_secret</code>, <code>api_key_secret</code>, <code>token_secret</code> or <code>secrets</code> (a list). <code>set</code> is <code>true</code>
+when <code>MALLOPS_SECRET_&lt;NAME&gt;</code> exists and is not empty. The response never has a value, a length or a hash.</p>
+<div class="highlight"><pre><span></span><code><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"TOK"</span><span class="p">,</span><span class="w"> </span><span class="nt">"set"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"used_by"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"blocks.train.with.token"</span><span class="p">,</span><span class="w"> </span><span class="s2">"lineage.1.with.api_key_secret"</span><span class="p">]</span><span class="w"> </span><span class="p">}]</span>
+</code></pre></div>
 <h3 id="get-v1schemaapi"><code>GET /v1/schema/api</code><a class="headerlink" href="#get-v1schemaapi" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"v1"</span><span class="p">,</span>

@@ -182,7 +182,8 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 - FR-API-4 (security, ADR-0014 D5): a bearer token is required on every request (`--token-secret NAME` from `MALLOPS_SECRET_<NAME>`, otherwise generated and printed once); write endpoints are disabled unless `--allow-write`; the `Host` header is checked against DNS rebinding; CORS is off unless `--cors-origin` lists exact origins; bodies are limited to 1 MiB; secrets are never resolved in responses.
 - FR-API-5 (D6): `--static-dir DIR` serves a client supplied by the user at `/`; mallops ships no client.
 - FR-API-6 (D7): `/v1` changes only by addition and clients ignore unknown fields; breaking changes need `/v2`, served alongside for at least one minor release. `GET /v1/schema/api` returns the JSON Schemas of the responses.
-- FR-API-7: write endpoints, runs started through the API and progress events are planned for v0.3 (ADR-0014 D3, D4); they are not available yet.
+- FR-API-7 (D3, v0.3, only with `--allow-write`, else `403 write_disabled`): `PUT /v1/pipeline` replaces the pipeline file atomically if the body is valid and `If-Match` is the `hash` of `GET /v1/pipeline` (`400 if_match_required`, `409 pipeline_changed`, `422 pipeline_invalid` leaving the file untouched); `POST /v1/models/{name}/versions` (`models register`, `201`, `409 version_exists` on a concurrent register), `POST /v1/models/{name}/versions/{n}/stage` (`models promote`) and `POST /v1/deployments/{name}/stop` (`deploy stop`).
+- FR-API-8: runs started through the API and progress events are planned for v0.3 (ADR-0014 D3, D4); they are not available yet.
 
 ## 4. Non-functional requirements
 

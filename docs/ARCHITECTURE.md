@@ -476,7 +476,7 @@ Behind the `serve-http` (HTTP/1.1 over `axum`) and `serve-grpc` (v0.2, `#129`; i
 
 ### 7.2 HTTP control API
 
-`mallops api` ([ADR-0014](adr/0014-http-control-api.md), [reference](reference/api.md)) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from `mallops serve` and never shares its port, so the exposed data plane gains no control-plane powers. Runs started through it (v0.3, later) are child processes of the same binary, not in-process (D4).
+`mallops api` ([ADR-0014](adr/0014-http-control-api.md), [reference](reference/api.md)) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from `mallops serve` and never shares its port, so the exposed data plane gains no control-plane powers. With `--allow-write` it also edits the pipeline file (atomic replace guarded by `If-Match` on the file hash), registers and promotes model versions and stops deployments, reusing the code of the CLI commands. Runs started through it (v0.3, later) are child processes of the same binary, not in-process (D4).
 
 ```mermaid
 flowchart LR

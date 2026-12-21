@@ -5,29 +5,31 @@
 mod common;
 
 use std::io::{BufRead as _, BufReader, Read as _};
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{ChildStdout, Command, Stdio};
 
-use common::{BIN, WorkDir, http, run_cli, stderr, stdout};
+use common::{BIN, Kill, WorkDir, http, run_cli, stderr, stdout};
 use insta::assert_snapshot;
 use serde_json::Value;
 
 struct Api {
-    child: Child,
+    child: Kill,
     out: BufReader<ChildStdout>,
     addr: String,
 }
 
 /// Starts `mallops api --port 0 <args>` and reads its `listening on http://<addr>` line.
 fn spawn(wd: &WorkDir, args: &[&str], env: &[(&str, &str)]) -> Api {
-    let mut child = Command::new(BIN)
-        .current_dir(wd.path())
-        .args(["api", "--port", "0"])
-        .args(args)
-        .envs(env.iter().copied())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(wd.path())
+            .args(["api", "--port", "0"])
+            .args(args)
+            .envs(env.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
     let mut out = BufReader::new(child.stdout.take().unwrap());
     let mut line = String::new();
     out.read_line(&mut line).unwrap();
@@ -68,6 +70,17 @@ impl Api {
         e.read_to_string(&mut err).unwrap();
         (status.success(), out, err)
     }
+}
+
+/// Dropping an `Api` without `stop()` (a panicking test) must not leak the server.
+#[test]
+fn drop_kills_the_server() {
+    let wd = WorkDir::new();
+    let api = spawn(&wd, &[], &[]);
+    let pid = api.child.id();
+    assert!(common::alive(pid));
+    drop(api);
+    assert!(!common::alive(pid));
 }
 
 fn status(res: &str) -> &str {

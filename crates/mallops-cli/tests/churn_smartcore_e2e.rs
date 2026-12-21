@@ -8,10 +8,10 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{WorkDir, read_json, run_cli, stderr, stdout};
+use common::{Kill, WorkDir, read_json, run_cli, stderr, stdout};
 
 const YAML: &str = "mallops.smartcore.yaml";
 const NODES: [&str; 8] = [
@@ -70,15 +70,16 @@ fn churn_smartcore_validate_run_cache_serve() {
     assert_eq!(finished, NODES.map(|n| (n, true)));
 
     // No `--trust-unsafe-flavors`: smartcore models are not code-executing.
-    let mut child = Command::new(common::BIN)
-        .current_dir(wd.path())
-        .args(["serve", "-f", YAML, "--port", "0"])
-        .stdout(Stdio::piped())
-        .stderr(fs::File::create(wd.path().join("serve.err")).unwrap())
-        .spawn()
-        .unwrap();
+    let mut child = Kill(
+        Command::new(common::BIN)
+            .current_dir(wd.path())
+            .args(["serve", "-f", YAML, "--port", "0"])
+            .stdout(Stdio::piped())
+            .stderr(fs::File::create(wd.path().join("serve.err")).unwrap())
+            .spawn()
+            .unwrap(),
+    );
     let stdout_pipe = child.stdout.take().unwrap();
-    let _guard = Kill(child);
     let mut line = String::new();
     BufReader::new(stdout_pipe).read_line(&mut line).unwrap();
     let addr = line
@@ -102,16 +103,6 @@ fn churn_smartcore_validate_run_cache_serve() {
     assert!(matches!(p, Some(0 | 1)), "prediction: {json}");
     let prob = json["probability"].as_f64().unwrap();
     assert!((0.0..=1.0).contains(&prob), "probability: {json}");
-}
-
-/// Kills and reaps the server on drop, so a failing assert never leaks the child.
-struct Kill(Child);
-
-impl Drop for Kill {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// Raw HTTP/1.1 request; the response is read to EOF (`Connection: close`).

@@ -1,8 +1,9 @@
 //! Shared test utilities for CLI integration tests.
 
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -110,21 +111,48 @@ pub fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).expect("json file must exist")).unwrap()
 }
 
-/// Starts `mallops serve --port 0` in `cwd` and returns the child with the served package id and
+/// Kills and reaps the child on drop, so a failing assert never leaks a server.
+#[allow(dead_code)] // used by api.rs, serve.rs and churn_smartcore_e2e.rs
+pub struct Kill(pub Child);
+
+impl Deref for Kill {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Kill {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Starts `mallops serve --port 0 <args>` in `cwd` and returns the child with the served package id and
 /// `host:port`, read from its `serving <id> on http://<addr>` line.
 #[cfg(unix)]
 #[allow(dead_code)] // used by serve.rs
-pub fn spawn_serve(cwd: &Path) -> (std::process::Child, String, String) {
+pub fn spawn_serve(cwd: &Path, args: &[&str]) -> (Kill, String, String) {
     use std::io::{BufRead as _, BufReader};
     use std::process::Stdio;
 
-    let mut child = Command::new(BIN)
-        .current_dir(cwd)
-        .args(["serve", "--port", "0"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(cwd)
+            .args(["serve", "--port", "0"])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
@@ -192,7 +220,7 @@ pub fn wait_until(limit: Duration, mut cond: impl FnMut() -> bool) -> bool {
 
 /// Returns whether process `pid` exists (`kill -0`).
 #[cfg(unix)]
-#[allow(dead_code)] // used by ctrl_c.rs and deploy.rs
+#[allow(dead_code)] // used by api.rs, ctrl_c.rs, deploy.rs and serve.rs
 pub fn alive(pid: impl std::fmt::Display) -> bool {
     Command::new("kill")
         .args(["-0", &pid.to_string()])

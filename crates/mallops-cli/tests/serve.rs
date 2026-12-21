@@ -105,7 +105,7 @@ fn serve_e2e_health_sighup_sigterm() {
     let run = run_cli(wd.path(), &["run"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let (mut child, id, addr) = common::spawn_serve(wd.path());
+    let (mut child, id, addr) = common::spawn_serve(wd.path(), &[]);
     let pid = child.id().to_string();
     let kill = |sig: &str| {
         assert!(
@@ -147,13 +147,15 @@ fn serve_e2e_health_sighup_sigterm() {
 
     // Same package over gRPC (#129): announced as grpc://, stops cleanly on SIGTERM.
     use std::io::{BufRead as _, BufReader};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mallops"))
-        .current_dir(wd.path())
-        .args(["serve", "--port", "0", "--transport", "grpc"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = common::Kill(
+        Command::new(env!("CARGO_BIN_EXE_mallops"))
+            .current_dir(wd.path())
+            .args(["serve", "--port", "0", "--transport", "grpc"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
@@ -172,13 +174,28 @@ fn serve_e2e_health_sighup_sigterm() {
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
 
+/// Dropping the guard of a served package without SIGTERM must not leak the server.
+#[cfg(unix)]
+#[test]
+fn drop_kills_the_server() {
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv());
+    wd.write("mallops.yaml", PIPELINE);
+    let run = run_cli(wd.path(), &["run"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+
+    let (child, _, _) = common::spawn_serve(wd.path(), &[]);
+    let pid = child.id();
+    assert!(common::alive(pid));
+    drop(child);
+    assert!(!common::alive(pid));
+}
+
 /// A `std/external` step (plain `sh`) publishes the `linear.onnx` fixture as an `onnx` model;
 /// serving it needs no `--trust-unsafe-flavors` since ONNX executes no code.
 #[cfg(unix)]
 #[test]
 fn serve_onnx_without_trust_flag() {
-    use std::process::Command;
-
     const MODEL: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../mallops-std/tests/fixtures/onnx/linear.onnx"
@@ -202,48 +219,38 @@ fn serve_onnx_without_trust_flag() {
     let run = run_cli(wd.path(), &["run"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let (mut child, _, addr) = common::spawn_serve(wd.path());
-    let result = std::panic::catch_unwind(|| {
-        let http = |req: String| common::http(&addr, &req);
-        let health = http("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into());
-        assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
+    let (_child, _, addr) = common::spawn_serve(wd.path(), &[]);
+    let http = |req: String| common::http(&addr, &req);
+    let health = http("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into());
+    assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
 
-        let exp: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(EXPECTED).unwrap()).unwrap();
-        let lin = &exp["models"]["linear"];
-        let body: serde_json::Map<String, serde_json::Value> =
-            ["temp", "pressure", "humidity", "wind"]
-                .iter()
-                .zip(lin["rows"][0].as_array().unwrap())
-                .map(|(n, v)| ((*n).to_owned(), v.clone()))
-                .collect();
-        let body = serde_json::Value::Object(body).to_string();
-        let res = http(format!(
-            "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
-             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-            body.len()
-        ));
-        // The response is not echoed into the panic message (it is network input).
-        assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
-        let json: serde_json::Value =
-            serde_json::from_str(res.split_once("\r\n\r\n").unwrap().1).unwrap();
-        let got = json["prediction"].as_f64().unwrap();
-        let want = lin["outputs_ort"]["variable"][0][0].as_f64().unwrap();
-        assert!((got - want).abs() < 1e-6, "{got} vs {want}");
-    });
-    let _ = Command::new("kill").arg(child.id().to_string()).status();
-    let _ = child.wait();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
-    }
+    let exp: serde_json::Value = serde_json::from_slice(&std::fs::read(EXPECTED).unwrap()).unwrap();
+    let lin = &exp["models"]["linear"];
+    let body: serde_json::Map<String, serde_json::Value> = ["temp", "pressure", "humidity", "wind"]
+        .iter()
+        .zip(lin["rows"][0].as_array().unwrap())
+        .map(|(n, v)| ((*n).to_owned(), v.clone()))
+        .collect();
+    let body = serde_json::Value::Object(body).to_string();
+    let res = http(format!(
+        "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+         Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    // The response is not echoed into the panic message (it is network input).
+    assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
+    let json: serde_json::Value =
+        serde_json::from_str(res.split_once("\r\n\r\n").unwrap().1).unwrap();
+    let got = json["prediction"].as_f64().unwrap();
+    let want = lin["outputs_ort"]["variable"][0][0].as_f64().unwrap();
+    assert!((got - want).abs() < 1e-6, "{got} vs {want}");
 }
 
 /// `mallops serve model:<name>@<sel>` (issue #128): run, register, promote, serve, predict.
 #[cfg(unix)]
 #[test]
 fn serve_registry_model_e2e() {
-    use std::io::{BufRead as _, BufReader};
-    use std::process::{Command, Stdio};
+    use std::process::Command;
 
     // `serve:` is not needed: the model comes from the registry.
     let pipeline = PIPELINE.replace("serve: { package: package.package, port: 0 }\n", "");
@@ -291,63 +298,41 @@ fn serve_registry_model_e2e() {
         .to_owned();
     assert_ne!(pkg, pkg2);
     ok(&["models", "register", "churn", "--package", &pkg2]);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mallops"))
-        .current_dir(wd.path())
-        .args(["serve", "model:churn@production", "--port", "0"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let result = std::panic::catch_unwind(|| {
-        let (served, addr) = line
-            .trim()
-            .strip_prefix("serving ")
-            .and_then(|r| r.split_once(" on http://"))
-            .unwrap_or_else(|| panic!("stdout: {line:?}"));
-        assert_eq!(served, pkg);
-        let body = r#"{"x1":2.5,"x2":0.3}"#;
-        let res = common::http(
-            addr,
-            &format!(
-                "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
-                 Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                body.len()
-            ),
-        );
-        assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
+    let (child, served, addr) = common::spawn_serve(wd.path(), &["model:churn@production"]);
+    assert_eq!(served, pkg);
+    let body = r#"{"x1":2.5,"x2":0.3}"#;
+    let res = common::http(
+        &addr,
+        &format!(
+            "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(res.starts_with("HTTP/1.1 200"), "POST /predict is not 200");
 
-        // Promoting v2 and sending SIGHUP re-resolves the reference: /health follows.
-        ok(&["models", "promote", "churn", "2", "production"]);
-        assert!(
-            Command::new("kill")
-                .args(["-HUP", &child.id().to_string()])
-                .status()
-                .unwrap()
-                .success()
-        );
-        let health = || {
-            common::http(
-                addr,
-                "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
-            )
-        };
-        let mut swapped = false;
-        for _ in 0..50 {
-            if health().contains(&pkg2) {
-                swapped = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
+    // Promoting v2 and sending SIGHUP re-resolves the reference: /health follows.
+    ok(&["models", "promote", "churn", "2", "production"]);
+    assert!(
+        Command::new("kill")
+            .args(["-HUP", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let health = || {
+        common::http(
+            &addr,
+            "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        )
+    };
+    let mut swapped = false;
+    for _ in 0..50 {
+        if health().contains(&pkg2) {
+            swapped = true;
+            break;
         }
-        assert!(swapped, "GET /health never reported the promoted package");
-    });
-    let _ = Command::new("kill").arg(child.id().to_string()).status();
-    let _ = child.wait();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
+    assert!(swapped, "GET /health never reported the promoted package");
 }

@@ -122,8 +122,8 @@ Every error has the same shape; `details` is a list (empty unless noted):
 | `401` | `unauthorized` |
 | `403` | `write_disabled` |
 | `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found` |
-| `409` | `pipeline_changed`, `version_exists` (another register took the number: retry) |
 | `405` | `method_not_allowed` |
+| `409` | `pipeline_changed`, `version_exists` (another register took the number: retry) |
 | `413` | `payload_too_large` |
 | `422` | `pipeline_invalid`, `store_not_persistent`, `lineage_not_configured`, `package_unresolved` |
 | `500` | `internal` |

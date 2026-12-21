@@ -611,10 +611,9 @@ async fn pipeline_put(
 /// rename; the temporary file never outlives an error.
 fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut name = file.file_name().unwrap_or_default().to_os_string();
-    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    name.push(format!(".{}.{seq}.tmp", std::process::id()));
+    // One writer at a time (`pipeline_lock`): the pid is enough to keep processes apart.
+    name.push(format!(".{}.tmp", std::process::id()));
     let tmp = file.with_file_name(name);
     let res = (|| {
         let mut f = std::fs::File::create(&tmp)?;
@@ -864,6 +863,11 @@ fn model_not_found(name: &str) -> ApiError {
     ApiError::new(StatusCode::NOT_FOUND, "model_not_found", msg)
 }
 
+/// `400` with `code` for a malformed request.
+fn bad(code: &'static str, e: &dyn std::fmt::Display) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, code, e.to_string())
+}
+
 /// `POST /v1/models/{name}/versions` body; every field is optional like the flags of
 /// `models register`.
 #[derive(serde::Deserialize, Default)]
@@ -894,9 +898,6 @@ async fn model_register(
     body: Bytes,
 ) -> Result<(StatusCode, Json<VersionCreated>), ApiError> {
     check_model_name(&name)?;
-    let bad = |code, e: &dyn std::fmt::Display| {
-        ApiError::new(StatusCode::BAD_REQUEST, code, e.to_string())
-    };
     let req: RegisterBody = if body.is_empty() {
         RegisterBody::default()
     } else {
@@ -962,9 +963,6 @@ async fn model_stage(
     body: Bytes,
 ) -> Result<Json<ModelReport>, ApiError> {
     check_model_name(&name)?;
-    let bad = |code, e: &dyn std::fmt::Display| {
-        ApiError::new(StatusCode::BAD_REQUEST, code, e.to_string())
-    };
     let version = n
         .parse::<u64>()
         .map_err(|_| bad("invalid_version", &format!("invalid version `{n}`")))?;

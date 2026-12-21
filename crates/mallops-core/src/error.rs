@@ -77,6 +77,11 @@ pub enum Error {
     #[error("config error: {0}")]
     Config(String),
 
+    /// The operation lost a race with a concurrent change (for example two registers of the same
+    /// model version); retrying may succeed.
+    #[error("conflict: {0}")]
+    Conflict(String),
+
     /// A pipeline, port wiring or block input failed validation; all errors found in one pass.
     #[error("validation error: {}", join(.0))]
     Validation(Vec<ValidationError>),

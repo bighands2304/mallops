@@ -242,8 +242,8 @@ fn transition_of(dir: &RelPath, key: &RelPath) -> Option<Ulid> {
 ///
 /// # Errors
 ///
-/// [`Error::Config`] if `name` is invalid, `package` is not a `package` artifact in the store, or
-/// the version number was taken concurrently (retry); store errors.
+/// [`Error::Config`] if `name` is invalid or `package` is not a `package` artifact in the store;
+/// [`Error::Conflict`] if the version number was taken concurrently (retry); store errors.
 pub async fn register(
     store: &dyn ArtifactStore,
     name: &str,
@@ -271,7 +271,7 @@ pub async fn register(
     };
     let bytes = doc_bytes(&doc)?;
     if !store.put_meta_if_absent(&key, &bytes).await? {
-        return Err(Error::Config(format!(
+        return Err(Error::Conflict(format!(
             "concurrent register of model `{name}` version {next}, retry"
         )));
     }
@@ -679,7 +679,7 @@ mod tests {
             let (id, res) = t.await.unwrap();
             match res {
                 Ok(n) => assert!(won.insert(n, id).is_none(), "version {n} handed out twice"),
-                Err(Error::Config(m)) => assert!(m.contains("retry"), "{m}"),
+                Err(Error::Conflict(m)) => assert!(m.contains("retry"), "{m}"),
                 Err(e) => panic!("{e}"),
             }
         }
@@ -706,7 +706,7 @@ mod tests {
         let store = Racing(inner, other);
         let err = register(&store, "m", &p, None).await.unwrap_err();
         assert!(
-            matches!(&err, Error::Config(m) if m.contains("concurrent register")),
+            matches!(&err, Error::Conflict(m) if m.contains("concurrent register")),
             "{err}"
         );
         let m = load(&store.0, "m").await.unwrap().unwrap();

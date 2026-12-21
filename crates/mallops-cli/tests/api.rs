@@ -303,10 +303,15 @@ impl Api {
     }
 
     fn call_bytes(&self, method: &str, path: &str, body: &[u8]) -> (u16, String) {
+        self.call_with(method, path, "", body)
+    }
+
+    /// Like `call_bytes`, with extra header lines (each ending in `\r\n`).
+    fn call_with(&self, method: &str, path: &str, headers: &str, body: &[u8]) -> (u16, String) {
         use std::io::Write as _;
 
         let mut req = format!(
-            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n{headers}\
              Content-Length: {}\r\nConnection: close\r\n\r\n",
             self.addr,
             body.len()
@@ -975,7 +980,8 @@ fn schema_api_is_snapshotted_and_every_endpoint_needs_the_token() {
             .as_str()
             .unwrap()
             .replace("{id}", "x")
-            .replace("{name}", "x");
+            .replace("{name}", "x")
+            .replace("{n}", "1");
         let res = api.req(e["method"].as_str().unwrap(), &path, "");
         assert_eq!(status(&res), "401", "{path}: {res}");
     }
@@ -1022,4 +1028,281 @@ fn secrets_report_names_and_status_never_values() {
         ok && !out.contains(VALUE) && !err.contains(VALUE),
         "{out}{err}"
     );
+}
+
+// ---- write endpoints (issue #200) ----
+
+/// `mallops api --allow-write` on the `mallops.yaml` of `wd`.
+fn spawn_write(wd: &WorkDir) -> Api {
+    let env = [("MALLOPS_SECRET_API_TOKEN", TOKEN)];
+    spawn(wd, &["--token-secret", "API_TOKEN", "--allow-write"], &env)
+}
+
+#[test]
+fn every_write_route_is_forbidden_without_allow_write() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let api = spawn_read(&wd, &[]);
+    for (method, path) in [
+        ("PUT", "/v1/pipeline"),
+        ("POST", "/v1/models/m/versions"),
+        ("POST", "/v1/models/m/versions/1/stage"),
+        ("POST", "/v1/deployments/d/stop"),
+    ] {
+        let (st, e) = api.json(method, path, "");
+        assert_eq!(
+            (st, e["error"]["code"].as_str()),
+            (403, Some("write_disabled")),
+            "{method} {path}"
+        );
+    }
+    assert_eq!(
+        std::fs::read_to_string(wd.path().join("mallops.yaml")).unwrap(),
+        VALID
+    );
+    api.stop();
+}
+
+#[test]
+fn put_pipeline_needs_the_current_hash_and_a_valid_body() {
+    let wd = WorkDir::new();
+    let file = wd.write("mallops.yaml", VALID);
+    let api = spawn_write(&wd);
+    let hash = |api: &Api| {
+        api.json("GET", "/v1/pipeline", "").1["hash"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let put = |api: &Api, h: &str, body: &str| {
+        let text = api.call_with("PUT", "/v1/pipeline", h, body.as_bytes());
+        (text.0, serde_json::from_str::<Value>(&text.1).unwrap())
+    };
+    let h0 = hash(&api);
+    let v2 = VALID.replace("name: hello", "name: renamed");
+    let v3 = VALID.replace("name: hello", "name: third");
+
+    let (st, e) = put(&api, "", &v2);
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (400, Some("if_match_required"))
+    );
+
+    // Invalid: 422 like validate, and the file is untouched.
+    let (st, e) = put(&api, &format!("If-Match: {h0}\r\n"), INVALID);
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (422, Some("pipeline_invalid"))
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), VALID);
+
+    // The hash, quoted or not.
+    let (st, r) = put(&api, &format!("If-Match: \"{h0}\"\r\n"), &v2);
+    assert_eq!(st, 200, "{r}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), v2);
+    let (_, got) = api.json("GET", "/v1/pipeline", "");
+    assert_eq!(r, got);
+    assert_snapshot!("api_pipeline_put", pretty(&r));
+
+    // Stale hash: someone else wrote in between.
+    let (st, e) = put(&api, &format!("If-Match: {h0}\r\n"), &v3);
+    assert_eq!(
+        (st, e["error"]["code"].as_str()),
+        (409, Some("pipeline_changed"))
+    );
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), v2);
+    let (st, _) = put(&api, &format!("If-Match: {}\r\n", hash(&api)), &v3);
+    assert_eq!(st, 200);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), v3);
+
+    // No temporary file is left behind.
+    let names: Vec<_> = std::fs::read_dir(wd.path())
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(names, ["mallops.yaml"]);
+    api.stop();
+}
+
+#[test]
+fn register_and_promote_are_visible_through_the_model_endpoint_and_stop_needs_a_deployment() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", PLAIN);
+    wd.write("d.csv", &common::csv_shift(0.0));
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let latest = std::fs::read_to_string(wd.path().join(".mallops/meta/runs/latest.json")).unwrap();
+    let latest: Value = serde_json::from_str(&latest).unwrap();
+    let package = latest["outputs"]["package"]["package"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let run = latest["run"].as_str().unwrap().to_owned();
+    let api = spawn_write(&wd);
+    let code = |r: &(u16, Value)| (r.0, r.1["error"]["code"].as_str().unwrap_or("").to_owned());
+    let post = |path: &str, body: &str| api.json("POST", path, body);
+
+    // No `serve:` section and no package given: nothing to register.
+    assert_eq!(
+        code(&post("/v1/models/m/versions", "")),
+        (422, "package_unresolved".into())
+    );
+    assert_eq!(
+        code(&post("/v1/models/M!/versions", "{}")),
+        (400, "invalid_model_name".into())
+    );
+    assert_eq!(
+        code(&post("/v1/models/m/versions", "{\"package\":\"zz\"}")),
+        (400, "invalid_artifact_id".into())
+    );
+    assert_eq!(
+        code(&post("/v1/models/m/versions", "{\"run\":\"zz\"}")),
+        (400, "invalid_run_id".into())
+    );
+    assert_eq!(
+        code(&post("/v1/models/m/versions", "{")),
+        (400, "invalid_body".into())
+    );
+    let missing = "0".repeat(64);
+    assert_eq!(
+        code(&post(
+            "/v1/models/m/versions",
+            &format!("{{\"package\":\"{missing}\"}}")
+        )),
+        (404, "package_not_found".into())
+    );
+
+    let (st, v) = post(
+        "/v1/models/m/versions",
+        &format!("{{\"package\":\"{package}\"}}"),
+    );
+    assert_eq!(
+        (st, v["version"].as_u64(), v["run"].as_str()),
+        (201, Some(1), Some(run.as_str())),
+        "{v}"
+    );
+    assert_snapshot!("api_model_registered", redacted(&v, &[&package, &run]));
+    let (st, v) = post(
+        "/v1/models/m/versions",
+        &format!("{{\"package\":\"{package}\",\"run\":\"{run}\"}}"),
+    );
+    assert_eq!((st, v["version"].as_u64()), (201, Some(2)));
+
+    assert_eq!(
+        code(&post(
+            "/v1/models/m/versions/9/stage",
+            "{\"stage\":\"production\"}"
+        )),
+        (404, "version_not_found".into())
+    );
+    assert_eq!(
+        code(&post(
+            "/v1/models/m/versions/x/stage",
+            "{\"stage\":\"production\"}"
+        )),
+        (400, "invalid_version".into())
+    );
+    assert_eq!(
+        code(&post(
+            "/v1/models/m/versions/1/stage",
+            "{\"stage\":\"best\"}"
+        )),
+        (400, "invalid_stage".into())
+    );
+    assert_eq!(
+        code(&post("/v1/models/m/versions/1/stage", "")),
+        (400, "invalid_body".into())
+    );
+    let (st, m) = post(
+        "/v1/models/m/versions/2/stage",
+        "{\"stage\":\"production\"}",
+    );
+    assert_eq!(st, 200, "{m}");
+    let (_, shown) = api.json("GET", "/v1/models/m", "");
+    assert_eq!(m, shown);
+    assert_eq!(shown["production"]["number"], 2);
+    assert_eq!(shown["versions"].as_array().unwrap().len(), 2);
+    assert_eq!(m, cli_json(&wd, &["models", "show", "m", "--json"]));
+    assert_eq!(
+        code(&post(
+            "/v1/models/other/versions/1/stage",
+            "{\"stage\":\"staging\"}"
+        )),
+        (404, "version_not_found".into())
+    );
+
+    assert_eq!(
+        code(&post("/v1/deployments/nope/stop", "")),
+        (404, "deployment_not_found".into())
+    );
+    assert_eq!(
+        code(&post("/v1/deployments/BAD!/stop", "")),
+        (400, "invalid_deployment_name".into())
+    );
+    api.stop();
+}
+
+#[test]
+fn put_pipeline_reads_only_the_variables_the_file_uses_and_never_secrets() {
+    let secrets = [
+        ("MALLOPS_SECRET_TOK", "uniq-200-env-secret"),
+        ("OTHER_200", "uniq-200-other-var"),
+    ];
+    let wd = WorkDir::new();
+    let used = "version: 1\nname: p\nblocks:\n  a:\n    use: core/noop\n    with:\n      note: ${env:USED_200}\n";
+    let file = wd.write("mallops.yaml", used);
+    let api = {
+        let mut env = vec![
+            ("MALLOPS_SECRET_API_TOKEN", TOKEN),
+            ("USED_200", "uniq-200-used"),
+        ];
+        env.extend(secrets);
+        spawn(&wd, &["--token-secret", "API_TOKEN", "--allow-write"], &env)
+    };
+    let hash = |api: &Api| {
+        api.json("GET", "/v1/pipeline", "").1["hash"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let put = |body: &str| {
+        let h = format!("If-Match: {}\r\n", hash(&api));
+        api.call_with("PUT", "/v1/pipeline", &h, body.as_bytes())
+    };
+    let join = |name: &str| {
+        format!(
+            "version: 1\nname: probe\nblocks:\n  j:\n    use: std/join\n    with:\n      \
+             on: [\"${{env:{name}}}\", \"${{env:{name}}}\"]\n"
+        )
+    };
+    for name in ["MALLOPS_SECRET_TOK", "OTHER_200", "UNSET_200"] {
+        let (st, text) = put(&join(name));
+        assert_eq!(st, 422, "{name}: {text}");
+        assert!(text.contains("pipeline_invalid"), "{name}: {text}");
+        assert!(
+            secrets.iter().all(|(_, v)| !text.contains(v)),
+            "{name}: {text}"
+        );
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), used);
+    }
+    let body = used.replace("${env:USED_200}", "${env:USED_200}-x");
+    let (st, text) = put(&body);
+    assert_eq!(st, 200, "{text}");
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), body);
+    api.stop();
+}
+
+#[test]
+fn stopping_a_stale_deployment_removes_its_record() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let rec = r#"{"target":"local","name":"d","package":"p","endpoint":"http://127.0.0.1:1","pid":2147483000}"#;
+    let record = wd.write(".mallops-deploy/d.json", rec);
+    let api = spawn_write(&wd);
+    let (st, v) = api.json("POST", "/v1/deployments/d/stop", "");
+    assert_eq!((st, v["name"].as_str()), (200, Some("d")), "{v}");
+    assert!(!record.exists());
+    assert_snapshot!("api_deployment_stop", pretty(&v));
+    assert_eq!(api.json("POST", "/v1/deployments/d/stop", "").0, 404);
+    api.stop();
 }

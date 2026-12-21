@@ -25,7 +25,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 | `--host` | `127.0.0.1` | bind address |
 | `--port` | `7700` | bind port (`0` = any free port) |
 | `--token-secret NAME` | generated | read the token from `MALLOPS_SECRET_NAME`; otherwise a random token is generated and printed once at startup |
-| `--allow-write` | off | enable write endpoints (none yet) |
+| `--allow-write` | off | enable the write endpoints (without it they answer `403 write_disabled`) |
 | `--cors-origin ORIGIN` | none | allow this exact origin; repeatable, never `*` |
 | `--static-dir DIR` | none | serve the files of `DIR` at `/` (with `index.html` fallback), so a browser client shares the API origin |
 
@@ -40,7 +40,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 
 ## Endpoints
 
-All `GET` unless noted, JSON in and out, under `/v1`.
+All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 
 | Endpoint | Returns |
 |---|---|
@@ -85,6 +85,29 @@ when `MALLOPS_SECRET_<NAME>` exists and is not empty. The response never has a v
 
 `response` is a JSON Schema or a `$ref` into `$defs`.
 
+## Write endpoints
+
+Need `--allow-write`. Edit the pipeline safely: read the `hash`, send it back as `If-Match`.
+
+```bash
+H=$(curl -s localhost:7700/v1/pipeline -H "$AUTH" | jq -r .hash)
+curl -s -X PUT localhost:7700/v1/pipeline -H "$AUTH" -H "If-Match: $H" --data-binary @mallops.yaml
+curl -s -X POST localhost:7700/v1/models/churn/versions -H "$AUTH" -d '{"package":"<id>"}'
+# {"name":"churn","version":3,"package":"<id>","run":"01J…"}
+```
+
+| Endpoint | Body | Answers |
+|---|---|---|
+| `PUT /v1/pipeline` | YAML or JSON config; header `If-Match: <hash>` | `200`, the new `GET /v1/pipeline` document |
+| `POST /v1/models/{name}/versions` | `{"package"?, "run"?}`, as `models register` | `201 {name, version, package, run?}` |
+| `POST /v1/models/{name}/versions/{n}/stage` | `{"stage"}`: `staging`, `production` or `archived` | `200`, as `GET /v1/models/{name}` |
+| `POST /v1/deployments/{name}/stop` | none | `200 {name, note}` |
+
+`PUT /v1/pipeline` checks the body like `POST /v1/pipeline/validate` (`${env:…}` only for variables the current file
+already uses) and replaces the file atomically; an invalid body leaves it byte-identical. Without `If-Match` it is
+`400 if_match_required`; if the file changed since that hash, `409 pipeline_changed`. Edits made outside the API between
+the check and the replacement are not detected.
+
 ## Errors
 
 Every error has the same shape; `details` is a list (empty unless noted):
@@ -95,13 +118,14 @@ Every error has the same shape; `details` is a list (empty unless noted):
 
 | Status | `code` |
 |---|---|
-| `400` | `host_not_allowed`, `invalid_artifact_id`, `missing_parameter`, `invalid_model_name` |
+| `400` | `host_not_allowed`, `invalid_artifact_id`, `missing_parameter`, `invalid_model_name`, `if_match_required`, `invalid_body`, `invalid_run_id`, `invalid_version`, `invalid_stage`, `invalid_deployment_name` |
 | `401` | `unauthorized` |
 | `403` | `write_disabled` |
-| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found` |
+| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found` |
 | `405` | `method_not_allowed` |
+| `409` | `pipeline_changed`, `version_exists` (another register took the number: retry) |
 | `413` | `payload_too_large` |
-| `422` | `pipeline_invalid`, `store_not_persistent`, `lineage_not_configured` |
+| `422` | `pipeline_invalid`, `store_not_persistent`, `lineage_not_configured`, `package_unresolved` |
 | `500` | `internal` |
 
 `POST /v1/pipeline/validate` with an invalid pipeline answers `422 pipeline_invalid`, never `200` with

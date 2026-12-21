@@ -40,14 +40,14 @@ pub(crate) fn init(dir: &Path) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct PortReport {
     name: String,
     kind: &'static str,
     required: bool,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct BlockReport {
     id: String,
     version: String,
@@ -57,19 +57,19 @@ pub(crate) struct BlockReport {
     config_schema: Option<serde_json::Value>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ValidateError {
     path: String,
     message: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ValidateReport {
     pub(crate) valid: bool,
     pub(crate) errors: Vec<ValidateError>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct NodeReport {
     id: String,
     block: String,
@@ -77,19 +77,19 @@ pub(crate) struct NodeReport {
     outputs: Vec<PortReport>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct EdgeEnd {
     node: String,
     port: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct EdgeReport {
     from: EdgeEnd,
     to: EdgeEnd,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct GraphReport {
     name: String,
     nodes: Vec<NodeReport>,

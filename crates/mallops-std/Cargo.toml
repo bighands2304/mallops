@@ -16,6 +16,8 @@ workspace = true
 
 [features]
 default = ["ingest", "preprocess-tabular"]
+# `JsonSchema` of the types the control API returns (`deploy::Deployment`).
+schema = ["dep:schemars"]
 ingest = ["ingest-csv", "ingest-parquet"]
 ingest-csv = ["dep:arrow-csv", "dep:jiff", "_ingest"]
 ingest-parquet = ["_ingest"]
@@ -73,6 +75,7 @@ serde.workspace = true
 serde_json.workspace = true
 tokio.workspace = true
 tracing = { workspace = true, optional = true }
+schemars = { workspace = true, optional = true }
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"], optional = true }
 tempfile = { workspace = true, optional = true }
 # Codecs are for reading external files; the output is always uncompressed.

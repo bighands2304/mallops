@@ -134,21 +134,21 @@ fn latest_run(doc: &serde_json::Value, package: &ArtifactId) -> Option<RunId> {
 }
 
 /// `mallops models list --json`.
-#[derive(Serialize, Default)]
+#[derive(Serialize, schemars::JsonSchema, Default)]
 pub(crate) struct ModelsListReport {
     /// Registered model names, sorted.
     models: Vec<String>,
 }
 
 /// An artifact a package was built from.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct InputReport {
     id: String,
     kind: String,
 }
 
 /// One registered version of a model.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct VersionReport {
     number: u64,
     /// `None` if never promoted.
@@ -162,14 +162,14 @@ pub(crate) struct VersionReport {
 }
 
 /// The version currently in production.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ProductionReport {
     number: u64,
     package: String,
 }
 
 /// One stage transition.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct HistoryReport {
     at: String,
     version: u64,
@@ -177,7 +177,7 @@ pub(crate) struct HistoryReport {
 }
 
 /// `mallops models show --json`.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ModelReport {
     name: String,
     production: Option<ProductionReport>,

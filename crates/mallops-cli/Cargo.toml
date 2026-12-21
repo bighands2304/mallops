@@ -32,8 +32,9 @@ axum = { version = "0.8", default-features = false, features = ["http1", "json",
 clap = { version = "4", features = ["derive"] }
 getrandom = "0.3"
 mallops-core = { path = "../mallops-core", version = "0.2.0", features = ["schema"] }
-mallops-std = { path = "../mallops-std", version = "0.2.0", features = ["external", "train-smartcore", "evaluate", "explain", "predict-smartcore", "predict-external", "predict-onnx", "package", "serve-grpc", "deploy-local", "deploy-docker", "validate", "predict-batch", "predict-forecast", "join", "lineage-sqlite", "lineage-openlineage", "lineage-mlflow"] }
+mallops-std = { path = "../mallops-std", version = "0.2.0", features = ["external", "train-smartcore", "evaluate", "explain", "predict-smartcore", "predict-external", "predict-onnx", "package", "serve-grpc", "deploy-local", "deploy-docker", "validate", "predict-batch", "predict-forecast", "join", "lineage-sqlite", "lineage-openlineage", "lineage-mlflow", "schema"] }
 serde.workspace = true
+schemars = { workspace = true }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "rt-multi-thread", "signal"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }

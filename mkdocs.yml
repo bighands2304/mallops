@@ -92,6 +92,7 @@ nav:
       - CLI:
           - mallops commands: reference/cli.md
           - mallops serve: reference/serve.md
+          - mallops api: reference/api.md
           - mallops models: reference/models.md
           - Artifact stores: reference/store.md
           - Lineage sinks: reference/lineage.md

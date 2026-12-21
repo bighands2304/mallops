@@ -51,7 +51,7 @@ pub(crate) fn launcher(pipeline: Option<(&Path, &PipelineConfig)>) -> anyhow::Re
 }
 
 /// `mallops deploy list --json`.
-#[derive(Serialize)]
+#[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ListReport {
     /// Recorded deployments, sorted by name.
     pub(crate) deployments: Vec<Deployment>,

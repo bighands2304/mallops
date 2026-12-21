@@ -399,6 +399,7 @@ pub async fn stop(state_dir: &Path, name: &str) -> Result<String, Error> {
 
 /// Whether a listed deployment is still up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 #[non_exhaustive]
 pub enum Status {
@@ -421,6 +422,7 @@ impl Status {
 
 /// One deployment record of a state directory, as listed by [`list`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[non_exhaustive]
 pub struct Deployment {
     /// Deployment name (`name:` of the block).

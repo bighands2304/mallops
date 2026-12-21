@@ -188,8 +188,8 @@ listening on http://127.0.0.1:7700
 token: 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28
 ```
 
-Starts the HTTP control API for the pipeline of `--file` (one pipeline per process) until `Ctrl-C` or `SIGTERM`.
-`--port 0` lets the OS pick a free port; the first line shows the real address. Endpoints so far (all `GET` unless noted): `/v1/health`, `/v1/schema`, `/v1/blocks`, `/v1/pipeline`, `POST /v1/pipeline/validate`, `/v1/artifacts/{id}`, `/v1/runs`, `/v1/runs/{id}`, `/v1/runs/compare?a=&b=`, `/v1/models`, `/v1/models/{name}` and `/v1/deployments`. The runs, models and deployments ones return the document of the matching `--json` command (`/v1/runs/{id}` is that run's row of `runs list --json`); an unknown run or model is a `404`, a memory store a `422 store_not_persistent`, and a store that does not exist yet an empty list.
+Starts the [HTTP control API](api.md) for the pipeline of `--file` (one pipeline per process) until `Ctrl-C` or `SIGTERM`.
+`--port 0` lets the OS pick a free port; the first line shows the real address. Endpoints so far (all `GET` unless noted): `/v1/health`, `/v1/schema`, `/v1/schema/api`, `/v1/blocks`, `/v1/pipeline`, `POST /v1/pipeline/validate`, `/v1/artifacts/{id}`, `/v1/runs`, `/v1/runs/{id}`, `/v1/runs/compare?a=&b=`, `/v1/models`, `/v1/models/{name}` and `/v1/deployments`. The runs, models and deployments ones return the document of the matching `--json` command (`/v1/runs/{id}` is that run's row of `runs list --json`); an unknown run or model is a `404`, a memory store a `422 store_not_persistent`, and a store that does not exist yet an empty list.
 
 - **Token:** every request, reads included, needs `Authorization: Bearer <token>`, otherwise `401`. With
   `--token-secret NAME` the token is read from `MALLOPS_SECRET_<NAME>` and never printed; without it a random token

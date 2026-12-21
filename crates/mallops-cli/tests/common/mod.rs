@@ -1,8 +1,9 @@
 //! Shared test utilities for CLI integration tests.
 
 use std::fs;
+use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Child, Command, Output};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -110,11 +111,35 @@ pub fn read_json(path: &Path) -> Value {
     serde_json::from_slice(&fs::read(path).expect("json file must exist")).unwrap()
 }
 
+/// Kills and reaps the child on drop, so a failing assert never leaks a server.
+#[allow(dead_code)] // used by api.rs, serve.rs and churn_smartcore_e2e.rs
+pub struct Kill(pub Child);
+
+impl Deref for Kill {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.0
+    }
+}
+
+impl DerefMut for Kill {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.0
+    }
+}
+
+impl Drop for Kill {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
 /// Starts `mallops serve --port 0` in `cwd` and returns the child with the served package id and
 /// `host:port`, read from its `serving <id> on http://<addr>` line.
 #[cfg(unix)]
 #[allow(dead_code)] // used by serve.rs
-pub fn spawn_serve(cwd: &Path) -> (std::process::Child, String, String) {
+pub fn spawn_serve(cwd: &Path) -> (Kill, String, String) {
     use std::io::{BufRead as _, BufReader};
     use std::process::Stdio;
 
@@ -135,7 +160,7 @@ pub fn spawn_serve(cwd: &Path) -> (std::process::Child, String, String) {
         .and_then(|r| r.split_once(" on http://"))
         .unwrap_or_else(|| panic!("stdout: {line:?}"));
     let (id, addr) = (id.to_owned(), addr.to_owned());
-    (child, id, addr)
+    (Kill(child), id, addr)
 }
 
 /// Sends a raw HTTP request to `addr` and returns the whole response.

@@ -8,10 +8,10 @@ use std::fs;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{WorkDir, read_json, run_cli, stderr, stdout};
+use common::{Kill, WorkDir, read_json, run_cli, stderr, stdout};
 
 const YAML: &str = "mallops.smartcore.yaml";
 const NODES: [&str; 8] = [
@@ -102,16 +102,6 @@ fn churn_smartcore_validate_run_cache_serve() {
     assert!(matches!(p, Some(0 | 1)), "prediction: {json}");
     let prob = json["probability"].as_f64().unwrap();
     assert!((0.0..=1.0).contains(&prob), "probability: {json}");
-}
-
-/// Kills and reaps the server on drop, so a failing assert never leaks the child.
-struct Kill(Child);
-
-impl Drop for Kill {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 /// Raw HTTP/1.1 request; the response is read to EOF (`Connection: close`).

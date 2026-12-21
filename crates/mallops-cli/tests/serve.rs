@@ -147,13 +147,15 @@ fn serve_e2e_health_sighup_sigterm() {
 
     // Same package over gRPC (#129): announced as grpc://, stops cleanly on SIGTERM.
     use std::io::{BufRead as _, BufReader};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mallops"))
-        .current_dir(wd.path())
-        .args(["serve", "--port", "0", "--transport", "grpc"])
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = common::Kill(
+        Command::new(env!("CARGO_BIN_EXE_mallops"))
+            .current_dir(wd.path())
+            .args(["serve", "--port", "0", "--transport", "grpc"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
@@ -177,8 +179,6 @@ fn serve_e2e_health_sighup_sigterm() {
 #[cfg(unix)]
 #[test]
 fn serve_onnx_without_trust_flag() {
-    use std::process::Command;
-
     const MODEL: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../mallops-std/tests/fixtures/onnx/linear.onnx"
@@ -202,8 +202,8 @@ fn serve_onnx_without_trust_flag() {
     let run = run_cli(wd.path(), &["run"]);
     assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
 
-    let (mut child, _, addr) = common::spawn_serve(wd.path());
-    let result = std::panic::catch_unwind(|| {
+    let (_child, _, addr) = common::spawn_serve(wd.path());
+    {
         let http = |req: String| common::http(&addr, &req);
         let health = http("GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n".into());
         assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
@@ -230,11 +230,6 @@ fn serve_onnx_without_trust_flag() {
         let got = json["prediction"].as_f64().unwrap();
         let want = lin["outputs_ort"]["variable"][0][0].as_f64().unwrap();
         assert!((got - want).abs() < 1e-6, "{got} vs {want}");
-    });
-    let _ = Command::new("kill").arg(child.id().to_string()).status();
-    let _ = child.wait();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
     }
 }
 
@@ -291,18 +286,20 @@ fn serve_registry_model_e2e() {
         .to_owned();
     assert_ne!(pkg, pkg2);
     ok(&["models", "register", "churn", "--package", &pkg2]);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_mallops"))
-        .current_dir(wd.path())
-        .args(["serve", "model:churn@production", "--port", "0"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut child = common::Kill(
+        Command::new(env!("CARGO_BIN_EXE_mallops"))
+            .current_dir(wd.path())
+            .args(["serve", "model:churn@production", "--port", "0"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
     let mut line = String::new();
     BufReader::new(child.stdout.take().unwrap())
         .read_line(&mut line)
         .unwrap();
-    let result = std::panic::catch_unwind(|| {
+    {
         let (served, addr) = line
             .trim()
             .strip_prefix("serving ")
@@ -344,10 +341,5 @@ fn serve_registry_model_e2e() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
         assert!(swapped, "GET /health never reported the promoted package");
-    });
-    let _ = Command::new("kill").arg(child.id().to_string()).status();
-    let _ = child.wait();
-    if let Err(e) = result {
-        std::panic::resume_unwind(e);
     }
 }

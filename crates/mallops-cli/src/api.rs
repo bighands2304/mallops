@@ -32,8 +32,8 @@ use crate::inspect::{
     report,
 };
 use crate::models::{
-    ModelReport, ModelsListReport, list_report as models_report, register as register_model,
-    show_report,
+    ModelReport, ModelsListReport, Unresolved, list_report as models_report,
+    register as register_model, show_report,
 };
 use crate::run::{
     base_dir, check_backends, events_source, open_existing_store, parse_store_kind,
@@ -88,7 +88,7 @@ struct Api {
     /// `--allow-write`.
     allow_write: bool,
     /// Serializes `PUT /v1/pipeline`.
-    pipeline_lock: tokio::sync::Mutex<()>,
+    pipeline_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 /// The one error type of the API: `{"error": {"code", "message", "details"}}` (ADR-0014 D3).
@@ -234,7 +234,7 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             cors_origins: args.cors_origins.clone(),
             static_dir,
             allow_write: args.allow_write,
-            pipeline_lock: tokio::sync::Mutex::new(()),
+            pipeline_lock: Arc::default(),
         });
         axum::serve(listener, router(state))
             .with_graceful_shutdown(shutdown)
@@ -427,15 +427,17 @@ fn env_lookup(allowed: Option<&BTreeSet<String>>) -> impl Fn(&str) -> Option<Str
 
 /// The `${env:NAME}` names the pipeline file reads (none if it does not parse).
 fn file_env_names(file: &Path) -> BTreeSet<String> {
+    std::fs::read(file).map_or_else(|_| BTreeSet::new(), |b| env_names_of(&b))
+}
+
+/// The `${env:NAME}` names in `bytes`, the content of a pipeline file.
+fn env_names_of(bytes: &[u8]) -> BTreeSet<String> {
     let names = RefCell::new(BTreeSet::new());
-    if let Ok(bytes) = std::fs::read(file) {
-        let src = String::from_utf8_lossy(&bytes);
-        let record = |n: &str| {
-            names.borrow_mut().insert(n.to_owned());
-            Some(String::new())
-        };
-        let _ = PipelineConfig::from_yaml_str(&src, "", &record);
-    }
+    let record = |n: &str| {
+        names.borrow_mut().insert(n.to_owned());
+        Some(String::new())
+    };
+    let _ = PipelineConfig::from_yaml_str(&String::from_utf8_lossy(bytes), "", &record);
     names.into_inner()
 }
 
@@ -563,15 +565,24 @@ async fn pipeline_put(
     let want = headers
         .get(header::IF_MATCH)
         .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim().trim_matches('"').to_owned())
+        .map(|v| v.trim())
+        .map(|v| {
+            v.strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .unwrap_or(v)
+                .to_owned()
+        })
+        .filter(|v| !v.is_empty())
         .ok_or_else(|| {
             let msg = "`If-Match` is required: the `hash` of `GET /v1/pipeline`";
             ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
         })?;
     // ponytail: external edits between the hash check and the rename are not covered; upgrade: flock
-    let _guard = api.pipeline_lock.lock().await;
+    // The guard moves into the blocking task: a dropped request cannot release it mid-write.
+    let guard = Arc::clone(&api.pipeline_lock).lock_owned().await;
     let file = api.file.clone();
     blocking(move || {
+        let _guard = guard;
         let current = read_pipeline(&file)?;
         if Digest::hash(&current).to_hex() != want {
             let msg = "the pipeline file changed: reload it and retry";
@@ -584,7 +595,7 @@ async fn pipeline_put(
                 "the body is not UTF-8",
             )
         })?;
-        let allowed = file_env_names(&file);
+        let allowed = env_names_of(&current);
         let rep = report(checked(load_str(src, &file, &env_lookup(Some(&allowed)))).map(drop));
         if !rep.valid {
             return Err(ApiError::invalid(rep.errors));
@@ -600,15 +611,27 @@ async fn pipeline_put(
 /// rename; the temporary file never outlives an error.
 fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let mut name = file.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}.tmp", std::process::id()));
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    name.push(format!(".{}.{seq}.tmp", std::process::id()));
     let tmp = file.with_file_name(name);
     let res = (|| {
         let mut f = std::fs::File::create(&tmp)?;
         f.set_permissions(std::fs::metadata(file)?.permissions())?;
         f.write_all(bytes)?;
         f.sync_all()?;
-        std::fs::rename(&tmp, file)
+        drop(f); // Windows cannot rename an open file
+        std::fs::rename(&tmp, file)?;
+        // Persist the rename, like `LocalStore`.
+        #[cfg(unix)]
+        std::fs::File::open(
+            file.parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new(".")),
+        )
+        .and_then(|d| d.sync_all())?;
+        Ok(())
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&tmp);
@@ -913,14 +936,14 @@ async fn model_register(
 
 /// The API error of a failed register.
 fn register_error(e: anyhow::Error) -> ApiError {
-    use mallops_core::{Error, StoreError};
+    use mallops_core::Error;
     match e.downcast_ref::<Error>() {
         Some(Error::Conflict(m)) => ApiError::new(StatusCode::CONFLICT, "version_exists", m),
         Some(Error::Config(m)) => ApiError::new(StatusCode::NOT_FOUND, "package_not_found", m),
         Some(_) => ApiError::internal(e),
-        None if e.is::<StoreError>() => ApiError::internal(e),
         // No `package` given and none to default to (no `serve:` section, no run, no pointer).
-        None => unprocessable("package_unresolved", format!("{e:#}")),
+        None if e.is::<Unresolved>() => unprocessable("package_unresolved", e),
+        None => ApiError::internal(format!("{e:#}")),
     }
 }
 
@@ -978,7 +1001,8 @@ async fn deployment_stop(
     UrlPath(name): UrlPath<String>,
 ) -> Result<Json<StopReport>, ApiError> {
     let dir = state_dir(&api.file).map_err(ApiError::internal)?;
-    match mallops_std::deploy::stop(&dir, &name).await {
+    let n = name.clone();
+    match blocking_async(async move { Ok(mallops_std::deploy::stop(&dir, &n).await) }).await? {
         Ok(note) => Ok(Json(StopReport { name, note })),
         // ponytail: `stop` reports a bad name and a missing record both as `Config`; the
         // name rule is repeated here. Upgrade: a typed error in mallops-std.
@@ -1335,6 +1359,12 @@ mod tests {
         assert!(routes.len() > 10, "{routes:?}");
         assert_eq!(routes, listed);
         assert_eq!(listed.len(), endpoints.len(), "duplicate endpoints");
+    }
+
+    #[test]
+    fn a_register_conflict_is_409_version_exists() {
+        let e = register_error(mallops_core::Error::Conflict("taken".into()).into());
+        assert_eq!((e.status, e.code), (StatusCode::CONFLICT, "version_exists"));
     }
 
     #[test]

@@ -106,6 +106,18 @@ async fn dispatch(store: &dyn ArtifactStore, cfg: &PipelineConfig, cmd: Cmd) -> 
     Ok(())
 }
 
+/// No package to register: none given and no default (not a failure of the store).
+#[derive(Debug)]
+pub(crate) struct Unresolved(String);
+
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unresolved {}
+
 /// Registers `name`'s next version, shared by `models register` and `POST /v1/models/{name}/versions`:
 /// without `package` the `serve.package` output of the latest run, without `run` the latest run
 /// if the package is among its outputs. Returns `(version, package, run)`.
@@ -116,21 +128,25 @@ pub(crate) async fn register(
     package: Option<ArtifactId>,
     run: Option<RunId>,
 ) -> anyhow::Result<(u64, ArtifactId, Option<RunId>)> {
-    let latest = parse_latest(
-        store
-            .get_meta(&RelPath::parse(LATEST_PATH)?)
-            .await?
-            .as_deref(),
-    )?;
+    // Read only when a default is needed.
+    let latest = if package.is_none() || run.is_none() {
+        parse_latest(
+            store
+                .get_meta(&RelPath::parse(LATEST_PATH)?)
+                .await?
+                .as_deref(),
+        )?
+    } else {
+        None
+    };
     let package = match package {
         Some(p) => p,
-        None => {
-            let serve = cfg
-                .serve
-                .as_ref()
-                .context("no `serve:` section in the pipeline file (add one or pass --package)")?;
-            latest_package(&cfg.name, &serve.package, latest.as_ref())?
-        }
+        None => cfg
+            .serve
+            .as_ref()
+            .context("no `serve:` section in the pipeline file (add one or pass --package)")
+            .and_then(|s| latest_package(&cfg.name, &s.package, latest.as_ref()))
+            .map_err(|e| Unresolved(format!("{e:#}")))?,
     };
     let run = run.or_else(|| latest.as_ref().and_then(|doc| latest_run(doc, &package)));
     let n = models::register(store, name, &package, run).await?;

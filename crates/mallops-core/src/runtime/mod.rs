@@ -51,6 +51,9 @@ pub struct RuntimeConfig {
     pub host: HostInfo,
     /// Git commit recorded in `RunStarted` (set by the CLI; `None` in the library).
     pub git_commit: Option<String>,
+    /// Id of the run; `None` (default) = a new id per [`Runtime::run`]. A caller that sets it
+    /// must use it for one run only: lineage is keyed by run id.
+    pub run_id: Option<RunId>,
 }
 
 impl RuntimeConfig {
@@ -71,6 +74,7 @@ impl RuntimeConfig {
             clock: SystemTime::now,
             host: HostInfo::current(),
             git_commit: None,
+            run_id: None,
         }
     }
 }
@@ -87,6 +91,7 @@ impl std::fmt::Debug for RuntimeConfig {
             .field("lineage_sinks", &self.lineage.len())
             .field("host", &self.host)
             .field("git_commit", &self.git_commit)
+            .field("run_id", &self.run_id)
             .finish()
     }
 }
@@ -180,7 +185,7 @@ impl Runtime {
     ///
     /// Only runtime-level failures (e.g. the run workdir cannot be created).
     pub async fn run(&self, pipeline: &ValidatedPipeline) -> Result<RunSummary, Error> {
-        let run_id = RunId::new();
+        let run_id = self.config.run_id.unwrap_or_default();
         let root = &self.config.workdir_root;
         // Removed when dropped at the end of the run.
         let run_dir = tempfile::Builder::new()
@@ -835,6 +840,23 @@ mod tests {
         assert!(s.is_success());
         assert_eq!(status(&s, "x"), Status::Succeeded);
         assert_eq!(status(&s, "y"), Status::Succeeded);
+    }
+
+    #[tokio::test]
+    async fn runtime_uses_the_configured_run_id_or_a_new_one() {
+        let mut b = PipelineBuilder::new("t");
+        node(&mut b, "a", "src", "ok", &[]);
+        let p = b.build(&registry(&Arc::default())).unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let id = RunId::new();
+        let mut cfg = RuntimeConfig::new(Arc::clone(&store) as Arc<dyn ArtifactStore>);
+        cfg.run_id = Some(id);
+        assert_eq!(run(&Runtime::new(cfg), &p).await.run_id, id);
+        let key = crate::RelPath::parse(&format!("runs/{id}/lineage.json")).unwrap();
+        assert!(store.get_meta(&key).await.unwrap().is_some());
+
+        let rt = runtime(store, 1);
+        assert_ne!(run(&rt, &p).await.run_id, run(&rt, &p).await.run_id);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

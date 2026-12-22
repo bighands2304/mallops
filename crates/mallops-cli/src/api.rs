@@ -2,13 +2,17 @@
 //!
 //! Every request goes through, outermost first: `Host` check → CORS → bearer token → body size.
 //! The read endpoints (schema, blocks, pipeline, validate, artifacts, runs, models, deployments, secrets)
-//! reuse the reports of the CLI `--json` commands, so both print the same documents.
+//! reuse the reports of the CLI `--json` commands, so both print the same documents. Starting,
+//! following and cancelling runs (issue #201) is in [`runs`].
+
+mod runs;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::IpAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use axum::body::Bytes;
@@ -22,7 +26,8 @@ use axum::{Json, Router};
 use mallops_core::config::{LineageConfig, PipelineConfig, pipeline_config_json_schema};
 use mallops_core::models::ModelStage;
 use mallops_core::{
-    Artifact, ArtifactId, ArtifactStore, Digest, EnvSecretProvider, RunId, SecretProvider as _,
+    Artifact, ArtifactId, ArtifactStore, CancelSource, Digest, EnvSecretProvider, RunId,
+    SecretProvider as _,
 };
 use serde_json::{Value, json};
 
@@ -46,6 +51,9 @@ use crate::{load_str, shutdown_signal};
 
 /// Largest accepted request body (ADR-0014 D5).
 const MAX_BODY: usize = 1 << 20;
+
+/// How long shutdown waits for open connections once no run is active, and for blocking work.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// Flags of `mallops api`.
 #[derive(clap::Args, Debug)]
@@ -89,6 +97,8 @@ struct Api {
     allow_write: bool,
     /// Serializes `PUT /v1/pipeline`.
     pipeline_lock: Arc<tokio::sync::Mutex<()>>,
+    /// The runs started by this process.
+    runs: runs::Runs,
 }
 
 /// The one error type of the API: `{"error": {"code", "message", "details"}}` (ADR-0014 D3).
@@ -158,7 +168,7 @@ impl IntoResponse for ApiError {
     }
 }
 
-/// Runs the API until Ctrl-C / SIGTERM.
+/// Runs the API until Ctrl-C / SIGTERM, then cancels the active run and waits for it.
 pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
     for o in &args.cors_origins {
         anyhow::ensure!(
@@ -215,7 +225,7 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
         );
     }
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
-    rt.block_on(async {
+    let res = rt.block_on(async {
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
         let listener = tokio::net::TcpListener::bind((host, args.port))
             .await
@@ -235,12 +245,34 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             static_dir,
             allow_write: args.allow_write,
             pipeline_lock: Arc::default(),
+            runs: runs::Runs::default(),
         });
-        axum::serve(listener, router(state))
-            .with_graceful_shutdown(shutdown)
-            .await
-            .context("server failed")
-    })
+        let stop = CancelSource::new();
+        let token = stop.token();
+        tokio::spawn(async move {
+            shutdown.await;
+            stop.cancel();
+        });
+        let stopping = token.clone();
+        let server = axum::serve(listener, router(Arc::clone(&state)))
+            .with_graceful_shutdown(async move { stopping.cancelled().await });
+        // Graceful shutdown waits for the open event streams, which end with their run; a client
+        // that stopped reading must not keep the process alive.
+        let run_over = async {
+            token.cancelled().await;
+            state.runs.shutdown().await;
+            tokio::time::sleep(SHUTDOWN_GRACE).await;
+        };
+        let res = tokio::select! {
+            r = async { server.await } => r.context("server failed"),
+            () = run_over => Ok(()),
+        };
+        state.runs.shutdown().await;
+        res
+    });
+    // Not a plain drop: that waits without limit for blocking work (a stuck pipe or store read).
+    rt.shutdown_timeout(SHUTDOWN_GRACE);
+    res
 }
 
 fn router(state: Arc<Api>) -> Router {
@@ -248,7 +280,9 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/pipeline", put(pipeline_put))
         .route("/v1/models/{name}/versions", post(model_register))
         .route("/v1/models/{name}/versions/{n}/stage", post(model_stage))
-        .route("/v1/deployments/{name}/stop", post(deployment_stop));
+        .route("/v1/deployments/{name}/stop", post(deployment_stop))
+        .route("/v1/runs", post(runs::start))
+        .route("/v1/runs/{id}/cancel", post(runs::cancel));
     let writes = writes.route_layer(from_fn_with_state(state.allow_write, require_write));
     let routes: Router<Arc<Api>> = Router::new()
         .merge(writes)
@@ -262,6 +296,7 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/runs", get(runs_list))
         .route("/v1/runs/compare", get(runs_compare))
         .route("/v1/runs/{id}", get(run_show))
+        .route("/v1/runs/{id}/events", get(runs::events))
         .route("/v1/models", get(models_list))
         .route("/v1/models/{name}", get(model_show))
         .route("/v1/deployments", get(deployments))
@@ -500,6 +535,17 @@ fn api_schema_doc() -> Value {
             "POST",
             "/v1/deployments/{name}/stop",
             g.subschema_for::<StopReport>(),
+        ),
+        ep("POST", "/v1/runs", g.subschema_for::<runs::RunRef>()),
+        ep(
+            "GET",
+            "/v1/runs/{id}/events",
+            g.subschema_for::<runs::RunEvent>(),
+        ),
+        ep(
+            "POST",
+            "/v1/runs/{id}/cancel",
+            g.subschema_for::<runs::RunRef>(),
         ),
     ];
     let error = g.subschema_for::<ErrorBody>();

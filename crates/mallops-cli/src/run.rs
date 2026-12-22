@@ -10,7 +10,7 @@ use anyhow::Context as _;
 use mallops_core::config::{LineageConfig, PipelineConfig};
 use mallops_core::{
     ArtifactId, ArtifactStore, CancelSource, JsonSink, LineageSink, LocalStore, MemoryStore,
-    RelPath, RunSummary, Runtime, RuntimeConfig, Status, ValidatedPipeline,
+    RelPath, RunId, RunSummary, Runtime, RuntimeConfig, Status, ValidatedPipeline,
 };
 use mallops_core::{EnvSecretProvider, SecretProvider};
 use mallops_std::{MlflowSink, OpenLineageSink, SqliteSink};
@@ -521,8 +521,15 @@ async fn write_config(
 }
 
 /// Executes the batch DAG of `file`, prints a summary and records `runs/latest.json` when every
-/// node succeeds.
-pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::Result<()> {
+/// node succeeds. `run_id` replaces the generated id; with `cancel_on_stdin_close` EOF on stdin
+/// cancels the run like Ctrl-C.
+pub(crate) fn run(
+    file: &Path,
+    jobs: Option<usize>,
+    no_cache: bool,
+    run_id: Option<RunId>,
+    cancel_on_stdin_close: bool,
+) -> anyhow::Result<()> {
     // The file is read once: the validated config feeds the run, a second parse that leaves
     // `${env:…}` unresolved feeds `config.json` and the MLflow params; only the `${env:…}` values
     // used in `with:` (non-secret by contract) are recorded, never `${secret:…}`.
@@ -560,6 +567,7 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
         rt_cfg.max_jobs = max_jobs;
     }
     rt_cfg.no_cache = no_cache;
+    rt_cfg.run_id = run_id;
     rt_cfg.lineage = lineage;
     rt_cfg.git_commit = git_commit(base);
 
@@ -577,10 +585,21 @@ pub(crate) fn run(file: &Path, jobs: Option<usize>, no_cache: bool) -> anyhow::R
             crate::Hangup::install().context("cannot install the SIGHUP handler")?,
         )
     };
+    let (eof, stdin_closed) = tokio::sync::oneshot::channel();
+    if cancel_on_stdin_close {
+        // A plain thread, not `spawn_blocking`: dropping the runtime would wait for this read, and
+        // the parent keeps stdin open until this process exits.
+        std::thread::spawn(move || {
+            let _ = std::io::copy(&mut std::io::stdin().lock(), &mut std::io::sink());
+            let _ = eof.send(());
+        });
+    }
     rt.spawn(async move {
         tokio::select! {
             () = shutdown => {}
             Some(()) = hangup.recv() => {}
+            // Without the flag the sender is just dropped: `Err` disables this branch.
+            Ok(()) = stdin_closed => {}
         }
         cancel.cancel();
         // A second Ctrl-C force-quits a block that ignores the cancel. `exit` skips the

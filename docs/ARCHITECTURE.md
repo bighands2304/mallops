@@ -175,7 +175,7 @@ pub enum Error {
 
 /// Runtime settings: `new(store)` defaults to available parallelism, `EnvSecretProvider`,
 /// `std::env::temp_dir()`, a cancel token that never fires, one `JsonSink` on `store`,
-/// `SystemTime::now`, `HostInfo::current()`, and `git_commit: None`.
+/// `SystemTime::now`, `HostInfo::current()`, `git_commit: None` and `run_id: None`.
 #[non_exhaustive]
 pub struct RuntimeConfig {
     pub max_jobs: usize,                     // `--jobs`; 0 counts as 1
@@ -188,6 +188,7 @@ pub struct RuntimeConfig {
     pub clock: fn() -> SystemTime,           // injectable for deterministic tests
     pub host: HostInfo,                      // recorded in `RunStarted`
     pub git_commit: Option<String>,          // `None` in core; set by `mallops run` via `git rev-parse HEAD`
+    pub run_id: Option<RunId>,               // `None` = a new id per run; set by `mallops api`, which must know it first
 }
 
 pub struct Runtime { /* config */ }
@@ -477,13 +478,23 @@ Behind the `serve-http` (HTTP/1.1 over `axum`) and `serve-grpc` (v0.2, `#129`; i
 
 ### 7.2 HTTP control API
 
-`mallops api` ([ADR-0014](adr/0014-http-control-api.md), [reference](reference/api.md)) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from `mallops serve` and never shares its port, so the exposed data plane gains no control-plane powers. With `--allow-write` it also edits the pipeline file (atomic replace guarded by `If-Match` on the file hash), registers and promotes model versions and stops deployments, reusing the code of the CLI commands. Runs started through it (v0.3, later) are child processes of the same binary, not in-process (D4).
+`mallops api` ([ADR-0014](adr/0014-http-control-api.md), [reference](reference/api.md)) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from `mallops serve` and never shares its port, so the exposed data plane gains no control-plane powers. With `--allow-write` it also edits the pipeline file (atomic replace guarded by `If-Match` on the file hash), registers and promotes model versions and stops deployments, reusing the code of the CLI commands.
+
+Runs started through it are child processes of the same binary, never in-process (D4), one at a time:
+
+- The API generates the run id and starts `mallops run --run-id <id> --cancel-on-stdin-close` (hidden flags) with piped stdio.
+- **Cancel is closing the child's stdin**: `run` treats EOF like Ctrl-C. It needs no signals, so it works the same on Windows, and it also happens if the API process dies, so no run is left behind. After 10 s the child is killed. On Unix the child has its own process group, so a terminal Ctrl-C reaches it only through the API.
+- A task per run turns the child's output lines and, every 500 ms, the new lineage events of the run (`runs/<id>/lineage.json` or the SQLite database) into numbered events in a capped in-memory buffer; each `GET /v1/runs/{id}/events` reads that buffer from the start.
+- On shutdown the API refuses new runs, cancels the active one and waits for its end before exiting.
 
 ```mermaid
 flowchart LR
     G[Tool / script] -->|HTTP + token| A[mallops api]
     A --> F[mallops.yaml]
     A --> L[(store, lineage, registry)]
+    A -->|stdin EOF = cancel| R[mallops run]
+    R -->|stdout, stderr| A
+    R --> L
 ```
 
 ## 8. Edge and federated learning (v0.3–v0.4)

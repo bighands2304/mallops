@@ -30,6 +30,7 @@ ingest-remote = ["mallops-std/ingest-remote", "store-remote"]
 anyhow = "1"
 axum = { version = "0.8", default-features = false, features = ["http1", "json", "tokio"] }
 clap = { version = "4", features = ["derive"] }
+futures-util = { version = "0.3", default-features = false }
 getrandom = "0.3"
 mallops-core = { path = "../mallops-core", version = "0.2.0", features = ["schema"] }
 mallops-std = { path = "../mallops-std", version = "0.2.0", features = ["external", "train-smartcore", "evaluate", "explain", "predict-smartcore", "predict-external", "predict-onnx", "package", "serve-grpc", "deploy-local", "deploy-docker", "validate", "predict-batch", "predict-forecast", "join", "lineage-sqlite", "lineage-openlineage", "lineage-mlflow", "schema"] }

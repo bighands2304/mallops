@@ -1,0 +1,284 @@
+//! `mallops api`: start, follow and cancel runs (issue #201), on every OS.
+
+#[allow(dead_code)] // only part of the shared helpers is used here
+mod common;
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpStream;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use common::{BIN, Kill, WorkDir, ok};
+use insta::assert_snapshot;
+use serde_json::{Value, json};
+
+const TOKEN: &str = "tok-201";
+
+const BLOCKS: &str = "blocks:\n  hello:\n    use: core/noop\n  world:\n    use: core/noop\n    in: { in: hello.out }\n";
+
+struct Api {
+    child: Kill,
+    addr: String,
+}
+
+fn spawn(wd: &WorkDir) -> Api {
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(wd.path())
+            .args(["api", "--port", "0", "--allow-write"])
+            .args(["--token-secret", "API_TOKEN"])
+            .env("MALLOPS_SECRET_API_TOKEN", TOKEN)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr = line.trim().strip_prefix("listening on http://");
+    let addr = addr
+        .unwrap_or_else(|| panic!("stdout: {line:?}"))
+        .to_owned();
+    Api { child, addr }
+}
+
+impl Api {
+    /// Status and unread body of a request. HTTP/1.0: the body is not chunked and ends with the
+    /// connection.
+    fn open(&self, method: &str, path: &str, body: &str) -> (u16, BufReader<TcpStream>) {
+        let mut s = TcpStream::connect(&self.addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(60))).unwrap();
+        write!(
+            s,
+            "{method} {path} HTTP/1.0\r\nHost: {}\r\nAuthorization: Bearer {TOKEN}\r\n\
+             Content-Length: {}\r\n\r\n{body}",
+            self.addr,
+            body.len()
+        )
+        .unwrap();
+        let mut r = BufReader::new(s);
+        let mut head = String::new();
+        while !head.ends_with("\r\n\r\n") {
+            assert_ne!(r.read_line(&mut head).unwrap(), 0, "{head}");
+        }
+        (head.split(' ').nth(1).unwrap().parse().unwrap(), r)
+    }
+
+    fn json(&self, method: &str, path: &str, body: &str) -> (u16, Value) {
+        let (status, mut r) = self.open(method, path, body);
+        let mut text = String::new();
+        r.read_to_string(&mut text).unwrap();
+        let v = serde_json::from_str(&text).unwrap_or_else(|_| panic!("{text}"));
+        (status, v)
+    }
+
+    /// `(status, error code)` of a failing request.
+    fn error(&self, method: &str, path: &str, body: &str) -> (u16, String) {
+        let (status, v) = self.json(method, path, body);
+        (status, v["error"]["code"].as_str().unwrap().to_owned())
+    }
+
+    /// Starts a run and returns its id.
+    fn start(&self, body: &str) -> String {
+        let (status, v) = self.json("POST", "/v1/runs", body);
+        assert_eq!(status, 202, "{v}");
+        v["id"].as_str().unwrap().to_owned()
+    }
+
+    fn events(&self, id: &str) -> Events {
+        let (status, r) = self.open("GET", &format!("/v1/runs/{id}/events"), "");
+        assert_eq!(status, 200);
+        Events(r)
+    }
+}
+
+/// `(event, data)` of a Server-Sent Events body until the server ends it.
+struct Events(BufReader<TcpStream>);
+
+impl Iterator for Events {
+    type Item = (String, Value);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (mut event, mut data) = (String::new(), None);
+        loop {
+            let mut line = String::new();
+            if self.0.read_line(&mut line).unwrap() == 0 {
+                return None;
+            }
+            if let Some(v) = line.strip_prefix("event: ") {
+                event = v.trim().to_owned();
+            } else if let Some(v) = line.strip_prefix("data: ") {
+                data = Some(serde_json::from_str(v).unwrap());
+            } else if let (true, Some(data)) = (line.trim().is_empty(), data.take()) {
+                return Some((event, data));
+            }
+        }
+    }
+}
+
+/// The events without the log lines, one per line.
+fn progress(events: &[(String, Value)]) -> String {
+    let lines = events.iter().filter(|(e, _)| e != "log");
+    lines.map(|(e, d)| format!("{e} {d}\n")).collect()
+}
+
+/// The lines the run printed on stdout.
+fn log(events: &[(String, Value)]) -> String {
+    let lines = events
+        .iter()
+        .filter(|(e, d)| e == "log" && d["stream"] == "stdout");
+    lines
+        .map(|(_, d)| format!("{}\n", d["line"].as_str().unwrap()))
+        .collect()
+}
+
+#[test]
+fn a_run_streams_its_events_until_finished_and_is_listed() {
+    for lineage in ["json", "sqlite"] {
+        let wd = WorkDir::new();
+        let yaml = format!("version: 1\nname: p\nlineage:\n  - sink: {lineage}\n{BLOCKS}");
+        wd.write("mallops.yaml", &yaml);
+        let api = spawn(&wd);
+        let id = api.start("");
+        let live: Vec<_> = api.events(&id).collect();
+        assert_snapshot!("api_run_events", progress(&live));
+        let summary = format!("run {id}: 2 executed, 0 cached");
+        assert!(log(&live).contains(&summary), "{live:?}");
+        // The run is over: the same stream again, and nothing to cancel.
+        assert_eq!(api.events(&id).collect::<Vec<_>>(), live);
+        let cancel = format!("/v1/runs/{id}/cancel");
+        let code = api.error("POST", &cancel, "");
+        assert_eq!(code, (409, "run_not_active".into()));
+
+        let (status, runs) = api.json("GET", "/v1/runs", "");
+        assert_eq!(status, 200);
+        assert_eq!(
+            (&runs[0]["run"], &runs[0]["status"]),
+            (&json!(id), &json!("succeeded"))
+        );
+
+        // The next run is accepted at once, with the flags of the body.
+        let id = api.start(r#"{"jobs": 1, "no_cache": true}"#);
+        let events: Vec<_> = api.events(&id).collect();
+        assert!(log(&events).contains("2 executed, 0 cached"), "{events:?}");
+    }
+}
+
+#[test]
+fn without_a_readable_sink_only_status_and_logs_and_a_failure_is_reported() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        "version: 1\nname: p\nlineage: off\nblocks:\n  bad: { use: core/noop, with: { fail: boom } }\n",
+    );
+    let api = spawn(&wd);
+    let id = api.start("{}");
+    let events: Vec<_> = api.events(&id).collect();
+    assert_eq!(
+        progress(&events),
+        "status {\"status\":\"running\"}\nfinished {\"exit_code\":1,\"status\":\"failed\"}\n"
+    );
+    assert!(log(&events).contains("boom"), "{events:?}");
+}
+
+#[test]
+fn unknown_runs_are_404_and_bad_bodies_400() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &format!("version: 1\nname: p\n{BLOCKS}"));
+    // A run this API process did not start.
+    ok(&wd, &["run"]);
+    let api = spawn(&wd);
+    let (_, runs) = api.json("GET", "/v1/runs", "");
+    for id in [runs[0]["run"].as_str().unwrap(), "x"] {
+        for (method, what) in [("GET", "events"), ("POST", "cancel")] {
+            let code = api.error(method, &format!("/v1/runs/{id}/{what}"), "");
+            assert_eq!(code, (404, "run_not_found".into()));
+        }
+    }
+    for body in ["[", r#"{"job": 1}"#, r#"{"jobs": -1}"#] {
+        let code = api.error("POST", "/v1/runs", body);
+        assert_eq!(code, (400, "invalid_body".into()), "{body}");
+    }
+}
+
+/// Not a test: the slow program of [`slow_pipeline`], this test binary being the one program
+/// that exists on every OS.
+#[test]
+#[ignore = "helper process"]
+fn child_sleep() {
+    std::thread::sleep(Duration::from_secs(60));
+}
+
+/// A pipeline whose only node `slow` runs for a minute.
+fn slow_pipeline(wd: &WorkDir) {
+    let exe = std::env::current_exe().unwrap();
+    let command = json!([exe, "--exact", "child_sleep", "--ignored"]);
+    wd.write(
+        "mallops.yaml",
+        &format!(
+            "version: 1\nname: slow\nblocks:\n  slow:\n    use: std/external\n    with:\n      \
+             command: {command}\n      inputs: {{}}\n      outputs: {{ model: model }}\n"
+        ),
+    );
+}
+
+/// Starts a run of [`slow_pipeline`] and follows it until `slow` is running.
+fn start_slow(api: &Api) -> (String, Events) {
+    let id = api.start("");
+    let mut events = api.events(&id);
+    let running = ("node".into(), json!({"node": "slow", "status": "running"}));
+    assert!(events.any(|e| e == running), "ended before `slow` started");
+    (id, events)
+}
+
+#[test]
+fn a_second_start_is_409_and_cancel_ends_the_run_as_cancelled() {
+    let wd = WorkDir::new();
+    slow_pipeline(&wd);
+    let api = spawn(&wd);
+    let (id, events) = start_slow(&api);
+
+    let code = api.error("POST", "/v1/runs", "");
+    assert_eq!(code, (409, "run_active".into()));
+
+    let (status, v) = api.json("POST", &format!("/v1/runs/{id}/cancel"), "");
+    assert_eq!((status, v), (202, json!({ "id": id })));
+    // Exit code 1: the run cancelled itself, it was not killed.
+    assert_eq!(
+        progress(&events.collect::<Vec<_>>()),
+        "node {\"node\":\"slow\",\"status\":\"cancelled\"}\n\
+         finished {\"exit_code\":1,\"status\":\"cancelled\"}\n"
+    );
+    let (_, run) = api.json("GET", &format!("/v1/runs/{id}"), "");
+    assert_eq!(run["status"], "cancelled");
+}
+
+/// SIGTERM waits for the cancelled run; even a killed API takes its run down, through stdin.
+#[cfg(unix)]
+#[test]
+fn the_active_run_is_cancelled_when_the_api_stops() {
+    for signal in ["TERM", "KILL"] {
+        let wd = WorkDir::new();
+        slow_pipeline(&wd);
+        let mut api = spawn(&wd);
+        let (_, events) = start_slow(&api);
+        let kill = Command::new("kill")
+            .args([&format!("-{signal}"), &api.child.id().to_string()])
+            .status();
+        assert!(kill.unwrap().success());
+        let status = api.child.wait().unwrap();
+        let cancelled = || {
+            let runs = ok(&wd, &["runs", "list", "--json"]);
+            serde_json::from_str::<Value>(&runs).unwrap()[0]["status"] == "cancelled"
+        };
+        if signal == "TERM" {
+            assert!(status.success());
+            assert!(cancelled(), "the API did not wait for the run");
+            assert_eq!(events.last().unwrap().1["status"], "cancelled");
+        } else {
+            assert!(common::wait_until(Duration::from_secs(10), cancelled));
+        }
+    }
+}

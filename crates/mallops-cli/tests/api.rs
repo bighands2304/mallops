@@ -1048,6 +1048,8 @@ fn every_write_route_is_forbidden_without_allow_write() {
         ("POST", "/v1/models/m/versions"),
         ("POST", "/v1/models/m/versions/1/stage"),
         ("POST", "/v1/deployments/d/stop"),
+        ("POST", "/v1/runs"),
+        ("POST", "/v1/runs/x/cancel"),
     ] {
         let (st, e) = api.json(method, path, "");
         assert_eq!(

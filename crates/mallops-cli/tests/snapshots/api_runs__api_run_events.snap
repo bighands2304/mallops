@@ -1,0 +1,10 @@
+---
+source: crates/mallops-cli/tests/api_runs.rs
+expression: progress(&live)
+---
+status {"status":"running"}
+node {"node":"hello","status":"running"}
+node {"node":"hello","status":"succeeded"}
+node {"node":"world","status":"running"}
+node {"node":"world","status":"succeeded"}
+finished {"exit_code":0,"status":"succeeded"}

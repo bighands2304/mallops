@@ -914,6 +914,14 @@ fn bad(code: &'static str, e: &dyn std::fmt::Display) -> ApiError {
     ApiError::new(StatusCode::BAD_REQUEST, code, e.to_string())
 }
 
+/// The JSON of a body whose fields are all optional: an empty one is the default.
+fn optional_body<T: Default + serde::de::DeserializeOwned>(body: &Bytes) -> Result<T, ApiError> {
+    if body.is_empty() {
+        return Ok(T::default());
+    }
+    serde_json::from_slice(body).map_err(|e| bad("invalid_body", &e))
+}
+
 /// `POST /v1/models/{name}/versions` body; every field is optional like the flags of
 /// `models register`.
 #[derive(serde::Deserialize, Default)]
@@ -944,11 +952,7 @@ async fn model_register(
     body: Bytes,
 ) -> Result<(StatusCode, Json<VersionCreated>), ApiError> {
     check_model_name(&name)?;
-    let req: RegisterBody = if body.is_empty() {
-        RegisterBody::default()
-    } else {
-        serde_json::from_slice(&body).map_err(|e| bad("invalid_body", &e))?
-    };
+    let req: RegisterBody = optional_body(&body)?;
     let package = req
         .package
         .map(|s| s.parse::<ArtifactId>())

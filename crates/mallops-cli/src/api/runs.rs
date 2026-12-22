@@ -26,7 +26,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
-use super::{Api, ApiError, bad, blocking, load_config, open_read_store, run_not_found};
+use super::{Api, ApiError, blocking, load_config, open_read_store, optional_body, run_not_found};
 use crate::run::{base_dir, events_source, require_persistent};
 
 /// Log bytes kept per run.
@@ -209,11 +209,7 @@ pub(super) async fn start(
     State(api): State<Arc<Api>>,
     body: Bytes,
 ) -> Result<(StatusCode, Json<RunRef>), ApiError> {
-    let req: StartBody = if body.is_empty() {
-        StartBody::default()
-    } else {
-        serde_json::from_slice(&body).map_err(|e| bad("invalid_body", &e))?
-    };
+    let req: StartBody = optional_body(&body)?;
     let file = api.file.clone();
     let feed = blocking(move || NodeFeed::new(&file)).await?;
 
@@ -296,18 +292,19 @@ async fn supervise(run: Arc<ApiRun>, mut child: Child, mut feed: Option<NodeFeed
         let _ = child.start_kill();
         (child.wait().await, true)
     };
-    let mut exit = std::pin::pin!(exit);
-    let (exit, cancelled) = loop {
-        tokio::select! {
-            s = &mut exit => break s,
-            () = sleep(POLL), if feed.is_some() => {}
+    // Never ends: only the exit does.
+    let feeding = async {
+        match &mut feed {
+            Some(f) => loop {
+                sleep(POLL).await;
+                f.poll(&run).await;
+            },
+            None => std::future::pending::<Infallible>().await,
         }
-        if let Some(f) = &mut feed {
-            tokio::select! {
-                s = &mut exit => break s,
-                () = f.poll(&run) => {}
-            }
-        }
+    };
+    let (exit, cancelled) = tokio::select! {
+        s = exit => s,
+        never = feeding => match never {},
     };
     // Bounded: a process the run left behind can hold its pipes open.
     let _ = timeout(DRAIN, async {

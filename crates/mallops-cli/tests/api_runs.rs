@@ -5,10 +5,9 @@ mod common;
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
-use common::{BIN, Kill, WorkDir, ok};
+use common::{Api, WorkDir, ok, spawn_api};
 use insta::assert_snapshot;
 use serde_json::{Value, json};
 
@@ -16,32 +15,10 @@ const TOKEN: &str = "tok-201";
 
 const BLOCKS: &str = "blocks:\n  hello:\n    use: core/noop\n  world:\n    use: core/noop\n    in: { in: hello.out }\n";
 
-struct Api {
-    child: Kill,
-    addr: String,
-}
-
+/// `mallops api --allow-write` on the `mallops.yaml` of `wd`.
 fn spawn(wd: &WorkDir) -> Api {
-    let mut child = Kill(
-        Command::new(BIN)
-            .current_dir(wd.path())
-            .args(["api", "--port", "0", "--allow-write"])
-            .args(["--token-secret", "API_TOKEN"])
-            .env("MALLOPS_SECRET_API_TOKEN", TOKEN)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap(),
-    );
-    let mut line = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut line)
-        .unwrap();
-    let addr = line.trim().strip_prefix("listening on http://");
-    let addr = addr
-        .unwrap_or_else(|| panic!("stdout: {line:?}"))
-        .to_owned();
-    Api { child, addr }
+    let args = ["--token-secret", "API_TOKEN", "--allow-write"];
+    spawn_api(wd, &args, &[("MALLOPS_SECRET_API_TOKEN", TOKEN)])
 }
 
 impl Api {
@@ -289,7 +266,9 @@ fn sigterm_cancels_the_active_run_and_waits_for_it() {
     let mut api = spawn(&wd);
     let (_, events) = start_slow(&api);
     let pid = api.child.id().to_string();
-    let kill = Command::new("kill").args(["-TERM", &pid]).status();
+    let kill = std::process::Command::new("kill")
+        .args(["-TERM", &pid])
+        .status();
     assert!(kill.unwrap().success());
     assert!(api.child.wait().unwrap().success());
     assert!(cancelled(&wd), "the API did not wait for the run");

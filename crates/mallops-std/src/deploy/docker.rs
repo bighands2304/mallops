@@ -45,17 +45,15 @@ impl DeployDocker {
 #[cfg(feature = "schema")]
 fn config_schema() -> Value {
     let mut schema = crate::schema_of::<Common>();
-    let image = schema["properties"]["image"].as_object_mut();
-    assert!(image.is_some(), "no `image` in the deploy schema");
-    if let Some(image) = image {
-        image.insert("type".into(), "string".into());
-        image.insert("minLength".into(), 1.into());
-    }
-    let required = schema["required"].as_array_mut();
-    assert!(required.is_some(), "no `required` in the deploy schema");
-    if let Some(required) = required {
-        required.push("image".into());
-    }
+    let Some(image) = schema["properties"]["image"].as_object_mut() else {
+        panic!("no `image` in the deploy schema");
+    };
+    image.insert("type".into(), "string".into());
+    image.insert("minLength".into(), 1.into());
+    let Some(required) = schema["required"].as_array_mut() else {
+        panic!("no `required` in the deploy schema");
+    };
+    required.push("image".into());
     schema
 }
 

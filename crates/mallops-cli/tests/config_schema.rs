@@ -73,7 +73,7 @@ fn check(s: &Value, v: &Value, at: &str) -> Result<(), String> {
     let len = |a: &Value| a.as_u64().unwrap();
     for (k, a) in s {
         let ok = match k.as_str() {
-            "$schema" | "title" | "description" | "default" | "format" | "examples" => true,
+            "$schema" | "title" | "description" | "default" | "format" => true,
             "type" => a.as_array().map_or_else(|| is(a), |ts| ts.iter().any(is)),
             "enum" => a.as_array().unwrap().contains(v),
             "const" => a == v,
@@ -81,16 +81,12 @@ fn check(s: &Value, v: &Value, at: &str) -> Result<(), String> {
             "oneOf" => hits(a) == 1,
             "minimum" => v.as_f64().is_none_or(|n| n >= num(a)),
             "maximum" => v.as_f64().is_none_or(|n| n <= num(a)),
-            "exclusiveMinimum" => v.as_f64().is_none_or(|n| n > num(a)),
-            "exclusiveMaximum" => v.as_f64().is_none_or(|n| n < num(a)),
             "minLength" => v
                 .as_str()
                 .is_none_or(|t| t.chars().count() as u64 >= len(a)),
             "maxLength" => v
                 .as_str()
                 .is_none_or(|t| t.chars().count() as u64 <= len(a)),
-            "minItems" => v.as_array().is_none_or(|x| x.len() as u64 >= len(a)),
-            "maxItems" => v.as_array().is_none_or(|x| x.len() as u64 <= len(a)),
             "required" => v.as_object().is_none_or(|o| {
                 a.as_array()
                     .unwrap()

@@ -63,22 +63,146 @@ expression: pretty(&schema)
       "description": "`off` or a list of lineage sinks"
     },
     "LineageSinkConfig": {
-      "additionalProperties": false,
       "description": "One lineage sink (`- sink: json`).",
-      "properties": {
-        "sink": {
-          "description": "Sink name (`json`, `openlineage`, ...).",
-          "type": "string"
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "description": "`runs/<run-id>/lineage.json` in the store; what `mallops runs` reads.",
+          "properties": {
+            "sink": {
+              "const": "json",
+              "description": "Sink name."
+            },
+            "with": {
+              "description": "No options.",
+              "type": "null"
+            }
+          },
+          "required": [
+            "sink"
+          ],
+          "type": "object"
         },
-        "with": {
-          "default": null,
-          "description": "Sink-specific configuration."
+        {
+          "additionalProperties": false,
+          "description": "A SQLite database; what `mallops runs` reads.",
+          "properties": {
+            "sink": {
+              "const": "sqlite",
+              "description": "Sink name."
+            },
+            "with": {
+              "anyOf": [
+                {
+                  "additionalProperties": false,
+                  "description": "Options of the sink.",
+                  "properties": {
+                    "path": {
+                      "description": "Database file, relative to the pipeline directory (default `<store.path>/lineage.db`, needed when the store is not `local`).",
+                      "type": "string"
+                    }
+                  },
+                  "required": [],
+                  "type": "object"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Options of the sink."
+            }
+          },
+          "required": [
+            "sink"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "OpenLineage `RunEvent`s POSTed to an HTTP endpoint.",
+          "properties": {
+            "sink": {
+              "const": "openlineage",
+              "description": "Sink name."
+            },
+            "with": {
+              "additionalProperties": false,
+              "description": "Options of the sink.",
+              "properties": {
+                "api_key_secret": {
+                  "description": "Name of the secret sent as `Authorization: Bearer`.",
+                  "type": "string"
+                },
+                "namespace": {
+                  "default": "mallops",
+                  "description": "OpenLineage namespace (default `mallops`).",
+                  "type": "string"
+                },
+                "timeout_secs": {
+                  "default": 5,
+                  "description": "Seconds to wait for each request (default `5`).",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "url": {
+                  "description": "Endpoint receiving the events (`http://` or `https://`).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "sink"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "description": "Runs, params and metrics logged to an MLflow tracking server.",
+          "properties": {
+            "sink": {
+              "const": "mlflow",
+              "description": "Sink name."
+            },
+            "with": {
+              "additionalProperties": false,
+              "description": "Options of the sink.",
+              "properties": {
+                "experiment": {
+                  "description": "Experiment name (default the pipeline name).",
+                  "type": "string"
+                },
+                "timeout_secs": {
+                  "default": 5,
+                  "description": "Seconds to wait for each request (default `5`).",
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "token_secret": {
+                  "description": "Name of the secret sent as `Authorization: Bearer`.",
+                  "type": "string"
+                },
+                "tracking_uri": {
+                  "description": "Tracking server (`http://` or `https://`).",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "tracking_uri"
+              ],
+              "type": "object"
+            }
+          },
+          "required": [
+            "sink"
+          ],
+          "type": "object"
         }
-      },
-      "required": [
-        "sink"
-      ],
-      "type": "object"
+      ]
     },
     "RegisterConfig": {
       "additionalProperties": false,
@@ -133,6 +257,20 @@ expression: pretty(&schema)
         "kind": {
           "default": "local",
           "description": "Store kind (`local`, `memory`, `object`, ...).",
+          "oneOf": [
+            {
+              "const": "local",
+              "description": "A directory on this machine, at `store.path`."
+            },
+            {
+              "const": "memory",
+              "description": "In memory, lost when the process ends: for tests."
+            },
+            {
+              "const": "object",
+              "description": "An object store at the URL in `store.path` (`s3://`, `gs://`, `az://`)."
+            }
+          ],
           "type": "string"
         },
         "path": {

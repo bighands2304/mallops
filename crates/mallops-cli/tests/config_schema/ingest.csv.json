@@ -1,0 +1,15 @@
+{
+  "valid": [
+    { "path": "data.csv" },
+    { "path": "data.csv", "delimiter": ";", "has_header": false, "timestamp_format": "%d/%m/%Y",
+      "schema": [{ "name": "at", "type": "timestamp" }] },
+    { "path": "https://example.com/d.csv", "auth_secret": "token", "max_bytes": 1024, "timeout_secs": 10, "schema": null }
+  ],
+  "invalid": [
+    { "path": 1 },
+    { "path": "data.csv", "delimiter": ";;" },
+    { "path": "data.csv", "has_header": "yes" },
+    { "path": "data.csv", "schema": [{ "name": "a", "type": "decimal" }] },
+    { "delimiter": "," }
+  ]
+}

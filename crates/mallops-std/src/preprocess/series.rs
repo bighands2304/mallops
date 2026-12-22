@@ -20,11 +20,16 @@ use super::steps::to_float64;
 
 /// `lag: { column, lags, order_by, group_by? }` → `<column>_lag<k>` = value `k` rows back.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct LagStep {
+    /// Numeric column to read.
     pub(crate) column: String,
+    /// How many rows back, one new column per value.
     pub(crate) lags: Vec<usize>,
+    /// Column that orders the rows of each series.
     pub(crate) order_by: String,
+    /// Columns that identify a series; default: one series.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) group_by: Option<Vec<String>>,
 }
@@ -32,18 +37,25 @@ pub(crate) struct LagStep {
 /// `window: { column, size, aggs, order_by, group_by? }` → `<column>_<agg><size>` over the
 /// `size` rows before the current one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct WindowStep {
+    /// Numeric column to read.
     pub(crate) column: String,
+    /// Number of previous rows in the window.
     pub(crate) size: usize,
+    /// Aggregates to compute, one new column each.
     pub(crate) aggs: Vec<WindowAgg>,
+    /// Column that orders the rows of each series.
     pub(crate) order_by: String,
+    /// Columns that identify a series; default: one series.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) group_by: Option<Vec<String>>,
 }
 
-/// Aggregate of a [`WindowStep`]; `std` is the sample standard deviation (`N - 1`).
+/// Aggregate of a `window` step; `std` is the sample standard deviation (`N - 1`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum WindowAgg {
     Mean,
@@ -68,13 +80,19 @@ impl WindowAgg {
 /// `diff: { column, periods, order?, order_by, group_by? }` → `<column>_diff<p>` (order 1) or
 /// `<column>_diff<p>_o2` (order 2), ending at the previous row.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DiffStep {
+    /// Numeric column to read.
     pub(crate) column: String,
+    /// Distances in rows, one new column per value.
     pub(crate) periods: Vec<usize>,
+    /// Difference order: 1 or 2.
     #[serde(default = "first_order")]
     pub(crate) order: u8,
+    /// Column that orders the rows of each series.
     pub(crate) order_by: String,
+    /// Columns that identify a series; default: one series.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) group_by: Option<Vec<String>>,
 }

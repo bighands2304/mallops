@@ -19,18 +19,24 @@ const MS_PER_HOUR: i64 = 3_600_000;
 /// `calendar: { column, parts, cyclic?, drop_source? }` → `<column>_<part>` (`int64`) and, with
 /// `cyclic: true`, `<column>_<part>_sin` / `<column>_<part>_cos` (`float64`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct CalendarStep {
+    /// Timestamp or date column, read as UTC.
     pub(crate) column: String,
+    /// Components to extract, one new column each.
     pub(crate) parts: Vec<CalendarPart>,
+    /// Also add sine and cosine encodings of each component.
     #[serde(default)]
     pub(crate) cyclic: bool,
+    /// Remove the source column afterwards.
     #[serde(default)]
     pub(crate) drop_source: bool,
 }
 
-/// Component extracted by a [`CalendarStep`].
+/// Component extracted by a `calendar` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum CalendarPart {
     Hour,

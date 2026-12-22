@@ -44,6 +44,7 @@ pub(crate) const TRANSFORM: &str = "transform";
 
 /// `with:` config of `std/preprocess.tabular`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreprocessConfig {
     /// Target column: kept by `select`, never transformed, recorded in `metadata["target"]`.
@@ -54,6 +55,7 @@ pub(crate) struct PreprocessConfig {
 
 /// One preprocessing step (`- <name>: { … }` in YAML).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Step {
     /// Keep only these feature columns (the target is always kept).
@@ -112,23 +114,29 @@ impl Step {
 
 /// `select: { columns: [..] }`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SelectStep {
+    /// Feature columns to keep.
     pub(crate) columns: Vec<String>,
 }
 
 /// `filter: { column, op, value? }`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FilterStep {
+    /// Column to test.
     pub(crate) column: String,
+    /// Comparison to apply.
     pub(crate) op: FilterOp,
-    /// Required for comparisons, forbidden for `is_null` / `not_null`.
+    /// Value to compare with; required for comparisons, not allowed with `is_null` / `not_null`.
     pub(crate) value: Option<serde_json::Value>,
 }
 
-/// Comparison of a [`FilterStep`].
+/// Comparison of a `filter` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum FilterOp {
     Eq,
@@ -143,16 +151,20 @@ pub(crate) enum FilterOp {
 
 /// `impute: { strategy, value?, columns? }`; default columns: numeric non-target.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ImputeStep {
+    /// How the replacement value is chosen.
     pub(crate) strategy: ImputeStrategy,
-    /// Required for `constant`, forbidden otherwise.
+    /// Replacement number or string; required with `constant`, not allowed otherwise.
     pub(crate) value: Option<serde_json::Value>,
+    /// Columns to transform; default: every numeric column except the target.
     pub(crate) columns: Option<Vec<String>>,
 }
 
-/// Strategy of an [`ImputeStep`].
+/// Strategy of an `impute` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ImputeStrategy {
     Mean,
@@ -162,14 +174,18 @@ pub(crate) enum ImputeStrategy {
 
 /// `scale: { method, columns? }`; default columns: numeric non-target.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ScaleStep {
+    /// Scaling method.
     pub(crate) method: ScaleMethod,
+    /// Columns to transform; default: every numeric column except the target.
     pub(crate) columns: Option<Vec<String>>,
 }
 
-/// Method of a [`ScaleStep`].
+/// Method of a `scale` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum ScaleMethod {
     Standard,
@@ -178,14 +194,18 @@ pub(crate) enum ScaleMethod {
 
 /// `encode: { method, columns? }`; default columns: string non-target.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct EncodeStep {
+    /// Encoding method.
     pub(crate) method: EncodeMethod,
+    /// Columns to transform; default: every string column except the target.
     pub(crate) columns: Option<Vec<String>>,
 }
 
-/// Method of an [`EncodeStep`].
+/// Method of an `encode` step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum EncodeMethod {
     Ordinal,
@@ -194,15 +214,16 @@ pub(crate) enum EncodeMethod {
 
 /// `split: { test, validation?, seed }` (shuffled) or `split: { by, test, validation? }` (by time).
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SplitStep {
-    /// Fraction of rows in `test`, in `(0, 1)`.
+    /// Fraction of rows in `test`, between 0 and 1.
     pub(crate) test: f64,
-    /// Fraction of rows in `validation`, in `(0, 1)`; absent = no `validation` output.
+    /// Fraction of rows in `validation`, between 0 and 1; omit for no `validation` output.
     pub(crate) validation: Option<f64>,
-    /// Required without `by`, forbidden with it.
+    /// Shuffle seed; required without `by`, not allowed with it.
     pub(crate) seed: Option<u64>,
-    /// Order rows by this column (oldest → `train`, newest → `test`) instead of shuffling.
+    /// Order rows by this column (oldest in `train`, newest in `test`) instead of shuffling.
     pub(crate) by: Option<String>,
 }
 
@@ -366,13 +387,14 @@ pub(crate) struct PreprocessTabular(BlockSpec);
 
 impl PreprocessTabular {
     pub(crate) fn new() -> Self {
-        Self(
-            BlockSpec::new("std/preprocess.tabular", "0.2.0", Stage::Preprocess)
-                .with_input(Port::new(INPUT, ArtifactKind::Dataset).with_format("parquet"))
-                .with_output(features_port(TRAIN))
-                .with_output(features_port(TEST))
-                .with_output(Port::new(TRANSFORM, ArtifactKind::Transform).with_format("json")),
-        )
+        let spec = BlockSpec::new("std/preprocess.tabular", "0.2.0", Stage::Preprocess)
+            .with_input(Port::new(INPUT, ArtifactKind::Dataset).with_format("parquet"))
+            .with_output(features_port(TRAIN))
+            .with_output(features_port(TEST))
+            .with_output(Port::new(TRANSFORM, ArtifactKind::Transform).with_format("json"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<PreprocessConfig>());
+        Self(spec)
     }
 }
 

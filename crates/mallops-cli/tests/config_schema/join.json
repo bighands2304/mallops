@@ -1,0 +1,16 @@
+{
+  "valid": [
+    { "on": ["id"] },
+    { "on": [{ "left": "id", "right": "user_id" }, "day"], "how": "left", "suffix": null, "validate": "many_to_one" },
+    { "on": ["id"], "how": "inner", "suffix": "_r", "validate": "one_to_one" }
+  ],
+  "invalid": [
+    { "on": "id" },
+    { "on": [1] },
+    { "on": [{ "left": "id" }] },
+    { "on": [{ "left": "id", "right": "id", "x": 1 }] },
+    { "on": ["id"], "how": "outer" },
+    { "on": ["id"], "validate": "many_to_many" },
+    {}
+  ]
+}

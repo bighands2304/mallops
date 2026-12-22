@@ -31,15 +31,20 @@ fn default_has_header() -> bool {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct CsvConfig {
+    /// Local file path or URL to read.
     path: PathBuf,
+    /// Field separator: one ASCII character.
     #[serde(default = "default_delimiter")]
     delimiter: char,
+    /// Whether the first row holds the column names.
     #[serde(default = "default_has_header")]
     has_header: bool,
+    /// Expected columns, in order; inferred from the file when omitted.
     schema: Option<Vec<Column>>,
-    /// strftime pattern (jiff `strtime`) shared by every `timestamp` column of `schema`.
+    /// strftime pattern shared by every `timestamp` column of `schema`.
     timestamp_format: Option<String>,
     /// Name of the secret holding the full `Authorization` header value (`https://` path only).
     auth_secret: Option<String>,
@@ -261,7 +266,11 @@ pub(crate) struct IngestCsv(BlockSpec);
 
 impl IngestCsv {
     pub(crate) fn new() -> Self {
-        Self(BlockSpec::new("std/ingest.csv", "0.2.0", Stage::Ingest).with_output(dataset_port()))
+        let spec =
+            BlockSpec::new("std/ingest.csv", "0.2.0", Stage::Ingest).with_output(dataset_port());
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<CsvConfig>());
+        Self(spec)
     }
 }
 

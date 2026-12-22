@@ -24,22 +24,31 @@ pub(crate) const DEFAULT_LOG_CAP: usize = 1024 * 1024;
 /// `with:` of `std/external`.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct ExternalConfig {
-    /// argv; elements starting with `./` or `../` are made absolute against mallops' cwd.
+    /// Program and arguments; those starting with `./` or `../` are resolved against mallops'
+    /// working directory.
     pub(crate) command: Vec<String>,
+    /// Flavor set on every `model` port.
     #[serde(default)]
     pub(crate) flavor: Option<String>,
     /// Free-form object written to `config.json`.
     #[serde(default)]
+    #[cfg_attr(
+        feature = "schema",
+        schemars(with = "Option<BTreeMap<String, serde_json::Value>>")
+    )]
     pub(crate) params: Option<serde_json::Value>,
     /// Host environment variable names passed to the child.
     #[serde(default)]
     pub(crate) env: Vec<String>,
-    /// Secret names resolved via `ctx.secret` and passed as env vars of the same name.
+    /// Secret names, passed to the command as environment variables of the same name.
     #[serde(default)]
     pub(crate) secrets: Vec<String>,
+    /// Kill the command after this many seconds.
     #[serde(default)]
     pub(crate) timeout_secs: Option<u64>,
+    /// Bytes of stdout and of stderr kept from the command (default 1 MiB).
     #[serde(default)]
     pub(crate) log_cap_bytes: Option<usize>,
     /// Files (relative to mallops' cwd) whose path+content make the block cacheable.
@@ -284,15 +293,28 @@ fn tail(s: &str, max: usize) -> &str {
 /// Bytes of stderr quoted in the error of a failed command.
 const STDERR_TAIL: usize = 4096;
 
+/// Schema of [`ExternalConfig`], with a user-facing description of the port kinds.
+#[cfg(feature = "schema")]
+fn config_schema() -> serde_json::Value {
+    let mut schema = crate::schema_of::<ExternalConfig>();
+    for ports in ["inputs", "outputs"] {
+        let kind = &mut schema["properties"][ports]["additionalProperties"]["description"];
+        assert!(kind.is_string(), "no `{ports}` kind in the external schema");
+        *kind = "Artifact kind of the port.".into();
+    }
+    schema
+}
+
 /// The `std/external` block.
 pub(crate) struct External(BlockSpec);
 
 impl External {
     pub(crate) fn new() -> Self {
-        Self(
-            // No static ports: they come from `with.inputs` / `with.outputs`.
-            BlockSpec::new("std/external", "0.1.0", Stage::Custom),
-        )
+        // No static ports: they come from `with.inputs` / `with.outputs`.
+        let spec = BlockSpec::new("std/external", "0.1.0", Stage::Custom);
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(config_schema());
+        Self(spec)
     }
 }
 

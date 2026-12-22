@@ -39,25 +39,29 @@ const REPORT_FILE: &str = "report.json";
 /// Max example values listed per `allowed` / `unique` check.
 const EXAMPLES: usize = 5;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 enum OnFail {
     #[default]
     Fail,
     Skip,
 }
 
-/// Numeric or RFC 3339 timestamp bound for `min` / `max`.
+/// Number or RFC 3339 timestamp.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(untagged)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 enum Bound {
     Num(Number),
     Ts(TsBound),
 }
 
-/// RFC 3339 bound as written (`raw`, echoed in the report) and parsed once (`ms`).
+/// RFC 3339 timestamp.
+// `raw` is echoed in the report, `ms` is parsed once.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(from = "String")]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct TsBound {
     raw: String,
     /// Milliseconds since the epoch; `0` until [`Config::parse`] fills it in (or rejects the config).
@@ -82,11 +86,18 @@ impl Bound {
 /// Checks of one column; at least one must be active.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct ColumnChecks {
+    /// Largest accepted fraction of null values.
+    #[cfg_attr(feature = "schema", schemars(range(min = 0.0, max = 1.0)))]
     max_null_fraction: Option<f64>,
+    /// Smallest accepted value: a number or an RFC 3339 timestamp.
     min: Option<Bound>,
+    /// Largest accepted value: a number or an RFC 3339 timestamp.
     max: Option<Bound>,
+    /// Accepted values (strings, integers or booleans).
     allowed: Option<Vec<Value>>,
+    /// Require every non-null value to be distinct.
     #[serde(default)]
     unique: bool,
 }
@@ -98,13 +109,19 @@ const fn yes() -> bool {
 /// Validated `with:` configuration.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct Config {
+    /// Expected columns and their types.
     schema: Option<Vec<Column>>,
+    /// Accept columns not listed in `schema`.
     #[serde(default = "yes")]
     allow_extra_columns: bool,
+    /// Minimum number of rows.
     min_rows: Option<u64>,
+    /// Checks by column name.
     #[serde(default)]
     checks: BTreeMap<String, ColumnChecks>,
+    /// What a failed check does: `fail` the run, or `skip` the downstream nodes.
     #[serde(default)]
     on_fail: OnFail,
 }
@@ -573,6 +590,8 @@ impl ValidateTabular {
             .with_input(dataset(DATA))
             .with_output(dataset(DATA))
             .with_output(Port::new(REPORT, ArtifactKind::Metrics).with_format("json"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<Config>());
         Self { spec }
     }
 }

@@ -287,6 +287,11 @@ impl PackageBlock {
             .with_input(Port::new(PREPROCESS, ArtifactKind::Transform).optional())
             .with_input(Port::new(METRICS, ArtifactKind::Metrics).optional())
             .with_output(Port::new(PACKAGE, ArtifactKind::Package).with_format("dir"));
+        // No config struct to derive from: see `check_config`.
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(
+            serde_json::json!({ "type": ["object", "null"], "additionalProperties": false }),
+        );
         Self { spec }
     }
 }

@@ -1,0 +1,12 @@
+{
+  "valid": [
+    { "name": "api", "image": "mallops:latest" },
+    { "name": "api", "image": "debian:stable-slim", "mallops_bin": "/usr/bin/mallops", "port": 9000, "auth_token_secret": null }
+  ],
+  "invalid": [
+    { "name": "api" },
+    { "name": "api", "image": null },
+    { "name": "api", "image": "" },
+    { "name": "api", "image": "x", "ready_timeout_secs": 0 }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "valid": [
+    {
+      "command": ["python3", "./train.py"],
+      "flavor": "onnx",
+      "params": { "lr": 0.1, "layers": [1, 2] },
+      "env": ["HOME"],
+      "secrets": ["API_TOKEN"],
+      "timeout_secs": 60,
+      "log_cap_bytes": 4096,
+      "watch_files": ["train.py"],
+      "inputs": { "train": "features" },
+      "outputs": { "model": "model" }
+    },
+    { "command": ["true"], "flavor": null, "params": null, "timeout_secs": null, "inputs": {}, "outputs": { "out": "blob" } }
+  ],
+  "invalid": [
+    { "command": "true", "inputs": {}, "outputs": { "out": "blob" } },
+    { "command": ["true"], "inputs": {}, "outputs": { "out": "tensor" } },
+    { "command": ["true"], "params": [1], "inputs": {}, "outputs": { "out": "blob" } },
+    { "command": ["true"], "outputs": { "out": "blob" } }
+  ]
+}

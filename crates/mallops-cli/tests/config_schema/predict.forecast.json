@@ -1,0 +1,13 @@
+{
+  "valid": [
+    { "horizon": 3, "step_size": 1 },
+    { "horizon": 10000, "step_size": "30min" }
+  ],
+  "invalid": [
+    { "horizon": 0, "step_size": 1 },
+    { "horizon": 10001, "step_size": 1 },
+    { "horizon": 1, "step_size": 0 },
+    { "horizon": 1, "step_size": 1.5 },
+    { "horizon": 1 }
+  ]
+}

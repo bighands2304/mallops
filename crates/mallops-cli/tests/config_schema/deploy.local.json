@@ -1,0 +1,13 @@
+{
+  "valid": [
+    { "name": "api" },
+    { "name": "api-1", "host": "0.0.0.0", "port": 9000, "trust_unsafe_flavors": true, "auth_token_secret": "TOKEN", "ready_timeout_secs": 5 }
+  ],
+  "invalid": [
+    { "name": "api", "image": "mallops:latest" },
+    { "name": "api", "mallops_bin": "/usr/bin/mallops" },
+    { "name": "api", "port": "80" },
+    { "name": "api", "port": 0 },
+    { "port": 80 }
+  ]
+}

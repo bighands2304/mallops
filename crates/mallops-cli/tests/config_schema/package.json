@@ -1,0 +1,4 @@
+{
+  "valid": [{}, null],
+  "invalid": [[], "none"]
+}

@@ -119,20 +119,30 @@ impl Record {
 /// Common `with:` of the deploy blocks.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 pub(crate) struct Common {
+    /// Deployment name: 1-63 characters of `a-z`, `0-9`, `_` and `-`.
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 63)))]
     pub(crate) name: String,
+    /// Address the server is published on.
     #[serde(default = "default_host")]
     pub(crate) host: String,
+    /// Port the server is published on.
     #[serde(default = "default_port")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub(crate) port: u16,
+    /// Serve models whose flavor can execute code.
     #[serde(default)]
     pub(crate) trust_unsafe_flavors: bool,
+    /// Name of the secret holding the token clients must send.
     pub(crate) auth_token_secret: Option<String>,
+    /// Seconds to wait for the server to be ready.
     #[serde(default = "default_ready_timeout")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub(crate) ready_timeout_secs: u64,
-    /// `docker` only: image with `mallops` in `PATH` (unless `mallops_bin`).
+    /// Container image with `mallops` in `PATH` (not needed in it with `mallops_bin`).
     pub(crate) image: Option<String>,
-    /// `docker` only: host path of a `mallops` binary mounted read-only into the container.
+    /// Host path of a `mallops` binary mounted read-only into the container.
     pub(crate) mallops_bin: Option<String>,
 }
 

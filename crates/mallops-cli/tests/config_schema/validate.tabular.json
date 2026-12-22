@@ -1,0 +1,24 @@
+{
+  "valid": [
+    {
+      "schema": [{ "name": "ts", "type": "timestamp" }],
+      "allow_extra_columns": false,
+      "min_rows": 1,
+      "checks": {
+        "ts": { "min": "2020-01-01T00:00:00Z", "max": "2030-01-01T00:00:00Z", "unique": true },
+        "n": { "min": 0, "max": 1.5, "max_null_fraction": 0.5 },
+        "c": { "allowed": ["a", 1, true] }
+      },
+      "on_fail": "skip"
+    },
+    { "schema": null, "min_rows": null, "on_fail": "fail" },
+    {}
+  ],
+  "invalid": [
+    { "on_fail": "warn" },
+    { "min_rows": "10" },
+    { "checks": { "n": { "max_null_fraction": 2 } } },
+    { "checks": { "n": { "min": true } } },
+    { "checks": { "n": { "unknown": 1 } } }
+  ]
+}

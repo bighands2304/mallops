@@ -1782,7 +1782,7 @@
 <tr>
 <td><code>mallops-cli</code></td>
 <td>core, std (features <code>external</code>, <code>train-smartcore</code>, <code>evaluate</code>, <code>explain</code>, <code>package</code>, <code>predict-batch</code>, <code>predict-forecast</code>, <code>validate</code>, <code>join</code>, <code>predict-smartcore</code>, <code>predict-onnx</code>, <code>predict-external</code>, <code>serve-grpc</code> (implies <code>serve-http</code>), <code>deploy-local</code>, <code>deploy-docker</code>, <code>lineage-sqlite</code>, <code>lineage-openlineage</code>, <code>lineage-mlflow</code>, <code>schema</code>)</td>
-<td><code>clap</code> (<code>derive</code>), <code>anyhow</code>, <code>serde</code>, <code>serde_json</code>, <code>tracing-subscriber</code> (<code>fmt</code>), <code>tokio</code> (<code>rt-multi-thread</code>, <code>signal</code> for run cancellation on Ctrl-C, SIGTERM and SIGHUP, and for <code>serve</code> shutdown and SIGHUP reload); features <code>store-remote</code> (default: std <code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>) and <code>ingest-remote</code> (default: std <code>ingest-remote</code>, <code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>); <code>schemars</code> (direct, JSON Schemas of the <code>mallops api</code> responses); dev: <code>insta</code>, <code>tempfile</code></td>
+<td><code>clap</code> (<code>derive</code>), <code>anyhow</code>, <code>serde</code>, <code>serde_json</code>, <code>tracing-subscriber</code> (<code>fmt</code>), <code>tokio</code> (<code>rt-multi-thread</code>, <code>signal</code> for run cancellation on Ctrl-C, SIGTERM and SIGHUP, and for <code>serve</code> shutdown and SIGHUP reload); features <code>store-remote</code> (default: std <code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>) and <code>ingest-remote</code> (default: std <code>ingest-remote</code>, <code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>); <code>schemars</code> (direct, JSON Schemas of the <code>mallops api</code> responses), <code>axum</code> (<code>http1</code>, <code>json</code>, <code>tokio</code>: <code>mallops api</code>), <code>getrandom</code> (its generated token), <code>futures-util</code> (<code>default-features = false</code>: its event stream); dev: <code>insta</code>, <code>tempfile</code></td>
 </tr>
 <tr>
 <td><code>mallops-edge</code></td>
@@ -1888,7 +1888,7 @@
 
 <span class="sd">/// Runtime settings: `new(store)` defaults to available parallelism, `EnvSecretProvider`,</span>
 <span class="sd">/// `std::env::temp_dir()`, a cancel token that never fires, one `JsonSink` on `store`,</span>
-<span class="sd">/// `SystemTime::now`, `HostInfo::current()`, and `git_commit: None`.</span>
+<span class="sd">/// `SystemTime::now`, `HostInfo::current()`, `git_commit: None` and `run_id: None`.</span>
 <span class="cp">#[non_exhaustive]</span>
 <span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">RuntimeConfig</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">max_jobs</span><span class="p">:</span><span class="w"> </span><span class="kt">usize</span><span class="p">,</span><span class="w">                     </span><span class="c1">// `--jobs`; 0 counts as 1</span>
@@ -1901,6 +1901,7 @@
 <span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">clock</span><span class="p">:</span><span class="w"> </span><span class="nc">fn</span><span class="p">()</span><span class="w"> </span><span class="p">-&gt;</span><span class="w"> </span><span class="nc">SystemTime</span><span class="p">,</span><span class="w">           </span><span class="c1">// injectable for deterministic tests</span>
 <span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">host</span><span class="p">:</span><span class="w"> </span><span class="nc">HostInfo</span><span class="p">,</span><span class="w">                      </span><span class="c1">// recorded in `RunStarted`</span>
 <span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">git_commit</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="nb">String</span><span class="o">&gt;</span><span class="p">,</span><span class="w">          </span><span class="c1">// `None` in core; set by `mallops run` via `git rev-parse HEAD`</span>
+<span class="w">    </span><span class="k">pub</span><span class="w"> </span><span class="n">run_id</span><span class="p">:</span><span class="w"> </span><span class="nb">Option</span><span class="o">&lt;</span><span class="n">RunId</span><span class="o">&gt;</span><span class="p">,</span><span class="w">               </span><span class="c1">// `None` = a new id per run; set by `mallops api`, which must know it first</span>
 <span class="p">}</span>
 
 <span class="k">pub</span><span class="w"> </span><span class="k">struct</span><span class="w"> </span><span class="nc">Runtime</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="cm">/* config */</span><span class="w"> </span><span class="p">}</span>
@@ -2213,11 +2214,21 @@
 <li><strong>GC.</strong> <code>mallops gc</code> (<code>#130</code>) reads <code>.mallops-deploy/*.json</code> next to <code>-f</code> and treats each record's <code>package</code> as a root; deployments on other machines or from other pipelines sharing the same store are not visible to <code>gc</code>.</li>
 </ul>
 <h3 id="72-http-control-api">7.2 HTTP control API<a class="headerlink" href="#72-http-control-api" title="Permanent link">&para;</a></h3>
-<p><code>mallops api</code> (<a href="../adr/0014-http-control-api/">ADR-0014</a>, <a href="../reference/api/">reference</a>) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from <code>mallops serve</code> and never shares its port, so the exposed data plane gains no control-plane powers. With <code>--allow-write</code> it also edits the pipeline file (atomic replace guarded by <code>If-Match</code> on the file hash), registers and promotes model versions and stops deployments, reusing the code of the CLI commands. Runs started through it (v0.3, later) are child processes of the same binary, not in-process (D4).</p>
+<p><code>mallops api</code> (<a href="../adr/0014-http-control-api/">ADR-0014</a>, <a href="../reference/api/">reference</a>) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from <code>mallops serve</code> and never shares its port, so the exposed data plane gains no control-plane powers. With <code>--allow-write</code> it also edits the pipeline file (atomic replace guarded by <code>If-Match</code> on the file hash), registers and promotes model versions and stops deployments, reusing the code of the CLI commands.</p>
+<p>Runs started through it are child processes of the same binary, never in-process (D4), one at a time:</p>
+<ul>
+<li>The API generates the run id and starts <code>mallops run --run-id &lt;id&gt; --cancel-on-stdin-close</code> (hidden flags) with piped stdio.</li>
+<li><strong>Cancel is closing the child's stdin</strong>: <code>run</code> treats EOF like Ctrl-C. It needs no signals, so it works the same on Windows, and it also happens if the API process dies, so no run is left behind. After 10 s the child is killed. The child has its own process group, so a terminal Ctrl-C reaches it only through the API.</li>
+<li>A task per run turns the child's output lines and, every 500 ms, the new lineage events of the run (<code>runs/&lt;id&gt;/lineage.json</code> or the SQLite database) into numbered events in a capped in-memory buffer; each <code>GET /v1/runs/{id}/events</code> reads that buffer from the start.</li>
+<li>On shutdown the API refuses new runs, cancels the active one and waits for its end before exiting.</li>
+</ul>
 <pre class="mermaid"><code>flowchart LR
     G[Tool / script] --&gt;|HTTP + token| A[mallops api]
     A --&gt; F[mallops.yaml]
-    A --&gt; L[(store, lineage, registry)]</code></pre>
+    A --&gt; L[(store, lineage, registry)]
+    A --&gt;|stdin EOF = cancel| R[mallops run]
+    R --&gt;|stdout, stderr| A
+    R --&gt; L</code></pre>
 <h2 id="8-edge-and-federated-learning-v03v04">8. Edge and federated learning (v0.3–v0.4)<a class="headerlink" href="#8-edge-and-federated-learning-v03v04" title="Permanent link">&para;</a></h2>
 <pre class="mermaid"><code>flowchart TB
     subgraph Cloud

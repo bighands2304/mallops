@@ -880,6 +880,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1759,6 +1770,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1919,6 +1941,10 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <td>one run</td>
 </tr>
 <tr>
+<td><code>/v1/runs/{id}/events</code></td>
+<td>live progress of a run started by this API process (<a href="#runs">Runs</a>)</td>
+</tr>
+<tr>
 <td><code>/v1/models</code></td>
 <td>registered models</td>
 </tr>
@@ -1936,7 +1962,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 </tr>
 </tbody>
 </table>
-<p><code>/v1/runs*</code> needs a persistent store and a lineage sink of kind <code>json</code> or <code>sqlite</code>; models need a persistent store.</p>
+<p><code>/v1/runs*</code> (except the events) needs a persistent store and a lineage sink of kind <code>json</code> or <code>sqlite</code>; models need a persistent store.</p>
 <h3 id="get-v1secrets"><code>GET /v1/secrets</code><a class="headerlink" href="#get-v1secrets" title="Permanent link">&para;</a></h3>
 <p>Names and status only, sorted by name; <code>used_by</code> lists the config paths (array indexes as <code>.0</code>) that use the secret. A
 reference is a <code>${secret:NAME}</code> in any string of <code>blocks.*.with</code> or <code>lineage.*.with</code>, or a secret name in a top-level
@@ -1989,12 +2015,73 @@ curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>
 <td>none</td>
 <td><code>200 {name, note}</code></td>
 </tr>
+<tr>
+<td><code>POST /v1/runs</code></td>
+<td><code>{"jobs"?, "no_cache"?}</code>, as <code>mallops run</code></td>
+<td><code>202 {id}</code></td>
+</tr>
+<tr>
+<td><code>POST /v1/runs/{id}/cancel</code></td>
+<td>none</td>
+<td><code>202 {id}</code></td>
+</tr>
 </tbody>
 </table>
 <p><code>PUT /v1/pipeline</code> checks the body like <code>POST /v1/pipeline/validate</code> (<code>${env:…}</code> only for variables the current file
 already uses) and replaces the file atomically; an invalid body leaves it byte-identical. Without <code>If-Match</code> it is
 <code>400 if_match_required</code>; if the file changed since that hash, <code>409 pipeline_changed</code>. Edits made outside the API between
 the check and the replacement are not detected.</p>
+<h2 id="runs">Runs<a class="headerlink" href="#runs" title="Permanent link">&para;</a></h2>
+<p>Start a run, follow it, cancel it. Starting and cancelling need <code>--allow-write</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="nv">ID</span><span class="o">=</span><span class="k">$(</span>curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:7700/v1/runs<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{"no_cache":true}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span>.id<span class="k">)</span>
+curl<span class="w"> </span>-sN<span class="w"> </span>localhost:7700/v1/runs/<span class="nv">$ID</span>/events<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span>
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:7700/v1/runs/<span class="nv">$ID</span>/cancel<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span>
+</code></pre></div>
+<p>The run is a separate <code>mallops run</code> process on the same pipeline file. Only one can be active: another start answers
+<code>409 run_active</code>. An invalid pipeline is not refused at the start: the run ends <code>failed</code> and its log says why.</p>
+<p><code>GET /v1/runs/{id}/events</code> is a stream of Server-Sent Events, always from the first one, that ends after <code>finished</code>:</p>
+<div class="highlight"><pre><span></span><code>id: 0
+event: status
+data: {"status":"running"}
+
+id: 1
+event: node
+data: {"node":"train","status":"running"}
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Event</th>
+<th>Data</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>status</code></td>
+<td><code>{"status": "running"}</code>, the first event</td>
+</tr>
+<tr>
+<td><code>log</code></td>
+<td><code>{"stream", "line"}</code>: a line the run printed on <code>stdout</code> or <code>stderr</code></td>
+</tr>
+<tr>
+<td><code>node</code></td>
+<td><code>{"node", "status"}</code>: <code>running</code>, <code>succeeded</code>, <code>failed</code>, <code>skipped</code> or <code>cancelled</code>; only with a <code>json</code> or <code>sqlite</code> lineage sink, up to half a second late</td>
+</tr>
+<tr>
+<td><code>finished</code></td>
+<td><code>{"status", "exit_code"}</code>: <code>succeeded</code>, <code>failed</code> or <code>cancelled</code>; <code>exit_code</code> is <code>null</code> if the process was killed</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Only the last 16 runs started by this API process have events; any other run is <code>404 run_not_found</code> here, and still
+  listed by <code>/v1/runs</code>.</li>
+<li>Events are kept in memory. Beyond 1 MiB of log per run the oldest lines are dropped, which leaves a gap in the <code>id</code>s.</li>
+<li><strong>Cancel</strong> is <code>Ctrl-C</code> on <code>mallops run</code>: it answers at once, and the run is over at the <code>finished</code> event. A run that
+  does not stop within 10 seconds is killed. Once ended, cancelling answers <code>409 run_not_active</code>.</li>
+<li>Stopping the API cancels the active run and waits for it.</li>
+</ul>
 <h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
 <p>Every error has the same shape; <code>details</code> is a list (empty unless noted):</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"code"</span><span class="p">:</span><span class="w"> </span><span class="s2">"run_not_found"</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"run not found: 01J…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"details"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
@@ -2029,7 +2116,7 @@ the check and the replacement are not detected.</p>
 </tr>
 <tr>
 <td><code>409</code></td>
-<td><code>pipeline_changed</code>, <code>version_exists</code> (another register took the number: retry)</td>
+<td><code>run_active</code>, <code>run_not_active</code>, <code>pipeline_changed</code>, <code>version_exists</code> (another register took the number: retry)</td>
 </tr>
 <tr>
 <td><code>413</code></td>
@@ -2042,6 +2129,10 @@ the check and the replacement are not detected.</p>
 <tr>
 <td><code>500</code></td>
 <td><code>internal</code></td>
+</tr>
+<tr>
+<td><code>503</code></td>
+<td><code>shutting_down</code> (no new runs while the API stops)</td>
 </tr>
 </tbody>
 </table>

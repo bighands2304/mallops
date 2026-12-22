@@ -47,6 +47,9 @@ const PROBABILITY: &str = "probability";
 
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+// `with:` may also be `null`.
+#[cfg_attr(feature = "schema", schemars(extend("type" = ["object", "null"])))]
 struct Config {
     /// Input columns copied to the output (original type), before `prediction`.
     #[serde(default)]
@@ -93,6 +96,8 @@ impl PredictBatch {
             .with_input(Port::new(PACKAGE, ArtifactKind::Package).with_format("dir"))
             .with_input(Port::new(DATA, ArtifactKind::Dataset).with_format("parquet"))
             .with_output(Port::new(PREDICTIONS, ArtifactKind::Dataset).with_format("parquet"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<Config>());
         Self { spec, predictors }
     }
 }

@@ -26,13 +26,26 @@ pub(super) struct DeployLocal {
 
 impl DeployLocal {
     pub(super) fn new(launcher: Launcher) -> Self {
-        Self {
-            spec: BlockSpec::new("std/deploy.local", "0.1.0", Stage::Deploy)
-                .with_input(Port::new("package", ArtifactKind::Package))
-                .with_output(Port::new("deployment", ArtifactKind::Blob).with_format("json")),
-            launcher,
-        }
+        let spec = BlockSpec::new("std/deploy.local", "0.1.0", Stage::Deploy)
+            .with_input(Port::new("package", ArtifactKind::Package))
+            .with_output(Port::new("deployment", ArtifactKind::Blob).with_format("json"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(config_schema());
+        Self { spec, launcher }
     }
+}
+
+/// Schema of [`Common`] without the `docker`-only fields.
+#[cfg(feature = "schema")]
+fn config_schema() -> Value {
+    let mut schema = crate::schema_of::<Common>();
+    for key in ["image", "mallops_bin"] {
+        let removed = schema["properties"]
+            .as_object_mut()
+            .and_then(|p| p.remove(key));
+        assert!(removed.is_some(), "no `{key}` in the deploy schema");
+    }
+    schema
 }
 
 impl Block for DeployLocal {

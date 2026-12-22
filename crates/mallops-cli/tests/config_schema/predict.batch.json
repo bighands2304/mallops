@@ -1,0 +1,4 @@
+{
+  "valid": [{ "keep_columns": ["id"] }, {}, null],
+  "invalid": [{ "keep_columns": "id" }, { "keep_columns": [1] }]
+}

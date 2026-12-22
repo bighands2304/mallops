@@ -113,6 +113,7 @@ pub(crate) const ALL_FLAVORS: &[&str] = &[
 
 /// Algorithm supported by `std/train.smartcore` and the smartcore predictor.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Algorithm {
     LogisticRegression,

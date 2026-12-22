@@ -18,7 +18,7 @@ use mallops_core::{
     ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CancelToken, Context, Error, Inputs,
     Port, Stage,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::has_secret_ref;
@@ -32,7 +32,8 @@ const DATA: &str = "data";
 /// Check cancellation every 64Ki rows in the build/probe loops.
 const CANCEL_MASK: usize = 0xFFFF;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum How {
     #[default]
@@ -41,6 +42,7 @@ enum How {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum Validate {
     OneToOne,
@@ -48,13 +50,17 @@ enum Validate {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Pair {
+    /// Key column of the `left` input.
     left: String,
+    /// Key column of the `right` input.
     right: String,
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(untagged)]
 enum OnKey {
     Name(String),
@@ -66,13 +72,20 @@ fn default_suffix() -> Option<String> {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    /// Key columns: a name present in both inputs, or a `{left, right}` pair.
+    #[cfg_attr(feature = "schema", schemars(with = "Vec<OnKey>"))]
     on: Vec<Value>,
+    /// `inner` keeps matching rows only; `left` keeps every left row.
     #[serde(default)]
     how: How,
+    /// Appended to right columns whose name collides with a left one;
+    /// empty or null makes a collision an error.
     #[serde(default = "default_suffix")]
     suffix: Option<String>,
+    /// Fails the run if the key cardinality is not the expected one.
     validate: Option<Validate>,
 }
 
@@ -380,6 +393,8 @@ impl Join {
             .with_input(dataset(LEFT))
             .with_input(dataset(RIGHT))
             .with_output(dataset(DATA));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<RawConfig>());
         Self { spec }
     }
 }

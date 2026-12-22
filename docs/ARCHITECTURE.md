@@ -97,7 +97,7 @@ pub struct BlockSpec {
     pub stage: Stage,                        // Ingest, Preprocess, Train, …
     pub inputs: Vec<Port>,                   // name + kind + accepted formats/flavors (empty = any) + required
     pub outputs: Vec<Port>,
-    pub config_schema: Option<serde_json::Value>, // decoupled from `schemars`
+    pub config_schema: Option<serde_json::Value>, // JSON Schema of `with:`, decoupled from `schemars` (std: derived, feature `schema`)
 }
 
 #[non_exhaustive]

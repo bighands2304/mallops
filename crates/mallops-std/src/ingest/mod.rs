@@ -44,8 +44,9 @@ pub(crate) const DATA_FILE: &str = "data.parquet";
 /// patch upgrades of the `parquet` crate.
 pub(crate) const CREATED_BY: &str = "mallops-std";
 
-/// Column type accepted in an expected `schema:`.
+/// Column type: `bool`, `int64`, `float64`, `string`, `date32` or `timestamp` (UTC, milliseconds).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum ColumnType {
     Bool,
@@ -53,7 +54,7 @@ pub(crate) enum ColumnType {
     Float64,
     String,
     Date32,
-    /// Arrow `Timestamp(Millisecond, Some("UTC"))`.
+    // Arrow `Timestamp(Millisecond, Some("UTC"))`.
     Timestamp,
 }
 
@@ -103,11 +104,14 @@ impl ColumnType {
     }
 }
 
-/// One expected column: `{name: <column>, type: <ColumnType>}`.
+/// One expected column.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Column {
+    /// Column name.
     pub(crate) name: String,
+    /// Column type.
     #[serde(rename = "type")]
     pub(crate) ty: ColumnType,
 }

@@ -1,0 +1,12 @@
+{
+  "valid": [
+    { "path": "data.parquet" },
+    { "path": "https://example.com/d.parquet", "auth_secret": "token", "max_bytes": 1024, "timeout_secs": 10,
+      "schema": [{ "name": "id", "type": "int64" }] }
+  ],
+  "invalid": [
+    { "path": "data.parquet", "max_bytes": "1GiB" },
+    { "path": "data.parquet", "schema": [{ "name": "a", "type": "int32" }] },
+    {}
+  ]
+}

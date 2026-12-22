@@ -32,13 +32,29 @@ pub(super) struct DeployDocker {
 
 impl DeployDocker {
     pub(super) fn new(launcher: Launcher) -> Self {
-        Self {
-            spec: BlockSpec::new("std/deploy.docker", "0.1.0", Stage::Deploy)
-                .with_input(Port::new("package", ArtifactKind::Package))
-                .with_output(Port::new("deployment", ArtifactKind::Blob).with_format("json")),
-            launcher,
-        }
+        let spec = BlockSpec::new("std/deploy.docker", "0.1.0", Stage::Deploy)
+            .with_input(Port::new("package", ArtifactKind::Package))
+            .with_output(Port::new("deployment", ArtifactKind::Blob).with_format("json"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(config_schema());
+        Self { spec, launcher }
     }
+}
+
+/// Schema of [`Common`] with `image` required.
+#[cfg(feature = "schema")]
+fn config_schema() -> Value {
+    let mut schema = crate::schema_of::<Common>();
+    let Some(image) = schema["properties"]["image"].as_object_mut() else {
+        panic!("no `image` in the deploy schema");
+    };
+    image.insert("type".into(), "string".into());
+    image.insert("minLength".into(), 1.into());
+    let Some(required) = schema["required"].as_array_mut() else {
+        panic!("no `required` in the deploy schema");
+    };
+    required.push("image".into());
+    schema
 }
 
 impl Block for DeployDocker {

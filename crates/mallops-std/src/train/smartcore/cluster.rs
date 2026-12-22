@@ -21,14 +21,15 @@ fn default_max_iter() -> usize {
     DEFAULT_MAX_ITER
 }
 
-/// Typed `with.hyperparameters` of `kmeans` (`deny_unknown_fields`), serialized as the
-/// `hyperparameters` metadata of the model.
+// Serialized as the `hyperparameters` metadata of the model.
+/// Hyperparameters for k-means.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Hyperparameters {
-    /// Number of clusters; required, `>= 2` (smartcore rejects a single cluster).
+    /// Number of clusters (`>= 2`).
     pub(crate) k: usize,
-    /// Maximum number of iterations of one run; default `100`, `>= 1`.
+    /// Maximum number of iterations (`>= 1`, default `100`).
     #[serde(default = "default_max_iter")]
     pub(crate) max_iter: usize,
 }

@@ -1,0 +1,27 @@
+{
+  "valid": [
+    { "target": "y", "steps": [
+      { "filter": { "column": "a", "op": "gt", "value": 1 } },
+      { "filter": { "column": "b", "op": "not_null" } },
+      { "lag": { "column": "a", "lags": [1], "order_by": "at", "group_by": ["site"] } },
+      { "window": { "column": "a", "size": 3, "aggs": ["mean", "min", "max", "sum", "std"], "order_by": "at" } },
+      { "diff": { "column": "a", "periods": [1, 7], "order": 2, "order_by": "at" } },
+      { "calendar": { "column": "at", "parts": ["hour", "weekday", "day", "month", "day_of_year"], "cyclic": true, "drop_source": true } },
+      { "split": { "test": 0.2, "validation": 0.1, "by": "a" } },
+      { "impute": { "strategy": "constant", "value": 0, "columns": ["a"] } },
+      { "scale": { "method": "minmax", "columns": ["a"] } },
+      { "encode": { "method": "ordinal" } }
+    ] }
+  ],
+  "invalid": [
+    { "target": "y", "steps": {} },
+    { "target": "y", "steps": [{ "shuffle": {} }] },
+    { "target": "y", "steps": [{ "split": { "test": "0.2", "seed": 1 } }] },
+    { "target": "y", "steps": [{ "split": { "test": 0.2, "seed": 1 }, "select": { "columns": ["a"] } }] },
+    { "target": "y", "steps": [{ "filter": { "column": "a", "op": "like" } }] },
+    { "target": "y", "steps": [{ "diff": { "column": "a", "periods": [-1], "order_by": "at" } }] },
+    { "target": "y", "steps": [{ "calendar": { "column": "at", "parts": ["year"] } }] },
+    { "target": "y", "steps": [{ "scale": { "method": "standard", "x": 1 } }] },
+    { "target": "y" }
+  ]
+}

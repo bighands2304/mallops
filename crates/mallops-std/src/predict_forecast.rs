@@ -70,9 +70,22 @@ enum StepSize {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct Config {
+    /// Steps to forecast after the end of every series.
+    #[cfg_attr(feature = "schema", schemars(range(min = 1, max = MAX_HORIZON)))]
     horizon: usize,
+    /// Distance between steps: an integer for an int64 `order_by`, or `<n><unit>` with unit
+    /// `s`, `min`, `h` or `d` for a date (only `d`) or a timestamp, such as `30min`.
+    #[cfg_attr(feature = "schema", schemars(schema_with = "step_size_schema"))]
     step_size: Value,
+}
+
+#[cfg(feature = "schema")]
+fn step_size_schema(_: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    schemars::json_schema!({
+        "anyOf": [{ "type": "integer", "minimum": 1 }, { "type": "string" }]
+    })
 }
 
 impl Config {
@@ -318,6 +331,8 @@ impl PredictForecast {
             .with_input(Port::new(PACKAGE, ArtifactKind::Package).with_format("dir"))
             .with_input(Port::new(HISTORY, ArtifactKind::Dataset).with_format("parquet"))
             .with_output(Port::new(FORECAST, ArtifactKind::Dataset).with_format("parquet"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<Config>());
         Self { spec, predictors }
     }
 }

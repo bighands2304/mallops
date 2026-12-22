@@ -1,0 +1,22 @@
+{
+  "valid": [
+    {},
+    {"target": "churned", "positive": 1},
+    {"positive": true},
+    {"positive": "yes", "gate": null},
+    {"target": null, "positive": null},
+    {"gate": {"metric": "roc_auc", "min": 0.7, "max": 1, "on_fail": "fail"}},
+    {"gate": {"metric": "f1", "baseline": "churn", "max_regression": 0.01, "on_fail": "skip"}}
+  ],
+  "invalid": [
+    {"label": "group"},
+    {"target": 1},
+    {"positive": 1.5},
+    {"positive": ["yes"]},
+    {"gate": {"min": 0.8}},
+    {"gate": {"metric": "rmse", "max": 1}},
+    {"gate": {"metric": "f1", "min": "0.8"}},
+    {"gate": {"metric": "f1", "min": 0.8, "on_fail": "warn"}},
+    {"gate": {"metric": "f1", "min": 0.8, "not_a_key": 1}}
+  ]
+}

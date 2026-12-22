@@ -1,0 +1,17 @@
+{
+  "valid": [
+    {"metric": "f1"},
+    {"metric": "roc_auc", "target": "churned", "positive": "yes", "n_repeats": 10, "seed": 42, "features": ["age", "income"]},
+    {"metric": "accuracy", "positive": false},
+    {"metric": "rmse", "target": null, "positive": null, "features": null}
+  ],
+  "invalid": [
+    {},
+    {"metric": "v_measure"},
+    {"metric": 1},
+    {"metric": "f1", "positive": 1.5},
+    {"metric": "f1", "n_repeats": "5"},
+    {"metric": "f1", "seed": -1},
+    {"metric": "f1", "features": "age"}
+  ]
+}

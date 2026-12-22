@@ -23,11 +23,12 @@ use crate::smartcore_model::{
     native::{Dtc, Dtr, Etr, Matrix, Rfc, Rfr, Xgr},
 };
 
-/// Split criterion of the classification trees (`criterion`).
+/// Split quality measure.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Criterion {
-    /// Gini index (default).
+    /// Gini index.
     #[default]
     Gini,
     /// Information entropy.
@@ -46,14 +47,18 @@ impl From<Criterion> for SplitCriterion {
     }
 }
 
-/// `decision_tree_classifier` hyperparameters. Defaults: `criterion: gini`, `max_depth` unlimited
-/// (`null`), `min_samples_leaf: 1`, `min_samples_split: 2`.
+/// Hyperparameters for a decision tree classifier.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DecisionTreeClassifierHp {
+    /// Split quality measure (`gini`, `entropy` or `classification_error`, default `gini`).
     pub(crate) criterion: Criterion,
+    /// Maximum tree depth (default: unlimited).
     pub(crate) max_depth: Option<u16>,
+    /// Minimum rows in a leaf (`>= 1`, default `1`).
     pub(crate) min_samples_leaf: usize,
+    /// Minimum rows needed to split a node (`>= 2`, default `2`).
     pub(crate) min_samples_split: usize,
 }
 
@@ -68,13 +73,16 @@ impl Default for DecisionTreeClassifierHp {
     }
 }
 
-/// `decision_tree_regressor` hyperparameters. Defaults: `max_depth` unlimited (`null`),
-/// `min_samples_leaf: 1`, `min_samples_split: 2`.
+/// Hyperparameters for a decision tree regressor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct DecisionTreeRegressorHp {
+    /// Maximum tree depth (default: unlimited).
     pub(crate) max_depth: Option<u16>,
+    /// Minimum rows in a leaf (`>= 1`, default `1`).
     pub(crate) min_samples_leaf: usize,
+    /// Minimum rows needed to split a node (`>= 2`, default `2`).
     pub(crate) min_samples_split: usize,
 }
 
@@ -88,17 +96,22 @@ impl Default for DecisionTreeRegressorHp {
     }
 }
 
-/// `random_forest_classifier` hyperparameters. Defaults: `criterion: gini`, `max_depth`
-/// unlimited (`null`), `min_samples_leaf: 1`, `min_samples_split: 2`, `n_trees: 100`, `m`
-/// (features tried per split) `null` = `sqrt(n_features)`.
+/// Hyperparameters for a random forest classifier.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct RandomForestClassifierHp {
+    /// Split quality measure (`gini`, `entropy` or `classification_error`, default `gini`).
     pub(crate) criterion: Criterion,
+    /// Maximum tree depth (default: unlimited).
     pub(crate) max_depth: Option<u16>,
+    /// Minimum rows in a leaf (`>= 1`, default `1`).
     pub(crate) min_samples_leaf: usize,
+    /// Minimum rows needed to split a node (`>= 2`, default `2`).
     pub(crate) min_samples_split: usize,
+    /// Number of trees (`>= 1`, default `100`).
     pub(crate) n_trees: u16,
+    /// Features tried at each split (`>= 1`, default: square root of the feature count).
     pub(crate) m: Option<usize>,
 }
 
@@ -115,16 +128,20 @@ impl Default for RandomForestClassifierHp {
     }
 }
 
-/// `random_forest_regressor` and `extra_trees_regressor` hyperparameters. Defaults: `max_depth`
-/// unlimited (`null`), `min_samples_leaf: 1`, `min_samples_split: 2`, `n_trees: 10`, `m`
-/// (features tried per split) `null` = smartcore's default (`sqrt(n_features)`).
+/// Hyperparameters for a random forest or extra trees regressor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct ForestRegressorHp {
+    /// Maximum tree depth (default: unlimited).
     pub(crate) max_depth: Option<u16>,
+    /// Minimum rows in a leaf (`>= 1`, default `1`).
     pub(crate) min_samples_leaf: usize,
+    /// Minimum rows needed to split a node (`>= 2`, default `2`).
     pub(crate) min_samples_split: usize,
+    /// Number of trees (`>= 1`, default `10`).
     pub(crate) n_trees: usize,
+    /// Features tried at each split (`>= 1`, default: square root of the feature count).
     pub(crate) m: Option<usize>,
 }
 
@@ -140,19 +157,26 @@ impl Default for ForestRegressorHp {
     }
 }
 
-/// `xgboost_regressor` hyperparameters. Defaults: `n_estimators: 100`, `max_depth: 6`,
-/// `learning_rate: 0.3`, `min_child_weight: 1`, `lambda: 1.0`, `gamma: 0.0`, `base_score: 0.5`,
-/// `subsample: 1.0`.
+/// Hyperparameters for a gradient boosted trees regressor.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct XgboostHp {
+    /// Number of boosting rounds (`>= 1`, default `100`).
     pub(crate) n_estimators: usize,
+    /// Maximum tree depth (`1` to `64`, default `6`).
     pub(crate) max_depth: u16,
+    /// Weight of each new tree (`> 0.0`, default `0.3`).
     pub(crate) learning_rate: f64,
+    /// Minimum weight needed in a child node (default `1`).
     pub(crate) min_child_weight: usize,
+    /// L2 regularization of the leaf values (`>= 0.0`, default `1.0`).
     pub(crate) lambda: f64,
+    /// Minimum gain needed to split a node (`>= 0.0`, default `0.0`).
     pub(crate) gamma: f64,
+    /// Initial prediction of every row (default `0.5`).
     pub(crate) base_score: f64,
+    /// Fraction of the rows sampled for each tree (`> 0.0`, `<= 1.0`, default `1.0`).
     pub(crate) subsample: f64,
 }
 

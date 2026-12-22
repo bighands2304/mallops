@@ -72,6 +72,7 @@ const CLUSTER_COLUMN: &str = "cluster";
 
 /// Solver for linear regression.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LinearSolver {
     #[default]
@@ -81,6 +82,7 @@ pub(crate) enum LinearSolver {
 
 /// Solver for ridge regression.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum RidgeSolver {
     #[default]
@@ -90,6 +92,7 @@ pub(crate) enum RidgeSolver {
 
 /// Hyperparameters for logistic regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct LogisticHyperparameters {
     /// L2 regularization strength (`>= 0.0`, default `1.0`).
@@ -106,6 +109,7 @@ impl Default for LogisticHyperparameters {
 
 /// Hyperparameters for linear regression.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct LinearHyperparameters {
     /// Matrix decomposition solver (`svd` or `qr`, default `svd`).
@@ -114,6 +118,7 @@ pub(crate) struct LinearHyperparameters {
 
 /// Hyperparameters for ridge regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct RidgeHyperparameters {
     /// L2 regularization strength (`>= 0.0`, default `1.0`).
@@ -136,6 +141,7 @@ impl Default for RidgeHyperparameters {
 
 /// Hyperparameters for lasso regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct LassoHyperparameters {
     /// L1 regularization strength (`>= 0.0`, default `1.0`).
@@ -161,6 +167,7 @@ impl Default for LassoHyperparameters {
 
 /// Hyperparameters for elastic net regression.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields, default)]
 pub(crate) struct ElasticNetHyperparameters {
     /// Regularization strength (`>= 0.0`, default `1.0`).
@@ -188,17 +195,70 @@ impl Default for ElasticNetHyperparameters {
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    /// Algorithm to train.
     algorithm: Algorithm,
+    /// Target column; defaults to the target declared by the dataset. Not allowed for `kmeans`.
     #[serde(default)]
     target: Option<String>,
+    /// Seed of the randomized algorithms and of `search` (default `0`).
     #[serde(default)]
     seed: Option<u64>,
+    /// Hyperparameters of the chosen algorithm; the missing ones take their default. `kmeans`
+    /// requires `k`.
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "HyperparametersSchema"))]
     hyperparameters: Option<Value>,
+    /// Picks the best hyperparameters by cross-validated grid search, then trains on the full
+    /// training set. Not supported for `kmeans`.
     #[serde(default)]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<SearchConfig>"))]
     search: Option<Value>,
+}
+
+// Schema of `with.hyperparameters`: one variant per `Algorithm`, titled with its name. Not a doc
+// comment: it would be published. `parse_algorithm` alone checks that they match the algorithm.
+#[cfg(feature = "schema")]
+#[derive(schemars::JsonSchema)]
+#[serde(untagged)]
+#[allow(dead_code)] // only its schema is used
+enum HyperparametersSchema {
+    #[schemars(title = "logistic_regression")]
+    LogisticRegression(LogisticHyperparameters),
+    #[schemars(title = "linear_regression")]
+    LinearRegression(LinearHyperparameters),
+    #[schemars(title = "ridge")]
+    Ridge(RidgeHyperparameters),
+    #[schemars(title = "lasso")]
+    Lasso(LassoHyperparameters),
+    #[schemars(title = "elastic_net")]
+    ElasticNet(ElasticNetHyperparameters),
+    #[schemars(title = "decision_tree_classifier")]
+    DecisionTreeClassifier(trees::DecisionTreeClassifierHp),
+    #[schemars(title = "decision_tree_regressor")]
+    DecisionTreeRegressor(trees::DecisionTreeRegressorHp),
+    #[schemars(title = "random_forest_classifier")]
+    RandomForestClassifier(trees::RandomForestClassifierHp),
+    #[schemars(title = "random_forest_regressor")]
+    RandomForestRegressor(trees::ForestRegressorHp),
+    #[schemars(title = "extra_trees_regressor")]
+    ExtraTreesRegressor(trees::ForestRegressorHp),
+    #[schemars(title = "xgboost_regressor")]
+    XgboostRegressor(trees::XgboostHp),
+    #[schemars(title = "knn_classifier")]
+    KnnClassifier(neighbors::KnnHp),
+    #[schemars(title = "knn_regressor")]
+    KnnRegressor(neighbors::KnnHp),
+    #[schemars(title = "gaussian_nb")]
+    GaussianNb(neighbors::GaussianNbHp),
+    #[schemars(title = "bernoulli_nb")]
+    BernoulliNb(neighbors::BernoulliNbHp),
+    #[schemars(title = "kmeans")]
+    Kmeans(cluster::Hyperparameters),
+    // Same as unset; a variant instead of `Option` keeps the `anyOf` flat.
+    Null,
 }
 
 /// Validated algorithm and its typed hyperparameters.
@@ -447,11 +507,12 @@ impl TrainSmartcore {
             Port::new(MODEL, ArtifactKind::Model).with_format("json"),
             |port, flavor| port.with_flavor(*flavor),
         );
-        Self(
-            BlockSpec::new("std/train.smartcore", "0.2.0", Stage::Train)
-                .with_input(Port::new(TRAIN, ArtifactKind::Features).with_format("parquet"))
-                .with_output(output),
-        )
+        let spec = BlockSpec::new("std/train.smartcore", "0.2.0", Stage::Train)
+            .with_input(Port::new(TRAIN, ArtifactKind::Features).with_format("parquet"))
+            .with_output(output);
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<RawConfig>());
+        Self(spec)
     }
 }
 

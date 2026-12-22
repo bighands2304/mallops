@@ -1,0 +1,41 @@
+{
+  "valid": [
+    {"algorithm": "logistic_regression"},
+    {"algorithm": "linear_regression", "target": null, "seed": null, "hyperparameters": null, "search": null},
+    {"algorithm": "logistic_regression", "hyperparameters": {"alpha": 0.5}, "target": "churned", "seed": 42},
+    {"algorithm": "linear_regression", "hyperparameters": {"solver": "qr"}},
+    {"algorithm": "ridge", "hyperparameters": {"alpha": 2, "solver": "svd", "normalize": false}},
+    {"algorithm": "lasso", "hyperparameters": {"alpha": 0.1, "tol": 0.001, "max_iter": 500}},
+    {"algorithm": "elastic_net", "hyperparameters": {"l1_ratio": 0.3, "normalize": true}},
+    {"algorithm": "decision_tree_classifier", "hyperparameters": {"criterion": "entropy", "max_depth": null, "min_samples_leaf": 2}},
+    {"algorithm": "decision_tree_regressor", "hyperparameters": {"max_depth": 4, "min_samples_split": 3}},
+    {"algorithm": "random_forest_classifier", "hyperparameters": {"criterion": "classification_error", "n_trees": 50, "m": 2}},
+    {"algorithm": "random_forest_regressor", "hyperparameters": {"n_trees": 20, "m": null}},
+    {"algorithm": "extra_trees_regressor", "hyperparameters": {"n_trees": 20, "max_depth": 8}},
+    {"algorithm": "xgboost_regressor", "hyperparameters": {"n_estimators": 10, "max_depth": 3, "learning_rate": 0.1, "min_child_weight": 2, "lambda": 0.5, "gamma": 0.1, "base_score": 0, "subsample": 0.8}},
+    {"algorithm": "knn_classifier", "hyperparameters": {"k": 5, "weight": "distance", "algorithm": "linear_search"}},
+    {"algorithm": "knn_regressor", "hyperparameters": {"weight": "uniform", "algorithm": "cover_tree"}},
+    {"algorithm": "gaussian_nb", "hyperparameters": {"priors": [0.4, 0.6]}},
+    {"algorithm": "bernoulli_nb", "hyperparameters": {"alpha": 0.5, "binarize": null, "priors": null}},
+    {"algorithm": "kmeans", "hyperparameters": {"k": 3, "max_iter": 50}, "seed": 7},
+    {"algorithm": "random_forest_classifier", "hyperparameters": {"criterion": "gini"}, "search": {"grid": {"n_trees": [50, 100], "max_depth": [4, null]}, "folds": 3, "metric": "f1"}},
+    {"algorithm": "ridge", "search": {"grid": {"solver": ["svd", "cholesky"], "alpha": [0.1, 1]}, "metric": "rmse"}}
+  ],
+  "invalid": [
+    {},
+    {"algorithm": "svm"},
+    {"algorithm": "ridge", "target": 1},
+    {"algorithm": "ridge", "seed": -1},
+    {"algorithm": "ridge", "seed": "42"},
+    {"algorithm": "ridge", "hyperparameters": {"alpha": "1.0"}},
+    {"algorithm": "ridge", "hyperparameters": {"not_a_key": 1}},
+    {"algorithm": "linear_regression", "hyperparameters": {"solver": "lu"}},
+    {"algorithm": "decision_tree_classifier", "hyperparameters": {"criterion": "log_loss"}},
+    {"algorithm": "knn_classifier", "hyperparameters": {"weight": "gaussian"}},
+    {"algorithm": "ridge", "search": {"metric": "rmse"}},
+    {"algorithm": "ridge", "search": {"grid": {"alpha": [1]}}},
+    {"algorithm": "ridge", "search": {"grid": {"alpha": 1}, "metric": "rmse"}},
+    {"algorithm": "ridge", "search": {"grid": {"alpha": [1]}, "metric": "rmse", "not_a_key": 1}},
+    {"algorithm": "logistic_regression", "search": {"grid": {"alpha": [1]}, "metric": "roc_auc"}}
+  ]
+}

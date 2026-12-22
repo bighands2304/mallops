@@ -1,9 +1,10 @@
 //! Shared test utilities for CLI integration tests.
 
 use std::fs;
+use std::io::{BufRead as _, BufReader};
 use std::ops::{Deref, DerefMut};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output};
+use std::process::{Child, ChildStdout, Command, Output, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
@@ -135,14 +136,44 @@ impl Drop for Kill {
     }
 }
 
+/// A running `mallops api`; its stdout is read up to the `listening on` line.
+#[allow(dead_code)] // used by api.rs and api_runs.rs
+pub struct Api {
+    pub child: Kill,
+    pub out: BufReader<ChildStdout>,
+    pub addr: String,
+}
+
+/// Starts `mallops api --port 0 <args>` in `wd` and reads its `listening on http://<addr>` line.
+#[allow(dead_code)] // used by api.rs and api_runs.rs
+pub fn spawn_api(wd: &WorkDir, args: &[&str], env: &[(&str, &str)]) -> Api {
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(wd.path())
+            .args(["api", "--port", "0"])
+            .args(args)
+            .envs(env.iter().copied())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    let addr = line
+        .trim()
+        .strip_prefix("listening on http://")
+        .unwrap_or_else(|| panic!("stdout: {line:?}"))
+        .to_owned();
+    Api { child, out, addr }
+}
+
 /// Starts `mallops serve --port 0 <args>` in `cwd` and returns the child with the served package id and
 /// `host:port`, read from its `serving <id> on http://<addr>` line.
 #[cfg(unix)]
 #[allow(dead_code)] // used by serve.rs
 pub fn spawn_serve(cwd: &Path, args: &[&str]) -> (Kill, String, String) {
-    use std::io::{BufRead as _, BufReader};
-    use std::process::Stdio;
-
     let mut child = Kill(
         Command::new(BIN)
             .current_dir(cwd)

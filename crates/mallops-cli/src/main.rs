@@ -17,7 +17,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 use clap::{Parser, Subcommand, ValueEnum};
-use mallops_core::{BlockRegistry, ValidatedPipeline, config::PipelineConfig};
+use mallops_core::{BlockRegistry, RunId, ValidatedPipeline, config::PipelineConfig};
 
 #[derive(Parser)]
 #[command(name = "mallops", version, about = "Modular MLOps pipelines")]
@@ -55,6 +55,12 @@ enum Cmd {
         /// Bypass the cache.
         #[arg(long)]
         no_cache: bool,
+        /// Id of the run instead of a new one (`mallops api` knows it before the run starts).
+        #[arg(long, hide = true)]
+        run_id: Option<RunId>,
+        /// Cancel the run, like Ctrl-C, when stdin reaches EOF (how `mallops api` cancels).
+        #[arg(long, hide = true)]
+        cancel_on_stdin_close: bool,
     },
     /// Serve a packaged model over HTTP (Ctrl-C or SIGTERM stops; SIGHUP reloads on Unix).
     Serve(serve::Args),
@@ -236,7 +242,12 @@ fn main() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(e) => Err(e),
         },
-        Cmd::Run { jobs, no_cache } => run::run(&cli.file, jobs, no_cache),
+        Cmd::Run {
+            jobs,
+            no_cache,
+            run_id,
+            cancel_on_stdin_close,
+        } => run::run(&cli.file, jobs, no_cache, run_id, cancel_on_stdin_close),
         Cmd::Serve(args) => serve::serve(&cli.file, &args),
         Cmd::Api(args) => api::api(&cli.file, &args),
         Cmd::Graph { format } => inspect::graph(&cli.file, format),

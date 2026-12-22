@@ -4,42 +4,12 @@
 #[allow(dead_code)] // only part of the shared helpers is used here
 mod common;
 
-use std::io::{BufRead as _, BufReader, Read as _};
-use std::process::{ChildStdout, Command, Stdio};
+use std::io::{BufRead as _, Read as _};
+use std::process::Command;
 
-use common::{BIN, Kill, WorkDir, http, run_cli, stderr, stdout};
+use common::{Api, BIN, WorkDir, http, run_cli, spawn_api, stderr, stdout};
 use insta::assert_snapshot;
 use serde_json::Value;
-
-struct Api {
-    child: Kill,
-    out: BufReader<ChildStdout>,
-    addr: String,
-}
-
-/// Starts `mallops api --port 0 <args>` and reads its `listening on http://<addr>` line.
-fn spawn(wd: &WorkDir, args: &[&str], env: &[(&str, &str)]) -> Api {
-    let mut child = Kill(
-        Command::new(BIN)
-            .current_dir(wd.path())
-            .args(["api", "--port", "0"])
-            .args(args)
-            .envs(env.iter().copied())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap(),
-    );
-    let mut out = BufReader::new(child.stdout.take().unwrap());
-    let mut line = String::new();
-    out.read_line(&mut line).unwrap();
-    let addr = line
-        .trim()
-        .strip_prefix("listening on http://")
-        .unwrap_or_else(|| panic!("stdout: {line:?}"))
-        .to_owned();
-    Api { child, out, addr }
-}
 
 impl Api {
     /// Raw response of `method path` with `Host: <addr>` and the extra `headers` lines.
@@ -76,7 +46,7 @@ impl Api {
 #[test]
 fn drop_kills_the_server() {
     let wd = WorkDir::new();
-    let api = spawn(&wd, &[], &[]);
+    let api = spawn_api(&wd, &[], &[]);
     let pid = api.child.id();
     assert!(common::alive(pid));
     drop(api);
@@ -101,7 +71,7 @@ fn error_code(res: &str) -> String {
 #[test]
 fn guards_every_request_and_prints_the_token_once() {
     let wd = WorkDir::new();
-    let mut api = spawn(&wd, &["-v", "--cors-origin", "http://ui.test"], &[]);
+    let mut api = spawn_api(&wd, &["-v", "--cors-origin", "http://ui.test"], &[]);
     let mut line = String::new();
     api.out.read_line(&mut line).unwrap();
     let token = line
@@ -221,7 +191,7 @@ fn guards_every_request_and_prints_the_token_once() {
 fn token_from_secret_is_never_printed_and_cors_is_off_by_default() {
     let wd = WorkDir::new();
     let env = [("MALLOPS_SECRET_API_TOKEN", "s3cr3t-value")];
-    let api = spawn(&wd, &["-v", "--token-secret", "API_TOKEN"], &env);
+    let api = spawn_api(&wd, &["-v", "--token-secret", "API_TOKEN"], &env);
     let auth = "Authorization: Bearer s3cr3t-value\r\n";
     let res = api.req(
         "GET",
@@ -293,7 +263,7 @@ const INVALID: &str = "version: 1\nname: broken\nblocks:\n  good:\n    use: core
 fn spawn_read(wd: &WorkDir, env: &[(&str, &str)]) -> Api {
     let mut all = vec![("MALLOPS_SECRET_API_TOKEN", TOKEN)];
     all.extend_from_slice(env);
-    spawn(wd, &["--token-secret", "API_TOKEN"], &all)
+    spawn_api(wd, &["--token-secret", "API_TOKEN"], &all)
 }
 
 impl Api {
@@ -856,7 +826,7 @@ fn serves_a_static_client_outside_v1() {
         symlink(wd.path().join("secret.txt"), dir.join("leak.txt")).unwrap();
         symlink(wd.path().join("ext"), dir.join("ext")).unwrap();
     }
-    let api = spawn(
+    let api = spawn_api(
         &wd,
         &["--token-secret", "API_TOKEN", "--static-dir", "ui"],
         &[("MALLOPS_SECRET_API_TOKEN", TOKEN)],
@@ -955,7 +925,7 @@ fn rejects_a_missing_static_dir_and_does_not_serve_without_the_flag() {
 
     // A directory without index.html: unknown paths are 404.
     std::fs::create_dir_all(wd.path().join("empty")).unwrap();
-    let api = spawn(&wd, &["--static-dir", "empty"], &[]);
+    let api = spawn_api(&wd, &["--static-dir", "empty"], &[]);
     assert_eq!(status(&api.req("GET", "/anything", "")), "404");
     api.stop();
 }
@@ -1035,7 +1005,7 @@ fn secrets_report_names_and_status_never_values() {
 /// `mallops api --allow-write` on the `mallops.yaml` of `wd`.
 fn spawn_write(wd: &WorkDir) -> Api {
     let env = [("MALLOPS_SECRET_API_TOKEN", TOKEN)];
-    spawn(wd, &["--token-secret", "API_TOKEN", "--allow-write"], &env)
+    spawn_api(wd, &["--token-secret", "API_TOKEN", "--allow-write"], &env)
 }
 
 #[test]
@@ -1048,6 +1018,8 @@ fn every_write_route_is_forbidden_without_allow_write() {
         ("POST", "/v1/models/m/versions"),
         ("POST", "/v1/models/m/versions/1/stage"),
         ("POST", "/v1/deployments/d/stop"),
+        ("POST", "/v1/runs"),
+        ("POST", "/v1/runs/x/cancel"),
     ] {
         let (st, e) = api.json(method, path, "");
         assert_eq!(
@@ -1257,7 +1229,7 @@ fn put_pipeline_reads_only_the_variables_the_file_uses_and_never_secrets() {
             ("USED_200", "uniq-200-used"),
         ];
         env.extend(secrets);
-        spawn(&wd, &["--token-secret", "API_TOKEN", "--allow-write"], &env)
+        spawn_api(&wd, &["--token-secret", "API_TOKEN", "--allow-write"], &env)
     };
     let hash = |api: &Api| {
         api.json("GET", "/v1/pipeline", "").1["hash"]

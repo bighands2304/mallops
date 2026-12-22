@@ -54,12 +54,13 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | `/v1/runs` | runs, as `runs list --json` |
 | `/v1/runs/compare?a=&b=` | comparison of two runs |
 | `/v1/runs/{id}` | one run |
+| `/v1/runs/{id}/events` | live progress of a run started by this API process ([Runs](#runs)) |
 | `/v1/models` | registered models |
 | `/v1/models/{name}` | one model with its versions |
 | `/v1/deployments` | deployment records |
 | `/v1/secrets` | the secrets the pipeline refers to: name, `set`, where used (never a value) |
 
-`/v1/runs*` needs a persistent store and a lineage sink of kind `json` or `sqlite`; models need a persistent store.
+`/v1/runs*` (except the events) needs a persistent store and a lineage sink of kind `json` or `sqlite`; models need a persistent store.
 
 ### `GET /v1/secrets`
 
@@ -102,11 +103,52 @@ curl -s -X POST localhost:7700/v1/models/churn/versions -H "$AUTH" -d '{"package
 | `POST /v1/models/{name}/versions` | `{"package"?, "run"?}`, as `models register` | `201 {name, version, package, run?}` |
 | `POST /v1/models/{name}/versions/{n}/stage` | `{"stage"}`: `staging`, `production` or `archived` | `200`, as `GET /v1/models/{name}` |
 | `POST /v1/deployments/{name}/stop` | none | `200 {name, note}` |
+| `POST /v1/runs` | `{"jobs"?, "no_cache"?}`, as `mallops run` | `202 {id}` |
+| `POST /v1/runs/{id}/cancel` | none | `202 {id}` |
 
 `PUT /v1/pipeline` checks the body like `POST /v1/pipeline/validate` (`${env:…}` only for variables the current file
 already uses) and replaces the file atomically; an invalid body leaves it byte-identical. Without `If-Match` it is
 `400 if_match_required`; if the file changed since that hash, `409 pipeline_changed`. Edits made outside the API between
 the check and the replacement are not detected.
+
+## Runs
+
+Start a run, follow it, cancel it. Starting and cancelling need `--allow-write`.
+
+```bash
+ID=$(curl -s -X POST localhost:7700/v1/runs -H "$AUTH" -d '{"no_cache":true}' | jq -r .id)
+curl -sN localhost:7700/v1/runs/$ID/events -H "$AUTH"
+curl -s -X POST localhost:7700/v1/runs/$ID/cancel -H "$AUTH"
+```
+
+The run is a separate `mallops run` process on the same pipeline file. Only one can be active: another start answers
+`409 run_active`. An invalid pipeline is not refused at the start: the run ends `failed` and its log says why.
+
+`GET /v1/runs/{id}/events` is a stream of Server-Sent Events, always from the first one, that ends after `finished`:
+
+```text
+id: 0
+event: status
+data: {"status":"running"}
+
+id: 1
+event: node
+data: {"node":"train","status":"running"}
+```
+
+| Event | Data |
+|---|---|
+| `status` | `{"status": "running"}`, the first event |
+| `log` | `{"stream", "line"}`: a line the run printed on `stdout` or `stderr` |
+| `node` | `{"node", "status"}`: `running`, `succeeded`, `failed`, `skipped` or `cancelled`; only with a `json` or `sqlite` lineage sink, up to half a second late |
+| `finished` | `{"status", "exit_code"}`: `succeeded`, `failed` or `cancelled`; `exit_code` is `null` if the process was killed |
+
+- Only the last 16 runs started by this API process have events; any other run is `404 run_not_found` here, and still
+  listed by `/v1/runs`.
+- Events are kept in memory. Beyond 1 MiB of log per run the oldest lines are dropped, which leaves a gap in the `id`s.
+- **Cancel** is `Ctrl-C` on `mallops run`: it answers at once, and the run is over at the `finished` event. A run that
+  does not stop within 10 seconds is killed. Once ended, cancelling answers `409 run_not_active`.
+- Stopping the API cancels the active run and waits for it.
 
 ## Errors
 
@@ -123,10 +165,11 @@ Every error has the same shape; `details` is a list (empty unless noted):
 | `403` | `write_disabled` |
 | `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found` |
 | `405` | `method_not_allowed` |
-| `409` | `pipeline_changed`, `version_exists` (another register took the number: retry) |
+| `409` | `run_active`, `run_not_active`, `pipeline_changed`, `version_exists` (another register took the number: retry) |
 | `413` | `payload_too_large` |
 | `422` | `pipeline_invalid`, `store_not_persistent`, `lineage_not_configured`, `package_unresolved` |
 | `500` | `internal` |
+| `503` | `shutting_down` (no new runs while the API stops) |
 
 `POST /v1/pipeline/validate` with an invalid pipeline answers `422 pipeline_invalid`, never `200` with
 `valid: false`; `details` lists each problem with its `path` (for example `blocks.train.with.model`).

@@ -670,6 +670,144 @@ expression: pretty(&doc)
       ],
       "type": "object"
     },
+    "RunEvent": {
+      "description": "One Server-Sent Event of `GET /v1/runs/{id}/events`: `event` is its SSE event name, `data` its\nJSON data. `finished` is the last one.",
+      "oneOf": [
+        {
+          "description": "The run started.",
+          "properties": {
+            "data": {
+              "properties": {
+                "status": {
+                  "description": "`running`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            "event": {
+              "const": "status",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A line printed by the run.",
+          "properties": {
+            "data": {
+              "properties": {
+                "line": {
+                  "type": "string"
+                },
+                "stream": {
+                  "description": "`stdout` or `stderr`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "stream",
+                "line"
+              ],
+              "type": "object"
+            },
+            "event": {
+              "const": "log",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A node changed status (only with a `json` or `sqlite` lineage sink).",
+          "properties": {
+            "data": {
+              "properties": {
+                "node": {
+                  "type": "string"
+                },
+                "status": {
+                  "description": "`running`, `succeeded`, `failed`, `skipped` or `cancelled`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "node",
+                "status"
+              ],
+              "type": "object"
+            },
+            "event": {
+              "const": "node",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The run ended.",
+          "properties": {
+            "data": {
+              "properties": {
+                "exit_code": {
+                  "description": "`null` when the process was killed.",
+                  "format": "int32",
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "status": {
+                  "description": "`succeeded`, `failed` or `cancelled`.",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status"
+              ],
+              "type": "object"
+            },
+            "event": {
+              "const": "finished",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "data"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "RunRef": {
+      "description": "`POST /v1/runs` and `POST /v1/runs/{id}/cancel`.",
+      "properties": {
+        "id": {
+          "description": "Run id, as in `GET /v1/runs`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "RunRow": {
       "description": "One row of `mallops runs list --json`.",
       "properties": {
@@ -1006,6 +1144,27 @@ expression: pretty(&doc)
       "path": "/v1/deployments/{name}/stop",
       "response": {
         "$ref": "#/$defs/StopReport"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs",
+      "response": {
+        "$ref": "#/$defs/RunRef"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/runs/{id}/events",
+      "response": {
+        "$ref": "#/$defs/RunEvent"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/runs/{id}/cancel",
+      "response": {
+        "$ref": "#/$defs/RunRef"
       }
     }
   ],

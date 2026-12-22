@@ -53,6 +53,10 @@ jobs:
             cargo clippy -p mallops-std --all-targets --no-default-features --features "$f" -- -D warnings
             cargo test -p mallops-std --no-default-features --features "$f"
           done
+          # `schema` with one block at a time: the `config_schema` derives of each block (#240).
+          for f in "" ingest-csv ingest-parquet preprocess-tabular join validate external train-smartcore evaluate explain package predict-batch predict-forecast deploy-local deploy-docker; do
+            cargo clippy -p mallops-std --all-targets --no-default-features --features "$f,schema" -- -D warnings
+          done
 
   test:
     if: github.event_name != 'schedule'

@@ -3,13 +3,6 @@
 //! Blocks are registered explicitly with [`register_std`] (ADR-0007 D8): only the blocks whose
 //! feature is enabled are compiled and registered.
 
-// `schema` alone has no type to derive on (only `deploy::Deployment` uses `schemars`): keeps the
-// dependency from being reported unused.
-#[cfg(all(
-    feature = "schema",
-    not(any(feature = "deploy-local", feature = "deploy-docker"))
-))]
-use schemars as _;
 #[cfg(any(feature = "deploy-local", feature = "deploy-docker"))]
 pub mod deploy;
 #[cfg(feature = "evaluate")]
@@ -250,6 +243,27 @@ pub(crate) fn resolve_target(
     }
 }
 
+/// JSON Schema of a block's `with:`, derived from its serde config type `T` (#240).
+///
+/// Draft 2020-12 with every subschema inlined: the schema is nested in `blocks list --json` and
+/// `GET /v1/blocks`, where root-relative `$ref`s would not resolve. The root `title` and
+/// `description` (the private type's name and doc comment) are dropped.
+#[cfg(feature = "schema")]
+// ponytail: unused only in a `schema` build without any block; no per-block cfg list to keep in sync.
+#[allow(dead_code)]
+pub(crate) fn schema_of<T: schemars::JsonSchema>() -> serde_json::Value {
+    let mut schema = schemars::generate::SchemaSettings::draft2020_12()
+        .with(|s| s.inline_subschemas = true)
+        .into_generator()
+        .into_root_schema_for::<T>()
+        .to_value();
+    if let Some(root) = schema.as_object_mut() {
+        root.remove("title");
+        root.remove("description");
+    }
+    schema
+}
+
 /// Registers every feature-enabled standard block into `registry`.
 ///
 /// The deploy blocks (`std/deploy.*`) are not registered here: they need to know how to start
@@ -323,6 +337,24 @@ mod tests {
     use mallops_core::{BlockRef, BlockRegistry, Error};
 
     use super::register_std;
+
+    #[cfg(all(feature = "schema", feature = "_ingest"))]
+    #[test]
+    fn schema_of_inlines_subschemas_and_drops_the_root_title() {
+        let s = super::schema_of::<Vec<crate::ingest::Column>>();
+        assert!(
+            s.get("title").is_none() && s.get("description").is_none(),
+            "{s}"
+        );
+        assert!(!s.to_string().contains("$ref"), "{s}");
+        let column = &s["items"];
+        assert_eq!(column["required"], serde_json::json!(["name", "type"]));
+        assert_eq!(column["additionalProperties"], false);
+        assert_eq!(
+            column["properties"]["type"]["enum"],
+            serde_json::json!(["bool", "int64", "float64", "string", "date32", "timestamp"])
+        );
+    }
 
     #[cfg(any(feature = "lineage-openlineage", feature = "lineage-mlflow"))]
     #[tokio::test]

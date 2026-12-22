@@ -24,22 +24,39 @@ fn default_folds() -> usize {
 /// built.
 const MAX_CANDIDATES: usize = 10_000;
 
-/// Validated `with.search`.
+// Validated `with.search`.
+/// Grid search with k-fold cross-validation.
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SearchConfig {
-    /// Hyperparameter name → candidate values; each combination overrides `with.hyperparameters`.
+    /// Candidate values of each hyperparameter, by name. Every combination is tried (at most
+    /// 10000), on top of `hyperparameters`.
     pub(crate) grid: BTreeMap<String, Vec<Value>>,
-    /// Number of cross-validation folds (`>= 2`, default 5).
+    /// Number of cross-validation folds (`>= 2`, default `5`).
     #[serde(default = "default_folds")]
     pub(crate) folds: usize,
-    /// Metric maximized (`rmse` / `mae`: minimized) across folds: a classification metric
-    /// without `roc_auc`, or a regression metric.
+    /// Metric that picks the best combination: `accuracy`, `precision`, `recall` or `f1` for a
+    /// classifier, `rmse`, `mae` or `r2` for a regressor.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("enum" = [classification_metrics(), REGRESSION_METRICS.to_vec()].concat()))
+    )]
     pub(crate) metric: String,
     /// Every grid combination merged over `with.hyperparameters` and parsed, in grid order
     /// (filled by [`SearchConfig::parse`]).
     #[serde(skip)]
     pub(crate) candidates: Vec<Candidate>,
+}
+
+/// Classification metrics `search` can score. Scoring uses `predict` only: a fold can miss a
+/// class, so no `roc_auc`.
+fn classification_metrics() -> Vec<&'static str> {
+    CLASSIFICATION_METRICS
+        .iter()
+        .copied()
+        .filter(|m| *m != "roc_auc")
+        .collect()
 }
 
 /// One grid combination: its parameters and the parsed algorithm config.
@@ -56,12 +73,7 @@ impl SearchConfig {
     ) -> Result<Self, Error> {
         let mut search: Self = parse_config(value)?;
         let metrics: Vec<&str> = match algorithm.task() {
-            // Scoring uses `predict` only: a fold can miss a class, so no `roc_auc`.
-            Task::Classification => CLASSIFICATION_METRICS
-                .iter()
-                .copied()
-                .filter(|m| *m != "roc_auc")
-                .collect(),
+            Task::Classification => classification_metrics(),
             Task::Regression => REGRESSION_METRICS.to_vec(),
             Task::Clustering => {
                 return Err(Error::Config(format!(

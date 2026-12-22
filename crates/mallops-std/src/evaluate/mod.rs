@@ -71,27 +71,37 @@ impl Task {
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 enum OnFail {
+    /// Skip the blocks that need the metrics; the run succeeds.
     #[default]
     Skip,
+    /// Fail the run.
     Fail,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct Gate {
+    /// Metric to check.
     metric: String,
+    /// Lowest accepted value.
     #[serde(skip_serializing_if = "Option::is_none")]
     min: Option<f64>,
+    /// Highest accepted value.
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<f64>,
-    /// Registry model whose production version the candidate must not regress against.
+    /// Name of a model in the registry: the new model must not be worse than its production
+    /// version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     baseline: Option<String>,
-    /// Absolute tolerance of the baseline comparison (default 0).
+    /// How much worse than `baseline` the metric can be, as an absolute value (`>= 0.0`,
+    /// default `0.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     max_regression: Option<f64>,
+    /// What to do when the gate fails (`skip` or `fail`, default `skip`).
     #[serde(default)]
     on_fail: OnFail,
 }
@@ -195,12 +205,56 @@ async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Optio
 }
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    /// Column with the true values; defaults to the target declared by the test set.
     target: Option<String>,
+    /// Column with the true groups.
     label: Option<String>,
+    /// Positive class of a binary classification; defaults to the greater class.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("type" = ["integer", "boolean", "string", "null"]))
+    )]
     positive: Option<Value>,
+    /// Quality gate: stops the pipeline when the model is not good enough. Needs at least one of
+    /// `min`, `max` and `baseline`.
     gate: Option<Gate>,
+}
+
+/// Schema of `with:` for `task`: the one of [`RawConfig`] with the rules of [`Config::parse`]
+/// that differ by task (allowed fields, required `label`, metrics of the gate).
+///
+/// Panics if a field to adjust is missing, so a rename cannot leave the schema wrong.
+#[cfg(feature = "schema")]
+fn config_schema(task: Task) -> Value {
+    fn object<'a>(schema: &'a mut Value, path: &str) -> &'a mut serde_json::Map<String, Value> {
+        match schema.pointer_mut(path).and_then(Value::as_object_mut) {
+            Some(o) => o,
+            None => panic!("evaluate config schema has no object at `{path}`"),
+        }
+    }
+    let mut schema = crate::schema_of::<RawConfig>();
+    let unused: &[&str] = match task {
+        Task::Classification => &["label"],
+        Task::Regression => &["label", "positive"],
+        Task::Clustering => &["target", "positive"],
+    };
+    let properties = object(&mut schema, "/properties");
+    for field in unused {
+        assert!(
+            properties.remove(*field).is_some(),
+            "evaluate config schema has no `{field}`"
+        );
+    }
+    if task == Task::Clustering {
+        object(&mut schema, "/properties/label").insert("type".into(), json!("string"));
+        object(&mut schema, "").insert("required".into(), json!(["label"]));
+    }
+    object(&mut schema, "/properties/gate/properties/metric")
+        .insert("enum".into(), json!(task.metrics()));
+    schema
 }
 
 /// Validated `with:` configuration.
@@ -335,6 +389,8 @@ impl Evaluate {
             .with_input(Port::new(MODEL, ArtifactKind::Model))
             .with_input(Port::new(TEST, ArtifactKind::Features).with_format("parquet"))
             .with_output(Port::new(METRICS, ArtifactKind::Metrics).with_format("json"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(config_schema(task));
         Self {
             spec,
             task,

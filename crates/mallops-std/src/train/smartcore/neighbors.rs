@@ -21,11 +21,12 @@ use crate::smartcore_model::{
     native::{Bnb, Gnb, Knnc, Knnr, Matrix},
 };
 
-/// Neighbor weighting function of `knn_classifier` and `knn_regressor` (`weight`).
+/// Neighbor weighting function.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum KnnWeight {
-    /// Every neighbor has equal weight (default).
+    /// Every neighbor has equal weight.
     #[default]
     Uniform,
     /// Closer neighbors have weight `1 / distance`.
@@ -41,11 +42,12 @@ impl From<KnnWeight> for KNNWeightFunction {
     }
 }
 
-/// Search backend of `knn_classifier` and `knn_regressor` (`algorithm`).
+/// Neighbor search algorithm.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum KnnAlgorithm {
-    /// Cover tree index (default).
+    /// Cover tree index.
     #[default]
     CoverTree,
     /// Brute-force linear scan.
@@ -61,13 +63,16 @@ impl From<KnnAlgorithm> for KNNAlgorithmName {
     }
 }
 
-/// `knn_classifier` and `knn_regressor` hyperparameters (Euclidean distance). Defaults: `k: 3`,
-/// `weight: uniform`, `algorithm: cover_tree`.
+/// Hyperparameters for k-nearest neighbors (Euclidean distance).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct KnnHp {
+    /// Number of neighbors (`>= 1`, default `3`).
     pub(crate) k: usize,
+    /// Neighbor weighting (`uniform` or `distance`, default `uniform`).
     pub(crate) weight: KnnWeight,
+    /// Neighbor search (`cover_tree` or `linear_search`, default `cover_tree`).
     pub(crate) algorithm: KnnAlgorithm,
 }
 
@@ -81,19 +86,27 @@ impl Default for KnnHp {
     }
 }
 
-/// `gaussian_nb` hyperparameters. Defaults: `priors: null` (estimated from the training data).
+/// Hyperparameters for Gaussian naive Bayes.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct GaussianNbHp {
+    /// Prior probability of each class, in sorted class order, summing to 1 (default: estimated
+    /// from the training data).
     pub(crate) priors: Option<Vec<f64>>,
 }
 
-/// `bernoulli_nb` hyperparameters. Defaults: `alpha: 1.0`, `binarize: 0.0`, `priors: null`.
+/// Hyperparameters for Bernoulli naive Bayes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct BernoulliNbHp {
+    /// Additive smoothing (`>= 0.0`, default `1.0`).
     pub(crate) alpha: f64,
+    /// Threshold that turns features into 0/1 (default `0.0`); `null` if they already are.
     pub(crate) binarize: Option<f64>,
+    /// Prior probability of each class, in sorted class order, summing to 1 (default: estimated
+    /// from the training data).
     pub(crate) priors: Option<Vec<f64>>,
 }
 

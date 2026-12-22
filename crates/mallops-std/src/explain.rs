@@ -36,15 +36,31 @@ const EXPLANATION_FILE: &str = "metrics.json";
 const MAX_REPEATS: usize = 100;
 
 #[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 struct RawConfig {
+    /// Metric whose loss measures the importance of a feature. It also tells the task:
+    /// `rmse`, `mae` and `r2` for regression, the others for classification.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("enum" = [CLASSIFICATION_METRICS, REGRESSION_METRICS].concat()))
+    )]
     metric: String,
+    /// Column with the true values; defaults to the target declared by the test set.
     target: Option<String>,
+    /// Positive class of a binary classification; defaults to the greater class.
+    #[cfg_attr(
+        feature = "schema",
+        schemars(extend("type" = ["integer", "boolean", "string", "null"]))
+    )]
     positive: Option<Value>,
+    /// Shuffles per feature (`1` to `100`, default `5`).
     #[serde(default = "default_repeats")]
     n_repeats: usize,
+    /// Seed of the shuffles (default `0`).
     #[serde(default)]
     seed: u64,
+    /// Features to explain, without duplicates; defaults to all.
     features: Option<Vec<String>>,
 }
 
@@ -130,6 +146,8 @@ impl ExplainPermutation {
             .with_input(Port::new(MODEL, ArtifactKind::Model))
             .with_input(Port::new(TEST, ArtifactKind::Features).with_format("parquet"))
             .with_output(Port::new(EXPLANATION, ArtifactKind::Metrics).with_format("json"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<RawConfig>());
         Self { spec, predictors }
     }
 }

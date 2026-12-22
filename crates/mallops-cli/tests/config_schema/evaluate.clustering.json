@@ -1,0 +1,15 @@
+{
+  "valid": [
+    {"label": "species"},
+    {"label": "species", "gate": {"metric": "v_measure", "min": 0.6}},
+    {"label": "species", "gate": {"metric": "homogeneity", "min": 0.5, "max": 1, "on_fail": "fail"}}
+  ],
+  "invalid": [
+    {},
+    {"label": null},
+    {"label": 1},
+    {"label": "species", "target": "species"},
+    {"label": "species", "positive": 1},
+    {"label": "species", "gate": {"metric": "f1", "min": 0.8}}
+  ]
+}

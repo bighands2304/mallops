@@ -1,0 +1,15 @@
+{
+  "valid": [
+    {},
+    {"target": "price"},
+    {"gate": {"metric": "rmse", "max": 10}},
+    {"gate": {"metric": "mae", "baseline": "price", "max_regression": 0, "on_fail": "fail"}}
+  ],
+  "invalid": [
+    {"label": "group"},
+    {"positive": 1},
+    {"target": ["price"]},
+    {"gate": {"metric": "f1", "min": 0.8}},
+    {"gate": {"metric": "r2", "min": 0.8, "on_fail": "warn"}}
+  ]
+}

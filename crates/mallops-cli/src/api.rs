@@ -494,7 +494,7 @@ fn api_schema_doc() -> Value {
         ep(
             "GET",
             "/v1/schema",
-            schemars::json_schema!({ "description": "JSON Schema of mallops.yaml" }),
+            schemars::json_schema!({ "description": "JSON Schema of mallops.yaml: the core schema, refined by the CLI with the store kinds and lineage sinks it supports" }),
         ),
         ep(
             "GET",

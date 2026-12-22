@@ -1022,7 +1022,7 @@ expression: pretty(&doc)
       "method": "GET",
       "path": "/v1/schema",
       "response": {
-        "description": "JSON Schema of mallops.yaml"
+        "description": "JSON Schema of mallops.yaml: the core schema, refined by the CLI with the store kinds and lineage sinks it supports"
       }
     },
     {

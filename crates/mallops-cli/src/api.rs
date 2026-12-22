@@ -23,7 +23,7 @@ use axum::middleware::{Next, from_fn, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
-use mallops_core::config::{LineageConfig, PipelineConfig, pipeline_config_json_schema};
+use mallops_core::config::{LineageConfig, PipelineConfig};
 use mallops_core::models::ModelStage;
 use mallops_core::{
     Artifact, ArtifactId, ArtifactStore, CancelSource, Digest, EnvSecretProvider, RunId,
@@ -476,9 +476,9 @@ fn env_names_of(bytes: &[u8]) -> BTreeSet<String> {
     names.into_inner()
 }
 
-/// `GET /v1/schema`: the JSON Schema of `mallops.yaml`.
+/// `GET /v1/schema`: the JSON Schema of `mallops.yaml`, with the backends this CLI supports.
 async fn schema() -> Json<Value> {
-    Json(pipeline_config_json_schema())
+    Json(crate::run::pipeline_schema())
 }
 
 /// `GET /v1/schema/api`: the JSON Schema of every response (ADR-0014 D7), no runtime data.
@@ -494,7 +494,7 @@ fn api_schema_doc() -> Value {
         ep(
             "GET",
             "/v1/schema",
-            schemars::json_schema!({ "description": "JSON Schema of mallops.yaml" }),
+            schemars::json_schema!({ "description": "JSON Schema of mallops.yaml: the core schema, refined by the CLI with the store kinds and lineage sinks it supports" }),
         ),
         ep(
             "GET",

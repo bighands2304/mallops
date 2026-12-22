@@ -60,18 +60,66 @@ pub(crate) enum StoreKind {
     Object,
 }
 
+/// Store kinds this build accepts in `store.kind`, with what each is.
+const STORE_KINDS: &[(&str, &str)] = &[
+    ("local", "A directory on this machine, at `store.path`."),
+    (
+        "memory",
+        "In memory, lost when the process ends: for tests.",
+    ),
+    #[cfg(feature = "store-remote")]
+    (
+        "object",
+        "An object store at the URL in `store.path` (`s3://`, `gs://`, `az://`).",
+    ),
+];
+
+/// Lineage sinks `lineage[].sink` accepts, with what each is.
+const LINEAGE_SINKS: [(&str, &str); 4] = [
+    (
+        "json",
+        "`runs/<run-id>/lineage.json` in the store; what `mallops runs` reads.",
+    ),
+    ("sqlite", "A SQLite database; what `mallops runs` reads."),
+    (
+        "openlineage",
+        "OpenLineage `RunEvent`s POSTed to an HTTP endpoint.",
+    ),
+    (
+        "mlflow",
+        "Runs, params and metrics logged to an MLflow tracking server.",
+    ),
+];
+
+/// The name of `list` equal to `name`: parsers match on it, so only listed names are accepted.
+fn listed(list: &[(&'static str, &str)], name: &str) -> Option<&'static str> {
+    list.iter().map(|(n, _)| *n).find(|n| *n == name)
+}
+
+/// The names of `list`, as an error message writes them.
+fn supported(list: &[(&str, &str)]) -> String {
+    let names: Vec<&str> = list.iter().map(|(n, _)| *n).collect();
+    format!("`{}`", names.join("`, `"))
+}
+
+/// Keys of `with` of each lineage sink.
+const SQLITE_KEYS: [&str; 1] = ["path"];
+const OPENLINEAGE_KEYS: [&str; 4] = ["url", "namespace", "api_key_secret", "timeout_secs"];
+const MLFLOW_KEYS: [&str; 4] = ["tracking_uri", "experiment", "token_secret", "timeout_secs"];
+
 pub(crate) fn parse_store_kind(kind: &str) -> anyhow::Result<StoreKind> {
-    match kind {
-        "local" => Ok(StoreKind::Local),
-        "memory" => Ok(StoreKind::Memory),
+    match listed(STORE_KINDS, kind) {
+        Some("local") => Ok(StoreKind::Local),
+        Some("memory") => Ok(StoreKind::Memory),
         #[cfg(feature = "store-remote")]
-        "object" => Ok(StoreKind::Object),
+        Some("object") => Ok(StoreKind::Object),
         #[cfg(not(feature = "store-remote"))]
-        "object" => anyhow::bail!(
+        None if kind == "object" => anyhow::bail!(
             "store kind `object` needs a `mallops` built with the `store-remote` feature"
         ),
-        other => anyhow::bail!(
-            "unsupported store kind `{other}` (supported: `local`, `memory`, `object`)"
+        _ => anyhow::bail!(
+            "unsupported store kind `{kind}` (supported: {})",
+            supported(STORE_KINDS)
         ),
     }
 }
@@ -105,6 +153,9 @@ fn with_map(sink: &str, with: &serde_json::Value, allowed: &[&str]) -> anyhow::R
         _ => anyhow::bail!("lineage sink `{sink}`: `with` must be a mapping"),
     };
     if let Some(key) = map.keys().find(|k| !allowed.contains(&k.as_str())) {
+        if allowed.is_empty() {
+            anyhow::bail!("lineage sink `{sink}` takes no options (unknown key `with.{key}`)");
+        }
         let supported = allowed.join("`, `");
         anyhow::bail!("lineage sink `{sink}`: unknown key `with.{key}` (supported: `{supported}`)");
     }
@@ -149,11 +200,7 @@ fn timeout_secs(sink: &str, map: &WithMap) -> anyhow::Result<u64> {
 /// `sink: openlineage` options; unknown keys and invalid values are errors, the secret is not read.
 fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
     const SINK: &str = "openlineage";
-    let map = with_map(
-        SINK,
-        with,
-        &["url", "namespace", "api_key_secret", "timeout_secs"],
-    )?;
+    let map = with_map(SINK, with, &OPENLINEAGE_KEYS)?;
     let url = req_str(SINK, &map, "url")?;
     let namespace = opt_str(SINK, &map, "namespace")?.unwrap_or_else(|| "mallops".into());
     let api_key_secret = secret_name(SINK, &map, "api_key_secret")?;
@@ -171,11 +218,7 @@ fn parse_openlineage(with: &serde_json::Value) -> anyhow::Result<SinkKind> {
 /// `sink: mlflow` options; unknown keys and invalid values are errors, the secret is not read.
 fn parse_mlflow(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<SinkKind> {
     const SINK: &str = "mlflow";
-    let map = with_map(
-        SINK,
-        with,
-        &["tracking_uri", "experiment", "token_secret", "timeout_secs"],
-    )?;
+    let map = with_map(SINK, with, &MLFLOW_KEYS)?;
     let tracking_uri = req_str(SINK, &map, "tracking_uri")?;
     let experiment = opt_str(SINK, &map, "experiment")?.unwrap_or_else(|| cfg.name.clone());
     let token_secret = secret_name(SINK, &map, "token_secret")?;
@@ -197,7 +240,7 @@ fn parse_mlflow(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Resul
 
 /// Database path of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
 fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
-    let path = opt_str("sqlite", &with_map("sqlite", with, &["path"])?, "path")?;
+    let path = opt_str("sqlite", &with_map("sqlite", with, &SQLITE_KEYS)?, "path")?;
     match path {
         Some(path) if path.contains("${secret:") => {
             anyhow::bail!("lineage sink `sqlite`: `path` cannot reference a secret")
@@ -240,18 +283,116 @@ fn parse_lineage_sinks(cfg: &PipelineConfig) -> anyhow::Result<Vec<SinkKind>> {
         LineageConfig::Off => Ok(Vec::new()),
         LineageConfig::Sinks(sinks) => sinks
             .iter()
-            .map(|sink| match sink.sink.as_str() {
-                "json" => Ok(SinkKind::Json),
-                "sqlite" => parse_sqlite_path(cfg, &sink.with).map(SinkKind::Sqlite),
-                "openlineage" => parse_openlineage(&sink.with),
-                "mlflow" => parse_mlflow(cfg, &sink.with),
-                other => anyhow::bail!(
-                    "unsupported lineage sink `{other}` (supported: `json`, `sqlite`, `openlineage`, `mlflow`)"
+            .map(|sink| match listed(&LINEAGE_SINKS, &sink.sink) {
+                Some("json") => with_map("json", &sink.with, &[]).map(|_| SinkKind::Json),
+                Some("sqlite") => parse_sqlite_path(cfg, &sink.with).map(SinkKind::Sqlite),
+                Some("openlineage") => parse_openlineage(&sink.with),
+                Some("mlflow") => parse_mlflow(cfg, &sink.with),
+                _ => anyhow::bail!(
+                    "unsupported lineage sink `{}` (supported: {})",
+                    sink.sink,
+                    supported(&LINEAGE_SINKS)
                 ),
             })
             .collect(),
         _ => anyhow::bail!("unsupported lineage configuration"),
     }
+}
+
+/// JSON Schema of `mallops.yaml` as this CLI reads it: the core schema, with the store kinds and
+/// the lineage sinks (and the `with` of each) that the core cannot list (ADR-0006).
+pub(crate) fn pipeline_schema() -> serde_json::Value {
+    use serde_json::json;
+    let mut schema = mallops_core::config::pipeline_config_json_schema();
+    let defs = &mut schema["$defs"];
+    let kind = &mut defs["StoreConfig"]["properties"]["kind"];
+    kind["description"] = json!("Store kind.");
+    kind["oneOf"] = STORE_KINDS
+        .iter()
+        .map(|(kind, what)| json!({ "const": kind, "description": what }))
+        .collect();
+    let timeout = json!({
+        "type": "integer",
+        "minimum": 1,
+        "default": 5,
+        "description": "Seconds to wait for each request (default `5`).",
+    });
+    let options = |properties: serde_json::Value, required: &[&str]| {
+        let mut with = json!({
+            "type": "object",
+            "properties": properties,
+            "additionalProperties": false,
+            "description": "Options of the sink.",
+        });
+        if !required.is_empty() {
+            with["required"] = json!(required);
+        }
+        with
+    };
+    let with_schema = |name: &str| match name {
+        "sqlite" => {
+            let mut with = options(
+                json!({ "path": {
+                    "type": "string",
+                    "description": "Database file, relative to the pipeline directory (default `<store.path>/lineage.db`, needed when the store is not `local`).",
+                } }),
+                &[],
+            );
+            with["type"] = json!(["object", "null"]);
+            with
+        }
+        "openlineage" => options(
+            json!({
+                "url": { "type": "string", "description": "Endpoint receiving the events (`http://` or `https://`)." },
+                "namespace": { "type": "string", "default": "mallops", "description": "OpenLineage namespace (default `mallops`)." },
+                "api_key_secret": { "type": "string", "description": "Name of the secret sent as `Authorization: Bearer`." },
+                "timeout_secs": timeout,
+            }),
+            &["url"],
+        ),
+        "mlflow" => options(
+            json!({
+                "tracking_uri": { "type": "string", "description": "Tracking server (`http://` or `https://`)." },
+                "experiment": { "type": "string", "description": "Experiment name (default the pipeline name)." },
+                "token_secret": { "type": "string", "description": "Name of the secret sent as `Authorization: Bearer`." },
+                "timeout_secs": timeout,
+            }),
+            &["tracking_uri"],
+        ),
+        // `json`
+        _ => json!({
+            "type": ["object", "null"],
+            "additionalProperties": false,
+            "description": "No options.",
+        }),
+    };
+    let variants: Vec<serde_json::Value> = LINEAGE_SINKS
+        .iter()
+        .map(|(name, what)| {
+            let with = with_schema(name);
+            // a sink whose options have required keys cannot omit `with`
+            let required: &[&str] = if with.get("required").is_some() {
+                &["sink", "with"]
+            } else {
+                &["sink"]
+            };
+            json!({
+                "type": "object",
+                "description": what,
+                "properties": {
+                    "sink": { "const": name, "description": "Sink name." },
+                    "with": with,
+                },
+                "required": required,
+                "additionalProperties": false,
+            })
+        })
+        .collect();
+    defs["LineageSinkConfig"] = json!({
+        "description": "One lineage sink (`- sink: json`).",
+        "oneOf": variants,
+    });
+    schema
 }
 
 /// Verifies that the store kind and lineage sinks configured in `cfg` are supported by the CLI.
@@ -748,6 +889,76 @@ mod tests {
         assert_eq!(base_dir(Path::new("mallops.yaml")), Path::new("."));
         assert_eq!(base_dir(Path::new("sub/mallops.yaml")), Path::new("sub"));
         assert_eq!(base_dir(Path::new("/a/b/mallops.yaml")), Path::new("/a/b"));
+    }
+
+    /// The served schema lists exactly what the parsers accept, with every `with` key.
+    #[test]
+    fn pipeline_schema_lists_the_supported_backends() {
+        let schema = pipeline_schema();
+        let defs = &schema["$defs"];
+        let names =
+            |list: &[(&'static str, &str)]| list.iter().map(|(n, _)| *n).collect::<Vec<_>>();
+
+        let kinds: Vec<&str> = defs["StoreConfig"]["properties"]["kind"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["const"].as_str().unwrap())
+            .collect();
+        assert_eq!(kinds, names(STORE_KINDS));
+        for kind in kinds {
+            assert!(parse_store_kind(kind).is_ok(), "{kind}");
+        }
+
+        let sinks = defs["LineageSinkConfig"]["oneOf"].as_array().unwrap();
+        let consts: Vec<&str> = sinks
+            .iter()
+            .map(|v| v["properties"]["sink"]["const"].as_str().unwrap())
+            .collect();
+        assert_eq!(consts, names(&LINEAGE_SINKS));
+        for (name, variant) in consts.into_iter().zip(sinks) {
+            let with = &variant["properties"]["with"];
+            let keys: BTreeSet<&str> = with["properties"]
+                .as_object()
+                .map(|p| p.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            let (parsed, required): (&[&str], &[&str]) = match name {
+                "json" => (&[], &["sink"]),
+                "sqlite" => (&SQLITE_KEYS, &["sink"]),
+                "openlineage" => (&OPENLINEAGE_KEYS, &["sink", "with"]),
+                "mlflow" => (&MLFLOW_KEYS, &["sink", "with"]),
+                other => panic!("untested sink {other}"),
+            };
+            assert_eq!(keys, parsed.iter().copied().collect(), "{name}");
+            assert_eq!(variant["required"], serde_json::json!(required), "{name}");
+
+            // accepted with only the required `with` keys
+            let minimal: serde_json::Map<_, _> = with["required"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|k| (k.as_str().unwrap().to_owned(), "http://h".into()))
+                .collect();
+            let lineage = serde_json::json!([{ "sink": name, "with": minimal }]);
+            let yaml = format!("version: 1\nname: p\nlineage: {lineage}\nblocks: {{}}\n");
+            assert!(check_backends(&parse_cfg(&yaml)).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn run_json_sink_takes_no_options() {
+        let cfg = |with: &str| {
+            parse_cfg(&format!(
+                "version: 1\nname: p\nlineage: [{{ sink: json, with: {with} }}]\nblocks: {{}}\n"
+            ))
+        };
+        assert!(check_backends(&cfg("null")).is_ok());
+        assert!(check_backends(&cfg("{}")).is_ok());
+        let err = check_backends(&cfg("{ path: x }")).unwrap_err().to_string();
+        assert!(
+            err.contains("takes no options (unknown key `with.path`)"),
+            "{err}"
+        );
     }
 
     #[test]

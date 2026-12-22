@@ -45,7 +45,7 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | Endpoint | Returns |
 |---|---|
 | `/v1/health` | liveness |
-| `/v1/schema` | JSON Schema of `mallops.yaml` |
+| `/v1/schema` | JSON Schema of `mallops.yaml`: the CLI refines the core schema with the store kinds and lineage sinks (and the `with` of each) it supports |
 | `/v1/schema/api` | JSON Schemas of the API responses (see below) |
 | `/v1/blocks` | registered blocks: id, version, ports, `config_schema` (as `blocks list --json`) |
 | `/v1/pipeline` | the pipeline as written, plus the validated DAG |

@@ -338,6 +338,16 @@ mod tests {
 
     use super::register_std;
 
+    #[cfg(not(feature = "schema"))]
+    #[test]
+    fn no_config_schema_without_the_schema_feature() {
+        let mut registry = BlockRegistry::new();
+        register_std(&mut registry).unwrap();
+        for spec in registry.list() {
+            assert!(spec.config_schema.is_none(), "{}", spec.id);
+        }
+    }
+
     #[cfg(all(feature = "schema", feature = "_ingest"))]
     #[test]
     fn schema_of_inlines_subschemas_and_drops_the_root_title() {

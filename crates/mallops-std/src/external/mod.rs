@@ -51,7 +51,7 @@ pub(crate) struct ExternalConfig {
     /// Bytes of stdout and of stderr kept from the command (default 1 MiB).
     #[serde(default)]
     pub(crate) log_cap_bytes: Option<usize>,
-    /// Files (relative to mallops' cwd) whose path+content make the block cacheable.
+    /// Files (relative to mallops' working directory) whose path and content make the block cacheable.
     #[serde(default)]
     pub(crate) watch_files: Vec<PathBuf>,
     /// Input ports (name → kind), all required; may be empty.

@@ -750,7 +750,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         },
         "watch_files": {
           "default": [],
-          "description": "Files (relative to mallops' cwd) whose path+content make the block cacheable.",
+          "description": "Files (relative to mallops' working directory) whose path and content make the block cacheable.",
           "items": {
             "type": "string"
           },
@@ -1077,6 +1077,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
       }
     ],
     "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "type": [
         "object",
@@ -1676,7 +1677,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
           "type": "array"
         },
         "target": {
-          "description": "Target column: kept by `select`, never transformed, recorded in `metadata[\"target\"]`.",
+          "description": "Target column: kept by `select`, never transformed, recorded in the output metadata.",
           "type": "string"
         }
       },

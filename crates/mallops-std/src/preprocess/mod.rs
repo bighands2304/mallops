@@ -47,7 +47,7 @@ pub(crate) const TRANSFORM: &str = "transform";
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub(crate) struct PreprocessConfig {
-    /// Target column: kept by `select`, never transformed, recorded in `metadata["target"]`.
+    /// Target column: kept by `select`, never transformed, recorded in the output metadata.
     pub(crate) target: String,
     /// Steps in execution order.
     pub(crate) steps: Vec<Step>,

@@ -169,7 +169,9 @@ fn config_schema_accepts_examples_and_cases() {
     };
     let mut examples: Vec<_> = fs::read_dir(repo().join("examples"))
         .unwrap()
-        .flat_map(|d| fs::read_dir(d.unwrap().path()).unwrap())
+        .map(|d| d.unwrap().path())
+        .filter(|d| d.is_dir())
+        .flat_map(|d| fs::read_dir(d).unwrap())
         .map(|f| f.unwrap().path())
         .filter(|p| {
             let name = p.file_name().unwrap().to_string_lossy();

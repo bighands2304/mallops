@@ -124,11 +124,11 @@ fn progress(events: &[(String, Value)]) -> String {
     lines.map(|(e, d)| format!("{e} {d}\n")).collect()
 }
 
-/// The lines the run printed on stdout.
-fn log(events: &[(String, Value)]) -> String {
+/// The lines the run printed on `stream`.
+fn log(events: &[(String, Value)], stream: &str) -> String {
     let lines = events
         .iter()
-        .filter(|(e, d)| e == "log" && d["stream"] == "stdout");
+        .filter(|(e, d)| e == "log" && d["stream"] == stream);
     lines
         .map(|(_, d)| format!("{}\n", d["line"].as_str().unwrap()))
         .collect()
@@ -145,7 +145,7 @@ fn a_run_streams_its_events_until_finished_and_is_listed() {
         let live: Vec<_> = api.events(&id).collect();
         assert_snapshot!("api_run_events", progress(&live));
         let summary = format!("run {id}: 2 executed, 0 cached");
-        assert!(log(&live).contains(&summary), "{live:?}");
+        assert!(log(&live, "stdout").contains(&summary), "{live:?}");
         // The run is over: the same stream again, and nothing to cancel.
         assert_eq!(api.events(&id).collect::<Vec<_>>(), live);
         let cancel = format!("/v1/runs/{id}/cancel");
@@ -162,7 +162,10 @@ fn a_run_streams_its_events_until_finished_and_is_listed() {
         // The next run is accepted at once, with the flags of the body.
         let id = api.start(r#"{"jobs": 1, "no_cache": true}"#);
         let events: Vec<_> = api.events(&id).collect();
-        assert!(log(&events).contains("2 executed, 0 cached"), "{events:?}");
+        assert!(
+            log(&events, "stdout").contains("2 executed, 0 cached"),
+            "{events:?}"
+        );
     }
 }
 
@@ -180,7 +183,9 @@ fn without_a_readable_sink_only_status_and_logs_and_a_failure_is_reported() {
         progress(&events),
         "status {\"status\":\"running\"}\nfinished {\"exit_code\":1,\"status\":\"failed\"}\n"
     );
-    assert!(log(&events).contains("boom"), "{events:?}");
+    assert!(log(&events, "stdout").contains("boom"), "{events:?}");
+    let stderr = log(&events, "stderr");
+    assert!(stderr.contains("error: run failed"), "{events:?}");
 }
 
 #[test]
@@ -255,30 +260,38 @@ fn a_second_start_is_409_and_cancel_ends_the_run_as_cancelled() {
     assert_eq!(run["status"], "cancelled");
 }
 
-/// SIGTERM waits for the cancelled run; even a killed API takes its run down, through stdin.
+/// Whether the only run of `wd` ended as cancelled: written by the run itself, after its blocks
+/// (and their processes) stopped.
+fn cancelled(wd: &WorkDir) -> bool {
+    let runs = ok(wd, &["runs", "list", "--json"]);
+    serde_json::from_str::<Value>(&runs).unwrap()[0]["status"] == "cancelled"
+}
+
+/// A killed API closes the run's stdin: the run is not left behind.
+#[test]
+fn the_active_run_is_cancelled_when_the_api_is_killed() {
+    let wd = WorkDir::new();
+    slow_pipeline(&wd);
+    let mut api = spawn(&wd);
+    let _events = start_slow(&api);
+    api.child.kill().unwrap();
+    api.child.wait().unwrap();
+    assert!(common::wait_until(Duration::from_secs(20), || cancelled(
+        &wd
+    )));
+}
+
 #[cfg(unix)]
 #[test]
-fn the_active_run_is_cancelled_when_the_api_stops() {
-    for signal in ["TERM", "KILL"] {
-        let wd = WorkDir::new();
-        slow_pipeline(&wd);
-        let mut api = spawn(&wd);
-        let (_, events) = start_slow(&api);
-        let kill = Command::new("kill")
-            .args([&format!("-{signal}"), &api.child.id().to_string()])
-            .status();
-        assert!(kill.unwrap().success());
-        let status = api.child.wait().unwrap();
-        let cancelled = || {
-            let runs = ok(&wd, &["runs", "list", "--json"]);
-            serde_json::from_str::<Value>(&runs).unwrap()[0]["status"] == "cancelled"
-        };
-        if signal == "TERM" {
-            assert!(status.success());
-            assert!(cancelled(), "the API did not wait for the run");
-            assert_eq!(events.last().unwrap().1["status"], "cancelled");
-        } else {
-            assert!(common::wait_until(Duration::from_secs(10), cancelled));
-        }
-    }
+fn sigterm_cancels_the_active_run_and_waits_for_it() {
+    let wd = WorkDir::new();
+    slow_pipeline(&wd);
+    let mut api = spawn(&wd);
+    let (_, events) = start_slow(&api);
+    let pid = api.child.id().to_string();
+    let kill = Command::new("kill").args(["-TERM", &pid]).status();
+    assert!(kill.unwrap().success());
+    assert!(api.child.wait().unwrap().success());
+    assert!(cancelled(&wd), "the API did not wait for the run");
+    assert_eq!(events.last().unwrap().1["status"], "cancelled");
 }

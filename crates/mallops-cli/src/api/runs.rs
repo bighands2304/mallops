@@ -27,7 +27,7 @@ use tokio::task::JoinSet;
 use tokio::time::{sleep, timeout};
 
 use super::{Api, ApiError, bad, blocking, load_config, open_read_store, run_not_found};
-use crate::run::{base_dir, events_source};
+use crate::run::{base_dir, events_source, require_persistent};
 
 /// Log bytes kept per run.
 const MAX_LOG: usize = 1 << 20;
@@ -259,10 +259,11 @@ fn spawn(file: &Path, req: &StartBody, id: RunId) -> std::io::Result<Child> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
-    // A terminal Ctrl-C reaches only the API, which cancels the run: received by the run too, it
-    // could count as the second Ctrl-C that force-quits it.
+    // Own process group: a terminal Ctrl-C reaches only the API, which cancels the run.
     #[cfg(unix)]
     cmd.process_group(0);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0000_0200); // CREATE_NEW_PROCESS_GROUP
     cmd.spawn()
 }
 
@@ -278,20 +279,25 @@ async fn supervise(run: Arc<ApiRun>, mut child: Child, mut feed: Option<NodeFeed
         readers.spawn(read_lines(Arc::clone(&run), "stderr", s));
     }
     let cancel = run.cancel.token();
+    // The exit status, and whether the cancel came before it: one that arrives later (while the
+    // output is drained) does not turn a failed run into a cancelled one.
     let exit = async {
         tokio::select! {
-            s = child.wait() => return s,
+            biased;
+            s = child.wait() => return (s, false),
             () = cancel.cancelled() => {}
         }
         drop(stdin);
         if let Ok(s) = timeout(CANCEL_GRACE, child.wait()).await {
-            return s;
+            return (s, true);
         }
-        child.start_kill()?;
-        child.wait().await
+        // ponytail: kills only the `mallops run` process, not what it started (`std/external`
+        // stops its own on the cancel); upgrade: kill the process group if that leaves orphans.
+        let _ = child.start_kill();
+        (child.wait().await, true)
     };
     let mut exit = std::pin::pin!(exit);
-    let exit = loop {
+    let (exit, cancelled) = loop {
         tokio::select! {
             s = &mut exit => break s,
             () = sleep(POLL), if feed.is_some() => {}
@@ -317,7 +323,7 @@ async fn supervise(run: Arc<ApiRun>, mut child: Child, mut feed: Option<NodeFeed
         .ok();
     let status = if exit.is_some_and(|s| s.success()) {
         "succeeded"
-    } else if cancel.is_cancelled() {
+    } else if cancelled {
         "cancelled"
     } else {
         "failed"
@@ -353,11 +359,14 @@ struct NodeFeed {
 }
 
 impl NodeFeed {
-    /// `None` when the pipeline has no readable `json` or `sqlite` sink (an invalid file fails the
-    /// run, which logs why).
+    /// `None` when the pipeline has no readable `json` or `sqlite` sink: the `json` document of a
+    /// `memory` store stays in the run's process (an invalid file fails the run, which logs why).
     fn new(file: &Path) -> Option<Self> {
         let cfg = load_config(file, true).ok()?;
         let sqlite = events_source(&cfg, "runs").ok()?;
+        if sqlite.is_none() {
+            require_persistent(&cfg, "runs").ok()?;
+        }
         Some(Self {
             file: file.to_owned(),
             sqlite: sqlite.map(|p| base_dir(file).join(p)),
@@ -502,22 +511,49 @@ mod tests {
                 .kill_on_drop(true)
                 .spawn()
                 .unwrap();
-            let run = Arc::new(ApiRun::new(RunId::new()));
-            run.cancel.cancel();
-            let end = supervise(Arc::clone(&run), child, None);
-            timeout(Duration::from_secs(30), end).await.unwrap();
-            let buffer = run.buffer.borrow();
-            let last = &buffer.events.back().unwrap().1;
-            assert!(
-                matches!(
-                    last,
-                    RunEvent::Finished {
-                        status: "cancelled",
-                        ..
-                    }
-                ),
-                "not cancelled"
-            );
+            assert_eq!(end_status(child).await, "cancelled");
         });
+    }
+
+    /// The `finished` status of `child` when the cancel is already there.
+    async fn end_status(child: Child) -> &'static str {
+        let run = Arc::new(ApiRun::new(RunId::new()));
+        run.cancel.cancel();
+        let end = supervise(Arc::clone(&run), child, None);
+        timeout(Duration::from_secs(30), end).await.unwrap();
+        match run.buffer.borrow().events.back() {
+            Some((_, RunEvent::Finished { status, .. })) => status,
+            _ => "not finished",
+        }
+    }
+
+    #[test]
+    fn a_cancel_after_the_exit_does_not_change_a_failure() {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let mut child = Command::new(std::env::current_exe().unwrap())
+                .arg("--no-such-flag")
+                .stderr(Stdio::null())
+                .spawn()
+                .unwrap();
+            assert!(!child.wait().await.unwrap().success());
+            assert_eq!(end_status(child).await, "failed");
+        });
+    }
+
+    #[test]
+    fn no_node_feed_for_a_json_sink_on_a_memory_store() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mallops.yaml");
+        let feed = |sink: &str| {
+            let yaml = format!(
+                "version: 1\nname: p\nstore: {{ kind: memory }}\nlineage:\n  - {sink}\n\
+                 blocks:\n  a: {{ use: core/noop }}\n"
+            );
+            std::fs::write(&file, yaml).unwrap();
+            NodeFeed::new(&file).is_some()
+        };
+        assert!(!feed("sink: json"));
+        assert!(feed("{ sink: sqlite, with: { path: l.db } }"));
     }
 }

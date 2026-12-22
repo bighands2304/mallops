@@ -604,8 +604,9 @@ pub(crate) fn run(
         cancel.cancel();
         // A second Ctrl-C force-quits a block that ignores the cancel. `exit` skips the
         // `std/external` process-group kill, so if it lands before that kill, children
-        // can be left orphaned.
-        if tokio::signal::ctrl_c().await.is_ok() {
+        // can be left orphaned. Not under `mallops api`: it kills a run that ignores the cancel,
+        // and a single Ctrl-C can arrive right after the stdin EOF it caused.
+        if !cancel_on_stdin_close && tokio::signal::ctrl_c().await.is_ok() {
             std::process::exit(130);
         }
     });

@@ -41,7 +41,67 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "auth_token_secret": {
+          "description": "Name of the secret holding the token clients must send.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "default": "127.0.0.1",
+          "description": "Address the server is published on.",
+          "type": "string"
+        },
+        "image": {
+          "description": "Container image with `mallops` in `PATH` (not needed in it with `mallops_bin`).",
+          "minLength": 1,
+          "type": "string"
+        },
+        "mallops_bin": {
+          "description": "Host path of a `mallops` binary mounted read-only into the container.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "description": "Deployment name: 1-63 characters of `a-z`, `0-9`, `_` and `-`.",
+          "maxLength": 63,
+          "minLength": 1,
+          "type": "string"
+        },
+        "port": {
+          "default": 8080,
+          "description": "Port the server is published on.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ready_timeout_secs": {
+          "default": 60,
+          "description": "Seconds to wait for the server to be ready.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "trust_unsafe_flavors": {
+          "default": false,
+          "description": "Serve models whose flavor can execute code.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "image"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/deploy.local",
@@ -61,7 +121,54 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "auth_token_secret": {
+          "description": "Name of the secret holding the token clients must send.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "host": {
+          "default": "127.0.0.1",
+          "description": "Address the server is published on.",
+          "type": "string"
+        },
+        "name": {
+          "description": "Deployment name: 1-63 characters of `a-z`, `0-9`, `_` and `-`.",
+          "maxLength": 63,
+          "minLength": 1,
+          "type": "string"
+        },
+        "port": {
+          "default": 8080,
+          "description": "Port the server is published on.",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "ready_timeout_secs": {
+          "default": 60,
+          "description": "Seconds to wait for the server to be ready.",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "trust_unsafe_flavors": {
+          "default": false,
+          "description": "Serve models whose flavor can execute code.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/evaluate.classification",
@@ -86,7 +193,100 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "additionalProperties": false,
+          "description": "Quality gate: stops the pipeline when the model is not good enough. Needs at least one of\n`min`, `max` and `baseline`.",
+          "properties": {
+            "baseline": {
+              "description": "Name of a model in the registry: the new model must not be worse than its production\nversion.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max": {
+              "description": "Highest accepted value.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_regression": {
+              "description": "How much worse than `baseline` the metric can be, as an absolute value (`>= 0.0`,\ndefault `0.0`).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "metric": {
+              "description": "Metric to check.",
+              "enum": [
+                "accuracy",
+                "precision",
+                "recall",
+                "f1",
+                "roc_auc"
+              ],
+              "type": "string"
+            },
+            "min": {
+              "description": "Lowest accepted value.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "on_fail": {
+              "default": "skip",
+              "description": "What to do when the gate fails (`skip` or `fail`, default `skip`).",
+              "oneOf": [
+                {
+                  "const": "skip",
+                  "description": "Skip the blocks that need the metrics; the run succeeds.",
+                  "type": "string"
+                },
+                {
+                  "const": "fail",
+                  "description": "Fail the run.",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "required": [
+            "metric"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "positive": {
+          "description": "Positive class of a binary classification; defaults to the greater class.",
+          "type": [
+            "integer",
+            "boolean",
+            "string",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "Column with the true values; defaults to the target declared by the test set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
   },
   {
     "id": "std/evaluate.clustering",
@@ -111,7 +311,89 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "additionalProperties": false,
+          "description": "Quality gate: stops the pipeline when the model is not good enough. Needs at least one of\n`min`, `max` and `baseline`.",
+          "properties": {
+            "baseline": {
+              "description": "Name of a model in the registry: the new model must not be worse than its production\nversion.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max": {
+              "description": "Highest accepted value.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_regression": {
+              "description": "How much worse than `baseline` the metric can be, as an absolute value (`>= 0.0`,\ndefault `0.0`).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "metric": {
+              "description": "Metric to check.",
+              "enum": [
+                "homogeneity",
+                "completeness",
+                "v_measure"
+              ],
+              "type": "string"
+            },
+            "min": {
+              "description": "Lowest accepted value.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "on_fail": {
+              "default": "skip",
+              "description": "What to do when the gate fails (`skip` or `fail`, default `skip`).",
+              "oneOf": [
+                {
+                  "const": "skip",
+                  "description": "Skip the blocks that need the metrics; the run succeeds.",
+                  "type": "string"
+                },
+                {
+                  "const": "fail",
+                  "description": "Fail the run.",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "required": [
+            "metric"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "Column with the true groups.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/evaluate.regression",
@@ -136,7 +418,89 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "gate": {
+          "additionalProperties": false,
+          "description": "Quality gate: stops the pipeline when the model is not good enough. Needs at least one of\n`min`, `max` and `baseline`.",
+          "properties": {
+            "baseline": {
+              "description": "Name of a model in the registry: the new model must not be worse than its production\nversion.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "max": {
+              "description": "Highest accepted value.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "max_regression": {
+              "description": "How much worse than `baseline` the metric can be, as an absolute value (`>= 0.0`,\ndefault `0.0`).",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "metric": {
+              "description": "Metric to check.",
+              "enum": [
+                "rmse",
+                "mae",
+                "r2"
+              ],
+              "type": "string"
+            },
+            "min": {
+              "description": "Lowest accepted value.",
+              "format": "double",
+              "type": [
+                "number",
+                "null"
+              ]
+            },
+            "on_fail": {
+              "default": "skip",
+              "description": "What to do when the gate fails (`skip` or `fail`, default `skip`).",
+              "oneOf": [
+                {
+                  "const": "skip",
+                  "description": "Skip the blocks that need the metrics; the run succeeds.",
+                  "type": "string"
+                },
+                {
+                  "const": "fail",
+                  "description": "Fail the run.",
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "required": [
+            "metric"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "target": {
+          "description": "Column with the true values; defaults to the target declared by the test set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
   },
   {
     "id": "std/explain.permutation",
@@ -161,7 +525,70 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "features": {
+          "description": "Features to explain, without duplicates; defaults to all.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "metric": {
+          "description": "Metric whose loss measures the importance of a feature. It also tells the task:\n`rmse`, `mae` and `r2` for regression, the others for classification.",
+          "enum": [
+            "accuracy",
+            "precision",
+            "recall",
+            "f1",
+            "roc_auc",
+            "rmse",
+            "mae",
+            "r2"
+          ],
+          "type": "string"
+        },
+        "n_repeats": {
+          "default": 5,
+          "description": "Shuffles per feature (`1` to `100`, default `5`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "positive": {
+          "description": "Positive class of a binary classification; defaults to the greater class.",
+          "type": [
+            "integer",
+            "boolean",
+            "string",
+            "null"
+          ]
+        },
+        "seed": {
+          "default": 0,
+          "description": "Seed of the shuffles (default `0`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "description": "Column with the true values; defaults to the target declared by the test set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "metric"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/external",
@@ -169,7 +596,174 @@ expression: "String::from_utf8(out.stdout).unwrap()"
     "stage": "custom",
     "inputs": [],
     "outputs": [],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "command": {
+          "description": "Program and arguments; those starting with `./` or `../` are resolved against mallops'\nworking directory.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "env": {
+          "default": [],
+          "description": "Host environment variable names passed to the child.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "flavor": {
+          "default": null,
+          "description": "Flavor set on every `model` port.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "inputs": {
+          "additionalProperties": {
+            "description": "Artifact kind of the port.",
+            "oneOf": [
+              {
+                "const": "dataset",
+                "description": "Raw or curated dataset (e.g. Parquet, Arrow IPC, CSV, JSON, images).",
+                "type": "string"
+              },
+              {
+                "const": "features",
+                "description": "Preprocessed feature splits derived from a dataset.",
+                "type": "string"
+              },
+              {
+                "const": "transform",
+                "description": "Fitted preprocessor (scaler, imputer, encoder) reused by packaging and serving.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "Trained model artifact; `flavor` selects a compatible predictor.",
+                "type": "string"
+              },
+              {
+                "const": "metrics",
+                "description": "Evaluation metrics and optional diagnostic outputs.",
+                "type": "string"
+              },
+              {
+                "const": "package",
+                "description": "Deployable bundle combining a model, transforms, and manifest.",
+                "type": "string"
+              },
+              {
+                "const": "blob",
+                "description": "Opaque escape-hatch artifact for arbitrary payloads.",
+                "type": "string"
+              }
+            ]
+          },
+          "description": "Input ports (name → kind), all required; may be empty.",
+          "type": "object"
+        },
+        "log_cap_bytes": {
+          "default": null,
+          "description": "Bytes of stdout and of stderr kept from the command (default 1 MiB).",
+          "format": "uint",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "outputs": {
+          "additionalProperties": {
+            "description": "Artifact kind of the port.",
+            "oneOf": [
+              {
+                "const": "dataset",
+                "description": "Raw or curated dataset (e.g. Parquet, Arrow IPC, CSV, JSON, images).",
+                "type": "string"
+              },
+              {
+                "const": "features",
+                "description": "Preprocessed feature splits derived from a dataset.",
+                "type": "string"
+              },
+              {
+                "const": "transform",
+                "description": "Fitted preprocessor (scaler, imputer, encoder) reused by packaging and serving.",
+                "type": "string"
+              },
+              {
+                "const": "model",
+                "description": "Trained model artifact; `flavor` selects a compatible predictor.",
+                "type": "string"
+              },
+              {
+                "const": "metrics",
+                "description": "Evaluation metrics and optional diagnostic outputs.",
+                "type": "string"
+              },
+              {
+                "const": "package",
+                "description": "Deployable bundle combining a model, transforms, and manifest.",
+                "type": "string"
+              },
+              {
+                "const": "blob",
+                "description": "Opaque escape-hatch artifact for arbitrary payloads.",
+                "type": "string"
+              }
+            ]
+          },
+          "description": "Output ports (name → kind), all required; at least one.",
+          "type": "object"
+        },
+        "params": {
+          "additionalProperties": true,
+          "default": null,
+          "description": "Free-form object written to `config.json`.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "secrets": {
+          "default": [],
+          "description": "Secret names, passed to the command as environment variables of the same name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "timeout_secs": {
+          "default": null,
+          "description": "Kill the command after this many seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "watch_files": {
+          "default": [],
+          "description": "Files (relative to mallops' cwd) whose path+content make the block cacheable.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "command",
+        "inputs",
+        "outputs"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/ingest.csv",
@@ -183,7 +777,98 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "auth_secret": {
+          "description": "Name of the secret holding the full `Authorization` header value (`https://` path only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "delimiter": {
+          "default": ",",
+          "description": "Field separator: one ASCII character.",
+          "maxLength": 1,
+          "minLength": 1,
+          "type": "string"
+        },
+        "has_header": {
+          "default": true,
+          "description": "Whether the first row holds the column names.",
+          "type": "boolean"
+        },
+        "max_bytes": {
+          "description": "Size cap of a URL source in bytes (default 1 GiB).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Local file path or URL to read.",
+          "type": "string"
+        },
+        "schema": {
+          "description": "Expected columns, in order; inferred from the file when omitted.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One expected column.",
+            "properties": {
+              "name": {
+                "description": "Column name.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Column type.",
+                "enum": [
+                  "bool",
+                  "int64",
+                  "float64",
+                  "string",
+                  "date32",
+                  "timestamp"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "description": "Total download timeout of a URL source in seconds (default 300).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "timestamp_format": {
+          "description": "strftime pattern shared by every `timestamp` column of `schema`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/ingest.parquet",
@@ -197,7 +882,79 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "auth_secret": {
+          "description": "Name of the secret holding the full `Authorization` header value (`https://` path only).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "max_bytes": {
+          "description": "Size cap of a URL source in bytes (default 1 GiB).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "path": {
+          "description": "Local file path or URL to read.",
+          "type": "string"
+        },
+        "schema": {
+          "description": "Expected columns, in order; inferred from the file when omitted.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One expected column.",
+            "properties": {
+              "name": {
+                "description": "Column name.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Column type.",
+                "enum": [
+                  "bool",
+                  "int64",
+                  "float64",
+                  "string",
+                  "date32",
+                  "timestamp"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "timeout_secs": {
+          "description": "Total download timeout of a URL source in seconds (default 300).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "path"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/join",
@@ -222,7 +979,74 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "how": {
+          "default": "inner",
+          "description": "`inner` keeps matching rows only; `left` keeps every left row.",
+          "enum": [
+            "inner",
+            "left"
+          ],
+          "type": "string"
+        },
+        "on": {
+          "description": "Key columns: a name present in both inputs, or a `{left, right}` pair.",
+          "items": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "additionalProperties": false,
+                "properties": {
+                  "left": {
+                    "description": "Key column of the `left` input.",
+                    "type": "string"
+                  },
+                  "right": {
+                    "description": "Key column of the `right` input.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "left",
+                  "right"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "suffix": {
+          "default": "_right",
+          "description": "Appended to right columns whose name collides with a left one;\nempty or null makes a collision an error.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "validate": {
+          "description": "Fails the run if the key cardinality is not the expected one.",
+          "enum": [
+            "one_to_one",
+            "many_to_one",
+            null
+          ],
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "on"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/package",
@@ -252,7 +1076,13 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "additionalProperties": false,
+      "type": [
+        "object",
+        "null"
+      ]
+    }
   },
   {
     "id": "std/predict.batch",
@@ -277,7 +1107,24 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "keep_columns": {
+          "default": [],
+          "description": "Input columns copied to the output (original type), before `prediction`.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    }
   },
   {
     "id": "std/predict.forecast",
@@ -302,7 +1149,36 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "horizon": {
+          "description": "Steps to forecast after the end of every series.",
+          "format": "uint",
+          "maximum": 10000,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "step_size": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "string"
+            }
+          ],
+          "description": "Distance between steps: an integer for an int64 `order_by`, or `<n><unit>` with unit\n`s`, `min`, `h` or `d` for a date (only `d`) or a timestamp, such as `30min`."
+        }
+      },
+      "required": [
+        "horizon",
+        "step_size"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/preprocess.tabular",
@@ -332,7 +1208,484 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "steps": {
+          "description": "Steps in execution order.",
+          "items": {
+            "description": "One preprocessing step (`- <name>: { … }` in YAML).",
+            "oneOf": [
+              {
+                "additionalProperties": false,
+                "description": "Keep only these feature columns (the target is always kept).",
+                "properties": {
+                  "select": {
+                    "additionalProperties": false,
+                    "description": "`select: { columns: [..] }`.",
+                    "properties": {
+                      "columns": {
+                        "description": "Feature columns to keep.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "columns"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "select"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Keep rows matching a predicate (not replayed at serving time).",
+                "properties": {
+                  "filter": {
+                    "additionalProperties": false,
+                    "description": "`filter: { column, op, value? }`.",
+                    "properties": {
+                      "column": {
+                        "description": "Column to test.",
+                        "type": "string"
+                      },
+                      "op": {
+                        "description": "Comparison to apply.",
+                        "enum": [
+                          "eq",
+                          "ne",
+                          "lt",
+                          "le",
+                          "gt",
+                          "ge",
+                          "is_null",
+                          "not_null"
+                        ],
+                        "type": "string"
+                      },
+                      "value": {
+                        "description": "Value to compare with; required for comparisons, not allowed with `is_null` / `not_null`."
+                      }
+                    },
+                    "required": [
+                      "column",
+                      "op"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "filter"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Replace nulls with a value fitted on the training partition.",
+                "properties": {
+                  "impute": {
+                    "additionalProperties": false,
+                    "description": "`impute: { strategy, value?, columns? }`; default columns: numeric non-target.",
+                    "properties": {
+                      "columns": {
+                        "description": "Columns to transform; default: every numeric column except the target.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "strategy": {
+                        "description": "How the replacement value is chosen.",
+                        "enum": [
+                          "mean",
+                          "median",
+                          "constant"
+                        ],
+                        "type": "string"
+                      },
+                      "value": {
+                        "description": "Replacement number or string; required with `constant`, not allowed otherwise."
+                      }
+                    },
+                    "required": [
+                      "strategy"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "impute"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Scale numeric columns with parameters fitted on the training partition.",
+                "properties": {
+                  "scale": {
+                    "additionalProperties": false,
+                    "description": "`scale: { method, columns? }`; default columns: numeric non-target.",
+                    "properties": {
+                      "columns": {
+                        "description": "Columns to transform; default: every numeric column except the target.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "method": {
+                        "description": "Scaling method.",
+                        "enum": [
+                          "standard",
+                          "minmax"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "method"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "scale"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Encode string columns with categories fitted on the training partition.",
+                "properties": {
+                  "encode": {
+                    "additionalProperties": false,
+                    "description": "`encode: { method, columns? }`; default columns: string non-target.",
+                    "properties": {
+                      "columns": {
+                        "description": "Columns to transform; default: every string column except the target.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "method": {
+                        "description": "Encoding method.",
+                        "enum": [
+                          "ordinal",
+                          "one_hot"
+                        ],
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "method"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "encode"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Row split into train / validation / test (seeded shuffle, or ordered by a column).",
+                "properties": {
+                  "split": {
+                    "additionalProperties": false,
+                    "description": "`split: { test, validation?, seed }` (shuffled) or `split: { by, test, validation? }` (by time).",
+                    "properties": {
+                      "by": {
+                        "description": "Order rows by this column (oldest in `train`, newest in `test`) instead of shuffling.",
+                        "type": [
+                          "string",
+                          "null"
+                        ]
+                      },
+                      "seed": {
+                        "description": "Shuffle seed; required without `by`, not allowed with it.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
+                      "test": {
+                        "description": "Fraction of rows in `test`, between 0 and 1.",
+                        "format": "double",
+                        "type": "number"
+                      },
+                      "validation": {
+                        "description": "Fraction of rows in `validation`, between 0 and 1; omit for no `validation` output.",
+                        "format": "double",
+                        "type": [
+                          "number",
+                          "null"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "test"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "split"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Past values of a column per series (before `split` only).",
+                "properties": {
+                  "lag": {
+                    "additionalProperties": false,
+                    "description": "`lag: { column, lags, order_by, group_by? }` → `<column>_lag<k>` = value `k` rows back.",
+                    "properties": {
+                      "column": {
+                        "description": "Numeric column to read.",
+                        "type": "string"
+                      },
+                      "group_by": {
+                        "description": "Columns that identify a series; default: one series.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "lags": {
+                        "description": "How many rows back, one new column per value.",
+                        "items": {
+                          "format": "uint",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      },
+                      "order_by": {
+                        "description": "Column that orders the rows of each series.",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "column",
+                      "lags",
+                      "order_by"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "lag"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Rolling aggregates over past rows per series (before `split` only).",
+                "properties": {
+                  "window": {
+                    "additionalProperties": false,
+                    "description": "`window: { column, size, aggs, order_by, group_by? }` → `<column>_<agg><size>` over the\n`size` rows before the current one.",
+                    "properties": {
+                      "aggs": {
+                        "description": "Aggregates to compute, one new column each.",
+                        "items": {
+                          "description": "Aggregate of a `window` step; `std` is the sample standard deviation (`N - 1`).",
+                          "enum": [
+                            "mean",
+                            "min",
+                            "max",
+                            "sum",
+                            "std"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      },
+                      "column": {
+                        "description": "Numeric column to read.",
+                        "type": "string"
+                      },
+                      "group_by": {
+                        "description": "Columns that identify a series; default: one series.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "order_by": {
+                        "description": "Column that orders the rows of each series.",
+                        "type": "string"
+                      },
+                      "size": {
+                        "description": "Number of previous rows in the window.",
+                        "format": "uint",
+                        "minimum": 0,
+                        "type": "integer"
+                      }
+                    },
+                    "required": [
+                      "column",
+                      "size",
+                      "aggs",
+                      "order_by"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "window"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Differences over past rows per series (before `split` only).",
+                "properties": {
+                  "diff": {
+                    "additionalProperties": false,
+                    "description": "`diff: { column, periods, order?, order_by, group_by? }` → `<column>_diff<p>` (order 1) or\n`<column>_diff<p>_o2` (order 2), ending at the previous row.",
+                    "properties": {
+                      "column": {
+                        "description": "Numeric column to read.",
+                        "type": "string"
+                      },
+                      "group_by": {
+                        "description": "Columns that identify a series; default: one series.",
+                        "items": {
+                          "type": "string"
+                        },
+                        "type": [
+                          "array",
+                          "null"
+                        ]
+                      },
+                      "order": {
+                        "default": 1,
+                        "description": "Difference order: 1 or 2.",
+                        "format": "uint8",
+                        "maximum": 255,
+                        "minimum": 0,
+                        "type": "integer"
+                      },
+                      "order_by": {
+                        "description": "Column that orders the rows of each series.",
+                        "type": "string"
+                      },
+                      "periods": {
+                        "description": "Distances in rows, one new column per value.",
+                        "items": {
+                          "format": "uint",
+                          "minimum": 0,
+                          "type": "integer"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "column",
+                      "periods",
+                      "order_by"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "diff"
+                ],
+                "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "UTC calendar components from a timestamp or date column (before or after `split`).",
+                "properties": {
+                  "calendar": {
+                    "additionalProperties": false,
+                    "description": "`calendar: { column, parts, cyclic?, drop_source? }` → `<column>_<part>` (`int64`) and, with\n`cyclic: true`, `<column>_<part>_sin` / `<column>_<part>_cos` (`float64`).",
+                    "properties": {
+                      "column": {
+                        "description": "Timestamp or date column, read as UTC.",
+                        "type": "string"
+                      },
+                      "cyclic": {
+                        "default": false,
+                        "description": "Also add sine and cosine encodings of each component.",
+                        "type": "boolean"
+                      },
+                      "drop_source": {
+                        "default": false,
+                        "description": "Remove the source column afterwards.",
+                        "type": "boolean"
+                      },
+                      "parts": {
+                        "description": "Components to extract, one new column each.",
+                        "items": {
+                          "description": "Component extracted by a `calendar` step.",
+                          "enum": [
+                            "hour",
+                            "weekday",
+                            "day",
+                            "month",
+                            "day_of_year"
+                          ],
+                          "type": "string"
+                        },
+                        "type": "array"
+                      }
+                    },
+                    "required": [
+                      "column",
+                      "parts"
+                    ],
+                    "type": "object"
+                  }
+                },
+                "required": [
+                  "calendar"
+                ],
+                "type": "object"
+              }
+            ]
+          },
+          "type": "array"
+        },
+        "target": {
+          "description": "Target column: kept by `select`, never transformed, recorded in `metadata[\"target\"]`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "target",
+        "steps"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/train.smartcore",
@@ -352,7 +1705,729 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "algorithm": {
+          "description": "Algorithm to train.",
+          "enum": [
+            "logistic_regression",
+            "linear_regression",
+            "ridge",
+            "lasso",
+            "elastic_net",
+            "decision_tree_classifier",
+            "decision_tree_regressor",
+            "random_forest_classifier",
+            "random_forest_regressor",
+            "extra_trees_regressor",
+            "xgboost_regressor",
+            "knn_classifier",
+            "knn_regressor",
+            "gaussian_nb",
+            "bernoulli_nb",
+            "kmeans"
+          ],
+          "type": "string"
+        },
+        "hyperparameters": {
+          "anyOf": [
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for logistic regression.",
+              "properties": {
+                "alpha": {
+                  "default": 1.0,
+                  "description": "L2 regularization strength (`>= 0.0`, default `1.0`).",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "title": "logistic_regression",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for linear regression.",
+              "properties": {
+                "solver": {
+                  "default": "svd",
+                  "description": "Matrix decomposition solver (`svd` or `qr`, default `svd`).",
+                  "enum": [
+                    "svd",
+                    "qr"
+                  ],
+                  "type": "string"
+                }
+              },
+              "title": "linear_regression",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for ridge regression.",
+              "properties": {
+                "alpha": {
+                  "default": 1.0,
+                  "description": "L2 regularization strength (`>= 0.0`, default `1.0`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "normalize": {
+                  "default": true,
+                  "description": "Normalize features before fitting (default `true`).",
+                  "type": "boolean"
+                },
+                "solver": {
+                  "default": "cholesky",
+                  "description": "Matrix decomposition solver (`cholesky` or `svd`, default `cholesky`).",
+                  "enum": [
+                    "cholesky",
+                    "svd"
+                  ],
+                  "type": "string"
+                }
+              },
+              "title": "ridge",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for lasso regression.",
+              "properties": {
+                "alpha": {
+                  "default": 1.0,
+                  "description": "L1 regularization strength (`>= 0.0`, default `1.0`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "max_iter": {
+                  "default": 1000,
+                  "description": "Maximum optimizer iterations (`> 0`, default `1000`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "normalize": {
+                  "default": true,
+                  "description": "Normalize features before fitting (default `true`).",
+                  "type": "boolean"
+                },
+                "tol": {
+                  "default": 0.0001,
+                  "description": "Optimization stopping tolerance (`> 0.0`, default `1e-4`).",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "title": "lasso",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for elastic net regression.",
+              "properties": {
+                "alpha": {
+                  "default": 1.0,
+                  "description": "Regularization strength (`>= 0.0`, default `1.0`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "l1_ratio": {
+                  "default": 0.5,
+                  "description": "Mixing parameter between L2 (`0.0`) and L1 (`1.0`) penalty (`0.0..=1.0`, default `0.5`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "max_iter": {
+                  "default": 1000,
+                  "description": "Maximum optimizer iterations (`> 0`, default `1000`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "normalize": {
+                  "default": true,
+                  "description": "Normalize features before fitting (default `true`).",
+                  "type": "boolean"
+                },
+                "tol": {
+                  "default": 0.0001,
+                  "description": "Optimization stopping tolerance (`> 0.0`, default `1e-4`).",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "title": "elastic_net",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for a decision tree classifier.",
+              "properties": {
+                "criterion": {
+                  "default": "gini",
+                  "description": "Split quality measure (`gini`, `entropy` or `classification_error`, default `gini`).",
+                  "oneOf": [
+                    {
+                      "const": "gini",
+                      "description": "Gini index.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "entropy",
+                      "description": "Information entropy.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "classification_error",
+                      "description": "Misclassification rate.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "max_depth": {
+                  "default": null,
+                  "description": "Maximum tree depth (default: unlimited).",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "min_samples_leaf": {
+                  "default": 1,
+                  "description": "Minimum rows in a leaf (`>= 1`, default `1`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "min_samples_split": {
+                  "default": 2,
+                  "description": "Minimum rows needed to split a node (`>= 2`, default `2`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "title": "decision_tree_classifier",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for a decision tree regressor.",
+              "properties": {
+                "max_depth": {
+                  "default": null,
+                  "description": "Maximum tree depth (default: unlimited).",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "min_samples_leaf": {
+                  "default": 1,
+                  "description": "Minimum rows in a leaf (`>= 1`, default `1`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "min_samples_split": {
+                  "default": 2,
+                  "description": "Minimum rows needed to split a node (`>= 2`, default `2`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "title": "decision_tree_regressor",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for a random forest classifier.",
+              "properties": {
+                "criterion": {
+                  "default": "gini",
+                  "description": "Split quality measure (`gini`, `entropy` or `classification_error`, default `gini`).",
+                  "oneOf": [
+                    {
+                      "const": "gini",
+                      "description": "Gini index.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "entropy",
+                      "description": "Information entropy.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "classification_error",
+                      "description": "Misclassification rate.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "m": {
+                  "default": null,
+                  "description": "Features tried at each split (`>= 1`, default: square root of the feature count).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max_depth": {
+                  "default": null,
+                  "description": "Maximum tree depth (default: unlimited).",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "min_samples_leaf": {
+                  "default": 1,
+                  "description": "Minimum rows in a leaf (`>= 1`, default `1`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "min_samples_split": {
+                  "default": 2,
+                  "description": "Minimum rows needed to split a node (`>= 2`, default `2`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "n_trees": {
+                  "default": 100,
+                  "description": "Number of trees (`>= 1`, default `100`).",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "title": "random_forest_classifier",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for a random forest or extra trees regressor.",
+              "properties": {
+                "m": {
+                  "default": null,
+                  "description": "Features tried at each split (`>= 1`, default: square root of the feature count).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max_depth": {
+                  "default": null,
+                  "description": "Maximum tree depth (default: unlimited).",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "min_samples_leaf": {
+                  "default": 1,
+                  "description": "Minimum rows in a leaf (`>= 1`, default `1`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "min_samples_split": {
+                  "default": 2,
+                  "description": "Minimum rows needed to split a node (`>= 2`, default `2`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "n_trees": {
+                  "default": 10,
+                  "description": "Number of trees (`>= 1`, default `10`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "title": "random_forest_regressor",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for a random forest or extra trees regressor.",
+              "properties": {
+                "m": {
+                  "default": null,
+                  "description": "Features tried at each split (`>= 1`, default: square root of the feature count).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "max_depth": {
+                  "default": null,
+                  "description": "Maximum tree depth (default: unlimited).",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "min_samples_leaf": {
+                  "default": 1,
+                  "description": "Minimum rows in a leaf (`>= 1`, default `1`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "min_samples_split": {
+                  "default": 2,
+                  "description": "Minimum rows needed to split a node (`>= 2`, default `2`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "n_trees": {
+                  "default": 10,
+                  "description": "Number of trees (`>= 1`, default `10`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "title": "extra_trees_regressor",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for a gradient boosted trees regressor.",
+              "properties": {
+                "base_score": {
+                  "default": 0.5,
+                  "description": "Initial prediction of every row (default `0.5`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "gamma": {
+                  "default": 0.0,
+                  "description": "Minimum gain needed to split a node (`>= 0.0`, default `0.0`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "lambda": {
+                  "default": 1.0,
+                  "description": "L2 regularization of the leaf values (`>= 0.0`, default `1.0`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "learning_rate": {
+                  "default": 0.3,
+                  "description": "Weight of each new tree (`> 0.0`, default `0.3`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "max_depth": {
+                  "default": 6,
+                  "description": "Maximum tree depth (`1` to `64`, default `6`).",
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "min_child_weight": {
+                  "default": 1,
+                  "description": "Minimum weight needed in a child node (default `1`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "n_estimators": {
+                  "default": 100,
+                  "description": "Number of boosting rounds (`>= 1`, default `100`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "subsample": {
+                  "default": 1.0,
+                  "description": "Fraction of the rows sampled for each tree (`> 0.0`, `<= 1.0`, default `1.0`).",
+                  "format": "double",
+                  "type": "number"
+                }
+              },
+              "title": "xgboost_regressor",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for k-nearest neighbors (Euclidean distance).",
+              "properties": {
+                "algorithm": {
+                  "default": "cover_tree",
+                  "description": "Neighbor search (`cover_tree` or `linear_search`, default `cover_tree`).",
+                  "oneOf": [
+                    {
+                      "const": "cover_tree",
+                      "description": "Cover tree index.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "linear_search",
+                      "description": "Brute-force linear scan.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "k": {
+                  "default": 3,
+                  "description": "Number of neighbors (`>= 1`, default `3`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "weight": {
+                  "default": "uniform",
+                  "description": "Neighbor weighting (`uniform` or `distance`, default `uniform`).",
+                  "oneOf": [
+                    {
+                      "const": "uniform",
+                      "description": "Every neighbor has equal weight.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "distance",
+                      "description": "Closer neighbors have weight `1 / distance`.",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "title": "knn_classifier",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for k-nearest neighbors (Euclidean distance).",
+              "properties": {
+                "algorithm": {
+                  "default": "cover_tree",
+                  "description": "Neighbor search (`cover_tree` or `linear_search`, default `cover_tree`).",
+                  "oneOf": [
+                    {
+                      "const": "cover_tree",
+                      "description": "Cover tree index.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "linear_search",
+                      "description": "Brute-force linear scan.",
+                      "type": "string"
+                    }
+                  ]
+                },
+                "k": {
+                  "default": 3,
+                  "description": "Number of neighbors (`>= 1`, default `3`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "weight": {
+                  "default": "uniform",
+                  "description": "Neighbor weighting (`uniform` or `distance`, default `uniform`).",
+                  "oneOf": [
+                    {
+                      "const": "uniform",
+                      "description": "Every neighbor has equal weight.",
+                      "type": "string"
+                    },
+                    {
+                      "const": "distance",
+                      "description": "Closer neighbors have weight `1 / distance`.",
+                      "type": "string"
+                    }
+                  ]
+                }
+              },
+              "title": "knn_regressor",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for Gaussian naive Bayes.",
+              "properties": {
+                "priors": {
+                  "default": null,
+                  "description": "Prior probability of each class, in sorted class order, summing to 1 (default: estimated\nfrom the training data).",
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "title": "gaussian_nb",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for Bernoulli naive Bayes.",
+              "properties": {
+                "alpha": {
+                  "default": 1.0,
+                  "description": "Additive smoothing (`>= 0.0`, default `1.0`).",
+                  "format": "double",
+                  "type": "number"
+                },
+                "binarize": {
+                  "default": 0.0,
+                  "description": "Threshold that turns features into 0/1 (default `0.0`); `null` if they already are.",
+                  "format": "double",
+                  "type": [
+                    "number",
+                    "null"
+                  ]
+                },
+                "priors": {
+                  "default": null,
+                  "description": "Prior probability of each class, in sorted class order, summing to 1 (default: estimated\nfrom the training data).",
+                  "items": {
+                    "format": "double",
+                    "type": "number"
+                  },
+                  "type": [
+                    "array",
+                    "null"
+                  ]
+                }
+              },
+              "title": "bernoulli_nb",
+              "type": "object"
+            },
+            {
+              "additionalProperties": false,
+              "description": "Hyperparameters for k-means.",
+              "properties": {
+                "k": {
+                  "description": "Number of clusters (`>= 2`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "max_iter": {
+                  "default": 100,
+                  "description": "Maximum number of iterations (`>= 1`, default `100`).",
+                  "format": "uint",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "k"
+              ],
+              "title": "kmeans",
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Hyperparameters of the chosen algorithm; the missing ones take their default. `kmeans`\nrequires `k`."
+        },
+        "search": {
+          "additionalProperties": false,
+          "default": null,
+          "description": "Picks the best hyperparameters by cross-validated grid search, then trains on the full\ntraining set. Not supported for `kmeans`.",
+          "properties": {
+            "folds": {
+              "default": 5,
+              "description": "Number of cross-validation folds (`>= 2`, default `5`).",
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "grid": {
+              "additionalProperties": {
+                "items": true,
+                "type": "array"
+              },
+              "description": "Candidate values of each hyperparameter, by name. Every combination is tried (at most\n10000), on top of `hyperparameters`.",
+              "type": "object"
+            },
+            "metric": {
+              "description": "Metric that picks the best combination: `accuracy`, `precision`, `recall` or `f1` for a\nclassifier, `rmse`, `mae` or `r2` for a regressor.",
+              "enum": [
+                "accuracy",
+                "precision",
+                "recall",
+                "f1",
+                "rmse",
+                "mae",
+                "r2"
+              ],
+              "type": "string"
+            }
+          },
+          "required": [
+            "grid",
+            "metric"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "seed": {
+          "default": null,
+          "description": "Seed of the randomized algorithms and of `search` (default `0`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "target": {
+          "default": null,
+          "description": "Target column; defaults to the target declared by the dataset. Not allowed for `kmeans`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "algorithm"
+      ],
+      "type": "object"
+    }
   },
   {
     "id": "std/validate.tabular",
@@ -377,6 +2452,143 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "required": true
       }
     ],
-    "config_schema": null
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "allow_extra_columns": {
+          "default": true,
+          "description": "Accept columns not listed in `schema`.",
+          "type": "boolean"
+        },
+        "checks": {
+          "additionalProperties": {
+            "additionalProperties": false,
+            "description": "Checks of one column; at least one must be active.",
+            "properties": {
+              "allowed": {
+                "description": "Accepted values (strings, integers or booleans).",
+                "items": true,
+                "type": [
+                  "array",
+                  "null"
+                ]
+              },
+              "max": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "description": "RFC 3339 timestamp.",
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Number or RFC 3339 timestamp."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Largest accepted value: a number or an RFC 3339 timestamp."
+              },
+              "max_null_fraction": {
+                "description": "Largest accepted fraction of null values.",
+                "format": "double",
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "min": {
+                "anyOf": [
+                  {
+                    "anyOf": [
+                      {
+                        "type": "number"
+                      },
+                      {
+                        "description": "RFC 3339 timestamp.",
+                        "type": "string"
+                      }
+                    ],
+                    "description": "Number or RFC 3339 timestamp."
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Smallest accepted value: a number or an RFC 3339 timestamp."
+              },
+              "unique": {
+                "default": false,
+                "description": "Require every non-null value to be distinct.",
+                "type": "boolean"
+              }
+            },
+            "type": "object"
+          },
+          "description": "Checks by column name.",
+          "type": "object"
+        },
+        "min_rows": {
+          "description": "Minimum number of rows.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "on_fail": {
+          "default": "fail",
+          "description": "What a failed check does: `fail` the run, or `skip` the downstream nodes.",
+          "enum": [
+            "fail",
+            "skip"
+          ],
+          "type": "string"
+        },
+        "schema": {
+          "description": "Expected columns and their types.",
+          "items": {
+            "additionalProperties": false,
+            "description": "One expected column.",
+            "properties": {
+              "name": {
+                "description": "Column name.",
+                "type": "string"
+              },
+              "type": {
+                "description": "Column type.",
+                "enum": [
+                  "bool",
+                  "int64",
+                  "float64",
+                  "string",
+                  "date32",
+                  "timestamp"
+                ],
+                "type": "string"
+              }
+            },
+            "required": [
+              "name",
+              "type"
+            ],
+            "type": "object"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    }
   }
 ]

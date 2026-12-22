@@ -258,7 +258,7 @@ std/validate.tabular         0.2.0    preprocess  data:dataset                  
 
 Ports are `name:kind`; `?` marks an optional input. `std/external` shows `-` because its ports come from its `with:`.
 
-`--json` <!-- md:since 0.3.0 --> prints an array sorted by id instead: `{"id", "version", "stage", "inputs", "outputs", "config_schema"}` per block, ports as `{"name", "kind", "required"}`, `config_schema` `null` when the block has none.
+`--json` <!-- md:since 0.3.0 --> prints an array sorted by id instead: `{"id", "version", "stage", "inputs", "outputs", "config_schema"}` per block, ports as `{"name", "kind", "required"}`, `config_schema` is the JSON Schema (draft 2020-12, no `$ref`) of the block's `with:`: every `std/` block publishes one (the `mallops` binary always does); it is `null` for blocks that declare none, such as `core/noop` or plugins.
 
 ## `mallops store verify`
 

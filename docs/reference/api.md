@@ -47,7 +47,7 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | `/v1/health` | liveness |
 | `/v1/schema` | JSON Schema of `mallops.yaml` |
 | `/v1/schema/api` | JSON Schemas of the API responses (see below) |
-| `/v1/blocks` | registered blocks: id, version, ports, `config_schema` |
+| `/v1/blocks` | registered blocks: id, version, ports, `config_schema` (as `blocks list --json`) |
 | `/v1/pipeline` | the pipeline as written, plus the validated DAG |
 | `POST /v1/pipeline/validate` | validates a submitted config, saves nothing |
 | `/v1/artifacts/{id}` | manifest and lineage parents (never the payload) |

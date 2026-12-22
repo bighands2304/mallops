@@ -1,7 +1,7 @@
 //! `config_schema` of the standard blocks (#240): every `with:` of the example pipelines and of
 //! the cases in `tests/config_schema/<block>.json` (block id without `std/`) validates against the
 //! schema `blocks list --json` publishes; the cases' `invalid` entries, and every `valid` case
-//! with an unknown key added, are rejected.
+//! with an unknown key added, are rejected. Every `std/` block publishes one and has a case file.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -163,10 +163,6 @@ fn config_schema_accepts_examples_and_cases() {
     let schemas = schemas();
     let valid = |id: &str, with: &Value, origin: &str| {
         let schema = &schemas[id];
-        // ponytail(240a): blocks without a schema yet are skipped; 240e asserts every `std/` one.
-        if schema.is_null() {
-            return;
-        }
         if let Err(e) = check(schema, with, "with") {
             panic!("{origin}: {id}: valid `with:` rejected: {e}");
         }
@@ -224,9 +220,6 @@ fn config_schema_rejects_invalid_cases_and_unknown_keys() {
         let schema = schemas
             .get(&id)
             .unwrap_or_else(|| panic!("{id}: no such block"));
-        if schema.is_null() {
-            continue;
-        }
         for (i, with) in cases["invalid"]
             .as_array()
             .into_iter()
@@ -246,6 +239,23 @@ fn config_schema_rejects_invalid_cases_and_unknown_keys() {
                 "{id}: unknown key accepted"
             );
         }
+    }
+}
+
+#[test]
+fn config_schema_is_published_by_every_std_block_with_cases() {
+    let cases = cases();
+    let std: Vec<_> = schemas()
+        .into_iter()
+        .filter(|(id, _)| id.starts_with("std/"))
+        .collect();
+    assert!(std.len() >= 16, "{std:?}");
+    for (id, schema) in std {
+        assert!(schema.is_object(), "{id}: config_schema is {schema}");
+        assert!(
+            cases.contains_key(&id),
+            "{id}: no tests/config_schema case file"
+        );
     }
 }
 

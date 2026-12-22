@@ -2170,7 +2170,7 @@ std/train.smartcore          0.2.0    train       train:features                
 std/validate.tabular         0.2.0    preprocess  data:dataset                                        data:dataset,report:metrics
 </code></pre></div>
 <p>Ports are <code>name:kind</code>; <code>?</code> marks an optional input. <code>std/external</code> shows <code>-</code> because its ports come from its <code>with:</code>.</p>
-<p><code>--json</code> <span class="md-badge md-badge--new">New in v0.3.0</span> prints an array sorted by id instead: <code>{"id", "version", "stage", "inputs", "outputs", "config_schema"}</code> per block, ports as <code>{"name", "kind", "required"}</code>, <code>config_schema</code> <code>null</code> when the block has none.</p>
+<p><code>--json</code> <span class="md-badge md-badge--new">New in v0.3.0</span> prints an array sorted by id instead: <code>{"id", "version", "stage", "inputs", "outputs", "config_schema"}</code> per block, ports as <code>{"name", "kind", "required"}</code>, <code>config_schema</code> is the JSON Schema (draft 2020-12, no <code>$ref</code>) of the block's <code>with:</code>: every <code>std/</code> block publishes one (the <code>mallops</code> binary always does); it is <code>null</code> for blocks that declare none, such as <code>core/noop</code> or plugins.</p>
 <h2 id="mallops-store-verify"><code>mallops store verify</code><a class="headerlink" href="#mallops-store-verify" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>store<span class="w"> </span>verify<span class="w"> </span>&lt;ARTIFACT_ID&gt;
 <span class="c1"># ok: 7ed1b5d700ffcc64649ee1e1fe38137ea31328b8a1ebf28b8230ae56df1b46eb</span>

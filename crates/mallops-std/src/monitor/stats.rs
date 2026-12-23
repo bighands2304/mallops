@@ -103,7 +103,7 @@ fn chi2_sf(x: f64, df: usize) -> f64 {
         return 1.0;
     }
     // `x^a e^-x / Γ(a)`, computed in log space.
-    let front = (a * x.ln() - x - ln_gamma(a)).exp();
+    let front = (a * x.ln() - x - ln_gamma_half(df)).exp();
     let p = if x < a + 1.0 {
         // Series of the lower function P, Q = 1 - P.
         let (mut term, mut sum, mut k) = (1.0 / a, 1.0 / a, a);
@@ -139,30 +139,15 @@ fn chi2_sf(x: f64, df: usize) -> f64 {
     p.clamp(0.0, 1.0)
 }
 
-/// `ln Γ(x)` for `x > 0` (Lanczos, g = 7).
-fn ln_gamma(x: f64) -> f64 {
-    const C: [f64; 8] = [
-        676.520_368_121_885_1,
-        -1_259.139_216_722_402_8,
-        771.323_428_777_653_1,
-        -176.615_029_162_140_6,
-        12.507_343_278_686_905,
-        -0.138_571_095_265_720_12,
-        9.984_369_578_019_572e-6,
-        1.505_632_735_149_311_6e-7,
-    ];
-    if x < 1.0 {
-        return ln_gamma(x + 1.0) - x.ln();
+/// `ln Γ(df / 2)` for `df >= 1`, by the exact recurrence from `Γ(1) = 1` or `Γ(1/2) = √π`.
+fn ln_gamma_half(df: usize) -> f64 {
+    let mut a = df as f64 / 2.0;
+    let mut sum = if df % 2 == 1 { 0.5 * PI.ln() } else { 0.0 };
+    while a > 1.0 {
+        a -= 1.0;
+        sum += a.ln();
     }
-    let z = x - 1.0;
-    let sum = C
-        .iter()
-        .zip(1..)
-        .fold(0.999_999_999_999_809_9, |s, (c, i)| {
-            s + c / (z + f64::from(i))
-        });
-    let t = z + 7.5;
-    0.5 * (2.0 * PI).ln() + (z + 0.5) * t.ln() - t + sum.ln()
+    sum
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::Float64Type;
-use arrow_array::{Array, ArrayRef, RecordBatch};
+use arrow_array::{Array, ArrayRef, RecordBatch, StringArray};
 use arrow_cast::cast;
 use arrow_schema::DataType;
 use mallops_core::{
@@ -161,17 +161,21 @@ struct Column {
     status: Level,
 }
 
+fn level(alert: bool, warn: bool) -> Level {
+    if alert {
+        Level::Alert
+    } else if warn {
+        Level::Warn
+    } else {
+        Level::Ok
+    }
+}
+
 impl Column {
     fn psi(cfg: &Config, reference: &[u64], current: &[u64]) -> Self {
         let statistic = stats::psi(reference, current);
         let t = cfg.thresholds.unwrap_or(PSI_DEFAULTS);
-        let status = if statistic >= t.alert {
-            Level::Alert
-        } else if statistic >= t.warn {
-            Level::Warn
-        } else {
-            Level::Ok
-        };
+        let status = level(statistic >= t.alert, statistic >= t.warn);
         Self {
             method: "psi",
             statistic,
@@ -182,13 +186,7 @@ impl Column {
 
     fn test(cfg: &Config, method: &'static str, statistic: f64, p: f64) -> Self {
         let t = cfg.thresholds.unwrap_or(P_DEFAULTS);
-        let status = if p < t.alert {
-            Level::Alert
-        } else if p < t.warn {
-            Level::Warn
-        } else {
-            Level::Ok
-        };
+        let status = level(p < t.alert, p < t.warn);
         Self {
             method,
             statistic,
@@ -201,16 +199,11 @@ impl Column {
 /// Values of a column; nulls and NaN are `None`.
 enum Values {
     Num(Vec<Option<f64>>),
-    Cat(Vec<Option<String>>),
+    Cat(StringArray),
 }
 
 fn values(a: &ArrayRef, path: &str) -> Result<Values, Error> {
-    let bad = || {
-        Error::Validation(vec![ValidationError::new(
-            path,
-            format!("unsupported column type {}", a.data_type()),
-        )])
-    };
+    let bad = || invalid(path, format!("unsupported column type {}", a.data_type()));
     let dt = a.data_type();
     if dt.is_numeric() || matches!(dt, DataType::Date32 | DataType::Timestamp(..)) {
         // ponytail: compared as f64, integers above 2^53 lose precision.
@@ -231,10 +224,7 @@ fn values(a: &ArrayRef, path: &str) -> Result<Values, Error> {
         ))
     } else if matches!(dt, DataType::Boolean | DataType::Utf8 | DataType::LargeUtf8) {
         let a = cast(a, &DataType::Utf8).map_err(|_| bad())?;
-        let a = a.as_string::<i32>();
-        Ok(Values::Cat(
-            a.iter().map(|v| v.map(str::to_owned)).collect(),
-        ))
+        Ok(Values::Cat(a.as_string::<i32>().clone()))
     } else {
         Err(bad())
     }
@@ -265,10 +255,8 @@ impl Bins {
 
     /// Counts per bin, with a last bin for the missing values.
     fn count(&self, values: &[Option<f64>]) -> Vec<u64> {
-        let len = match self {
-            Self::Discrete(d) => d.len() + 1,
-            Self::Quantile(e) => e.len() + 1,
-        };
+        let (Self::Discrete(v) | Self::Quantile(v)) = self;
+        let len = v.len() + 1;
         let mut counts = vec![0; len + 1];
         for v in values {
             let i = v.map_or(len, |x| match self {
@@ -302,20 +290,19 @@ fn numeric(cfg: &Config, reference: &[Option<f64>], current: &[Option<f64>]) -> 
     }
 }
 
-fn categorical(cfg: &Config, reference: &[Option<String>], current: &[Option<String>]) -> Column {
+fn categorical(cfg: &Config, reference: &StringArray, current: &StringArray) -> Column {
     // Reference categories, then "other" (new in `current`), then missing.
     let cats: BTreeMap<&str, usize> = reference
         .iter()
         .flatten()
-        .map(String::as_str)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .zip(0..)
         .collect();
-    let count = |values: &[Option<String>]| {
+    let count = |values: &StringArray| {
         let mut counts = vec![0_u64; cats.len() + 2];
         for v in values {
-            let i = v.as_deref().map_or(cats.len() + 1, |s| {
+            let i = v.map_or(cats.len() + 1, |s| {
                 cats.get(s).copied().unwrap_or(cats.len())
             });
             counts[i] += 1;
@@ -449,9 +436,6 @@ impl Block for MonitorDrift {
         inputs: Inputs,
     ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
         Box::pin(async move {
-            if ctx.cancel().is_cancelled() {
-                return Err(Error::Cancelled);
-            }
             let cfg = Config::parse(ctx.config())?;
             let on_alert = cfg.on_alert;
             let mut files = Vec::new();
@@ -504,18 +488,17 @@ impl Block for MonitorDrift {
                 .map(|(name, _)| format!("drift.{name}"))
                 .collect();
             match on_alert {
-                _ if alerts.is_empty() => Ok(BlockOutcome::Produced(outputs)),
-                OnAlert::Continue => Ok(BlockOutcome::Produced(outputs)),
-                OnAlert::Fail => Err(Error::Validation(
+                OnAlert::Fail if !alerts.is_empty() => Err(Error::Validation(
                     alerts
                         .into_iter()
                         .map(|p| ValidationError::new(p, "drift alert"))
                         .collect(),
                 )),
-                OnAlert::Skip => Ok(BlockOutcome::Skipped {
+                OnAlert::Skip if !alerts.is_empty() => Ok(BlockOutcome::Skipped {
                     reason: format!("drift alert: {}", alerts.join(", ")),
                     outputs,
                 }),
+                _ => Ok(BlockOutcome::Produced(outputs)),
             }
         })
     }

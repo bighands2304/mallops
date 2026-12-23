@@ -57,13 +57,14 @@ After the YAML is parsed, **all** errors are reported at once. See [common error
 ## `mallops run`
 
 ```bash
-mallops run [--jobs N] [--no-cache]
+mallops run [--jobs N] [--no-cache] [--metrics-file PATH]
 ```
 
 | Option | Default | Meaning |
 |---|---|---|
 | `--jobs N` | number of CPUs | blocks running at the same time |
 | `--no-cache` | off | re-run every block, ignoring and not updating the cache |
+| `--metrics-file PATH` | none | at the end of the run, success or not, write metrics in the Prometheus text format to `PATH` <!-- md:since 0.3.0 --> |
 
 It prints one line per block and a summary:
 
@@ -73,6 +74,28 @@ raw succeeded 47ms
 score succeeded 17ms
 run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 cancelled
 ```
+
+- **Metrics** <!-- md:since 0.3.0 -->: `--metrics-file` writes the file atomically (temporary file in the same
+  directory, then rename), for the node_exporter textfile collector. Gauges: `mallops_run_duration_seconds`,
+  `mallops_run_success`, `mallops_run_last_timestamp_seconds`, `mallops_run_nodes{status}` (cached nodes count as
+  `cached`), `mallops_run_node_duration_seconds{node}` and `mallops_run_node_cached{node}`, all labelled with
+  `pipeline`. Labels never carry `with:` values, data or errors.
+
+  ```bash
+  mallops run --metrics-file /var/lib/node_exporter/textfile/mallops.prom
+  node_exporter --collector.textfile.directory=/var/lib/node_exporter/textfile
+  ```
+
+  - The file name must end in `.prom` (node_exporter ignores other files), and each pipeline needs its own file,
+    because every run overwrites `PATH`.
+  - The file is written when the run ends, whether it succeeds, fails or is cancelled by a first Ctrl-C
+    (`mallops_run_success 0`, cancelled nodes counted). A second Ctrl-C quits at once with exit code 130 and
+    writes nothing.
+  - Errors before the run starts (invalid YAML, backend or store errors) leave the file untouched, so a stale
+    `mallops_run_success 1` can stay exposed: alert on the age of `mallops_run_last_timestamp_seconds`.
+  - `mallops_run_success` only says that no node failed or was cancelled. The file is written before
+    `runs/latest.json` and `register:`, so if one of those fails the exit code is `1` while the metric stays `1`.
+  - A failure to write the file is a warning on stderr and does not change the exit code.
 
 - **Last successful run.** Only a run where every block succeeded (none skipped) becomes the run that `mallops serve`
   uses. Otherwise the CLI prints `latest.json not updated: <N> skipped` and the previous package stays in place.

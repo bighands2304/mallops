@@ -661,6 +661,152 @@ async fn write_config(
     Ok(())
 }
 
+/// One node of the run, as the metrics see it.
+struct NodeMetric<'a> {
+    id: &'a str,
+    status: Status,
+    cached: bool,
+    seconds: f64,
+}
+
+/// Escapes a label value for the Prometheus text format.
+fn escape_label(v: &str) -> String {
+    v.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+/// A gauge: its `# HELP` and `# TYPE` lines, then one `(labels, value)` sample per item.
+fn gauge(o: &mut String, name: &str, help: &str, samples: Vec<(String, String)>) {
+    use std::fmt::Write as _;
+    let _ = writeln!(o, "# HELP {name} {help}\n# TYPE {name} gauge");
+    for (labels, value) in samples {
+        let _ = writeln!(o, "{name}{{{labels}}} {value}");
+    }
+}
+
+/// Prometheus text exposition of a finished run (node-exporter textfile collector). Labels come
+/// from closed sets: validated node ids, `Status::as_str` and the escaped pipeline name.
+fn metrics_text(
+    pipeline: &str,
+    seconds: f64,
+    success: bool,
+    timestamp: u64,
+    nodes: &[NodeMetric<'_>],
+) -> String {
+    let p = format!("pipeline=\"{}\"", escape_label(pipeline));
+    let one = |v: String| vec![(p.clone(), v)];
+    let per_node = |f: &dyn Fn(&NodeMetric<'_>) -> String| {
+        nodes
+            .iter()
+            .map(|n| (format!("{p},node=\"{}\"", n.id), f(n)))
+            .collect()
+    };
+    let state = |n: &NodeMetric<'_>| {
+        if n.cached && n.status == Status::Succeeded {
+            "cached"
+        } else {
+            n.status.as_str()
+        }
+    };
+    let by_status = ["succeeded", "failed", "skipped", "cancelled", "cached"]
+        .map(|s| {
+            let count = nodes.iter().filter(|n| state(n) == s).count();
+            (format!("{p},status=\"{s}\""), count.to_string())
+        })
+        .to_vec();
+    let mut o = String::new();
+    let o = &mut o;
+    gauge(
+        o,
+        "mallops_run_duration_seconds",
+        "Wall-clock duration of the run.",
+        one(seconds.to_string()),
+    );
+    gauge(
+        o,
+        "mallops_run_success",
+        "1 if no node failed or was cancelled, else 0.",
+        one(u8::from(success).to_string()),
+    );
+    gauge(
+        o,
+        "mallops_run_last_timestamp_seconds",
+        "Unix time at which the run ended.",
+        one(timestamp.to_string()),
+    );
+    gauge(
+        o,
+        "mallops_run_nodes",
+        "Nodes of the run by status (cached ones apart).",
+        by_status,
+    );
+    gauge(
+        o,
+        "mallops_run_node_duration_seconds",
+        "Duration of a node.",
+        per_node(&|n| n.seconds.to_string()),
+    );
+    gauge(
+        o,
+        "mallops_run_node_cached",
+        "1 if the node was served from the cache, else 0.",
+        per_node(&|n| u8::from(n.cached).to_string()),
+    );
+    std::mem::take(o)
+}
+
+/// Writes `text` to `path` atomically: a temporary file in the same directory, then a rename.
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    if path.file_name().is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no file name in path",
+        ));
+    }
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
+    let res = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Writes the metrics file of a finished run; a failure is a warning, never a run failure.
+fn write_metrics(
+    path: &Path,
+    pipeline: &ValidatedPipeline,
+    summary: &RunSummary,
+    elapsed: std::time::Duration,
+) {
+    let nodes: Vec<NodeMetric<'_>> = pipeline
+        .nodes()
+        .iter()
+        .filter_map(|n| {
+            let ns = summary.nodes.get(&n.id)?;
+            Some(NodeMetric {
+                id: &n.id,
+                status: ns.status,
+                cached: ns.cached,
+                seconds: ns.duration.as_secs_f64(),
+            })
+        })
+        .collect();
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let text = metrics_text(
+        &pipeline.config().name,
+        elapsed.as_secs_f64(),
+        summary.is_success(),
+        timestamp,
+        &nodes,
+    );
+    if let Err(e) = write_atomic(path, &text) {
+        eprintln!("warning: cannot write metrics file {}: {e}", path.display());
+    }
+}
+
 /// Executes the batch DAG of `file`, prints a summary and records `runs/latest.json` when every
 /// node succeeds. `run_id` replaces the generated id; with `cancel_on_stdin_close` EOF on stdin
 /// cancels the run like Ctrl-C.
@@ -668,9 +814,12 @@ pub(crate) fn run(
     file: &Path,
     jobs: Option<usize>,
     no_cache: bool,
+    metrics_file: Option<&Path>,
     run_id: Option<RunId>,
     cancel_on_stdin_close: bool,
 ) -> anyhow::Result<()> {
+    // Absolute now: the process enters the pipeline directory below.
+    let metrics_file = metrics_file.map(std::path::absolute).transpose()?;
     // The file is read once: the validated config feeds the run, a second parse that leaves
     // `${env:…}` unresolved feeds `config.json` and the MLflow params; only the `${env:…}` values
     // used in `with:` (non-secret by contract) are recorded, never `${secret:…}`.
@@ -751,7 +900,11 @@ pub(crate) fn run(
             std::process::exit(130);
         }
     });
+    let started = std::time::Instant::now();
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;
+    if let Some(path) = &metrics_file {
+        write_metrics(path, &pipeline, &summary, started.elapsed());
+    }
 
     // Every status gets a config.json; a failed write never fails the run.
     if let Err(e) = rt.block_on(write_config(&*store, &raw, &env, &summary)) {
@@ -843,6 +996,59 @@ pub(crate) fn verify(file: &Path, id: &str) -> anyhow::Result<()> {
 
 #[cfg(test)]
 mod tests {
+
+    fn node(id: &'static str, status: Status, cached: bool, seconds: f64) -> NodeMetric<'static> {
+        NodeMetric {
+            id,
+            status,
+            cached,
+            seconds,
+        }
+    }
+
+    #[test]
+    fn metrics_text_is_exactly_the_exposition() {
+        let nodes = [
+            node("a", Status::Succeeded, true, 0.0),
+            node("b", Status::Failed, false, 2.5),
+            node("c", Status::Skipped, false, 0.0),
+            node("d", Status::Cancelled, false, 1.0),
+            node("e", Status::Succeeded, false, 3.0),
+        ];
+        let text = metrics_text("p\\\"\nq", 7.25, false, 1700000000, &nodes);
+        let expected = r#"# HELP mallops_run_duration_seconds Wall-clock duration of the run.
+# TYPE mallops_run_duration_seconds gauge
+mallops_run_duration_seconds{pipeline="p\\\"\nq"} 7.25
+# HELP mallops_run_success 1 if no node failed or was cancelled, else 0.
+# TYPE mallops_run_success gauge
+mallops_run_success{pipeline="p\\\"\nq"} 0
+# HELP mallops_run_last_timestamp_seconds Unix time at which the run ended.
+# TYPE mallops_run_last_timestamp_seconds gauge
+mallops_run_last_timestamp_seconds{pipeline="p\\\"\nq"} 1700000000
+# HELP mallops_run_nodes Nodes of the run by status (cached ones apart).
+# TYPE mallops_run_nodes gauge
+mallops_run_nodes{pipeline="p\\\"\nq",status="succeeded"} 1
+mallops_run_nodes{pipeline="p\\\"\nq",status="failed"} 1
+mallops_run_nodes{pipeline="p\\\"\nq",status="skipped"} 1
+mallops_run_nodes{pipeline="p\\\"\nq",status="cancelled"} 1
+mallops_run_nodes{pipeline="p\\\"\nq",status="cached"} 1
+# HELP mallops_run_node_duration_seconds Duration of a node.
+# TYPE mallops_run_node_duration_seconds gauge
+mallops_run_node_duration_seconds{pipeline="p\\\"\nq",node="a"} 0
+mallops_run_node_duration_seconds{pipeline="p\\\"\nq",node="b"} 2.5
+mallops_run_node_duration_seconds{pipeline="p\\\"\nq",node="c"} 0
+mallops_run_node_duration_seconds{pipeline="p\\\"\nq",node="d"} 1
+mallops_run_node_duration_seconds{pipeline="p\\\"\nq",node="e"} 3
+# HELP mallops_run_node_cached 1 if the node was served from the cache, else 0.
+# TYPE mallops_run_node_cached gauge
+mallops_run_node_cached{pipeline="p\\\"\nq",node="a"} 1
+mallops_run_node_cached{pipeline="p\\\"\nq",node="b"} 0
+mallops_run_node_cached{pipeline="p\\\"\nq",node="c"} 0
+mallops_run_node_cached{pipeline="p\\\"\nq",node="d"} 0
+mallops_run_node_cached{pipeline="p\\\"\nq",node="e"} 0
+"#;
+        assert_eq!(text, expected);
+    }
     use super::*;
 
     #[test]

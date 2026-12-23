@@ -55,6 +55,10 @@ enum Cmd {
         /// Bypass the cache.
         #[arg(long)]
         no_cache: bool,
+        /// Write run metrics to PATH in the Prometheus text format (for the node_exporter
+        /// textfile collector), at the end of the run, whether it succeeds or not.
+        #[arg(long, value_name = "PATH")]
+        metrics_file: Option<PathBuf>,
         /// Id of the run instead of a new one (`mallops api` knows it before the run starts).
         #[arg(long, hide = true)]
         run_id: Option<RunId>,
@@ -245,9 +249,17 @@ fn main() -> ExitCode {
         Cmd::Run {
             jobs,
             no_cache,
+            metrics_file,
             run_id,
             cancel_on_stdin_close,
-        } => run::run(&cli.file, jobs, no_cache, run_id, cancel_on_stdin_close),
+        } => run::run(
+            &cli.file,
+            jobs,
+            no_cache,
+            metrics_file.as_deref(),
+            run_id,
+            cancel_on_stdin_close,
+        ),
         Cmd::Serve(args) => serve::serve(&cli.file, &args),
         Cmd::Api(args) => api::api(&cli.file, &args),
         Cmd::Graph { format } => inspect::graph(&cli.file, format),

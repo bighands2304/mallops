@@ -1964,7 +1964,7 @@ mallops<span class="w"> </span>validate<span class="w"> </span>--json
 <p>Checks YAML syntax, block wiring, every <code>with:</code>, <code>serve:</code>, <code>register:</code>, and the store and lineage settings.
 After the YAML is parsed, <strong>all</strong> errors are reported at once. See <a href="../../guides/pipeline-yaml/#common-errors">common errors</a>.</p>
 <h2 id="mallops-run"><code>mallops run</code><a class="headerlink" href="#mallops-run" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w"> </span><span class="o">[</span>--jobs<span class="w"> </span>N<span class="o">]</span><span class="w"> </span><span class="o">[</span>--no-cache<span class="o">]</span>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w"> </span><span class="o">[</span>--jobs<span class="w"> </span>N<span class="o">]</span><span class="w"> </span><span class="o">[</span>--no-cache<span class="o">]</span><span class="w"> </span><span class="o">[</span>--metrics-file<span class="w"> </span>PATH<span class="o">]</span>
 </code></pre></div>
 <table>
 <thead>
@@ -1985,6 +1985,11 @@ After the YAML is parsed, <strong>all</strong> errors are reported at once. See 
 <td>off</td>
 <td>re-run every block, ignoring and not updating the cache</td>
 </tr>
+<tr>
+<td><code>--metrics-file PATH</code></td>
+<td>none</td>
+<td>at the end of the run, success or not, write metrics in the Prometheus text format to <code>PATH</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+</tr>
 </tbody>
 </table>
 <p>It prints one line per block and a summary:</p>
@@ -1994,8 +1999,32 @@ score succeeded 17ms
 run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 cancelled
 </code></pre></div>
 <ul>
-<li><strong>Last successful run.</strong> Only a run where every block succeeded (none skipped) becomes the run that <code>mallops serve</code>
-  uses. Otherwise the CLI prints <code>latest.json not updated: &lt;N&gt; skipped</code> and the previous package stays in place.</li>
+<li><strong>Metrics</strong> <span class="md-badge md-badge--new">New in v0.3.0</span>: <code>--metrics-file</code> writes the file atomically (temporary file in the same
+  directory, then rename), for the node_exporter textfile collector. Gauges: <code>mallops_run_duration_seconds</code>,
+  <code>mallops_run_success</code>, <code>mallops_run_last_timestamp_seconds</code>, <code>mallops_run_nodes{status}</code> (cached nodes count as
+  <code>cached</code>), <code>mallops_run_node_duration_seconds{node}</code> and <code>mallops_run_node_cached{node}</code>, all labelled with
+  <code>pipeline</code>. Labels never carry <code>with:</code> values, data or errors.</li>
+</ul>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w"> </span>--metrics-file<span class="w"> </span>/var/lib/node_exporter/textfile/mallops.prom
+node_exporter<span class="w"> </span>--collector.textfile.directory<span class="o">=</span>/var/lib/node_exporter/textfile
+</code></pre></div>
+<ul>
+<li>The file name must end in <code>.prom</code> (node_exporter ignores other files), and each pipeline needs its own file,
+    because every run overwrites <code>PATH</code>.</li>
+<li>The file is written when the run ends, whether it succeeds, fails or is cancelled by a first Ctrl-C
+    (<code>mallops_run_success 0</code>, cancelled nodes counted). A second Ctrl-C quits at once with exit code 130 and
+    writes nothing.</li>
+<li>Errors before the run starts (invalid YAML, backend or store errors) leave the file untouched, so a stale
+    <code>mallops_run_success 1</code> can stay exposed: alert on the age of <code>mallops_run_last_timestamp_seconds</code>.</li>
+<li><code>mallops_run_success</code> only says that no node failed or was cancelled. The file is written before
+    <code>runs/latest.json</code> and <code>register:</code>, so if one of those fails the exit code is <code>1</code> while the metric stays <code>1</code>.</li>
+<li>
+<p>A failure to write the file is a warning on stderr and does not change the exit code.</p>
+</li>
+<li>
+<p><strong>Last successful run.</strong> Only a run where every block succeeded (none skipped) becomes the run that <code>mallops serve</code>
+  uses. Otherwise the CLI prints <code>latest.json not updated: &lt;N&gt; skipped</code> and the previous package stays in place.</p>
+</li>
 <li><strong>Registration</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: with <a href="../../guides/pipeline-yaml/#register"><code>register:</code></a>, the same condition
   adds the package to the model registry (<code>churn: registered version 3</code>).</li>
 <li><strong>Run record</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: every run saves its configuration in the store (<code>runs/&lt;run-id&gt;/config.json</code>),

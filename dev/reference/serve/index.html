@@ -847,6 +847,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#input-drift" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Input drift
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#updating-the-model-without-downtime" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1375,6 +1386,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../profile/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/monitor.profile
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../package/" class="md-nav__link">
         
   
@@ -1823,6 +1862,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#input-drift" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Input drift
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#updating-the-model-without-downtime" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1977,7 +2027,7 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 <td><code>--metrics-port PORT</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td></td>
 <td>none</td>
-<td>with <code>--transport grpc</code>: serve <code>GET /metrics</code> over HTTP on this port (<code>0</code> = any free port); an error with <code>http</code></td>
+<td>with <code>--transport grpc</code>: serve <code>GET /metrics</code> and <code>GET /monitor</code> over HTTP on this port (<code>0</code> = any free port); an error with <code>http</code></td>
 </tr>
 </tbody>
 </table>
@@ -2019,6 +2069,11 @@ The store must be persistent: <code>memory</code> is refused. Logs go to stderr 
 <tr>
 <td><code>GET /metrics</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td>Prometheus metrics (see <a href="#metrics">Metrics</a>)</td>
+<td>if <code>--auth-token-secret</code> is set</td>
+</tr>
+<tr>
+<td><code>GET /monitor</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>input drift (see <a href="#input-drift">Input drift</a>)</td>
 <td>if <code>--auth-token-secret</code> is set</td>
 </tr>
 </tbody>
@@ -2107,7 +2162,7 @@ grpc_health_probe<span class="w"> </span>-addr<span class="o">=</span><span clas
 (0.0.4, <code>text/plain; version=0.0.4</code>). It needs the same <code>Authorization: Bearer</code> token as <code>/predict</code> when
 <code>--auth-token-secret</code> is set (<code>401</code> with <code>WWW-Authenticate: Bearer</code> otherwise); <code>/health</code> and <code>/ready</code> stay open. A scrape
 is not counted as a <code>/predict</code> request and takes no concurrency slot. Over gRPC there is no HTTP port, so pass
-<code>--metrics-port PORT</code>: a second listener (same host, same token, same shutdown) serves only <code>/metrics</code>, and the
+<code>--metrics-port PORT</code>: a second listener (same host, same token, same shutdown) serves only <code>/metrics</code> and <code>/monitor</code>, and the
 startup prints <code>metrics on http://&lt;addr&gt;/metrics</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">scrape_configs</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">job_name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mallops</span>
@@ -2172,6 +2227,47 @@ disconnects before the response (the access logs skip them too). Keep this in mi
 <code>SIGHUP</code> that fails earlier (the model, stage or <code>latest.json</code> cannot be resolved) only prints a warning on stderr.
 <code>/metrics</code> answers <code>200</code> even when all concurrency slots are busy. At shutdown, a scrape still in progress on the
 <code>--metrics-port</code> listener may be cut.</p>
+<h2 id="input-drift">Input drift<a class="headerlink" href="#input-drift" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>The server can check that the values it receives still look like the training data. Profile the training data with
+<a href="../profile/"><code>std/monitor.profile</code></a> and bundle the profile in the package:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">inputs</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/monitor.profile</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">training.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">age</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_spend</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">pkg</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/package</span>
+<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">train.model</span><span class="p p-Indicator">,</span><span class="nt"> profile</span><span class="p">:</span><span class="w"> </span><span class="nv">inputs.profile</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
+<p>The server then counts the accepted <code>/predict</code> rows in consecutive windows of <code>window</code> rows, using the values as they
+are sent (before the transform). In each window, a column is out of range when more than <code>max_out</code> of the rows are
+outside the bounds of the profile. After <code>consecutive</code> such windows in a row the column is <strong>drifting</strong>; the first
+window back in range ends it. Both changes are logged at <code>WARN</code> (<code>input drift detected</code>, <code>input drift recovered</code>) with
+the package, the column, the share of the last window and the number of windows, never the values. One request logs at
+most one change per column.</p>
+<p><code>GET /monitor</code> shows the current state:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"package"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"window"</span><span class="p">:</span><span class="w"> </span><span class="mi">100</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"rows"</span><span class="p">:</span><span class="w"> </span><span class="mi">37</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"columns"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"age"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"out"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.02</span><span class="p">,</span><span class="w"> </span><span class="nt">"missing"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"consecutive"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"drifting"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<p><code>rows</code> counts the rows of the window being filled. <code>out</code> and <code>missing</code> are the shares of the last full window, <code>null</code>
+before the first one. It answers <code>404</code> if the package has no profile and <code>503</code> while the model loads.</p>
+<ul>
+<li>Only profile columns that are also inputs of the package are monitored.</li>
+<li>A missing, <code>null</code> or non-number value counts in <code>missing</code>, not as out of range.</li>
+<li>Rejected requests (<code>400</code>) are not counted. A package swap starts again from zero.</li>
+<li>Detection needs at least <code>window × consecutive</code> rows.</li>
+<li>A feature whose values all stay inside the bounds is not flagged, even if it varies less than before or is stuck on
+  one value.</li>
+<li>Windows per key and checks on the quality of the predictions are not available yet.</li>
+<li>Older versions of mallops refuse packages that contain a profile.</li>
+</ul>
 <h2 id="updating-the-model-without-downtime">Updating the model without downtime<a class="headerlink" href="#updating-the-model-without-downtime" title="Permanent link">&para;</a></h2>
 <p>On Unix, <code>SIGHUP</code> reloads the package <strong>without dropping requests</strong>:</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w">          </span><span class="c1"># new package (only a fully successful run replaces the served one)</span>

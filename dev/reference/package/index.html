@@ -13,7 +13,7 @@
         <link rel="canonical" href="https://bighands2304.github.io/mallops/dev/reference/package/">
       
       
-        <link rel="prev" href="../drift/">
+        <link rel="prev" href="../profile/">
       
       
         <link rel="next" href="../deploy/">
@@ -1198,6 +1198,34 @@
                 
   
   
+  
+  
+    <li class="md-nav__item">
+      <a href="../profile/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/monitor.profile
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
     
   
   
@@ -1683,7 +1711,7 @@
 
 <h1 id="stdpackage"><code>std/package</code><a class="headerlink" href="#stdpackage" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>package</code></span></p>
-<p>Bundles the trained model with its preprocessing and metrics into one self-contained <strong>package</strong>: what
+<p>Bundles the trained model with its preprocessing, metrics and input profile into one self-contained <strong>package</strong>: what
 <a href="../serve/"><code>mallops serve</code></a>, <a href="../predict-batch/"><code>std/predict.batch</code></a> and the <a href="../models/">model registry</a> use.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">package</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/package</span>
@@ -1691,6 +1719,7 @@
 <span class="w">    </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">model.model</span>
 <span class="w">    </span><span class="nt">preprocess</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">features.transform</span><span class="w">   </span><span class="c1"># optional</span>
 <span class="w">    </span><span class="nt">metrics</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">eval.metrics</span><span class="w">            </span><span class="c1"># optional</span>
+<span class="w">    </span><span class="nt">profile</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">inputs.profile</span><span class="w">          </span><span class="c1"># optional</span>
 </code></pre></div>
 <p>No <code>with:</code> settings. Output: <code>package</code>, a folder artifact.</p>
 <ul>
@@ -1698,6 +1727,8 @@
   preprocessing as training.</li>
 <li><strong>Include <code>metrics</code></strong> to stop at a failed quality gate: if <code>eval.metrics</code> records a failed gate, <code>std/package</code> is
   skipped and the previously served package stays. It is also needed by <a href="../evaluate/#compare-with-production"><code>gate.baseline</code></a>.</li>
+<li><strong>Include <code>profile</code></strong>, from <a href="../profile/"><code>std/monitor.profile</code></a>, to keep the expected ranges of the input columns
+  with the model. <span class="md-badge md-badge--new">New in v0.3.0</span> An older mallops rejects a package that has one.</li>
 <li>The model must have a flavor.</li>
 <li>If the model expects columns that the preprocessing does not produce (or with another type), the block fails now
   instead of at serving time.</li>
@@ -1707,6 +1738,7 @@
 model/        the model files
 transform/    the preprocessing (if any)
 metrics/      the metrics (if any)
+profile/      profile.json, the input profile (if any)
 </code></pre></div>
 <p><code>package.json</code> records the flavor, the input and output columns, and the id and manifest of each part, so the package
 works even after the original artifacts are deleted:</p>
@@ -1719,7 +1751,8 @@ works even after the original artifacts are deleted:</p>
 <span class="w">  </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"model"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"..."</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">},</span>
 <span class="w">  </span><span class="nt">"transform"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transform"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"..."</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">},</span>
-<span class="w">  </span><span class="nt">"metrics"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"metrics"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"..."</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="nt">"metrics"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"metrics"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"..."</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"profile"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"profile"</span><span class="p">,</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"..."</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
 <p>The input columns are the raw columns of the preprocessing, without the target.</p>
@@ -1767,7 +1800,7 @@ It does <strong>not</strong> decide whether a code-executing flavor may be loade
       <nav class="md-footer__inner md-grid" aria-label="Footer" >
         
           
-          <a href="../drift/" class="md-footer__link md-footer__link--prev" aria-label="Previous: std/monitor.drift">
+          <a href="../profile/" class="md-footer__link md-footer__link--prev" aria-label="Previous: std/monitor.profile">
             <div class="md-footer__button md-icon">
               
               <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
@@ -1777,7 +1810,7 @@ It does <strong>not</strong> decide whether a code-executing flavor may be loade
                 Previous
               </span>
               <div class="md-ellipsis">
-                std/monitor.drift
+                std/monitor.profile
               </div>
             </div>
           </a>

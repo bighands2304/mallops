@@ -661,6 +661,206 @@ async fn write_config(
     Ok(())
 }
 
+/// One node of the run, as the metrics see it.
+struct NodeMetric<'a> {
+    id: &'a str,
+    status: Status,
+    cached: bool,
+    seconds: f64,
+}
+
+/// Escapes a label value for the Prometheus text format.
+fn escape_label(v: &str) -> String {
+    v.replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('\n', "\\n")
+}
+
+/// `# HELP` and `# TYPE` lines of a gauge.
+fn head(o: &mut String, name: &str, help: &str) {
+    use std::fmt::Write as _;
+    let _ = writeln!(o, "# HELP {name} {help}\n# TYPE {name} gauge");
+}
+
+/// Prometheus text exposition of a finished run (node-exporter textfile collector). Labels come
+/// from closed sets: validated node ids, `Status::as_str` and the escaped pipeline name.
+fn metrics_text(
+    pipeline: &str,
+    seconds: f64,
+    success: bool,
+    timestamp: u64,
+    nodes: &[NodeMetric<'_>],
+) -> String {
+    use std::fmt::Write as _;
+    let p = escape_label(pipeline);
+    let mut o = String::new();
+    head(
+        &mut o,
+        "mallops_run_duration_seconds",
+        "Wall-clock duration of the run.",
+    );
+    let _ = writeln!(
+        o,
+        "mallops_run_duration_seconds{{pipeline=\"{p}\"}} {seconds}"
+    );
+    head(
+        &mut o,
+        "mallops_run_success",
+        "1 if no node failed or was cancelled, else 0.",
+    );
+    let _ = writeln!(
+        o,
+        "mallops_run_success{{pipeline=\"{p}\"}} {}",
+        u8::from(success)
+    );
+    head(
+        &mut o,
+        "mallops_run_last_timestamp_seconds",
+        "Unix time at which the run ended.",
+    );
+    let _ = writeln!(
+        o,
+        "mallops_run_last_timestamp_seconds{{pipeline=\"{p}\"}} {timestamp}"
+    );
+    head(
+        &mut o,
+        "mallops_run_nodes",
+        "Nodes of the run by status (cached ones apart).",
+    );
+    for label in ["succeeded", "failed", "skipped", "cancelled", "cached"] {
+        let n = nodes
+            .iter()
+            .filter(|n| {
+                if n.status == Status::Succeeded && n.cached {
+                    label == "cached"
+                } else {
+                    n.status.as_str() == label
+                }
+            })
+            .count();
+        let _ = writeln!(
+            o,
+            "mallops_run_nodes{{pipeline=\"{p}\",status=\"{label}\"}} {n}"
+        );
+    }
+    head(
+        &mut o,
+        "mallops_run_node_duration_seconds",
+        "Duration of a node.",
+    );
+    for n in nodes {
+        let _ = writeln!(
+            o,
+            "mallops_run_node_duration_seconds{{pipeline=\"{p}\",node=\"{}\"}} {}",
+            n.id, n.seconds
+        );
+    }
+    head(
+        &mut o,
+        "mallops_run_node_cached",
+        "1 if the node was served from the cache, else 0.",
+    );
+    for n in nodes {
+        let _ = writeln!(
+            o,
+            "mallops_run_node_cached{{pipeline=\"{p}\",node=\"{}\"}} {}",
+            n.id,
+            u8::from(n.cached)
+        );
+    }
+    o
+}
+
+#[cfg(test)]
+mod metrics_tests {
+    use super::*;
+
+    #[test]
+    fn pipeline_label_is_escaped() {
+        let text = metrics_text("a\\b\"c\nd", 1.5, false, 7, &[]);
+        assert!(
+            text.contains(r#"mallops_run_success{pipeline="a\\b\"c\nd"} 0"#),
+            "{text}"
+        );
+        assert!(text.contains("# TYPE mallops_run_nodes gauge"), "{text}");
+    }
+
+    #[test]
+    fn counts_cached_apart_and_one_line_per_node() {
+        let nodes = [
+            NodeMetric {
+                id: "a",
+                status: Status::Succeeded,
+                cached: true,
+                seconds: 0.0,
+            },
+            NodeMetric {
+                id: "b",
+                status: Status::Failed,
+                cached: false,
+                seconds: 2.0,
+            },
+        ];
+        let text = metrics_text("p", 3.0, false, 7, &nodes);
+        assert!(text.contains(r#"mallops_run_nodes{pipeline="p",status="cached"} 1"#));
+        assert!(text.contains(r#"mallops_run_nodes{pipeline="p",status="succeeded"} 0"#));
+        assert!(text.contains(r#"mallops_run_nodes{pipeline="p",status="failed"} 1"#));
+        assert!(text.contains(r#"mallops_run_node_cached{pipeline="p",node="a"} 1"#));
+        assert!(text.contains(r#"mallops_run_node_duration_seconds{pipeline="p",node="b"} 2"#));
+    }
+}
+
+/// Writes `text` to `path` atomically: a temporary file in the same directory, then a rename.
+fn write_atomic(path: &Path, text: &str) -> std::io::Result<()> {
+    let name = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "no file name in path")
+    })?;
+    let mut tmp_name = std::ffi::OsString::from(".");
+    tmp_name.push(name);
+    tmp_name.push(format!(".{}.tmp", std::process::id()));
+    let tmp = path.with_file_name(tmp_name);
+    let res = std::fs::write(&tmp, text).and_then(|()| std::fs::rename(&tmp, path));
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
+}
+
+/// Writes the metrics file of a finished run; a failure is a warning, never a run failure.
+fn write_metrics(
+    path: &Path,
+    pipeline: &ValidatedPipeline,
+    summary: &RunSummary,
+    elapsed: std::time::Duration,
+) {
+    let nodes: Vec<NodeMetric<'_>> = pipeline
+        .nodes()
+        .iter()
+        .filter_map(|n| {
+            let ns = summary.nodes.get(&n.id)?;
+            Some(NodeMetric {
+                id: &n.id,
+                status: ns.status,
+                cached: ns.cached,
+                seconds: ns.duration.as_secs_f64(),
+            })
+        })
+        .collect();
+    let timestamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let text = metrics_text(
+        &pipeline.config().name,
+        elapsed.as_secs_f64(),
+        summary.is_success(),
+        timestamp,
+        &nodes,
+    );
+    if let Err(e) = write_atomic(path, &text) {
+        eprintln!("warning: cannot write metrics file {}: {e}", path.display());
+    }
+}
+
 /// Executes the batch DAG of `file`, prints a summary and records `runs/latest.json` when every
 /// node succeeds. `run_id` replaces the generated id; with `cancel_on_stdin_close` EOF on stdin
 /// cancels the run like Ctrl-C.
@@ -668,9 +868,12 @@ pub(crate) fn run(
     file: &Path,
     jobs: Option<usize>,
     no_cache: bool,
+    metrics_file: Option<&Path>,
     run_id: Option<RunId>,
     cancel_on_stdin_close: bool,
 ) -> anyhow::Result<()> {
+    // Absolute now: the process enters the pipeline directory below.
+    let metrics_file = metrics_file.map(std::path::absolute).transpose()?;
     // The file is read once: the validated config feeds the run, a second parse that leaves
     // `${env:…}` unresolved feeds `config.json` and the MLflow params; only the `${env:…}` values
     // used in `with:` (non-secret by contract) are recorded, never `${secret:…}`.
@@ -751,7 +954,11 @@ pub(crate) fn run(
             std::process::exit(130);
         }
     });
+    let started = std::time::Instant::now();
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;
+    if let Some(path) = &metrics_file {
+        write_metrics(path, &pipeline, &summary, started.elapsed());
+    }
 
     // Every status gets a config.json; a failed write never fails the run.
     if let Err(e) = rt.block_on(write_config(&*store, &raw, &env, &summary)) {

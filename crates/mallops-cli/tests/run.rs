@@ -641,3 +641,101 @@ fn validate_mlflow_does_not_need_the_secret() {
     let out = run_with_key(&wd, &["validate"], None);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
 }
+
+fn metric<'a>(text: &'a str, series: &str) -> Option<&'a str> {
+    text.lines()
+        .find_map(|l| l.strip_prefix(series).and_then(|r| r.strip_prefix(' ')))
+}
+
+fn no_temp_files(dir: &std::path::Path) {
+    let names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(names.iter().all(|n| !n.ends_with(".tmp")), "{names:?}");
+}
+
+#[test]
+fn run_metrics_file_on_success_and_cached_rerun() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", TWO_NODE_PIPELINE);
+    let out_dir = WorkDir::new();
+    let path = out_dir.path().join("m.prom");
+    let arg = path.to_str().unwrap();
+
+    let first = run_cli(wd.path(), &["run", "--metrics-file", arg]);
+    assert!(first.status.success(), "stderr: {}", stderr(&first));
+    let text = fs::read_to_string(&path).unwrap();
+    assert_eq!(
+        metric(&text, r#"mallops_run_success{pipeline="two-node"}"#),
+        Some("1")
+    );
+    for node in ["z", "a"] {
+        let d =
+            format!(r#"mallops_run_node_duration_seconds{{pipeline="two-node",node="{node}"}}"#);
+        assert!(metric(&text, &d).is_some(), "{text}");
+        let c = format!(r#"mallops_run_node_cached{{pipeline="two-node",node="{node}"}}"#);
+        assert_eq!(metric(&text, &c), Some("0"), "{text}");
+    }
+    assert_eq!(
+        metric(
+            &text,
+            r#"mallops_run_nodes{pipeline="two-node",status="succeeded"}"#
+        ),
+        Some("2")
+    );
+    no_temp_files(out_dir.path());
+
+    let second = run_cli(wd.path(), &["run", "--metrics-file", arg]);
+    assert!(second.status.success(), "stderr: {}", stderr(&second));
+    let text = fs::read_to_string(&path).unwrap();
+    for node in ["z", "a"] {
+        let c = format!(r#"mallops_run_node_cached{{pipeline="two-node",node="{node}"}}"#);
+        assert_eq!(metric(&text, &c), Some("1"), "{text}");
+    }
+    assert_eq!(
+        metric(
+            &text,
+            r#"mallops_run_nodes{pipeline="two-node",status="cached"}"#
+        ),
+        Some("2")
+    );
+    no_temp_files(out_dir.path());
+}
+
+#[test]
+fn run_metrics_file_is_written_when_the_run_fails() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: two-node
+blocks:
+  z:
+    use: core/noop
+    with:
+      fail: "boom"
+  a:
+    use: core/noop
+    in:
+      in: z.out
+"#,
+    );
+    // A relative path resolves against the invoking directory, not the pipeline's.
+    let failed = run_cli(wd.path(), &["run", "--metrics-file", "m.prom"]);
+    assert_eq!(failed.status.code(), Some(1), "stderr: {}", stderr(&failed));
+    let text = fs::read_to_string(wd.path().join("m.prom")).unwrap();
+    assert_eq!(
+        metric(&text, r#"mallops_run_success{pipeline="two-node"}"#),
+        Some("0")
+    );
+    assert_eq!(
+        metric(
+            &text,
+            r#"mallops_run_nodes{pipeline="two-node",status="failed"}"#
+        ),
+        Some("1")
+    );
+    assert!(!text.contains("boom"), "{text}");
+    no_temp_files(wd.path());
+}

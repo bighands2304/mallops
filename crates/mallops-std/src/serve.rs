@@ -26,6 +26,11 @@
 //!   Bearer token as `/predict` when set, but no timeout, concurrency permit or `/predict` count.
 //!   Labels come from closed sets only, never from request data. Over gRPC the endpoint is a separate
 //!   HTTP listener ([`Server::run_grpc_with_metrics`]).
+//! - `GET /monitor` → input drift of a package with a profile (see `docs/reference/serve.md`); same
+//!   token and listener as `/metrics`. `503` while no package is loaded, `404` without a profile.
+//!
+//! Input drift: the accepted `/predict` rows, before the transform, are counted in windows against
+//! the profile's bounds; a column that starts or stops drifting is logged at WARN.
 //!
 //! Dynamic batching ([`ServeOptions::max_batch_size`] > 1): `/predict` rows are queued and one
 //! task calls the predictor once per batch (flushed at `max_batch_size` rows or
@@ -66,10 +71,12 @@ use crate::FittedTransform;
 use crate::Package;
 use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry};
 
+mod drift;
 #[cfg(feature = "serve-grpc")]
 mod grpc;
 mod metrics;
 
+use drift::Drift;
 use metrics::Metrics;
 
 /// Options of [`Server::new`] and [`Server::load`].
@@ -88,7 +95,7 @@ pub struct ServeOptions {
     pub max_concurrency: usize,
     /// Allow flavors that execute code from the artifact (ADR-0007 D7).
     pub trust_unsafe_flavors: bool,
-    /// Bearer token required by `/predict` and `/metrics`; `None` disables auth.
+    /// Bearer token required by `/predict`, `/metrics` and `/monitor`; `None` disables auth.
     pub auth_token: Option<Secret>,
     /// Dynamic batching: most rows sent to the predictor in one call. `1` (default) disables it;
     /// `0` is rejected.
@@ -126,6 +133,8 @@ struct LoadedState {
     #[cfg(feature = "preprocess-tabular")]
     transform: Option<FittedTransform>,
     loaded: Box<dyn LoadedPredictor>,
+    /// `None` when the package has no input profile.
+    drift: Option<Drift>,
     _dir: tempfile::TempDir,
 }
 
@@ -147,6 +156,10 @@ impl LoadedState {
             .transpose()?;
         #[cfg(not(feature = "preprocess-tabular"))]
         pkg.ensure_no_transform(id)?;
+        let drift = pkg
+            .profile()
+            .map(|(_, d)| Drift::load(&d, pkg.io_schema()))
+            .transpose()?;
         let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
         Ok(Self {
             id: *id,
@@ -157,6 +170,7 @@ impl LoadedState {
             #[cfg(feature = "preprocess-tabular")]
             transform,
             loaded,
+            drift,
             _dir: dir,
         })
     }
@@ -439,8 +453,8 @@ impl Server {
         self.run_grpc_inner(listener, None, shutdown).await
     }
 
-    /// Like [`Server::run_grpc`], plus an HTTP listener that serves only `GET /metrics` (same
-    /// Bearer token as `Predict`, same shutdown).
+    /// Like [`Server::run_grpc`], plus an HTTP listener that serves only `GET /metrics` and
+    /// `GET /monitor` (same Bearer token as `Predict`, same shutdown).
     ///
     /// The metrics listener stops with the gRPC one, so a scrape in progress at shutdown may be cut.
     ///
@@ -587,10 +601,12 @@ fn deny((status, msg): Fail) -> Response {
     r
 }
 
-/// `GET /metrics` on its own router (no `/predict` limits), with the token check of `/predict`.
+/// `GET /metrics` and `GET /monitor` on their own router (no `/predict` limits), with the token
+/// check of `/predict`.
 fn metrics_router(handle: &ServeHandle, guard: &Arc<Guard>) -> Router {
     Router::new()
         .route("/metrics", get(scrape))
+        .route("/monitor", get(monitor))
         .with_state((handle.clone(), Arc::clone(guard)))
 }
 
@@ -617,6 +633,25 @@ async fn scrape(
             .render(package.as_ref().map(|(id, f)| (id.as_str(), *f))),
     )
         .into_response()
+}
+
+async fn monitor(
+    State((h, g)): State<(ServeHandle, Arc<Guard>)>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    let bearer = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if let Err(fail) = g.authorize(bearer) {
+        return deny(fail);
+    }
+    let Some(state) = h.current() else {
+        return error(StatusCode::SERVICE_UNAVAILABLE, "package not loaded");
+    };
+    match &state.drift {
+        Some(d) => axum::Json(d.report(&state.id)).into_response(),
+        None => error(StatusCode::NOT_FOUND, "the package has no input profile"),
+    }
 }
 
 impl Guard {
@@ -761,7 +796,13 @@ fn parse(state: &LoadedState, body: &[u8]) -> Result<(Vec<PredictInput>, bool), 
     if rows.is_empty() {
         return Ok((Vec::new(), single));
     }
-    Ok((state.inputs(rows)?, single))
+    // Compared here because `inputs` consumes the rows; counted only if they are accepted.
+    let flags = state.drift.as_ref().map(|d| (d, d.check(&rows)));
+    let inputs = state.inputs(rows)?;
+    if let Some((d, flags)) = flags {
+        drift::log(&state.id, &d.record(&flags));
+    }
+    Ok((inputs, single))
 }
 
 /// One predictor call; checks that it returns one output per input.
@@ -975,10 +1016,22 @@ mod tests {
         model: &Artifact,
         transform: Option<&Artifact>,
     ) -> ArtifactId {
+        package_with(store, model, transform, None).await
+    }
+
+    async fn package_with(
+        store: &Arc<dyn ArtifactStore>,
+        model: &Artifact,
+        transform: Option<&Artifact>,
+        profile: Option<&Artifact>,
+    ) -> ArtifactId {
         let wd = tempfile::tempdir().unwrap();
         let mut inputs = Inputs::new().with("model", model.clone());
         if let Some(t) = transform {
             inputs = inputs.with("preprocess", t.clone());
+        }
+        if let Some(p) = profile {
+            inputs = inputs.with("profile", p.clone());
         }
         let ctx = Context::new(
             RunId::new(),
@@ -2012,6 +2065,179 @@ mod tests {
         s.task.await.unwrap().unwrap();
     }
 
+    #[tokio::test]
+    async fn serve_http_monitor_without_profile() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let opts = ServeOptions {
+            auth_token: Some(Secret::new("s3cret")),
+            ..ServeOptions::default()
+        };
+        let ok = [("Authorization", "Bearer s3cret")];
+        let s = start(Server::new(opts).unwrap()).await;
+        let status =
+            async |headers: &[(&str, &str)]| call(s.addr, "GET", "/monitor", headers, "").await.0;
+        assert_eq!(status(&[]).await, 401);
+        assert_eq!(status(&ok).await, 503);
+        s.handle
+            .swap(store.as_ref(), &id, &predictors())
+            .await
+            .unwrap();
+        assert_eq!(status(&[]).await, 401);
+        assert_eq!(status(&ok).await, 404);
+        // the other routes are those of a server without the check
+        assert_eq!(post(s.addr, &ok, "{}").await, (200, json!({"answer": "A"})));
+        assert_eq!(health(s.addr).await["package"], json!(id));
+        assert_eq!(get(s.addr, "/ready").await.0, 200);
+        assert_eq!(call(s.addr, "GET", "/metrics", &ok, "").await.0, 200);
+        s.stop.send(()).unwrap();
+        s.task.await.unwrap().unwrap();
+    }
+
+    /// A package of a mock model with `profile` bundled.
+    async fn profiled_package(
+        store: &Arc<dyn ArtifactStore>,
+        answer: &str,
+        transform: Option<&Artifact>,
+        profile: &Artifact,
+    ) -> ArtifactId {
+        let m = Manifest::new(ArtifactKind::Model, "txt").with_flavor(MOCK);
+        let model = put(store, m, PayloadSource::Bytes(answer.as_bytes())).await;
+        package_with(store, &model, transform, Some(profile)).await
+    }
+
+    #[tokio::test]
+    async fn serve_http_swap_invalid_profile_keeps_old() {
+        let store = new_store();
+        let a = mock_package(&store, MOCK, "A").await;
+        let s = serve(&store, &a, ServeOptions::default()).await;
+        let invalid: [&[u8]; 2] = [
+            b"{}",
+            br#"{"schema_version":1,"method":"quantile","window":0,"consecutive":1,"max_out":0.0,"columns":{}}"#,
+        ];
+        for bytes in invalid {
+            let files = std::collections::BTreeMap::from([(
+                mallops_core::RelPath::parse("profile.json").unwrap(),
+                bytes,
+            )]);
+            let m = Manifest::new(ArtifactKind::Blob, "json")
+                .with_metadata_entry("role", json!("profile"));
+            let profile = put(&store, m, PayloadSource::Files(files)).await;
+            let id = profiled_package(&store, "B", None, &profile).await;
+            let r = s.handle.swap(store.as_ref(), &id, &predictors()).await;
+            assert!(
+                matches!(&r, Err(Error::Config(m)) if m.contains("invalid input profile")),
+                "{r:?}"
+            );
+        }
+        assert_eq!(health(s.addr).await["package"], json!(a));
+        assert_eq!(answer(s.addr, "{}").await, "A");
+        s.stop.send(()).unwrap();
+        s.task.await.unwrap().unwrap();
+    }
+
+    /// `/monitor` with a profile from `std/monitor.profile`.
+    #[cfg(feature = "monitor-profile")]
+    mod monitored {
+        use super::drift::tests::{profile, training};
+        use super::*;
+
+        async fn x_profile(store: &Arc<dyn ArtifactStore>) -> Artifact {
+            let config = json!({"window": 10, "consecutive": 1});
+            profile(store, &[("x", training())], config).await
+        }
+
+        async fn report(addr: SocketAddr) -> Value {
+            let (status, v) = get(addr, "/monitor").await;
+            assert_eq!(status, 200, "{v}");
+            v
+        }
+
+        #[tokio::test]
+        async fn serve_http_monitor_counts_rows_and_swap_resets() {
+            let store = new_store();
+            let p = x_profile(&store).await;
+            let a = profiled_package(&store, "A", None, &p).await;
+            let b = profiled_package(&store, "B", None, &p).await;
+            let s = serve(&store, &a, ServeOptions::default()).await;
+            assert_eq!(
+                report(s.addr).await,
+                json!({"package": a, "window": 10, "rows": 0, "columns": {
+                    "x": {"out": null, "missing": null, "consecutive": 0, "drifting": false}
+                }})
+            );
+            let rows = serde_json::to_string(&vec![json!({"x": -5}); 13]).unwrap();
+            assert_eq!(post(s.addr, &[], &rows).await.0, 200);
+            let v = report(s.addr).await;
+            assert_eq!(v["rows"], 3);
+            assert_eq!(
+                v["columns"]["x"],
+                json!({"out": 1.0, "missing": 0.0, "consecutive": 1, "drifting": true})
+            );
+            // not rows: not counted
+            for body in ["{", "1", "[1]", "[]"] {
+                post(s.addr, &[], body).await;
+            }
+            assert_eq!(report(s.addr).await["rows"], 3);
+
+            s.handle
+                .swap(store.as_ref(), &b, &predictors())
+                .await
+                .unwrap();
+            let v = report(s.addr).await;
+            assert_eq!(
+                (&v["package"], &v["rows"], &v["columns"]["x"]["drifting"]),
+                (&json!(b), &json!(0), &json!(false))
+            );
+            s.stop.send(()).unwrap();
+            s.task.await.unwrap().unwrap();
+        }
+
+        #[cfg(feature = "preprocess-tabular")]
+        #[tokio::test]
+        async fn serve_http_monitor_ignores_rejected_rows() {
+            let store = new_store();
+            let p = x_profile(&store).await;
+            let files = std::collections::BTreeMap::from([(
+                mallops_core::RelPath::parse(crate::TRANSFORM_FILE).unwrap(),
+                br#"{"v":1,"target":"y","input":[{"name":"x","type":"float64"}],"steps":[]}"#
+                    .as_slice(),
+            )]);
+            let m = Manifest::new(ArtifactKind::Transform, "json");
+            let t = put(&store, m, PayloadSource::Files(files)).await;
+            let id = profiled_package(&store, "A", Some(&t), &p).await;
+            let s = serve(&store, &id, ServeOptions::default()).await;
+            assert_eq!(post(s.addr, &[], r#"{"x": 1}"#).await.0, 200);
+            let (status, v) = post(s.addr, &[], r#"[{"x": 2}, {"x": "a"}]"#).await;
+            assert_eq!(status, 400, "{v}");
+            assert_eq!(report(s.addr).await["rows"], 1);
+            s.stop.send(()).unwrap();
+            s.task.await.unwrap().unwrap();
+        }
+
+        #[cfg(feature = "serve-grpc")]
+        #[tokio::test]
+        async fn serve_grpc_metrics_port_has_monitor() {
+            global_sink();
+            let store = new_store();
+            let p = x_profile(&store).await;
+            let id = profiled_package(&store, "A", None, &p).await;
+            let srv = Server::load(store.as_ref(), &id, &predictors(), ServeOptions::default())
+                .await
+                .unwrap();
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let m = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let maddr = m.local_addr().unwrap();
+            let (stop, rx) = oneshot::channel();
+            let task = tokio::spawn(srv.run_grpc_with_metrics(l, m, async {
+                let _ = rx.await;
+            }));
+            assert_eq!(report(maddr).await["package"], json!(id));
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        }
+    }
+
     #[cfg(feature = "serve-grpc")]
     mod grpc {
         use tonic::Code;
@@ -2150,7 +2376,9 @@ mod tests {
                 Code::Unauthenticated
             );
 
-            // only /metrics, with the same token
+            // only /metrics and /monitor, with the same token
+            assert_eq!(call(maddr, "GET", "/monitor", &[], "").await.0, 401);
+            assert_eq!(call(maddr, "GET", "/monitor", &ok, "").await.0, 404);
             assert_eq!(call(maddr, "GET", "/metrics", &[], "").await.0, 401);
             assert_eq!(call(maddr, "GET", "/health", &ok, "").await.0, 404);
             let (status, _, t) = call(maddr, "GET", "/metrics", &ok, "").await;

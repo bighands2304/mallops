@@ -57,7 +57,8 @@ pub(crate) fn ks_p_value(d: f64, n: usize, m: usize) -> f64 {
 
 /// Survival function of the Kolmogorov distribution.
 fn kolmogorov_sf(x: f64) -> f64 {
-    if x <= 0.0 {
+    // Below this `p` is 1, and `1 / x` could overflow.
+    if x <= 1e-10 {
         return 1.0;
     }
     // Each of the two equivalent series converges fast on one side of ~1.18.
@@ -198,6 +199,11 @@ mod tests {
         let d = ks_statistic(&a, &b);
         close(d, 0.375);
         close(ks_p_value(d, a.len(), b.len()), 0.559_559_710_195_263_6);
+        // current below reference: the difference is negative everywhere
+        assert_eq!(ks_statistic(&b, &a), d);
+        // ties on both sides at the same value
+        let t = [1.0, 1.0, 2.0];
+        assert_eq!(ks_statistic(&t, &t), 0.0);
         // ties
         let d = ks_statistic(&[1.0, 1.0, 2.0, 2.0, 3.0], &[1.0, 2.0, 2.0, 3.0, 3.0, 3.0]);
         close(d, 0.3);

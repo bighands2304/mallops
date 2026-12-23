@@ -12,9 +12,9 @@ drift:
   in: { reference: training.dataset, current: recent.dataset }
   with:
     columns: [age, plan, monthly_spend]
-    numeric: psi
-    categorical: psi
-    thresholds: { warn: 0.1, alert: 0.25 }
+    numeric: ks
+    categorical: chi2
+    thresholds: { warn: 0.05, alert: 0.01 }
     on_alert: fail
 ```
 
@@ -52,10 +52,16 @@ With many rows, `ks` and `chi2` flag even tiny differences: prefer `psi` for lar
 ## Output
 
 `metrics.json` holds numbers only, so it shows up with the other metrics of a run. `status` is `0` (ok), `1` (warn) or
-`2` (alert).
+`2` (alert). Each column has its statistic (`<col>.psi`, `<col>.ks` or `<col>.chi2`) and, for `ks` and `chi2`,
+`<col>.p_value`. For the run above:
 
 ```json
-{ "status": 2, "columns_warn": 0, "columns_alert": 1, "age.psi": 0.62, "plan.psi": 0.004 }
+{
+  "status": 2, "columns_warn": 0, "columns_alert": 1,
+  "age.ks": 0.41, "age.p_value": 0.00001,
+  "monthly_spend.ks": 0.03, "monthly_spend.p_value": 0.76,
+  "plan.chi2": 1.9, "plan.p_value": 0.39
+}
 ```
 
 `drift.json` has the detail per column. Neither file contains data values.
@@ -66,7 +72,8 @@ With many rows, `ks` and `chi2` flag even tiny differences: prefer `psi` for lar
   "status": "alert",
   "columns": {
     "age": { "method": "ks", "statistic": 0.41, "p_value": 0.00001, "status": "alert" },
-    "plan": { "method": "chi2", "statistic": 1.9, "p_value": 0.38, "status": "ok" }
+    "monthly_spend": { "method": "ks", "statistic": 0.03, "p_value": 0.76, "status": "ok" },
+    "plan": { "method": "chi2", "statistic": 1.9, "p_value": 0.39, "status": "ok" }
   }
 }
 ```
@@ -78,11 +85,13 @@ With `on_alert: fail` the error names the columns in alert (e.g. `drift.age`).
 - Groups come from `reference` only: quantiles for numbers (one group per value when there are at most `bins` distinct
   values), the reference categories for strings and booleans. Values never seen in `reference` form their own group
   where there is one group per value.
-- Empty groups count as a share of `0.0001` in PSI.
-- Nulls and `NaN` are a group of their own for `psi` and `chi2`. `ks` ignores them.
+- PSI floors the share of every group at `0.0001`, so an empty or tiny group does not make it infinite.
+- Nulls and `NaN` are a group of their own for `psi` and `chi2`.
+- `ks` ignores nulls: to catch a drift in nulls use `psi` or [`std/validate.tabular`](validate.md).
 
 ## Notes
 
 - Both datasets are loaded in memory.
-- A column missing from a dataset, or with different kinds of type in the two, is an error.
+- A column missing from a dataset, or with different kinds of type in the two, is an error. A date or timestamp
+  column must have the same type and unit in both; other time types are not supported.
 - A failed or skipped check is not cached.

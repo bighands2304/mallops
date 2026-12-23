@@ -10,7 +10,8 @@
     },
     { "numeric": "ks", "categorical": "chi2", "thresholds": { "warn": 0.05, "alert": 0.01 }, "on_alert": "skip" },
     { "columns": null, "thresholds": null, "on_alert": "continue" },
-    {}
+    {},
+    null
   ],
   "invalid": [
     { "numeric": "chi2" },

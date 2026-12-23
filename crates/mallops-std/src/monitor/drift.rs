@@ -83,6 +83,8 @@ const fn default_bins() -> usize {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+// `with:` may also be `null`.
+#[cfg_attr(feature = "schema", schemars(extend("type" = ["object", "null"])))]
 struct Config {
     /// Columns to compare; defaults to every column present in both datasets.
     columns: Option<Vec<String>>,
@@ -105,7 +107,8 @@ struct Config {
 
 impl Config {
     fn parse(config: &Value) -> Result<Self, Error> {
-        let cfg: Self = parse_config(config)?;
+        let empty = json!({});
+        let cfg: Self = parse_config(if config.is_null() { &empty } else { config })?;
         let err = |m: &str| Err(Error::Config(m.into()));
         if let Some(c) = &cfg.columns
             && (c.is_empty() || c.iter().collect::<BTreeSet<_>>().len() != c.len())
@@ -209,7 +212,7 @@ fn values(a: &ArrayRef, path: &str) -> Result<Values, Error> {
         )])
     };
     let dt = a.data_type();
-    if dt.is_numeric() || dt.is_temporal() {
+    if dt.is_numeric() || matches!(dt, DataType::Date32 | DataType::Timestamp(..)) {
         // ponytail: compared as f64, integers above 2^53 lose precision.
         let ints;
         let a = if dt.is_temporal() {
@@ -365,12 +368,21 @@ fn compare(
         }
         let path = format!("columns.{name}");
         let get = |port: &str, batch: &RecordBatch| {
-            let a = batch
+            batch
                 .column_by_name(&name)
-                .ok_or_else(|| invalid(&path, format!("column missing in `{port}`")))?;
-            values(a, &path)
+                .cloned()
+                .ok_or_else(|| invalid(&path, format!("column missing in `{port}`")))
         };
-        let column = match (get(REFERENCE, reference)?, get(CURRENT, current)?) {
+        let (r, c) = (get(REFERENCE, reference)?, get(CURRENT, current)?);
+        let (rt, ct) = (r.data_type(), c.data_type());
+        // Dates and timestamps are compared as raw numbers: the type and unit must match.
+        if (rt.is_temporal() || ct.is_temporal()) && rt != ct {
+            return Err(invalid(
+                path,
+                format!("type {rt} in `reference`, {ct} in `current`"),
+            ));
+        }
+        let column = match (values(&r, &path)?, values(&c, &path)?) {
             (Values::Num(r), Values::Num(c)) => numeric(cfg, &r, &c),
             (Values::Cat(r), Values::Cat(c)) => categorical(cfg, &r, &c),
             _ => {
@@ -444,6 +456,9 @@ impl Block for MonitorDrift {
             let on_alert = cfg.on_alert;
             let mut files = Vec::new();
             for port in [REFERENCE, CURRENT] {
+                if ctx.cancel().is_cancelled() {
+                    return Err(Error::Cancelled);
+                }
                 let dir = ctx
                     .store()
                     .fetch(&inputs.get(port)?.id(), &ctx.workdir().join(port))
@@ -511,8 +526,8 @@ mod tests {
     use std::sync::Arc;
 
     use arrow_array::{
-        BooleanArray, Float64Array, Int64Array, RecordBatchIterator, StringArray,
-        TimestampMillisecondArray,
+        BooleanArray, Date32Array, Date64Array, Float64Array, Int64Array, RecordBatchIterator,
+        StringArray, TimestampMillisecondArray, TimestampSecondArray,
     };
     use mallops_core::{
         ArtifactStore, BlockRegistry, CancelSource, MemoryStore, PipelineBuilder, RunSummary,
@@ -614,6 +629,74 @@ mod tests {
     }
 
     #[test]
+    fn binning_comes_from_reference_only() {
+        let ints = |v: Vec<i64>| one("x", Arc::new(Int64Array::from(v)) as ArrayRef);
+        let r = ints((1..=100).collect());
+        let c = ints((0..100).map(|i| i % 10 + 1).collect());
+        let got = run(&r, &c, json!({"bins": 2})).unwrap();
+        assert_eq!(got["x"].statistic, stats::psi(&[50, 50], &[100, 0]));
+
+        let text = |v: &[&str]| one("x", Arc::new(StringArray::from(v.to_vec())) as ArrayRef);
+        let got = run(
+            &text(&["a", "a", "b", "b"]),
+            &text(&["a", "b", "c", "d"]),
+            json!({}),
+        )
+        .unwrap();
+        // a, b, other, missing
+        assert_eq!(got["x"].statistic, stats::psi(&[2, 2, 0, 0], &[1, 1, 2, 0]));
+    }
+
+    /// `(reference, current)` moved just enough to warn with the default thresholds.
+    fn warn_pair() -> (RecordBatch, RecordBatch) {
+        let batch = |age: Vec<i64>, a: usize| {
+            let plan: Vec<&str> = (0..100).map(|i| if i < a { "a" } else { "b" }).collect();
+            RecordBatch::try_from_iter([
+                ("age", Arc::new(Int64Array::from(age)) as ArrayRef),
+                ("plan", Arc::new(StringArray::from(plan)) as _),
+            ])
+            .unwrap()
+        };
+        (
+            batch((0..100).collect(), 50),
+            batch((0..50).chain(0..20).chain(50..80).collect(), 66),
+        )
+    }
+
+    #[test]
+    fn warn_level_for_every_method() {
+        let (r, c) = warn_pair();
+        for cfg in [
+            json!({"bins": 2}),
+            json!({"numeric": "ks", "categorical": "chi2"}),
+        ] {
+            let got = run(&r, &c, cfg).unwrap();
+            assert!(got.values().all(|c| c.status == Level::Warn), "{got:?}");
+            let m = metrics(Level::Warn, &got);
+            assert_eq!((&m["status"], &m["columns_warn"]), (&json!(1), &json!(2)));
+            assert_eq!(m["columns_alert"], 0);
+        }
+    }
+
+    #[test]
+    fn temporal_types_must_match() {
+        let x = |a: ArrayRef| one("x", a);
+        let date = x(Arc::new(Date32Array::from(vec![1, 2])));
+        let ms = x(Arc::new(TimestampMillisecondArray::from(vec![1, 2])));
+        let s = x(Arc::new(TimestampSecondArray::from(vec![1, 2])));
+        let int = x(Arc::new(Int64Array::from(vec![1, 2])));
+        let date64 = x(Arc::new(Date64Array::from(vec![1, 2])));
+        assert!(run(&date, &date, json!({})).is_ok());
+        for (r, c) in [(&date, &ms), (&ms, &s), (&int, &ms), (&date64, &date64)] {
+            let got = run(r, c, json!({}));
+            assert!(
+                matches!(&got, Err(Error::Validation(e)) if e[0].path == "columns.x"),
+                "{got:?}"
+            );
+        }
+    }
+
+    #[test]
     fn column_errors_carry_a_path() {
         let ints = |name| one(name, Arc::new(Int64Array::from(vec![1, 2])) as ArrayRef);
         let text = one("x", Arc::new(StringArray::from(vec!["a", "b"])) as ArrayRef);
@@ -634,6 +717,7 @@ mod tests {
     fn config_validation() {
         let ok = |v: Value| Config::parse(&v).is_ok();
         assert!(ok(json!({})));
+        assert!(ok(Value::Null));
         assert!(ok(json!({"thresholds": {"warn": 0.2, "alert": 0.3}})));
         assert!(ok(json!({
             "numeric": "ks", "categorical": "chi2", "thresholds": {"warn": 0.1, "alert": 0.001}
@@ -696,12 +780,17 @@ mod tests {
     }
 
     async fn gate_run(shift: f64, cfg: Value) -> (RunSummary, Arc<MemoryStore>) {
+        gate_run_with(sample(1, 0.0, false), sample(2, shift, false), cfg).await
+    }
+
+    async fn gate_run_with(
+        reference: RecordBatch,
+        current: RecordBatch,
+        cfg: Value,
+    ) -> (RunSummary, Arc<MemoryStore>) {
         let dataset = |n| Port::new(n, ArtifactKind::Dataset).with_format("parquet");
         let mut reg = BlockRegistry::new();
-        for (id, data) in [
-            ("t/reference", sample(1, 0.0, false)),
-            ("t/current", sample(2, shift, false)),
-        ] {
+        for (id, data) in [("t/reference", reference), ("t/current", current)] {
             let spec = BlockSpec::new(id, "1", Stage::Ingest).with_output(dataset("out"));
             reg.register(Arc::new(Src(spec, data))).unwrap();
         }
@@ -783,5 +872,51 @@ mod tests {
         let (s, store) = gate_run(0.0, json!({"on_alert": "fail"})).await;
         assert_eq!(s.nodes["down"].status, Status::Succeeded);
         assert_eq!(report(&store, &s).await.0["status"], 0);
+    }
+
+    #[tokio::test]
+    async fn gate_ignores_warn() {
+        for on_alert in ["fail", "skip"] {
+            let (r, c) = warn_pair();
+            let (s, store) = gate_run_with(r, c, json!({"bins": 2, "on_alert": on_alert})).await;
+            assert_eq!(s.nodes["mon"].status, Status::Succeeded, "{on_alert}");
+            assert_eq!(s.nodes["down"].status, Status::Succeeded, "{on_alert}");
+            assert_eq!(report(&store, &s).await.0["status"], 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn p_value_metrics_are_readable() {
+        let cfg = json!({"numeric": "ks", "categorical": "chi2"});
+        let (s, store) = gate_run(8.0, cfg).await;
+        let (metrics, _) = report(&store, &s).await;
+        let keys = ["age.ks", "age.p_value", "plan.chi2", "plan.p_value"];
+        for key in keys {
+            assert!(metrics[key].is_number(), "{key}: {metrics}");
+        }
+        #[cfg(feature = "lineage-mlflow")]
+        {
+            let id = s.nodes["mon"].outputs["drift"];
+            let read = crate::read_metrics(store.as_ref(), &id).await.unwrap();
+            for key in keys {
+                assert!(read.iter().any(|(k, _)| k == key), "{key}: {read:?}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn data_values_never_leak() {
+        const SENTINEL: &str = "SENTINEL_DATA_VALUE";
+        let text = |v: &str| one("x", Arc::new(StringArray::from(vec![v; 100])) as ArrayRef);
+        for cfg in [json!({}), json!({"categorical": "chi2"})] {
+            let (s, store) = gate_run_with(text("a"), text(SENTINEL), cfg).await;
+            let (metrics, doc) = report(&store, &s).await;
+            assert_eq!(metrics["status"], 2);
+            assert!(!format!("{metrics}{doc}").contains(SENTINEL));
+        }
+        let cfg = json!({"on_alert": "fail"});
+        let (s, _) = gate_run_with(text(SENTINEL), text("b"), cfg).await;
+        assert_eq!(s.nodes["mon"].status, Status::Failed);
+        assert!(!format!("{:?}", s.nodes["mon"].error).contains(SENTINEL));
     }
 }

@@ -1145,7 +1145,10 @@ expression: "String::from_utf8(out.stdout).unwrap()"
           ]
         }
       },
-      "type": "object"
+      "type": [
+        "object",
+        "null"
+      ]
     }
   },
   {

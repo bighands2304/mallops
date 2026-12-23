@@ -336,3 +336,77 @@ fn serve_registry_model_e2e() {
     }
     assert!(swapped, "GET /health never reported the promoted package");
 }
+
+/// `--metrics-port` (issue #203): an error with http; with grpc a `/metrics`-only listener that
+/// asks for the same token; with http `/metrics` is on the main port.
+#[cfg(unix)]
+#[test]
+fn serve_metrics_endpoint_and_port() {
+    use std::io::{BufRead as _, BufReader};
+    use std::process::{Command, Stdio};
+
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv());
+    wd.write("mallops.yaml", PIPELINE);
+    let run = run_cli(wd.path(), &["run"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+
+    let out = run_cli(wd.path(), &["serve", "--metrics-port", "0"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("--metrics-port needs --transport grpc"),
+        "{}",
+        stderr(&out)
+    );
+
+    let get = |addr: &str, path: &str, auth: Option<&str>| {
+        let auth = auth.map_or(String::new(), |t| format!("Authorization: Bearer {t}\r\n"));
+        common::http(
+            addr,
+            &format!("GET {path} HTTP/1.1\r\nHost: x\r\n{auth}Connection: close\r\n\r\n"),
+        )
+    };
+
+    let (_http, id, addr) = common::spawn_serve(wd.path(), &[]);
+    let res = get(&addr, "/metrics", None);
+    assert!(res.starts_with("HTTP/1.1 200"), "GET /metrics is not 200");
+    assert!(res.contains(&format!("mallops_serve_package_info{{package=\"{id}\"")));
+
+    let mut child = common::Kill(
+        Command::new(env!("CARGO_BIN_EXE_mallops"))
+            .current_dir(wd.path())
+            .env("MALLOPS_SECRET_METRICS_TOKEN", "tok")
+            .args([
+                "serve",
+                "--port",
+                "0",
+                "--transport",
+                "grpc",
+                "--metrics-port",
+                "0",
+            ])
+            .args(["--auth-token-secret", "METRICS_TOKEN"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let (mut first, mut second) = (String::new(), String::new());
+    out.read_line(&mut first).unwrap();
+    out.read_line(&mut second).unwrap();
+    assert!(
+        first.starts_with(&format!("serving {id} on grpc://")),
+        "{first:?}"
+    );
+    let maddr = second
+        .trim()
+        .strip_prefix("metrics on http://")
+        .and_then(|r| r.strip_suffix("/metrics"))
+        .unwrap_or_else(|| panic!("stdout: {second:?}"));
+    assert!(get(maddr, "/metrics", None).starts_with("HTTP/1.1 401"));
+    let res = get(maddr, "/metrics", Some("tok"));
+    assert!(res.starts_with("HTTP/1.1 200"), "GET /metrics is not 200");
+    assert!(res.contains(&format!("mallops_serve_package_info{{package=\"{id}\"")));
+    assert!(get(maddr, "/health", Some("tok")).starts_with("HTTP/1.1 404"));
+}

@@ -1797,7 +1797,9 @@ handles TLS, limits and authentication. If it listens on any other address, also
 <span class="w">    </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
-<p><code>/health</code>, <code>/ready</code> and the gRPC health service do not require the token, so probes keep working.
+<p><code>/health</code>, <code>/ready</code> and the gRPC health service do not require the token, so probes keep working. <code>GET /metrics</code>
+(Prometheus) follows the token like <code>/predict</code>. With gRPC, <code>--metrics-port</code> opens a second, plain HTTP port that serves
+only <code>/metrics</code>: do not expose it either, and give your scraper the token.
 Request and response bodies are never logged.</p>
 <h2 id="reporting-a-vulnerability">Reporting a vulnerability<a class="headerlink" href="#reporting-a-vulnerability" title="Permanent link">&para;</a></h2>
 <p>See <a href="https://github.com/bighands2304/mallops/blob/dev/SECURITY.md"><code>SECURITY.md</code></a>.</p>

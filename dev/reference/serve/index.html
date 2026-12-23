@@ -836,6 +836,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Metrics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#updating-the-model-without-downtime" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1773,6 +1784,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Metrics
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#updating-the-model-without-downtime" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1923,6 +1945,12 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 <td>5</td>
 <td>how long to wait to fill a batch; must be below <code>--timeout</code></td>
 </tr>
+<tr>
+<td><code>--metrics-port PORT</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td></td>
+<td>none</td>
+<td>with <code>--transport grpc</code>: serve <code>GET /metrics</code> over HTTP on this port (<code>0</code> = any free port); an error with <code>http</code></td>
+</tr>
 </tbody>
 </table>
 <p><code>-f</code> / <code>--file</code> (default <code>mallops.yaml</code>) selects the pipeline file, which is always needed to find the store.
@@ -1959,6 +1987,11 @@ The store must be persistent: <code>memory</code> is refused. Logs go to stderr 
 <td><code>GET /ready</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
 <td>readiness: <code>503</code> while the model loads, then <code>200</code></td>
 <td>never</td>
+</tr>
+<tr>
+<td><code>GET /metrics</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>Prometheus metrics (see <a href="#metrics">Metrics</a>)</td>
+<td>if <code>--auth-token-secret</code> is set</td>
 </tr>
 </tbody>
 </table>
@@ -2040,6 +2073,77 @@ grpcurl<span class="w"> </span>-plaintext<span class="w"> </span>-import-path<sp
 grpc_health_probe<span class="w"> </span>-addr<span class="o">=</span><span class="m">127</span>.0.0.1:8080
 </code></pre></div>
 <p>gRPC clients usually refuse responses over 4 MiB: raise the client limit for large batches (<code>grpcurl -max-msg-sz</code>).</p>
+<h2 id="metrics">Metrics<a class="headerlink" href="#metrics" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p><code>GET /metrics</code> returns the <a href="https://prometheus.io/docs/instrumenting/exposition_formats/">Prometheus text format</a>
+(0.0.4, <code>text/plain; version=0.0.4</code>). It needs the same <code>Authorization: Bearer</code> token as <code>/predict</code> when
+<code>--auth-token-secret</code> is set (<code>401</code> with <code>WWW-Authenticate: Bearer</code> otherwise); <code>/health</code> and <code>/ready</code> stay open. A scrape
+is not counted as a <code>/predict</code> request and takes no concurrency slot. Over gRPC there is no HTTP port, so pass
+<code>--metrics-port PORT</code>: a second listener (same host, same token, same shutdown) serves only <code>/metrics</code>, and the
+startup prints <code>metrics on http://&lt;addr&gt;/metrics</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">scrape_configs</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">job_name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mallops</span>
+<span class="w">    </span><span class="nt">static_configs</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">targets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"127.0.0.1:8080"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># with gRPC: the --metrics-port address</span>
+<span class="w">    </span><span class="nt">authorization</span><span class="p">:</span><span class="w">                    </span><span class="c1"># only with --auth-token-secret</span>
+<span class="w">      </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Bearer</span>
+<span class="w">      </span><span class="nt">credentials_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/prometheus/mallops-token</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Metric</th>
+<th>Type</th>
+<th>Labels</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mallops_serve_requests_total</code></td>
+<td>counter</td>
+<td><code>route</code>, <code>status</code></td>
+<td>requests by route (<code>/predict</code> on HTTP, <code>Predict</code> on gRPC) and status (HTTP code, or gRPC code name such as <code>Ok</code>, <code>InvalidArgument</code>)</td>
+</tr>
+<tr>
+<td><code>mallops_serve_request_duration_seconds</code></td>
+<td>histogram</td>
+<td></td>
+<td>request duration; buckets 0.001 to 10 s</td>
+</tr>
+<tr>
+<td><code>mallops_serve_requests_in_flight</code></td>
+<td>gauge</td>
+<td></td>
+<td>requests being served</td>
+</tr>
+<tr>
+<td><code>mallops_serve_batch_size</code></td>
+<td>histogram</td>
+<td></td>
+<td>rows per predictor call; only with <code>--max-batch-size</code> above 1</td>
+</tr>
+<tr>
+<td><code>mallops_serve_package_info</code></td>
+<td>gauge</td>
+<td><code>package</code>, <code>flavor</code></td>
+<td>always <code>1</code>, only for the package being served</td>
+</tr>
+<tr>
+<td><code>mallops_serve_swaps_total</code></td>
+<td>counter</td>
+<td><code>result</code> (<code>ok</code>, <code>error</code>)</td>
+<td>package loads and hot swaps; a swap to the package already served is not counted</td>
+</tr>
+</tbody>
+</table>
+<p>Labels come from closed sets (plus the package id and flavor): never feature values, predictions, bodies or headers.
+Requests rejected before they run (<code>401</code>, <code>503</code>) are counted too. Not counted: on gRPC, calls that tonic rejects before
+the handler (<code>OUT_OF_RANGE</code> for an oversized message, the client's <code>grpc-timeout</code>), and any request whose client
+disconnects before the response (the access logs skip them too). Keep this in mind when computing error rates. <code>mallops_serve_swaps_total</code> counts only swaps that reached the load: a
+<code>SIGHUP</code> that fails earlier (the model, stage or <code>latest.json</code> cannot be resolved) only prints a warning on stderr.
+<code>/metrics</code> answers <code>200</code> even when all concurrency slots are busy. At shutdown, a scrape still in progress on the
+<code>--metrics-port</code> listener may be cut.</p>
 <h2 id="updating-the-model-without-downtime">Updating the model without downtime<a class="headerlink" href="#updating-the-model-without-downtime" title="Permanent link">&para;</a></h2>
 <p>On Unix, <code>SIGHUP</code> reloads the package <strong>without dropping requests</strong>:</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w">          </span><span class="c1"># new package (only a fully successful run replaces the served one)</span>

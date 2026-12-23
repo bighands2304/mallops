@@ -69,7 +69,7 @@ server {
 
 `/health`, `/ready` and the gRPC health service do not require the token, so probes keep working. `GET /metrics`
 (Prometheus) and `GET /monitor` (column names and drift shares) follow the token like `/predict`. With gRPC, `--metrics-port` opens a second, plain HTTP port that serves
-only `/metrics` and `/monitor` (which also follows the token): do not expose it either, and give your scraper the token.
+only `/metrics` and `/monitor`: do not expose it either, and give your scraper the token.
 Request and response bodies are never logged.
 
 ## Reporting a vulnerability

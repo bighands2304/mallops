@@ -83,7 +83,9 @@ CI also runs, and `ci-ok` requires:
 - **MSRV:** `cargo +1.91 check --workspace --locked` against Rust 1.91 (`rust-version` in `Cargo.toml`).
 - **Workflow security:** [zizmor](https://docs.zizmor.sh) on `.github/` (`uvx zizmor .`; config in `.github/zizmor.yml`).
 
-The required checks of the `dev` and `main` rulesets are `ci-ok` and the three `test` legs (`test (ubuntu-latest)`, `test (macos-latest)`, `test (windows-latest)`). GitHub reports the matrix as one aggregate result, and a leg cancelled by the runner does not fail `ci-ok`: if a leg is cancelled, re-run it (Re-run failed jobs) before merging.
+The required checks of the `dev` and `main` rulesets are `ci-ok`, `test (ubuntu-latest)` and `test (windows-latest)`. GitHub reports the matrix as one aggregate result, and a leg cancelled by the runner does not fail `ci-ok`: if a leg is cancelled, re-run it (Re-run failed jobs) before merging.
+
+On pull requests `test` runs on Ubuntu and Windows only; macOS runs on every push to `dev`, `main`, `release/**` and `hotfix/**` (so after a merge into `dev`) and on manual runs, because the hosted macOS queue often cancels jobs without a runner. A macOS failure on `dev` is fixed with a follow-up PR; a cancelled macOS leg is re-run by hand (`gh run rerun <run-id> --failed`).
 
 ## Documentation
 

@@ -8,6 +8,7 @@ use std::sync::{Mutex, PoisonError};
 use mallops_core::{ArtifactId, Error};
 use serde_json::{Map, Value, json};
 
+use crate::PROFILE_FILE;
 use crate::monitor::profile::{Bounds, Profile};
 
 /// The drift check of one loaded package; a swap builds a new one, so windows start from zero.
@@ -63,22 +64,17 @@ pub(super) struct Event {
 }
 
 impl Drift {
-    /// Reads `profile.json` from `dir`.
+    /// Reads `profile.json` from `dir` and monitors its columns that are also inputs of the
+    /// package (all of them without an `io_schema.input`).
     ///
     /// # Errors
     ///
     /// [`Error::Config`] if the file cannot be read or is not a valid profile.
     pub(super) fn load(dir: &Path, io_schema: Option<&Value>) -> Result<Self, Error> {
         let bad = |m: String| Error::Config(format!("invalid input profile: {m}"));
-        let bytes = std::fs::read(dir.join("profile.json")).map_err(|e| bad(e.to_string()))?;
+        let bytes = std::fs::read(dir.join(PROFILE_FILE)).map_err(|e| bad(e.to_string()))?;
         let profile: Profile = serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
         profile.validate().map_err(bad)?;
-        Ok(Self::new(profile, io_schema))
-    }
-
-    /// Monitors the columns of `profile` that are also inputs of the package (all of them
-    /// without an `io_schema.input`).
-    fn new(profile: Profile, io_schema: Option<&Value>) -> Self {
         let inputs = io_schema.and_then(|s| s.get("input")?.as_array());
         let columns: Vec<_> = profile
             .columns
@@ -86,7 +82,7 @@ impl Drift {
             .filter(|(name, _)| {
                 inputs.is_none_or(|i| {
                     i.iter()
-                        .any(|c| c.get("name").unwrap_or(c).as_str() == Some(name))
+                        .any(|c| c.get("name").and_then(Value::as_str) == Some(name))
                 })
             })
             .collect();
@@ -97,13 +93,13 @@ impl Drift {
             rows: 0,
             columns: vec![Column::default(); columns.len()],
         };
-        Self {
+        Ok(Self {
             window: profile.window,
             consecutive: profile.consecutive,
             max_out: profile.max_out,
             columns,
             state: Mutex::new(state),
-        }
+        })
     }
 
     /// Compares `rows` (JSON objects, before the transform) with the bounds. Takes no lock.
@@ -221,57 +217,38 @@ pub(super) fn log(package: &ArtifactId, events: &[Event]) {
 pub(super) mod tests {
     use std::sync::Arc;
 
-    use arrow_array::{ArrayRef, Float64Array, RecordBatch, RecordBatchIterator};
+    use arrow_array::{ArrayRef, Float64Array, RecordBatch};
     use mallops_core::{
-        Artifact, ArtifactKind, ArtifactStore, Block, BlockOutcome, CancelSource, Context,
-        DraftPayload, Inputs, Manifest, MemorySecretProvider, MemoryStore, RunId,
+        Artifact, ArtifactKind, ArtifactStore, CancelSource, Manifest, MemoryStore, PayloadSource,
+        RelPath,
     };
 
     use super::*;
-    use crate::ingest::{DATA_FILE, write_parquet};
-    use crate::monitor::profile::MonitorProfile;
+    use crate::monitor::profile::{Config, fit};
 
-    /// Runs `std/monitor.profile` on the float `columns` and commits its output to `store`.
+    /// Fits `std/monitor.profile` on the float `columns` and commits the profile to `store`.
     pub(in crate::serve) async fn profile(
         store: &Arc<dyn ArtifactStore>,
         columns: &[(&str, Vec<f64>)],
         config: Value,
     ) -> Artifact {
-        let wd = tempfile::tempdir().unwrap();
-        let cancel = CancelSource::new().token();
         let data = RecordBatch::try_from_iter(
             columns
                 .iter()
                 .map(|(name, v)| (*name, Arc::new(Float64Array::from(v.clone())) as ArrayRef)),
         )
         .unwrap();
-        let path = wd.path().join(DATA_FILE);
-        let batch = RecordBatchIterator::new([Ok(data.clone())], data.schema());
-        write_parquet(batch, &path, &path, &cancel).unwrap();
-        let m = Manifest::new(ArtifactKind::Dataset, "parquet");
+        let cfg = Config::parse(&config).unwrap();
+        let p = fit(&cfg, &data, &CancelSource::new().token()).unwrap();
+        let bytes = serde_json::to_vec(&p).unwrap();
+        let files = std::collections::BTreeMap::from([(
+            RelPath::parse(PROFILE_FILE).unwrap(),
+            bytes.as_slice(),
+        )]);
+        let m =
+            Manifest::new(ArtifactKind::Blob, "json").with_metadata_entry("role", json!("profile"));
         let id = store
-            .put(m.clone(), DraftPayload::File(path).as_source())
-            .await
-            .unwrap();
-
-        let ctx = Context::new(
-            RunId::new(),
-            wd.path().join("work"),
-            Arc::clone(store),
-            config,
-            cancel,
-            Arc::new(MemorySecretProvider::default()),
-        );
-        std::fs::create_dir_all(ctx.workdir()).unwrap();
-        let inputs = Inputs::new().with("data", Artifact::new(id, m));
-        let BlockOutcome::Produced(d) = MonitorProfile::new().run(&ctx, inputs).await.unwrap()
-        else {
-            panic!("skipped");
-        };
-        let draft = d.get("profile").unwrap();
-        let m = draft.manifest.clone();
-        let id = store
-            .put(m.clone(), draft.payload.as_source())
+            .put(m.clone(), PayloadSource::Files(files))
             .await
             .unwrap();
         Artifact::new(id, m)
@@ -379,8 +356,6 @@ pub(super) mod tests {
     }
 
     /// Same distribution as the training data: no false alarm in a million rows.
-    // Gate: `crate::rng` is compiled only with some features.
-    #[cfg(feature = "preprocess-tabular")]
     #[tokio::test]
     async fn training_distribution_raises_no_event() {
         let d = drift(&["x", "y"], json!({}), None).await;

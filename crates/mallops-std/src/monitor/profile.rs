@@ -10,6 +10,20 @@ use serde::{Deserialize, Serialize};
 const SCHEMA_VERSION: u32 = 1;
 const MIN_WINDOW: usize = 10;
 
+/// The limits shared by the block's `with:` and a `profile.json`.
+fn check_limits(window: usize, consecutive: usize, max_out: f64) -> Result<(), &'static str> {
+    if window < MIN_WINDOW {
+        return Err("`window` must be at least 10");
+    }
+    if consecutive < 1 {
+        return Err("`consecutive` must be at least 1");
+    }
+    if !(0.0..1.0).contains(&max_out) {
+        return Err("`max_out` must be in [0, 1)");
+    }
+    Ok(())
+}
+
 /// How the bounds of a column were fitted.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,8 +61,6 @@ pub(crate) struct Profile {
 
 impl Profile {
     /// Checks the invariants a consumer relies on; the message names the broken one.
-    // Without `monitor-profile` only the server reads profiles.
-    #[cfg_attr(not(feature = "monitor-profile"), allow(dead_code))]
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(format!(
@@ -56,14 +68,9 @@ impl Profile {
                 self.schema_version
             ));
         }
-        if self.window < MIN_WINDOW {
-            return Err("`window` must be at least 10".into());
-        }
-        if self.consecutive < 1 {
-            return Err("`consecutive` must be at least 1".into());
-        }
-        if !(0.0..1.0).contains(&self.max_out) {
-            return Err("`max_out` must be in [0, 1)".into());
+        check_limits(self.window, self.consecutive, self.max_out)?;
+        if self.columns.is_empty() {
+            return Err("`columns` must not be empty".into());
         }
         for (name, b) in &self.columns {
             if !(b.lo.is_finite() && b.hi.is_finite() && b.lo <= b.hi) {
@@ -76,6 +83,8 @@ impl Profile {
 
 #[cfg(feature = "monitor-profile")]
 pub(crate) use block::MonitorProfile;
+#[cfg(all(test, feature = "monitor-profile", feature = "serve-http"))]
+pub(crate) use block::{Config, fit};
 
 #[cfg(feature = "monitor-profile")]
 mod block {
@@ -94,12 +103,12 @@ mod block {
     use serde::Deserialize;
     use serde_json::{Value, json};
 
-    use super::{Bounds, MIN_WINDOW, Method, Profile, SCHEMA_VERSION};
+    use super::{Bounds, Method, Profile, SCHEMA_VERSION, check_limits};
+    use crate::PROFILE_FILE;
     use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
 
     const DATA: &str = "data";
     const PROFILE: &str = "profile";
-    const PROFILE_FILE: &str = "profile.json";
 
     const fn default_q() -> f64 {
         0.005
@@ -123,7 +132,7 @@ mod block {
     #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
     // `with:` may also be `null`.
     #[cfg_attr(feature = "schema", schemars(extend("type" = ["object", "null"])))]
-    struct Config {
+    pub(crate) struct Config {
         /// Columns to profile; defaults to every numeric column.
         columns: Option<Vec<String>>,
         /// How the bounds are fitted.
@@ -152,7 +161,7 @@ mod block {
     }
 
     impl Config {
-        fn parse(config: &Value) -> Result<Self, Error> {
+        pub(crate) fn parse(config: &Value) -> Result<Self, Error> {
             let empty = json!({});
             let cfg: Self = parse_config(if config.is_null() { &empty } else { config })?;
             let err = |m: &str| Err(Error::Config(m.into()));
@@ -164,18 +173,11 @@ mod block {
             if !(cfg.q > 0.0 && cfg.q < 0.5) {
                 return err("`q` must be between 0 and 0.5, both excluded");
             }
-            if cfg.k.is_nan() || cfg.k <= 0.0 {
+            if !cfg.k.is_finite() || cfg.k <= 0.0 {
                 return err("`k` must be positive");
             }
-            if cfg.window < MIN_WINDOW {
-                return err("`window` must be at least 10");
-            }
-            if cfg.consecutive < 1 {
-                return err("`consecutive` must be at least 1");
-            }
-            if !(0.0..1.0).contains(&cfg.max_out) {
-                return err("`max_out` must be in [0, 1)");
-            }
+            check_limits(cfg.window, cfg.consecutive, cfg.max_out)
+                .map_err(|m| Error::Config(m.into()))?;
             if cfg.method == Method::Quantile && 2.0 * cfg.q >= cfg.max_out {
                 return err(
                     "`method: quantile` needs `2 * q < max_out`, or the training data itself \
@@ -222,7 +224,11 @@ mod block {
     }
 
     /// The profile of `batch`.
-    fn fit(cfg: &Config, batch: &RecordBatch, cancel: &CancelToken) -> Result<Profile, Error> {
+    pub(crate) fn fit(
+        cfg: &Config,
+        batch: &RecordBatch,
+        cancel: &CancelToken,
+    ) -> Result<Profile, Error> {
         if batch.num_rows() == 0 {
             return Err(invalid(DATA, "dataset has no rows"));
         }
@@ -575,6 +581,7 @@ mod tests {
             ("max_out", json!(1.0)),
             ("max_out", json!(-0.1)),
             ("columns", json!({ "x": { "lo": 2.0, "hi": 1.0 } })),
+            ("columns", json!({})),
         ] {
             let mut d = doc();
             d[key] = value;

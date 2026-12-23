@@ -1534,56 +1534,33 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "package")]
     #[tokio::test]
     async fn baseline_gate_reads_metrics_of_a_package_with_a_profile() {
-        use crate::package::PackageBlock;
-
         let store = Arc::new(MemoryStore::new());
-        let dir = tempfile::tempdir().unwrap();
-        let file = |name: &str, content: &str| {
-            let path = dir.path().join(name);
-            std::fs::write(&path, content).unwrap();
-            path
-        };
-        let mut inputs = Inputs::new();
         let mut parents = Vec::new();
-        for (port, manifest, path) in [
+        // the profile comes first: `baseline_value` must skip it
+        for (manifest, content) in [
             (
-                "profile",
                 Manifest::new(ArtifactKind::Blob, "json")
                     .with_metadata_entry("role", json!("profile")),
-                file("profile.json", "{}"),
+                "{}",
             ),
             (
-                "model",
-                Manifest::new(ArtifactKind::Model, "json").with_flavor("mock"),
-                file("model.json", "{}"),
-            ),
-            (
-                "metrics",
                 Manifest::new(ArtifactKind::Metrics, "json"),
-                file(METRICS_FILE, r#"{"f1":0.9}"#),
+                r#"{"f1":0.9}"#,
             ),
         ] {
-            let id = store
-                .put(manifest.clone(), PayloadSource::File(&path))
-                .await
-                .unwrap();
-            parents.push(id);
-            inputs = inputs.with(port, mallops_core::Artifact::new(id, manifest));
+            let files = std::collections::BTreeMap::from([(
+                mallops_core::RelPath::parse(METRICS_FILE).unwrap(),
+                content.as_bytes(),
+            )]);
+            let id = store.put(manifest, PayloadSource::Files(files)).await;
+            parents.push(id.unwrap());
         }
-        let wd = tempfile::tempdir().unwrap();
-        let (c, _cancel) = ctx(&store, wd.path().to_path_buf(), Value::Null);
-        let BlockOutcome::Produced(drafts) = PackageBlock::new().run(&c, inputs).await.unwrap()
-        else {
-            panic!("skipped");
-        };
-        let draft = drafts.get("package").unwrap();
         let package = store
             .put(
-                draft.manifest.clone().with_parents(parents),
-                draft.payload.as_source(),
+                Manifest::new(ArtifactKind::Package, "dir").with_parents(parents),
+                PayloadSource::Bytes(b"p"),
             )
             .await
             .unwrap();

@@ -50,7 +50,8 @@ mod preprocess;
 #[cfg(any(
     feature = "preprocess-tabular",
     feature = "explain",
-    all(test, feature = "monitor-drift")
+    all(test, feature = "monitor-drift"),
+    all(test, feature = "serve-http", feature = "monitor-profile")
 ))]
 mod rng;
 #[cfg(any(
@@ -84,6 +85,14 @@ pub use preprocess::transform::{FittedTransform, TRANSFORM_FILE};
 pub use store::ObjectArtifactStore;
 
 use mallops_core::{BlockRegistry, Error};
+
+/// Payload file of an input profile artifact (`std/monitor.profile`).
+#[cfg(any(
+    feature = "package",
+    feature = "monitor-profile",
+    feature = "serve-http"
+))]
+pub(crate) const PROFILE_FILE: &str = "profile.json";
 
 #[cfg(any(
     feature = "_store-cloud",

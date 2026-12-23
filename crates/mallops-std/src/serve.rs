@@ -579,11 +579,7 @@ async fn guard(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Respons
 }
 
 async fn admit(g: &Guard, mut req: Request, next: Next) -> Response {
-    let bearer = req
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    let permit = match g.check(bearer) {
+    let permit = match g.check(bearer(req.headers())) {
         Ok(p) => p,
         Err(fail) => return deny(fail),
     };
@@ -607,19 +603,25 @@ fn metrics_router(handle: &ServeHandle, guard: &Arc<Guard>) -> Router {
     Router::new()
         .route("/metrics", get(scrape))
         .route("/monitor", get(monitor))
-        .with_state((handle.clone(), Arc::clone(guard)))
+        .route_layer(from_fn_with_state(Arc::clone(guard), require_token))
+        .with_state(handle.clone())
 }
 
-async fn scrape(
-    State((h, g)): State<(ServeHandle, Arc<Guard>)>,
-    headers: axum::http::HeaderMap,
-) -> Response {
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    if let Err(fail) = g.authorize(bearer) {
+async fn require_token(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Response {
+    if let Err(fail) = g.authorize(bearer(req.headers())) {
         return deny(fail);
     }
+    next.run(req).await
+}
+
+/// The `Authorization` value of a request.
+fn bearer(headers: &axum::http::HeaderMap) -> Option<&str> {
+    headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+}
+
+async fn scrape(State(h): State<ServeHandle>) -> Response {
     let state = h.current();
     let package = state
         .as_ref()
@@ -635,16 +637,7 @@ async fn scrape(
         .into_response()
 }
 
-async fn monitor(
-    State((h, g)): State<(ServeHandle, Arc<Guard>)>,
-    headers: axum::http::HeaderMap,
-) -> Response {
-    let bearer = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    if let Err(fail) = g.authorize(bearer) {
-        return deny(fail);
-    }
+async fn monitor(State(h): State<ServeHandle>) -> Response {
     let Some(state) = h.current() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "package not loaded");
     };
@@ -2191,6 +2184,48 @@ mod tests {
             );
             s.stop.send(()).unwrap();
             s.task.await.unwrap().unwrap();
+        }
+
+        // `parse` is called directly: the server runs it on a blocking thread, which the
+        // thread-local subscriber does not see.
+        #[tokio::test]
+        async fn monitor_logs_drift_events_without_values() {
+            global_sink();
+            let store = new_store();
+            let p = x_profile(&store).await;
+            let id = profiled_package(&store, "A", None, &p).await;
+            let srv = Server::load(store.as_ref(), &id, &predictors(), ServeOptions::default())
+                .await
+                .unwrap();
+            let state = srv.handle().current().unwrap();
+
+            let logs = Logs::default();
+            let w = logs.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+            // out of range, then back in
+            for value in [-987_654, 4321] {
+                let rows = serde_json::to_vec(&vec![json!({ "x": value }); 10]).unwrap();
+                parse(&state, &rows).unwrap();
+            }
+
+            let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+            for (message, out, consecutive) in [
+                ("input drift detected", "out=1.0", "consecutive=1"),
+                ("input drift recovered", "out=0.0", "consecutive=0"),
+            ] {
+                let line = text.lines().find(|l| l.contains(message));
+                let line = line.unwrap_or_else(|| panic!("no `{message}` in:\n{text}"));
+                let package = format!("package={id}");
+                for want in ["WARN", &package, "column=x", out, consecutive] {
+                    assert!(line.contains(want), "missing {want}: {line}");
+                }
+            }
+            assert!(!text.contains("987654") && !text.contains("4321"), "{text}");
         }
 
         #[cfg(feature = "preprocess-tabular")]

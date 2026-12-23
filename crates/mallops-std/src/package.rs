@@ -23,13 +23,13 @@ use mallops_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::PROFILE_FILE;
+
 const MODEL: &str = "model";
 /// Pipeline-facing input port name; inside the package (`package.json` and subdir) it is `transform`.
 const PREPROCESS: &str = "preprocess";
 const METRICS: &str = "metrics";
 const PROFILE: &str = "profile";
-/// Payload file of a profile artifact.
-const PROFILE_FILE: &str = "profile.json";
 const PACKAGE: &str = "package";
 /// Subdirectory name inside the package (`path` and field in `package.json`, matching `ArtifactKind::Transform`).
 const TRANSFORM_DIR: &str = "transform";

@@ -54,7 +54,7 @@ impl Histogram {
     }
 
     fn render(&self, out: &mut String, name: &str, help: &str) {
-        let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} histogram");
+        header(out, name, "histogram", help);
         let mut cumulative = 0;
         for (i, b) in self.buckets.iter().enumerate() {
             cumulative += b.load(Relaxed);
@@ -69,6 +69,11 @@ impl Histogram {
     }
 }
 
+/// The `# HELP` and `# TYPE` lines of a metric.
+fn header(out: &mut String, name: &str, kind: &str, help: &str) {
+    let _ = writeln!(out, "# HELP {name} {help}\n# TYPE {name} {kind}");
+}
+
 /// The metrics of one server, shared by its transports.
 pub(super) struct Metrics {
     /// `(route, status)` → requests; both come from closed sets.
@@ -76,10 +81,8 @@ pub(super) struct Metrics {
     duration: Histogram,
     in_flight: AtomicU64,
     batch_size: Histogram,
-    /// `(package id, flavor)` of the active package.
-    package: Mutex<Option<(String, String)>>,
-    swaps_ok: AtomicU64,
-    swaps_error: AtomicU64,
+    /// Swaps that tried to load a package: `[error, ok]`.
+    swaps: [AtomicU64; 2],
 }
 
 impl Metrics {
@@ -89,9 +92,7 @@ impl Metrics {
             duration: Histogram::new(DURATION_BUCKETS),
             in_flight: AtomicU64::new(0),
             batch_size: Histogram::new(BATCH_BUCKETS),
-            package: Mutex::new(None),
-            swaps_ok: AtomicU64::new(0),
-            swaps_error: AtomicU64::new(0),
+            swaps: [AtomicU64::new(0), AtomicU64::new(0)],
         }
     }
 
@@ -117,37 +118,24 @@ impl Metrics {
         self.batch_size.observe(rows as f64);
     }
 
-    /// The package now served.
-    pub(super) fn set_package(&self, id: String, flavor: String) {
-        *self.package.lock().unwrap_or_else(PoisonError::into_inner) = Some((id, flavor));
-    }
-
     /// The outcome of a swap that tried to load a package.
     pub(super) fn swap(&self, ok: bool) {
-        let c = if ok {
-            &self.swaps_ok
-        } else {
-            &self.swaps_error
-        };
-        c.fetch_add(1, Relaxed);
+        self.swaps[usize::from(ok)].fetch_add(1, Relaxed);
     }
 
-    /// The text exposition format 0.0.4.
-    pub(super) fn render(&self) -> String {
+    /// The text exposition format 0.0.4; `package` is the `(id, flavor)` being served.
+    pub(super) fn render(&self, package: Option<(&str, &str)>) -> String {
         let mut out = String::new();
         let name = "mallops_serve_requests_total";
-        let _ = writeln!(
-            out,
-            "# HELP {name} Requests served, by route and status.\n# TYPE {name} counter"
+        header(
+            &mut out,
+            name,
+            "counter",
+            "Requests served, by route and status.",
         );
         let requests = self.requests.lock().unwrap_or_else(PoisonError::into_inner);
         for ((route, status), n) in requests.iter() {
-            let _ = writeln!(
-                out,
-                "{name}{{route=\"{}\",status=\"{}\"}} {n}",
-                escape(route),
-                escape(status)
-            );
+            let _ = writeln!(out, "{name}{{route=\"{route}\",status=\"{status}\"}} {n}");
         }
         drop(requests);
         self.duration.render(
@@ -156,22 +144,21 @@ impl Metrics {
             "Request duration in seconds.",
         );
         let name = "mallops_serve_requests_in_flight";
-        let _ = writeln!(
-            out,
-            "# HELP {name} Requests being served.\n# TYPE {name} gauge\n{name} {}",
-            self.in_flight.load(Relaxed)
-        );
+        header(&mut out, name, "gauge", "Requests being served.");
+        let _ = writeln!(out, "{name} {}", self.in_flight.load(Relaxed));
         self.batch_size.render(
             &mut out,
             "mallops_serve_batch_size",
             "Rows per predictor call (dynamic batching only).",
         );
         let name = "mallops_serve_package_info";
-        let _ = writeln!(
-            out,
-            "# HELP {name} The package being served (value 1).\n# TYPE {name} gauge"
+        header(
+            &mut out,
+            name,
+            "gauge",
+            "The package being served (value 1).",
         );
-        if let Some((id, flavor)) = &*self.package.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some((id, flavor)) = package {
             let _ = writeln!(
                 out,
                 "{name}{{package=\"{}\",flavor=\"{}\"}} 1",
@@ -180,13 +167,15 @@ impl Metrics {
             );
         }
         let name = "mallops_serve_swaps_total";
-        let _ = writeln!(
-            out,
-            "# HELP {name} Package loads and swaps, by result.\n# TYPE {name} counter\n\
-             {name}{{result=\"ok\"}} {}\n{name}{{result=\"error\"}} {}",
-            self.swaps_ok.load(Relaxed),
-            self.swaps_error.load(Relaxed)
+        header(
+            &mut out,
+            name,
+            "counter",
+            "Package loads and swaps, by result.",
         );
+        for (result, n) in ["error", "ok"].into_iter().zip(&self.swaps) {
+            let _ = writeln!(out, "{name}{{result=\"{result}\"}} {}", n.load(Relaxed));
+        }
         out
     }
 }
@@ -200,7 +189,8 @@ impl Drop for InFlight<'_> {
     }
 }
 
-/// A label value: `\`, `"` and newline escaped.
+/// A label value: `\`, `"` and newline escaped (needed for the package fields only: the others
+/// come from closed sets).
 fn escape(v: &str) -> String {
     v.replace('\\', "\\\\")
         .replace('"', "\\\"")
@@ -217,10 +207,10 @@ mod tests {
         let g = m.in_flight();
         m.request("/predict", "200".into(), 0.003);
         m.request("/predict", "200".into(), 20.0);
-        m.batch(3);
-        m.set_package("ab\"c".into(), "onnx".into());
+        // a value equal to a bound belongs to that bucket (`le` is inclusive)
+        m.batch(4);
         m.swap(true);
-        let t = m.render();
+        let t = m.render(Some(("ab\"c", "onnx")));
         assert!(t.contains("mallops_serve_requests_total{route=\"/predict\",status=\"200\"} 2\n"));
         assert!(t.contains("request_duration_seconds_bucket{le=\"0.001\"} 0\n"));
         assert!(t.contains("request_duration_seconds_bucket{le=\"0.005\"} 1\n"));
@@ -228,6 +218,7 @@ mod tests {
         assert!(t.contains("request_duration_seconds_count 2\n"));
         assert!(t.contains("request_duration_seconds_sum 20.003\n"));
         assert!(t.contains("mallops_serve_requests_in_flight 1\n"));
+        assert!(t.contains("mallops_serve_batch_size_bucket{le=\"2\"} 0\n"));
         assert!(t.contains("mallops_serve_batch_size_bucket{le=\"4\"} 1\n"));
         assert!(t.contains("package_info{package=\"ab\\\"c\",flavor=\"onnx\"} 1\n"));
         assert!(t.contains("swaps_total{result=\"ok\"} 1\n"));
@@ -244,6 +235,10 @@ mod tests {
             assert!(t.contains(&format!("# TYPE mallops_serve_{n} ")), "{n}");
         }
         drop(g);
-        assert!(m.render().contains("mallops_serve_requests_in_flight 0\n"));
+        assert!(
+            m.render(None)
+                .contains("mallops_serve_requests_in_flight 0\n")
+        );
+        assert!(!m.render(None).contains("package=\""));
     }
 }

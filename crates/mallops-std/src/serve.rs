@@ -88,7 +88,7 @@ pub struct ServeOptions {
     pub max_concurrency: usize,
     /// Allow flavors that execute code from the artifact (ADR-0007 D7).
     pub trust_unsafe_flavors: bool,
-    /// Bearer token required by `/predict`; `None` disables auth.
+    /// Bearer token required by `/predict` and `/metrics`; `None` disables auth.
     pub auth_token: Option<Secret>,
     /// Dynamic batching: most rows sent to the predictor in one call. `1` (default) disables it;
     /// `0` is rejected.
@@ -259,14 +259,12 @@ impl ServeHandle {
             }
             _ => {}
         }
-        let flavor = new.flavor.clone();
         *self
             .0
             .current
             .write()
             .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(new));
         self.0.loaded.send_replace(true);
-        self.0.metrics.set_package(id.to_string(), flavor);
         self.0.metrics.swap(true);
         match &old {
             Some(o) => tracing::info!(old = %o.id, new = %id, "package swapped"),
@@ -444,9 +442,11 @@ impl Server {
     /// Like [`Server::run_grpc`], plus an HTTP listener that serves only `GET /metrics` (same
     /// Bearer token as `Predict`, same shutdown).
     ///
+    /// The metrics listener stops with the gRPC one, so a scrape in progress at shutdown may be cut.
+    ///
     /// # Errors
     ///
-    /// [`Error::Runtime`] if a listener fails.
+    /// [`Error::Runtime`] if the gRPC listener fails.
     #[cfg(feature = "serve-grpc")]
     pub async fn run_grpc_with_metrics(
         self,
@@ -470,55 +470,19 @@ impl Server {
             self.max_concurrency,
             self.drain_limit,
         );
-        let res = match metrics {
-            None => {
-                grpc::run(
-                    self.handle,
-                    self.guard,
-                    self.max_body_bytes,
-                    listener,
-                    shutdown,
-                )
-                .await
+        // The metrics listener is secondary: it ends with gRPC (dropped when `select!` returns),
+        // so a half-open scrape connection cannot hold the shutdown. A scrape in progress at
+        // shutdown may be cut.
+        let scrape = metrics.map(|m| axum::serve(m, metrics_router(&self.handle, &self.guard)));
+        let scrape = async {
+            match scrape {
+                Some(s) => drop(s.await),
+                None => std::future::pending().await,
             }
-            Some(m) => {
-                // One shutdown for both listeners; the metrics one also stops if gRPC ends first.
-                let (stop, _) = watch::channel(false);
-                let stop = Arc::new(stop);
-                let app = metrics_router(&self.handle, &self.guard);
-                let waiter = |stop: &watch::Sender<bool>| {
-                    let mut rx = stop.subscribe();
-                    async move {
-                        let _ = rx.wait_for(|s| *s).await;
-                    }
-                };
-                let trigger = Arc::clone(&stop);
-                tokio::spawn(async move {
-                    shutdown.await;
-                    trigger.send_replace(true);
-                });
-                let (grpc_stop, metrics_stop) = (waiter(&stop), waiter(&stop));
-                let grpc = async {
-                    let r = grpc::run(
-                        self.handle,
-                        self.guard,
-                        self.max_body_bytes,
-                        listener,
-                        grpc_stop,
-                    )
-                    .await;
-                    stop.send_replace(true);
-                    r
-                };
-                let scrape = axum::serve(m, app).with_graceful_shutdown(metrics_stop);
-                let scrape = async {
-                    scrape
-                        .await
-                        .map_err(|e| Error::Runtime(format!("serve metrics: {e}")))
-                };
-                let (g, s) = tokio::join!(grpc, scrape);
-                g.and(s)
-            }
+        };
+        let res = tokio::select! {
+            r = grpc::run(self.handle, self.guard, self.max_body_bytes, listener, shutdown) => r,
+            () = scrape => Err(Error::Runtime("serve: metrics listener stopped".into())),
         };
         drained.await;
         res
@@ -607,45 +571,50 @@ async fn admit(g: &Guard, mut req: Request, next: Next) -> Response {
         .and_then(|v| v.to_str().ok());
     let permit = match g.check(bearer) {
         Ok(p) => p,
-        Err((status, msg)) => {
-            let mut r = error(status, &msg);
-            if status == StatusCode::UNAUTHORIZED {
-                r.headers_mut()
-                    .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-            }
-            return r;
-        }
+        Err(fail) => return deny(fail),
     };
     req.extensions_mut().insert(Arc::new(permit));
     next.run(req).await
+}
+
+/// The error response of a failed [`Guard::check`] or [`Guard::authorize`].
+fn deny((status, msg): Fail) -> Response {
+    let mut r = error(status, &msg);
+    if status == StatusCode::UNAUTHORIZED {
+        r.headers_mut()
+            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+    }
+    r
 }
 
 /// `GET /metrics` on its own router (no `/predict` limits), with the token check of `/predict`.
 fn metrics_router(handle: &ServeHandle, guard: &Arc<Guard>) -> Router {
     Router::new()
         .route("/metrics", get(scrape))
-        .with_state((handle.0.metrics.clone(), Arc::clone(guard)))
+        .with_state((handle.clone(), Arc::clone(guard)))
 }
 
 async fn scrape(
-    State((metrics, g)): State<(Arc<Metrics>, Arc<Guard>)>,
+    State((h, g)): State<(ServeHandle, Arc<Guard>)>,
     headers: axum::http::HeaderMap,
 ) -> Response {
     let bearer = headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok());
-    if let Err((status, msg)) = g.authorize(bearer) {
-        let mut r = error(status, &msg);
-        r.headers_mut()
-            .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
-        return r;
+    if let Err(fail) = g.authorize(bearer) {
+        return deny(fail);
     }
+    let state = h.current();
+    let package = state
+        .as_ref()
+        .map(|s| (s.id.to_string(), s.flavor.as_str()));
     (
         [(
             header::CONTENT_TYPE,
             HeaderValue::from_static(metrics::CONTENT_TYPE),
         )],
-        metrics.render(),
+        h.0.metrics
+            .render(package.as_ref().map(|(id, f)| (id.as_str(), *f))),
     )
         .into_response()
 }
@@ -1962,9 +1931,6 @@ mod tests {
         let info = format!("mallops_serve_package_info{{package=\"{a}\",flavor=\"{MOCK}\"}}");
         assert_eq!(sample(&t, &info), 1.0);
         assert_eq!(sample(&t, "mallops_serve_swaps_total{result=\"ok\"}"), 1.0);
-        for n in ["requests_total", "request_duration_seconds", "swaps_total"] {
-            assert!(t.contains(&format!("# TYPE mallops_serve_{n} ")));
-        }
 
         // Scrapes are not /predict requests; a rejected /predict is counted by its status.
         assert_eq!(sample(&scrape().await, req), N as f64);
@@ -2015,6 +1981,33 @@ mod tests {
             t.contains(&format!("package=\"{b}\"")) && !t.contains(&format!("package=\"{a}\""))
         );
 
+        s.stop.send(()).unwrap();
+        s.task.await.unwrap().unwrap();
+    }
+
+    /// `/metrics` answers with every slot busy and the gauge follows a request that times out.
+    #[tokio::test]
+    async fn serve_http_metrics_outside_limits_and_in_flight() {
+        let store = new_store();
+        let id = mock_package(&store, MOCK, "A").await;
+        let opts = ServeOptions {
+            timeout: Duration::from_millis(300),
+            max_concurrency: 1,
+            ..ServeOptions::default()
+        };
+        let s = serve(&store, &id, opts).await;
+        let addr = s.addr;
+        let slow = tokio::spawn(async move { post(addr, &[], r#"{"sleep_ms": 900}"#).await.0 });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let (status, _, t) = call(addr, "GET", "/metrics", &[], "").await;
+        assert_eq!(status, 200);
+        assert_eq!(sample(&t, "mallops_serve_requests_in_flight"), 1.0);
+        assert_eq!(post(addr, &[], "{}").await.0, 503, "the only slot is busy");
+        assert_eq!(slow.await.unwrap(), 504);
+        // the computation still holds the slot, the scrape does not need one
+        let (status, _, t) = call(addr, "GET", "/metrics", &[], "").await;
+        assert_eq!(status, 200);
+        assert_eq!(sample(&t, "mallops_serve_requests_in_flight"), 0.0);
         s.stop.send(()).unwrap();
         s.task.await.unwrap().unwrap();
     }
@@ -2088,6 +2081,40 @@ mod tests {
         }
 
         const SERVICES: [&str; 2] = ["", "mallops.v1.Predictor"];
+
+        #[tokio::test]
+        async fn serve_grpc_metrics_outside_limits_and_in_flight() {
+            global_sink();
+            let store = new_store();
+            let id = mock_package(&store, MOCK, "A").await;
+            let opts = ServeOptions {
+                timeout: Duration::from_millis(300),
+                max_concurrency: 1,
+                ..ServeOptions::default()
+            };
+            let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
+                .await
+                .unwrap();
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let m = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (addr, maddr) = (l.local_addr().unwrap(), m.local_addr().unwrap());
+            let (stop, rx) = oneshot::channel();
+            let task = tokio::spawn(srv.run_grpc_with_metrics(l, m, async {
+                let _ = rx.await;
+            }));
+            let slow =
+                tokio::spawn(async move { predict(addr, None, r#"{"sleep_ms": 900}"#).await });
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let (status, _, t) = call(maddr, "GET", "/metrics", &[], "").await;
+            assert_eq!(status, 200);
+            assert_eq!(sample(&t, "mallops_serve_requests_in_flight"), 1.0);
+            assert_eq!(slow.await.unwrap().unwrap_err().0, Code::DeadlineExceeded);
+            let (status, _, t) = call(maddr, "GET", "/metrics", &[], "").await;
+            assert_eq!(status, 200);
+            assert_eq!(sample(&t, "mallops_serve_requests_in_flight"), 0.0);
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        }
 
         #[tokio::test]
         async fn serve_grpc_metrics_port() {

@@ -2,7 +2,7 @@
 
 <!-- md:feature package -->
 
-Bundles the trained model with its preprocessing and metrics into one self-contained **package**: what
+Bundles the trained model with its preprocessing, metrics and input profile into one self-contained **package**: what
 [`mallops serve`](serve.md), [`std/predict.batch`](predict-batch.md) and the [model registry](models.md) use.
 
 ```yaml
@@ -12,6 +12,7 @@ package:
     model: model.model
     preprocess: features.transform   # optional
     metrics: eval.metrics            # optional
+    profile: inputs.profile          # optional
 ```
 
 No `with:` settings. Output: `package`, a folder artifact.
@@ -20,6 +21,8 @@ No `with:` settings. Output: `package`, a folder artifact.
   preprocessing as training.
 - **Include `metrics`** to stop at a failed quality gate: if `eval.metrics` records a failed gate, `std/package` is
   skipped and the previously served package stays. It is also needed by [`gate.baseline`](evaluate.md#compare-with-production).
+- **Include `profile`**, from [`std/monitor.profile`](profile.md), to keep the expected ranges of the input columns
+  with the model. <!-- md:since 0.3.0 --> An older mallops rejects a package that has one.
 - The model must have a flavor.
 - If the model expects columns that the preprocessing does not produce (or with another type), the block fails now
   instead of at serving time.
@@ -31,6 +34,7 @@ package.json
 model/        the model files
 transform/    the preprocessing (if any)
 metrics/      the metrics (if any)
+profile/      profile.json, the input profile (if any)
 ```
 
 `package.json` records the flavor, the input and output columns, and the id and manifest of each part, so the package
@@ -46,7 +50,8 @@ works even after the original artifacts are deleted:
   },
   "model": { "path": "model", "id": "<artifact-id>", "manifest": { "...": "..." } },
   "transform": { "path": "transform", "id": "<artifact-id>", "manifest": { "...": "..." } },
-  "metrics": { "path": "metrics", "id": "<artifact-id>", "manifest": { "...": "..." } }
+  "metrics": { "path": "metrics", "id": "<artifact-id>", "manifest": { "...": "..." } },
+  "profile": { "path": "profile", "id": "<artifact-id>", "manifest": { "...": "..." } }
 }
 ```
 

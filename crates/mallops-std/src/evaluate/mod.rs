@@ -1534,6 +1534,73 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "package")]
+    #[tokio::test]
+    async fn baseline_gate_reads_metrics_of_a_package_with_a_profile() {
+        use crate::package::PackageBlock;
+
+        let store = Arc::new(MemoryStore::new());
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, content: &str| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, content).unwrap();
+            path
+        };
+        let mut inputs = Inputs::new();
+        let mut parents = Vec::new();
+        for (port, manifest, path) in [
+            (
+                "profile",
+                Manifest::new(ArtifactKind::Blob, "json")
+                    .with_metadata_entry("role", json!("profile")),
+                file("profile.json", "{}"),
+            ),
+            (
+                "model",
+                Manifest::new(ArtifactKind::Model, "json").with_flavor("mock"),
+                file("model.json", "{}"),
+            ),
+            (
+                "metrics",
+                Manifest::new(ArtifactKind::Metrics, "json"),
+                file(METRICS_FILE, r#"{"f1":0.9}"#),
+            ),
+        ] {
+            let id = store
+                .put(manifest.clone(), PayloadSource::File(&path))
+                .await
+                .unwrap();
+            parents.push(id);
+            inputs = inputs.with(port, mallops_core::Artifact::new(id, manifest));
+        }
+        let wd = tempfile::tempdir().unwrap();
+        let (c, _cancel) = ctx(&store, wd.path().to_path_buf(), Value::Null);
+        let BlockOutcome::Produced(drafts) = PackageBlock::new().run(&c, inputs).await.unwrap()
+        else {
+            panic!("skipped");
+        };
+        let draft = drafts.get("package").unwrap();
+        let package = store
+            .put(
+                draft.manifest.clone().with_parents(parents),
+                draft.payload.as_source(),
+            )
+            .await
+            .unwrap();
+        let n = models::register(store.as_ref(), "m", &package, None)
+            .await
+            .unwrap();
+        models::promote(store.as_ref(), "m", n, models::ModelStage::Production)
+            .await
+            .unwrap();
+
+        // candidate f1 0.8 < production 0.9: the baseline was read from the metrics
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Skipped, "{:?}", s.nodes);
+        let r = s.nodes["eval"].reason.clone().unwrap();
+        assert!(r.contains("production version 1 of `m`"), "{r}");
+    }
+
     #[tokio::test]
     async fn baseline_gate_cache_follows_production_not_verdict() {
         let store = Arc::new(MemoryStore::new());

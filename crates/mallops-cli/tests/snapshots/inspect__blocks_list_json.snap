@@ -1152,6 +1152,98 @@ expression: "String::from_utf8(out.stdout).unwrap()"
     }
   },
   {
+    "id": "std/monitor.profile",
+    "version": "0.1.0",
+    "stage": "monitor",
+    "inputs": [
+      {
+        "name": "data",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "profile",
+        "kind": "blob",
+        "required": true
+      }
+    ],
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "columns": {
+          "description": "Columns to profile; defaults to every numeric column.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "consecutive": {
+          "default": 3,
+          "description": "Number of windows in a row above `max_out` that raise the alert.",
+          "format": "uint",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "k": {
+          "default": 3.0,
+          "description": "`zscore`: the bounds are mean ± `k` standard deviations.",
+          "format": "double",
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "max_out": {
+          "default": 0.05,
+          "description": "Largest tolerated share of values outside the bounds.",
+          "format": "double",
+          "maximum": 1.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "method": {
+          "default": "quantile",
+          "description": "How the bounds are fitted.",
+          "oneOf": [
+            {
+              "const": "quantile",
+              "description": "The `q` and `1 - q` quantiles.",
+              "type": "string"
+            },
+            {
+              "const": "zscore",
+              "description": "Mean ± `k` population standard deviations.",
+              "type": "string"
+            }
+          ]
+        },
+        "q": {
+          "default": 0.005,
+          "description": "`quantile`: the bounds are the `q` and `1 - q` quantiles.",
+          "format": "double",
+          "maximum": 0.5,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "window": {
+          "default": 100,
+          "description": "Number of recent rows checked together.",
+          "format": "uint",
+          "minimum": 10,
+          "type": "integer"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  {
     "id": "std/package",
     "version": "0.1.0",
     "stage": "package",
@@ -1169,6 +1261,11 @@ expression: "String::from_utf8(out.stdout).unwrap()"
       {
         "name": "metrics",
         "kind": "metrics",
+        "required": false
+      },
+      {
+        "name": "profile",
+        "kind": "blob",
         "required": false
       }
     ],

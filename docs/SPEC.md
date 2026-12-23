@@ -149,7 +149,7 @@ Two distinct concerns, deliberately kept apart ([ADR-0006](adr/0006-store-and-li
 
 ### 3.11 Monitoring and logging
 - FR-MON-1: structured logs (`tracing`) for every run and every request — v0.1.
-- FR-MON-2: Prometheus metrics — v0.3; OpenTelemetry traces — v0.5.
+- FR-MON-2: Prometheus metrics — v0.3; OpenTelemetry traces — v0.5. Serving (v0.3, `#203`): `GET /metrics` of `mallops serve` in the Prometheus text format 0.0.4 (hand-written, no dependency; feature `metrics` of `mallops-std`, required by `serve-http`): `mallops_serve_requests_total{route,status}`, `mallops_serve_request_duration_seconds`, `mallops_serve_requests_in_flight`, `mallops_serve_batch_size`, `mallops_serve_package_info{package,flavor}`, `mallops_serve_swaps_total{result}`. Same bearer token as `/predict`; labels only from closed sets, never request data. Over gRPC: `--metrics-port PORT` opens an HTTP listener with only `/metrics`. See [`mallops serve`](reference/serve.md#metrics).
 - FR-MON-3: data/prediction drift detection (PSI, KS test) as blocks — v0.3.
 
 ### 3.12 Retrain

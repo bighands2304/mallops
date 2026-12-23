@@ -29,6 +29,7 @@ Command-line flags override the `serve:` section of `mallops.yaml`, which overri
 | `--max-concurrency` | | 64 | requests processed at once |
 | `--max-batch-size` <!-- md:since 0.2.0 --> | | 1 (off) | merge concurrent requests into one prediction call, up to N rows |
 | `--max-batch-delay-ms` <!-- md:since 0.2.0 --> | | 5 | how long to wait to fill a batch; must be below `--timeout` |
+| `--metrics-port PORT` <!-- md:since 0.3.0 --> | | none | with `--transport grpc`: serve `GET /metrics` over HTTP on this port (`0` = any free port); an error with `http` |
 
 `-f` / `--file` (default `mallops.yaml`) selects the pipeline file, which is always needed to find the store.
 The store must be persistent: `memory` is refused. Logs go to stderr at `INFO` (`-v` for `DEBUG`).
@@ -48,6 +49,7 @@ The store must be persistent: `memory` is refused. Logs go to stderr at `INFO` (
 | `POST /predict` | predictions | if `--auth-token-secret` is set |
 | `GET /health` | liveness: `200` as soon as the process is up | never |
 | `GET /ready` <!-- md:since 0.2.0 --> | readiness: `503` while the model loads, then `200` | never |
+| `GET /metrics` <!-- md:since 0.3.0 --> | Prometheus metrics (see [Metrics](#metrics)) | if `--auth-token-secret` is set |
 
 ### `POST /predict`
 
@@ -117,6 +119,39 @@ grpc_health_probe -addr=127.0.0.1:8080
 ```
 
 gRPC clients usually refuse responses over 4 MiB: raise the client limit for large batches (`grpcurl -max-msg-sz`).
+
+## Metrics
+
+<!-- md:since 0.3.0 -->
+
+`GET /metrics` returns the [Prometheus text format](https://prometheus.io/docs/instrumenting/exposition_formats/)
+(0.0.4, `text/plain; version=0.0.4`). It needs the same `Authorization: Bearer` token as `/predict` when
+`--auth-token-secret` is set (`401` with `WWW-Authenticate: Bearer` otherwise); `/health` and `/ready` stay open. A scrape
+is not counted as a `/predict` request and takes no concurrency slot. Over gRPC there is no HTTP port, so pass
+`--metrics-port PORT`: a second listener (same host, same token, same shutdown) serves only `/metrics`, and the
+startup prints `metrics on http://<addr>/metrics`.
+
+```yaml
+scrape_configs:
+  - job_name: mallops
+    static_configs:
+      - targets: ["127.0.0.1:8080"]   # with gRPC: the --metrics-port address
+    authorization:                    # only with --auth-token-secret
+      type: Bearer
+      credentials_file: /etc/prometheus/mallops-token
+```
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `mallops_serve_requests_total` | counter | `route`, `status` | requests by route (`/predict` on HTTP, `Predict` on gRPC) and status (HTTP code, or gRPC code name such as `Ok`, `InvalidArgument`) |
+| `mallops_serve_request_duration_seconds` | histogram | | request duration; buckets 0.001 to 10 s |
+| `mallops_serve_requests_in_flight` | gauge | | requests being served |
+| `mallops_serve_batch_size` | histogram | | rows per predictor call; only with `--max-batch-size` above 1 |
+| `mallops_serve_package_info` | gauge | `package`, `flavor` | always `1`, only for the package being served |
+| `mallops_serve_swaps_total` | counter | `result` (`ok`, `error`) | package loads and hot swaps; a swap to the package already served is not counted |
+
+Labels come from closed sets (plus the package id and flavor): never feature values, predictions, bodies or headers.
+Requests rejected before they run (`401`, `503`) are counted too.
 
 ## Updating the model without downtime
 

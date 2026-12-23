@@ -151,7 +151,12 @@ scrape_configs:
 | `mallops_serve_swaps_total` | counter | `result` (`ok`, `error`) | package loads and hot swaps; a swap to the package already served is not counted |
 
 Labels come from closed sets (plus the package id and flavor): never feature values, predictions, bodies or headers.
-Requests rejected before they run (`401`, `503`) are counted too.
+Requests rejected before they run (`401`, `503`) are counted too. Not counted: on gRPC, calls that tonic rejects before
+the handler (`OUT_OF_RANGE` for an oversized message, the client's `grpc-timeout`), and any request whose client
+disconnects before the response (the access logs skip them too). Keep this in mind when computing error rates. `mallops_serve_swaps_total` counts only swaps that reached the load: a
+`SIGHUP` that fails earlier (the model, stage or `latest.json` cannot be resolved) only prints a warning on stderr.
+`/metrics` answers `200` even when all concurrency slots are busy. At shutdown, a scrape still in progress on the
+`--metrics-port` listener may be cut.
 
 ## Updating the model without downtime
 

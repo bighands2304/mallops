@@ -686,6 +686,11 @@ fn run_metrics_file_on_success_and_cached_rerun() {
     );
     no_temp_files(out_dir.path());
 
+    // Atomic write: a hard link to the old file keeps the old content.
+    let old = out_dir.path().join("old.txt");
+    fs::hard_link(&path, &old).unwrap();
+    let first_text = text;
+
     let second = run_cli(wd.path(), &["run", "--metrics-file", arg]);
     assert!(second.status.success(), "stderr: {}", stderr(&second));
     let text = fs::read_to_string(&path).unwrap();
@@ -700,6 +705,7 @@ fn run_metrics_file_on_success_and_cached_rerun() {
         ),
         Some("2")
     );
+    assert_eq!(fs::read_to_string(&old).unwrap(), first_text);
     no_temp_files(out_dir.path());
 }
 
@@ -722,9 +728,21 @@ blocks:
 "#,
     );
     // A relative path resolves against the invoking directory, not the pipeline's.
-    let failed = run_cli(wd.path(), &["run", "--metrics-file", "m.prom"]);
+    let elsewhere = WorkDir::new();
+    let yaml = wd.path().join("mallops.yaml");
+    let failed = run_cli(
+        elsewhere.path(),
+        &[
+            "-f",
+            yaml.to_str().unwrap(),
+            "run",
+            "--metrics-file",
+            "m.prom",
+        ],
+    );
     assert_eq!(failed.status.code(), Some(1), "stderr: {}", stderr(&failed));
-    let text = fs::read_to_string(wd.path().join("m.prom")).unwrap();
+    assert!(!wd.path().join("m.prom").exists());
+    let text = fs::read_to_string(elsewhere.path().join("m.prom")).unwrap();
     assert_eq!(
         metric(&text, r#"mallops_run_success{pipeline="two-node"}"#),
         Some("0")
@@ -736,6 +754,19 @@ blocks:
         ),
         Some("1")
     );
+    for (st, n) in [("cancelled", "1"), ("skipped", "0"), ("succeeded", "0")] {
+        let series = format!(r#"mallops_run_nodes{{pipeline="two-node",status="{st}"}}"#);
+        assert_eq!(metric(&text, &series), Some(n), "{text}");
+    }
     assert!(!text.contains("boom"), "{text}");
-    no_temp_files(wd.path());
+    no_temp_files(elsewhere.path());
+}
+
+#[test]
+fn run_metrics_write_error_is_a_warning() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", TWO_NODE_PIPELINE);
+    let out = run_cli(wd.path(), &["run", "--metrics-file", "no-such-dir/m.prom"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    assert!(stderr(&out).contains("warning: cannot write metrics file"));
 }

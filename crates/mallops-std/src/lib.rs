@@ -29,6 +29,8 @@ mod lineage;
 mod metrics;
 #[cfg(feature = "lineage-mlflow")]
 mod mlflow;
+#[cfg(feature = "monitor-drift")]
+mod monitor;
 #[cfg(feature = "lineage-openlineage")]
 mod openlineage;
 #[cfg(feature = "package")]
@@ -41,7 +43,11 @@ mod predict_forecast;
 pub mod predictor;
 #[cfg(feature = "preprocess-tabular")]
 mod preprocess;
-#[cfg(any(feature = "preprocess-tabular", feature = "explain"))]
+#[cfg(any(
+    feature = "preprocess-tabular",
+    feature = "explain",
+    all(test, feature = "monitor-drift")
+))]
 mod rng;
 #[cfg(any(
     feature = "evaluate",
@@ -204,7 +210,7 @@ pub(crate) async fn enqueue_and_drain<M>(
 /// Whether any string (key or value) in `value` contains `${secret:`; JSON never escapes `$`,
 /// `{` or `:`.
 #[cfg(any(
-    feature = "_ingest", // ingest-*, preprocess-tabular, join, validate, evaluate, predict-*, train-smartcore
+    feature = "_ingest", // ingest-*, preprocess-tabular, join, validate, monitor-drift, evaluate, predict-*, train-smartcore
     feature = "external",
     feature = "deploy-local",
     feature = "deploy-docker"
@@ -325,6 +331,8 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
     registry.register(Arc::new(package::PackageBlock::new()))?;
     #[cfg(feature = "validate")]
     registry.register(Arc::new(validate::ValidateTabular::new()))?;
+    #[cfg(feature = "monitor-drift")]
+    registry.register(Arc::new(monitor::drift::MonitorDrift::new()))?;
     Ok(())
 }
 
@@ -445,6 +453,7 @@ mod tests {
         let package: BlockRef = "std/package".parse().unwrap();
         let validate: BlockRef = "std/validate.tabular".parse().unwrap();
         let explain: BlockRef = "std/explain.permutation".parse().unwrap();
+        let drift: BlockRef = "std/monitor.drift".parse().unwrap();
         let predict_batch: BlockRef = "std/predict.batch".parse().unwrap();
         let predict_forecast: BlockRef = "std/predict.forecast".parse().unwrap();
 
@@ -469,6 +478,7 @@ mod tests {
         assert_eq!(registry.contains(&explain), cfg!(feature = "explain"));
         assert_eq!(registry.contains(&package), cfg!(feature = "package"));
         assert_eq!(registry.contains(&validate), cfg!(feature = "validate"));
+        assert_eq!(registry.contains(&drift), cfg!(feature = "monitor-drift"));
         assert_eq!(
             registry.contains(&predict_batch),
             cfg!(feature = "predict-batch")
@@ -495,6 +505,7 @@ mod tests {
             feature = "package",
             feature = "predict-batch",
             feature = "validate",
+            feature = "monitor-drift",
             feature = "join"
         )) {
             assert!(matches!(second, Err(Error::Validation(_))), "{second:?}");

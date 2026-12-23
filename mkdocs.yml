@@ -105,6 +105,7 @@ nav:
           - std/external: reference/external.md
           - std/evaluate: reference/evaluate.md
           - std/explain.permutation: reference/explain.md
+          - std/monitor.drift: reference/drift.md
           - std/package: reference/package.md
           - std/deploy: reference/deploy.md
           - std/predict.batch: reference/predict-batch.md

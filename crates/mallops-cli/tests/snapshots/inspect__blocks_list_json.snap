@@ -1049,6 +1049,109 @@ expression: "String::from_utf8(out.stdout).unwrap()"
     }
   },
   {
+    "id": "std/monitor.drift",
+    "version": "0.1.0",
+    "stage": "monitor",
+    "inputs": [
+      {
+        "name": "reference",
+        "kind": "dataset",
+        "required": true
+      },
+      {
+        "name": "current",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "drift",
+        "kind": "metrics",
+        "required": true
+      }
+    ],
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "bins": {
+          "default": 10,
+          "description": "Number of quantile bins of a numeric column (PSI).",
+          "format": "uint",
+          "maximum": 1000,
+          "minimum": 2,
+          "type": "integer"
+        },
+        "categorical": {
+          "description": "Method for string and boolean columns.",
+          "enum": [
+            "psi",
+            "chi2"
+          ],
+          "type": "string"
+        },
+        "columns": {
+          "description": "Columns to compare; defaults to every column present in both datasets.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "numeric": {
+          "description": "Method for numeric, date and timestamp columns.",
+          "enum": [
+            "psi",
+            "ks"
+          ],
+          "type": "string"
+        },
+        "on_alert": {
+          "description": "What an alert does: `continue`, `fail` the run, or `skip` the downstream nodes.",
+          "enum": [
+            "continue",
+            "fail",
+            "skip"
+          ],
+          "type": "string"
+        },
+        "thresholds": {
+          "additionalProperties": false,
+          "description": "Warn and alert levels; the defaults depend on the method.",
+          "properties": {
+            "alert": {
+              "description": "PSI: alert from this value. KS / chi²: alert when the p-value is below it.",
+              "format": "double",
+              "minimum": 0.0,
+              "type": "number"
+            },
+            "warn": {
+              "description": "PSI: warn from this value. KS / chi²: warn when the p-value is below it.",
+              "format": "double",
+              "minimum": 0.0,
+              "type": "number"
+            }
+          },
+          "required": [
+            "warn",
+            "alert"
+          ],
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  {
     "id": "std/package",
     "version": "0.1.0",
     "stage": "package",

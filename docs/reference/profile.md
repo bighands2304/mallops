@@ -4,7 +4,7 @@
 <!-- md:feature monitor-profile -->
 
 Records the expected range of the numeric input columns, from the training data. Bundle it with the model through
-[`std/package`](package.md): it is the reference [`mallops serve`](serve.md) checks incoming inputs against.
+[`std/package`](package.md): it is the reference [`mallops serve`](serve.md#input-drift) checks incoming inputs against.
 
 ```yaml
 inputs:

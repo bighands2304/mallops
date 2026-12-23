@@ -39,8 +39,10 @@ predict-smartcore = ["predictor", "dep:smartcore"]
 predict-external = ["predictor", "tokio/process", "tokio/io-util", "tokio/time"]
 # Pure-Rust ONNX predictor (tract), flavor `onnx`; plus local tree-ensemble ops (`predictor/onnx/ml.rs`).
 predict-onnx = ["predictor", "dep:tract-onnx", "dep:tract-onnx-opl"]
+# Prometheus text-format metrics of `mallops serve` (no dependency); required by `serve-http`.
+metrics = []
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
-serve-http = ["package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
+serve-http = ["metrics", "package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
 # gRPC transport of the same server (`Server::run_grpc`, #129): `mallops.v1.Predictor` + `grpc.health.v1.Health`.
 serve-grpc = ["serve-http", "dep:tonic", "dep:tonic-health", "dep:tonic-prost", "dep:prost"]
 # `std/deploy.local` (`deploy` module, #117): detached `mallops serve`; register with `register_deploy`.

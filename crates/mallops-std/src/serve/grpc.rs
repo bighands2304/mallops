@@ -38,16 +38,23 @@ impl Predictor for Svc {
         req: Request<PredictRequest>,
     ) -> Result<Response<PredictResponse>, Status> {
         let start = Instant::now();
+        let _in_flight = self.guard.metrics.in_flight();
         let req_bytes = req.get_ref().json.len();
         let res = match tokio::time::timeout(self.guard.timeout, self.admit(req)).await {
             Ok(r) => r,
             Err(_) => Err((StatusCode::GATEWAY_TIMEOUT, "request timed out".into())),
         };
         let res = res.map_err(status);
+        let code = res.as_ref().map_or_else(Status::code, |_| Code::Ok);
+        self.guard.metrics.request(
+            "Predict",
+            format!("{code:?}"),
+            start.elapsed().as_secs_f64(),
+        );
         tracing::info!(
             method = "POST",
             path = PATH,
-            code = ?res.as_ref().map_or_else(Status::code, |_| Code::Ok),
+            code = ?code,
             latency_ms = start.elapsed().as_millis() as u64,
             req_bytes,
             resp_bytes = res.as_ref().map_or(0, Vec::len),

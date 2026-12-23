@@ -54,6 +54,10 @@ pub(crate) struct Args {
     /// Require `Authorization: Bearer <token>`, token read from `MALLOPS_SECRET_<NAME>`.
     #[arg(long, value_name = "NAME")]
     auth_token_secret: Option<String>,
+    /// With `--transport grpc`: also serve `GET /metrics` (Prometheus; same token) over HTTP on
+    /// this port, 0 = OS-assigned (same host).
+    #[arg(long, value_name = "PORT")]
+    metrics_port: Option<u16>,
 }
 
 /// Which package to serve.
@@ -171,6 +175,11 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
         let (mut opts, transport, source) = resolve(args, cfg)?;
+        if args.metrics_port.is_some() && transport != Transport::Grpc {
+            anyhow::bail!(
+                "--metrics-port needs --transport grpc (with http, GET /metrics is served on the main port)"
+            );
+        }
         let id = package_of(&source, &*store).await?;
         opts.auth_token = args
             .auth_token_secret
@@ -187,16 +196,35 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
             .await
             .with_context(|| format!("cannot bind {host}:{port}"))?;
         let addr = listener.local_addr()?;
+        let metrics = match args.metrics_port {
+            Some(p) => {
+                let l = tokio::net::TcpListener::bind((host.as_str(), p))
+                    .await
+                    .with_context(|| format!("cannot bind {host}:{p}"))?;
+                Some(l)
+            }
+            None => None,
+        };
+        let maddr = metrics.as_ref().map(|l| l.local_addr()).transpose()?;
         // `/ready` (gRPC health) says loading until the load ends; a failed load returns here
         // and ends the server.
         let (mut task, scheme) = match transport {
             Transport::Http => (tokio::spawn(server.run(listener, shutdown)), "http"),
-            Transport::Grpc => (tokio::spawn(server.run_grpc(listener, shutdown)), "grpc"),
+            Transport::Grpc => match metrics {
+                Some(m) => (
+                    tokio::spawn(server.run_grpc_with_metrics(listener, m, shutdown)),
+                    "grpc",
+                ),
+                None => (tokio::spawn(server.run_grpc(listener, shutdown)), "grpc"),
+            },
             other => anyhow::bail!("unsupported transport `{other:?}`"),
         };
         handle.swap(&*store, &id, &predictors).await?;
         if !task.is_finished() {
             println!("serving {id} on {scheme}://{addr}");
+            if let Some(m) = maddr {
+                println!("metrics on http://{m}/metrics");
+            }
         }
         let res = loop {
             tokio::select! {

@@ -18,3 +18,4 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0012](0012-plugin-distribution.md) | Plugin distribution via OCI registries | Accepted |
 | [0013](0013-store-delete-list-and-cas.md) | Artifact delete, list and create-only metadata writes | Accepted |
 | [0014](0014-http-control-api.md) | HTTP control API | Accepted |
+| [0015](0015-retrain-triggers.md) | Retrain triggers | Proposed |

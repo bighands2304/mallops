@@ -33,7 +33,7 @@ clap = { version = "4", features = ["derive"] }
 futures-util = { version = "0.3", default-features = false }
 getrandom = "0.3"
 mallops-core = { path = "../mallops-core", version = "0.2.0", features = ["schema"] }
-mallops-std = { path = "../mallops-std", version = "0.2.0", features = ["external", "train-smartcore", "evaluate", "explain", "predict-smartcore", "predict-external", "predict-onnx", "package", "serve-grpc", "metrics", "deploy-local", "deploy-docker", "validate", "predict-batch", "predict-forecast", "join", "lineage-sqlite", "lineage-openlineage", "lineage-mlflow", "schema"] }
+mallops-std = { path = "../mallops-std", version = "0.2.0", features = ["external", "train-smartcore", "evaluate", "explain", "predict-smartcore", "predict-external", "predict-onnx", "package", "serve-grpc", "metrics", "deploy-local", "deploy-docker", "validate", "monitor-drift", "predict-batch", "predict-forecast", "join", "lineage-sqlite", "lineage-openlineage", "lineage-mlflow", "schema"] }
 serde.workspace = true
 schemars = { workspace = true }
 serde_json.workspace = true

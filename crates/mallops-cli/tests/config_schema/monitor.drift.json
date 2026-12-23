@@ -1,0 +1,23 @@
+{
+  "valid": [
+    {
+      "columns": ["age", "plan"],
+      "numeric": "psi",
+      "categorical": "psi",
+      "bins": 20,
+      "thresholds": { "warn": 0.1, "alert": 0.25 },
+      "on_alert": "fail"
+    },
+    { "numeric": "ks", "categorical": "chi2", "thresholds": { "warn": 0.05, "alert": 0.01 }, "on_alert": "skip" },
+    { "columns": null, "thresholds": null, "on_alert": "continue" },
+    {}
+  ],
+  "invalid": [
+    { "numeric": "chi2" },
+    { "categorical": "ks" },
+    { "bins": 1 },
+    { "thresholds": { "warn": 0.1 } },
+    { "thresholds": { "warn": -1, "alert": 1 } },
+    { "on_alert": "warn" }
+  ]
+}

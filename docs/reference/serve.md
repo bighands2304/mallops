@@ -29,7 +29,7 @@ Command-line flags override the `serve:` section of `mallops.yaml`, which overri
 | `--max-concurrency` | | 64 | requests processed at once |
 | `--max-batch-size` <!-- md:since 0.2.0 --> | | 1 (off) | merge concurrent requests into one prediction call, up to N rows |
 | `--max-batch-delay-ms` <!-- md:since 0.2.0 --> | | 5 | how long to wait to fill a batch; must be below `--timeout` |
-| `--metrics-port PORT` <!-- md:since 0.3.0 --> | | none | with `--transport grpc`: serve `GET /metrics` over HTTP on this port (`0` = any free port); an error with `http` |
+| `--metrics-port PORT` <!-- md:since 0.3.0 --> | | none | with `--transport grpc`: serve `GET /metrics` and `GET /monitor` over HTTP on this port (`0` = any free port); an error with `http` |
 
 `-f` / `--file` (default `mallops.yaml`) selects the pipeline file, which is always needed to find the store.
 The store must be persistent: `memory` is refused. Logs go to stderr at `INFO` (`-v` for `DEBUG`).
@@ -50,6 +50,7 @@ The store must be persistent: `memory` is refused. Logs go to stderr at `INFO` (
 | `GET /health` | liveness: `200` as soon as the process is up | never |
 | `GET /ready` <!-- md:since 0.2.0 --> | readiness: `503` while the model loads, then `200` | never |
 | `GET /metrics` <!-- md:since 0.3.0 --> | Prometheus metrics (see [Metrics](#metrics)) | if `--auth-token-secret` is set |
+| `GET /monitor` <!-- md:since 0.3.0 --> | input drift (see [Input drift](#input-drift)) | if `--auth-token-secret` is set |
 
 ### `POST /predict`
 
@@ -128,7 +129,7 @@ gRPC clients usually refuse responses over 4 MiB: raise the client limit for lar
 (0.0.4, `text/plain; version=0.0.4`). It needs the same `Authorization: Bearer` token as `/predict` when
 `--auth-token-secret` is set (`401` with `WWW-Authenticate: Bearer` otherwise); `/health` and `/ready` stay open. A scrape
 is not counted as a `/predict` request and takes no concurrency slot. Over gRPC there is no HTTP port, so pass
-`--metrics-port PORT`: a second listener (same host, same token, same shutdown) serves only `/metrics`, and the
+`--metrics-port PORT`: a second listener (same host, same token, same shutdown) serves only `/metrics` and `/monitor`, and the
 startup prints `metrics on http://<addr>/metrics`.
 
 ```yaml
@@ -157,6 +158,56 @@ disconnects before the response (the access logs skip them too). Keep this in mi
 `SIGHUP` that fails earlier (the model, stage or `latest.json` cannot be resolved) only prints a warning on stderr.
 `/metrics` answers `200` even when all concurrency slots are busy. At shutdown, a scrape still in progress on the
 `--metrics-port` listener may be cut.
+
+## Input drift
+
+<!-- md:since 0.3.0 -->
+
+The server can check that the values it receives still look like the training data. Profile the training data with
+[`std/monitor.profile`](profile.md) and bundle the profile in the package:
+
+```yaml
+blocks:
+  inputs:
+    use: std/monitor.profile
+    in: { data: training.dataset }
+    with: { columns: [age, monthly_spend] }
+  pkg:
+    use: std/package
+    in: { model: train.model, profile: inputs.profile }
+```
+
+The server then counts the accepted `/predict` rows in consecutive windows of `window` rows, using the values as they
+are sent (before the transform). In each window, a column is out of range when more than `max_out` of the rows are
+outside the bounds of the profile. After `consecutive` such windows in a row the column is **drifting**; the first
+window back in range ends it. Both changes are logged at `WARN` (`input drift detected`, `input drift recovered`) with
+the package, the column, the share of the last window and the number of windows, never the values. One request logs at
+most one change per column.
+
+`GET /monitor` shows the current state:
+
+```json
+{
+  "package": "<artifact-id>",
+  "window": 100,
+  "rows": 37,
+  "columns": {
+    "age": { "out": 0.02, "missing": 0.0, "consecutive": 0, "drifting": false }
+  }
+}
+```
+
+`rows` counts the rows of the window being filled. `out` and `missing` are the shares of the last full window, `null`
+before the first one. It answers `404` if the package has no profile and `503` while the model loads.
+
+- Only profile columns that are also inputs of the package are monitored.
+- A missing, `null` or non-number value counts in `missing`, not as out of range.
+- Rejected requests (`400`) are not counted. A package swap starts again from zero.
+- Detection needs at least `window × consecutive` rows.
+- A feature whose values all stay inside the bounds is not flagged, even if it varies less than before or is stuck on
+  one value.
+- Windows per key and checks on the quality of the predictions are not available yet.
+- Older versions of mallops refuse packages that contain a profile.
 
 ## Updating the model without downtime
 

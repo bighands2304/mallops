@@ -272,7 +272,8 @@ std/ingest.csv               0.2.0    ingest      -                             
 std/ingest.parquet           0.2.0    ingest      -                                                   dataset:dataset
 std/join                     0.1.0    preprocess  left:dataset,right:dataset                          data:dataset
 std/monitor.drift            0.1.0    monitor     reference:dataset,current:dataset                   drift:metrics
-std/package                  0.1.0    package     model:model,preprocess?:transform,metrics?:metrics  package:package
+std/monitor.profile          0.1.0    monitor     data:dataset                                        profile:blob
+std/package                  0.1.0    package     model:model,preprocess?:transform,metrics?:metrics,profile?:blob  package:package
 std/predict.batch            0.1.0    deploy      package:package,data:dataset                        predictions:dataset
 std/predict.forecast         0.1.0    deploy      package:package,history:dataset                     forecast:dataset
 std/preprocess.tabular       0.2.0    preprocess  data:dataset                                        train:features,test:features,transform:transform

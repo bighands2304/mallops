@@ -1,0 +1,25 @@
+{
+  "valid": [
+    {
+      "columns": ["age", "monthly_spend"],
+      "method": "quantile",
+      "q": 0.01,
+      "window": 200,
+      "consecutive": 2,
+      "max_out": 0.1
+    },
+    { "method": "zscore", "k": 2.5 },
+    { "columns": null },
+    {},
+    null
+  ],
+  "invalid": [
+    { "method": "iqr" },
+    { "columns": "age" },
+    { "q": -0.1 },
+    { "k": -1 },
+    { "window": 9 },
+    { "consecutive": 0 },
+    { "max_out": 2 }
+  ]
+}

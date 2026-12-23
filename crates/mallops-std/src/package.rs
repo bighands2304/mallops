@@ -1,8 +1,8 @@
-//! `std/package`: bundle a `model`, an optional fitted `transform` and optional `metrics` into one
-//! self-contained `package` artifact (`format: dir`), and [`Package::load`] to read it back.
+//! `std/package`: bundle a `model`, an optional fitted `transform`, optional `metrics` and an
+//! optional input `profile` into one self-contained `package` artifact (`format: dir`), and [`Package::load`] to read it back.
 //!
-//! Layout of the payload: `package.json` plus `model/`, `transform/` and `metrics/`, each a
-//! verbatim `store.fetch` of the source artifact. `package.json` embeds the source ids and
+//! Layout of the payload: `package.json` plus `model/`, `transform/`, `metrics/` and `profile/`,
+//! each a verbatim `store.fetch` of the source artifact. `package.json` embeds the source ids and
 //! manifests so a consumer (`mallops serve`) can rebuild the model [`Artifact`] from the package
 //! alone. No timestamps or run ids: the same inputs always give the same [`ArtifactId`].
 //!
@@ -18,15 +18,18 @@ use std::path::{Path, PathBuf};
 use mallops_core::{
     Artifact, ArtifactId, ArtifactKind, ArtifactStore, Block, BlockOutcome, BlockSpec, BoxFuture,
     Context, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage,
-    StoreError,
+    StoreError, ValidationError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+use crate::PROFILE_FILE;
 
 const MODEL: &str = "model";
 /// Pipeline-facing input port name; inside the package (`package.json` and subdir) it is `transform`.
 const PREPROCESS: &str = "preprocess";
 const METRICS: &str = "metrics";
+const PROFILE: &str = "profile";
 const PACKAGE: &str = "package";
 /// Subdirectory name inside the package (`path` and field in `package.json`, matching `ArtifactKind::Transform`).
 const TRANSFORM_DIR: &str = "transform";
@@ -80,6 +83,8 @@ struct Descriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     metrics: Option<Entry>,
     model: Entry,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profile: Option<Entry>,
     schema_version: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     transform: Option<Entry>,
@@ -98,6 +103,7 @@ pub struct Package {
     dir: PathBuf,
     model: Artifact,
     transform: Option<Artifact>,
+    profile: Option<Artifact>,
     io_schema: Option<Value>,
 }
 
@@ -165,6 +171,13 @@ impl Package {
         if let Some(m) = d.metrics {
             m.check(METRICS, ArtifactKind::Metrics)?;
         }
+        let profile = d
+            .profile
+            .map(|e| e.check(PROFILE, ArtifactKind::Blob))
+            .transpose()?;
+        if profile.is_some() && !dir.join(PROFILE).join(PROFILE_FILE).is_file() {
+            return Err(bad(format!("missing `{PROFILE}/{PROFILE_FILE}`")));
+        }
         if !dir.join(MODEL).is_dir() || transform.is_some() && !dir.join(TRANSFORM_DIR).is_dir() {
             return Err(bad("missing `model` or `transform` directory"));
         }
@@ -172,6 +185,7 @@ impl Package {
             dir,
             model,
             transform,
+            profile,
             io_schema: d.io_schema,
         })
     }
@@ -194,6 +208,12 @@ impl Package {
         self.transform
             .as_ref()
             .map(|t| (t, self.dir.join(TRANSFORM_DIR)))
+    }
+
+    /// The bundled input profile artifact and its payload directory (holding `profile.json`), if any.
+    #[must_use]
+    pub fn profile(&self) -> Option<(&Artifact, PathBuf)> {
+        self.profile.as_ref().map(|p| (p, self.dir.join(PROFILE)))
     }
 
     /// The model flavor, which selects the predictor.
@@ -286,6 +306,11 @@ impl PackageBlock {
             .with_input(Port::new(MODEL, ArtifactKind::Model))
             .with_input(Port::new(PREPROCESS, ArtifactKind::Transform).optional())
             .with_input(Port::new(METRICS, ArtifactKind::Metrics).optional())
+            .with_input(
+                Port::new(PROFILE, ArtifactKind::Blob)
+                    .with_format("json")
+                    .optional(),
+            )
             .with_output(Port::new(PACKAGE, ArtifactKind::Package).with_format("dir"));
         // No config struct to derive from: see `check_config`.
         #[cfg(feature = "schema")]
@@ -329,6 +354,16 @@ impl Block for PackageBlock {
             let model = inputs.get(MODEL)?;
             let transform = inputs.try_get(PREPROCESS);
             let metrics = inputs.try_get(METRICS);
+            let profile = inputs.try_get(PROFILE);
+            // `blob` is generic: the role catches another artifact wired to this port.
+            if profile
+                .is_some_and(|p| p.manifest().metadata.get("role") != Some(&Value::from(PROFILE)))
+            {
+                return Err(Error::Validation(vec![ValidationError::new(
+                    PROFILE,
+                    "not a profile artifact (`metadata.role` must be `profile`)",
+                )]));
+            }
 
             // An optional `metrics` from a skipped evaluate still arrives: honour its gate here.
             let failed = metrics.is_some_and(|m| {
@@ -357,6 +392,7 @@ impl Block for PackageBlock {
             let mut parts = vec![(MODEL, model)];
             parts.extend(transform.map(|t| (TRANSFORM_DIR, t)));
             parts.extend(metrics.map(|m| (METRICS, m)));
+            parts.extend(profile.map(|p| (PROFILE, p)));
             for (name, artifact) in parts {
                 store.fetch(&artifact.id(), &root.join(name)).await?;
                 if ctx.cancel().is_cancelled() {
@@ -369,6 +405,7 @@ impl Block for PackageBlock {
                 io_schema: io_schema.clone(),
                 metrics: metrics.map(|m| Entry::new(m, METRICS)),
                 model: Entry::new(model, MODEL),
+                profile: profile.map(|p| Entry::new(p, PROFILE)),
                 schema_version: SCHEMA_VERSION,
                 transform: transform.map(|t| Entry::new(t, TRANSFORM_DIR)),
             };
@@ -435,6 +472,76 @@ mod tests {
             .await
             .unwrap();
         Artifact::new(id, m)
+    }
+
+    fn profile_manifest() -> Manifest {
+        Manifest::new(ArtifactKind::Blob, "json").with_metadata_entry("role", json!("profile"))
+    }
+
+    async fn profile(store: &Arc<dyn ArtifactStore>) -> Artifact {
+        use std::collections::BTreeMap;
+
+        let files = BTreeMap::from([(
+            mallops_core::RelPath::parse(PROFILE_FILE).unwrap(),
+            b"{}".as_slice(),
+        )]);
+        let m = profile_manifest();
+        let id = store
+            .put(m.clone(), PayloadSource::Files(files))
+            .await
+            .unwrap();
+        Artifact::new(id, m)
+    }
+
+    #[tokio::test]
+    async fn package_with_and_without_profile() {
+        let (_keep, stores) = stores();
+        for store in stores {
+            let f = fixture(store).await;
+            let p = profile(&f.store).await;
+            let pkg = package(&f.store, full(&f).with(PROFILE, p.clone()))
+                .await
+                .unwrap();
+            let dest = tempfile::tempdir().unwrap();
+            let loaded = Package::load(f.store.as_ref(), &pkg.id(), &dest.path().join("p"))
+                .await
+                .unwrap();
+            let (got, dir) = loaded.profile().unwrap();
+            assert_eq!(got, &p);
+            assert!(dir.join(PROFILE_FILE).is_file());
+
+            // without it the descriptor has no `profile` key, as in older packages
+            let pkg = package(&f.store, full(&f)).await.unwrap();
+            let dir = f
+                .store
+                .fetch(&pkg.id(), &dest.path().join("raw"))
+                .await
+                .unwrap();
+            let d: Value =
+                serde_json::from_slice(&std::fs::read(dir.join(DESCRIPTOR)).unwrap()).unwrap();
+            assert!(d.get(PROFILE).is_none(), "{d}");
+            let loaded = Package::load(f.store.as_ref(), &pkg.id(), &dest.path().join("q"))
+                .await
+                .unwrap();
+            assert!(loaded.profile().is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn package_profile_input_needs_the_role() {
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let f = fixture(Arc::clone(&store)).await;
+        let other = stage(&store, Manifest::new(ArtifactKind::Blob, "json"), b"{}").await;
+        for wrong in [other, f.metrics.clone()] {
+            let inputs = Inputs::new()
+                .with(MODEL, f.model.clone())
+                .with(PROFILE, wrong);
+            let err = package(&store, inputs).await.unwrap_err();
+            assert!(
+                matches!(&err, Error::Validation(e) if e[0].path == "profile"),
+                "{err:?}"
+            );
+        }
     }
 
     struct Fixture {
@@ -707,7 +814,24 @@ mod tests {
     #[tokio::test]
     async fn package_load_rejects_bad_descriptor() {
         type Case = (&'static str, fn(&mut Value), bool);
-        let cases: [Case; 8] = [
+        let cases: [Case; 10] = [
+            (
+                "profile kind",
+                |d| {
+                    d["profile"] = d["model"].clone();
+                    d["profile"]["path"] = json!("profile");
+                },
+                true,
+            ),
+            (
+                "missing profile file",
+                |d| {
+                    d["profile"] = d["model"].clone();
+                    d["profile"]["path"] = json!("profile");
+                    d["profile"]["manifest"]["kind"] = json!("blob");
+                },
+                true,
+            ),
             ("sane", |_| {}, true),
             ("version", |d| d["schema_version"] = json!(2), true),
             (

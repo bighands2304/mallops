@@ -54,8 +54,8 @@ pub(crate) struct Args {
     /// Require `Authorization: Bearer <token>`, token read from `MALLOPS_SECRET_<NAME>`.
     #[arg(long, value_name = "NAME")]
     auth_token_secret: Option<String>,
-    /// With `--transport grpc`: also serve `GET /metrics` (Prometheus; same token) over HTTP on
-    /// this port, 0 = OS-assigned (same host).
+    /// With `--transport grpc`: also serve `GET /metrics` (Prometheus) and `GET /monitor` (input
+    /// drift), same token, over HTTP on this port, 0 = OS-assigned (same host).
     #[arg(long, value_name = "PORT")]
     metrics_port: Option<u16>,
 }
@@ -177,7 +177,7 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let (mut opts, transport, source) = resolve(args, cfg)?;
         if args.metrics_port.is_some() && transport != Transport::Grpc {
             anyhow::bail!(
-                "--metrics-port needs --transport grpc (with http, GET /metrics is served on the main port)"
+                "--metrics-port needs --transport grpc (with http, GET /metrics and GET /monitor are served on the main port)"
             );
         }
         let id = package_of(&source, &*store).await?;

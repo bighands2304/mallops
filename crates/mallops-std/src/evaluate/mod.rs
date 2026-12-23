@@ -1535,6 +1535,50 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn baseline_gate_reads_metrics_of_a_package_with_a_profile() {
+        let store = Arc::new(MemoryStore::new());
+        let mut parents = Vec::new();
+        // the profile comes first: `baseline_value` must skip it
+        for (manifest, content) in [
+            (
+                Manifest::new(ArtifactKind::Blob, "json")
+                    .with_metadata_entry("role", json!("profile")),
+                "{}",
+            ),
+            (
+                Manifest::new(ArtifactKind::Metrics, "json"),
+                r#"{"f1":0.9}"#,
+            ),
+        ] {
+            let files = std::collections::BTreeMap::from([(
+                mallops_core::RelPath::parse(METRICS_FILE).unwrap(),
+                content.as_bytes(),
+            )]);
+            let id = store.put(manifest, PayloadSource::Files(files)).await;
+            parents.push(id.unwrap());
+        }
+        let package = store
+            .put(
+                Manifest::new(ArtifactKind::Package, "dir").with_parents(parents),
+                PayloadSource::Bytes(b"p"),
+            )
+            .await
+            .unwrap();
+        let n = models::register(store.as_ref(), "m", &package, None)
+            .await
+            .unwrap();
+        models::promote(store.as_ref(), "m", n, models::ModelStage::Production)
+            .await
+            .unwrap();
+
+        // candidate f1 0.8 < production 0.9: the baseline was read from the metrics
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Skipped, "{:?}", s.nodes);
+        let r = s.nodes["eval"].reason.clone().unwrap();
+        assert!(r.contains("production version 1 of `m`"), "{r}");
+    }
+
+    #[tokio::test]
     async fn baseline_gate_cache_follows_production_not_verdict() {
         let store = Arc::new(MemoryStore::new());
         let g = baseline(json!({}));

@@ -24,6 +24,7 @@ Output: `dataset` (Parquet). Version `0.2.0` <!-- md:changed 0.2.0 --> (was `0.1
 | `auth_secret` <!-- md:since 0.2.0 --> | both | none | secret whose value is sent as the `Authorization` header (HTTPS only) |
 | `max_bytes` <!-- md:since 0.2.0 --> | both | 1 GiB | download size limit (URLs only) |
 | `timeout_secs` <!-- md:since 0.2.0 --> | both | 300 | download time limit (URLs only) |
+| `cache_by` <!-- md:since 0.3.0 --> | both | `content` | what invalidates the cache of a URL: `content` (BLAKE3 of the file) or `etag` (strong `ETag` / version from a `HEAD` request, no download on a cache hit) |
 
 ```yaml
 raw:
@@ -77,7 +78,8 @@ raw:
 ## Cache
 
 The block hashes the file content, so **editing the source file re-runs the pipeline** even if `mallops.yaml` does not change.
-A remote file is downloaded once per run, also when the result comes from the cache (to hash it).
+With `cache_by: content` (default), a remote file is downloaded once per run, also when the result comes from the cache (to hash it).
+With `cache_by: etag` <!-- md:since 0.3.0 -->, a cache hit only sends a `HEAD` request when the server returns a strong `ETag` (or object version), and falls back to the content hash otherwise; on a miss the download checks `If-Match` and fails if the object changed meanwhile.
 Changing the secret's value does not invalidate the cache.
 
 ## Errors

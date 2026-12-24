@@ -400,15 +400,18 @@ pub(crate) fn pipeline_schema() -> serde_json::Value {
     schema
 }
 
-/// Verifies that the CLI supports the store kind, lineage sinks and schedules configured in `cfg`.
-pub(crate) fn check_backends(cfg: &PipelineConfig) -> anyhow::Result<()> {
+/// Verifies that the CLI supports the store kind, lineage sinks and schedules configured in `cfg`;
+/// returns the parsed `triggers.schedule`.
+pub(crate) fn check_backends(cfg: &PipelineConfig) -> anyhow::Result<Vec<Cron>> {
     parse_store_kind(&cfg.store.kind)?;
     parse_lineage_sinks(cfg)?;
     let schedule = cfg.triggers.iter().flat_map(|t| &t.schedule);
-    for (i, expr) in schedule.enumerate() {
-        Cron::parse(expr).map_err(|e| anyhow::anyhow!("triggers.schedule[{i}]: `{expr}`: {e}"))?;
-    }
-    Ok(())
+    schedule
+        .enumerate()
+        .map(|(i, expr)| {
+            Cron::parse(expr).map_err(|e| anyhow::anyhow!("triggers.schedule[{i}]: `{expr}`: {e}"))
+        })
+        .collect()
 }
 
 /// Fails with `<what> needs a persistent store` for `memory` stores (also `object` on `memory://`).
@@ -825,33 +828,42 @@ pub(crate) fn lock_file_name(kind: &str, name: &str) -> String {
     )
 }
 
-/// Takes an exclusive lock (`busy` says who else may hold it), released when the returned file is dropped (or the
-/// process ends). `None` if the file system cannot lock.
-pub(crate) async fn lock_pipeline(
-    path: &Path,
-    busy: &str,
-    wait: bool,
-    cancel: &CancelToken,
-) -> anyhow::Result<Option<File>> {
+/// One attempt at the exclusive lock of `path`, released when the returned file is dropped (or the
+/// process ends). `None` if someone else holds it, `Some(None)` if the file system cannot lock.
+pub(crate) fn try_lock_file(path: &Path) -> anyhow::Result<Option<Option<File>>> {
     let context = || format!("cannot lock {}", path.display());
     let file = File::options()
         .append(true)
         .create(true)
         .open(path)
         .with_context(context)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Some(file))),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => {
+            eprintln!("warning: {}: {e}; running without a lock", path.display());
+            Ok(Some(None))
+        }
+        Err(TryLockError::Error(e)) => Err(e).with_context(context),
+    }
+}
+
+/// [`try_lock_file`] for a run: a held lock is an error (`busy` says who may hold it), or with
+/// `wait` is waited for until `cancel`.
+pub(crate) async fn lock_pipeline(
+    path: &Path,
+    busy: &str,
+    wait: bool,
+    cancel: &CancelToken,
+) -> anyhow::Result<Option<File>> {
     loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(Some(file)),
-            Err(TryLockError::WouldBlock) if wait => tokio::select! {
-                () = cancel.cancelled() => anyhow::bail!("run cancelled while waiting for the lock"),
-                () = tokio::time::sleep(Duration::from_secs(1)) => {}
-            },
-            Err(TryLockError::WouldBlock) => anyhow::bail!("{busy} (lock {})", path.display()),
-            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => {
-                eprintln!("warning: {}: {e}; running without a lock", path.display());
-                return Ok(None);
-            }
-            Err(TryLockError::Error(e)) => return Err(e).with_context(context),
+        if let Some(lock) = try_lock_file(path)? {
+            return Ok(lock);
+        }
+        anyhow::ensure!(wait, "{busy} (lock {})", path.display());
+        tokio::select! {
+            () = cancel.cancelled() => anyhow::bail!("run cancelled while waiting for the lock"),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
         }
     }
 }
@@ -915,7 +927,6 @@ pub(crate) fn run(
     // (e.g. the process group of `std/external`, which no longer receives the terminal's SIGINT).
     // Without the handlers those signals would kill `mallops` and orphan that group.
     let cancel = CancelSource::new();
-    let cancelled = cancel.token();
     rt_cfg.cancel = cancel.token();
 
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
@@ -956,7 +967,7 @@ pub(crate) fn run(
         // The process is already in the pipeline directory, so `store.path` resolves as is.
         let path = Path::new(&cfg.store.path).join(lock_file_name("run", &cfg.name));
         let busy = format!("another run of pipeline `{}` is active", cfg.name);
-        rt.block_on(lock_pipeline(&path, &busy, wait_lock, &cancelled))?
+        rt.block_on(lock_pipeline(&path, &busy, wait_lock, &rt_cfg.cancel))?
     } else {
         None
     };

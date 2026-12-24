@@ -3,20 +3,19 @@
 //! during a run are therefore coalesced into one run after it.
 
 use std::fs::File;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::Context as _;
-use mallops_core::CancelSource;
-
 use super::runs::{ApiRun, Runs, StartBody, start_run};
-use super::{Api, ApiError, blocking, load_config};
+use super::{Api, ApiError, blocking, env_lookup, load_config, read_pipeline};
 use crate::cron::Cron;
+use crate::load_str;
 use crate::run::{
-    StoreKind, base_dir, check_backends, lock_file_name, lock_pipeline, open_store,
-    parse_store_kind,
+    StoreKind, base_dir, check_backends, lock_file_name, open_store, parse_store_kind,
+    try_lock_file,
 };
+use anyhow::Context as _;
 
 /// Longest sleep before the file and the wall clock are read again.
 const TICK: u64 = 60;
@@ -29,25 +28,24 @@ pub(super) fn lock(file: &Path) -> anyhow::Result<Option<File>> {
     if !matches!(parse_store_kind(&cfg.store.kind)?, StoreKind::Local) {
         return Ok(None);
     }
+    anyhow::ensure!(
+        !cfg.store.path.contains("${env:"),
+        "--triggers: `store.path` uses an environment variable that is not set: `{}`",
+        cfg.store.path
+    );
     let base = base_dir(file);
     // Creates the store directory, which a pipeline that never ran does not have.
     open_store(base, &cfg)?;
     let path = base
         .join(&cfg.store.path)
         .join(lock_file_name("triggers", &cfg.name));
-    let busy = format!(
-        "another `mallops api --triggers` is scheduling pipeline `{}`",
-        cfg.name
-    );
-    let rt = tokio::runtime::Builder::new_current_thread()
-        .build()
-        .context("cannot start tokio runtime")?;
-    rt.block_on(lock_pipeline(
-        &path,
-        &busy,
-        false,
-        &CancelSource::new().token(),
-    ))
+    try_lock_file(&path)?.with_context(|| {
+        format!(
+            "another `mallops api --triggers` is scheduling pipeline `{}` (lock {})",
+            cfg.name,
+            path.display()
+        )
+    })
 }
 
 /// Without `--triggers`: says that the schedule of the file is not used.
@@ -63,13 +61,10 @@ pub(super) fn warn_unused(file: &Path) {
 
 /// Runs the scheduler until the API shuts down.
 pub(super) async fn run(api: &Api) {
-    let mut clock = Clock {
-        file: api.file.clone(),
-        warned: false,
-    };
+    let mut clock = Clock::default();
     schedule(
         &api.runs,
-        async || clock.next_fire().await,
+        async || next_fire(&api.file, &mut clock).await,
         async || start_run(api, StartBody::default(), true).await,
     )
     .await;
@@ -83,75 +78,96 @@ async fn schedule(
 ) {
     loop {
         fire().await;
-        let run = loop {
+        loop {
             runs.idle().await;
             match start().await {
-                Ok(run) => break Some(run),
+                Ok(run) => {
+                    eprintln!("trigger: run {} started", run.id);
+                    // Apart, so that the fires during the run are seen.
+                    tokio::spawn(async move {
+                        let status = run.ended().await;
+                        eprintln!("trigger: run {} {status}", run.id);
+                    });
+                    break;
+                }
                 // A manual run got in first.
                 Err(e) if e.code == "run_active" => {}
                 Err(e) if e.code == "shutting_down" => return,
                 Err(e) => {
                     eprintln!("trigger: {}", e.message);
-                    break None;
+                    break;
                 }
             }
-        };
-        if let Some(run) = run {
-            eprintln!("trigger: run {} started", run.id);
-            // Apart, so that the fires during the run are seen.
-            tokio::spawn(async move {
-                let status = run.ended().await;
-                eprintln!("trigger: run {} {status}", run.id);
-            });
         }
     }
 }
 
-/// The wall clock and the schedule of the file.
+/// Returns at the first fire after this call.
+async fn next_fire(file: &Path, clock: &mut Clock) {
+    clock.restart(now());
+    loop {
+        let path = file.to_owned();
+        let read = blocking(move || crons(&path))
+            .await
+            .unwrap_or_else(|e| Err(anyhow::anyhow!(e.message)));
+        let (wait, warning) = clock.tick(read, now());
+        if let Some(w) = warning {
+            eprintln!("warning: trigger: nothing fires: {w}");
+        }
+        let Some(wait) = wait else {
+            return;
+        };
+        tokio::time::sleep(Duration::from_secs(wait)).await;
+    }
+}
+
+/// What the scheduler remembers between two readings of the file.
+#[derive(Default)]
 struct Clock {
-    file: PathBuf,
+    /// Fires after this instant are still due.
+    from: u64,
+    /// The schedule last read, empty if the file was invalid.
+    last: Option<Vec<Cron>>,
     /// The invalid file was already reported.
     warned: bool,
 }
 
 impl Clock {
-    /// Returns at the first fire after this call.
-    async fn next_fire(&mut self) {
-        let mut from = now();
-        loop {
-            let file = self.file.clone();
-            let crons = blocking(move || crons(&file)).await.and_then(|r| r);
-            let crons = match crons {
-                Ok(c) => {
-                    self.warned = false;
-                    c
-                }
-                Err(e) => {
-                    if !self.warned {
-                        eprintln!("warning: trigger: nothing fires: {}", e.message);
-                        self.warned = true;
-                    }
-                    Vec::new()
-                }
-            };
-            let t = now();
-            let Some(wait) = wait(&crons, from, t) else {
-                return;
-            };
-            // What was due while the file was invalid or had another schedule is not recovered.
-            from = t;
-            tokio::time::sleep(Duration::from_secs(wait)).await;
+    fn restart(&mut self, now: u64) {
+        self.from = now;
+        self.last = None;
+    }
+
+    /// One reading of the file at `now`: the seconds to sleep (`None`: fire) and the warning of an
+    /// invalid file, given only once.
+    fn tick(&mut self, read: anyhow::Result<Vec<Cron>>, now: u64) -> (Option<u64>, Option<String>) {
+        let (crons, warning) = match read {
+            Ok(c) => {
+                self.warned = false;
+                (c, None)
+            }
+            Err(e) => {
+                let first = !std::mem::replace(&mut self.warned, true);
+                (Vec::new(), first.then(|| format!("{e:#}")))
+            }
+        };
+        // What was due while the file was invalid or had another schedule is not recovered.
+        if self.last.as_ref().is_some_and(|l| *l != crons) {
+            self.from = now;
         }
+        let wait = wait(&crons, self.from, now);
+        self.from = now;
+        self.last = Some(crons);
+        (wait, warning)
     }
 }
 
 /// The schedule of `file`, validated like `mallops validate` does.
-fn crons(file: &Path) -> Result<Vec<Cron>, ApiError> {
-    let cfg = load_config(file, true)?;
-    let invalid = |e: String| ApiError::internal(e);
-    check_backends(&cfg).map_err(|e| invalid(format!("{e:#}")))?;
-    let schedule = cfg.triggers.iter().flat_map(|t| &t.schedule);
-    schedule.map(|e| Cron::parse(e).map_err(invalid)).collect()
+fn crons(file: &Path) -> anyhow::Result<Vec<Cron>> {
+    let bytes = read_pipeline(file).map_err(|e| anyhow::anyhow!(e.message))?;
+    let src = String::from_utf8_lossy(&bytes);
+    let pipeline = load_str(&src, file, &env_lookup(None))?;
+    check_backends(pipeline.config())
 }
 
 /// `None` if a fire fell after `from` and not after `now`; otherwise the seconds to sleep.
@@ -249,7 +265,48 @@ mod tests {
             cancel_active(runs);
             sleep(Duration::from_millis(600)).await;
             assert_eq!(started.get(), 2);
+            // The three fires were one run.
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 2);
         });
+    }
+
+    #[test]
+    fn a_single_fire_is_one_run() {
+        with_scheduler(async |runs, fires, started| {
+            fires.send(()).unwrap();
+            settle().await;
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 1);
+        });
+    }
+
+    #[test]
+    fn an_invalid_file_fires_nothing_warns_once_and_is_not_recovered() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mallops.yaml");
+        let write = |block: &str| {
+            let yaml = format!(
+                "version: 1\nname: p\ntriggers:\n  schedule: [\"* * * * *\"]\n\
+                 blocks:\n  a:\n    use: {block}\n"
+            );
+            std::fs::write(&file, yaml).unwrap();
+        };
+        let mut clock = Clock::default();
+        clock.restart(30);
+
+        write("std/nope");
+        let (wait, warning) = clock.tick(crons(&file), 30);
+        assert_eq!(wait, Some(TICK));
+        assert!(warning.unwrap().contains("std/nope"));
+        assert_eq!(clock.tick(crons(&file), 90), (Some(TICK), None));
+
+        write("core/noop");
+        // The minute 120 fell while the file was invalid.
+        assert_eq!(clock.tick(crons(&file), 150), (Some(30), None));
+        assert_eq!(clock.tick(crons(&file), 180), (None, None));
     }
 
     #[test]

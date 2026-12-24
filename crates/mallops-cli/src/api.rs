@@ -274,18 +274,12 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             state.runs.shutdown().await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         };
-        let scheduler = async {
-            if args.triggers {
-                tokio::select! {
-                    () = token.cancelled() => {}
-                    () = triggers::run(&state) => {}
-                }
-            }
-            // Its end is not the end of the server.
-            std::future::pending::<()>().await;
-        };
         let res = tokio::select! {
-            () = scheduler => Ok(()),
+            // Its end (at shutdown) is not the end of the server.
+            () = async {
+                triggers::run(&state).await;
+                std::future::pending().await
+            }, if args.triggers => Ok(()),
             r = async { server.await } => r.context("server failed"),
             () = run_over => Ok(()),
         };

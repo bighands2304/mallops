@@ -4,7 +4,7 @@
 const MAX_DAYS: u64 = 9 * 366;
 
 /// A parsed cron expression: one bit per allowed value of each field.
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct Cron {
     minutes: u64,
     hours: u64,
@@ -150,10 +150,12 @@ fn field(text: &str, name: &str, min: u64, max: u64) -> Result<u64, String> {
 mod tests {
     use super::*;
 
+    fn leap(y: u64) -> bool {
+        y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400))
+    }
+
     /// Unix seconds of a UTC date and time.
     fn at(year: u64, month: u64, day: u64, hour: u64, minute: u64) -> u64 {
-        let leap =
-            |y: u64| y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
         let lengths = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
         let days = (1970..year).map(|y| 365 + u64::from(leap(y))).sum::<u64>()
             + lengths[..month as usize - 1].iter().sum::<u64>()
@@ -177,9 +179,8 @@ mod tests {
     fn calendar_matches_a_day_by_day_count() {
         let (mut days, lengths) = (0, [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]);
         for y in 1970..2500u64 {
-            let leap = y.is_multiple_of(4) && (!y.is_multiple_of(100) || y.is_multiple_of(400));
             for (m, len) in (1..).zip(lengths) {
-                for d in 1..=len + u64::from(m == 2 && leap) {
+                for d in 1..=len + u64::from(m == 2 && leap(y)) {
                     assert_eq!(month_and_day(days), (m, d), "{y}-{m}-{d}");
                     days += 1;
                 }

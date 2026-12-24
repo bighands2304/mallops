@@ -293,7 +293,22 @@ fn a_second_scheduler_of_the_same_pipeline_fails_at_startup() {
     let wd = WorkDir::new();
     scheduled(&wd, "0 3 * * *");
     let first = spawn_scheduler(&wd);
-    let out = run_cli(wd.path(), &["api", "--port", "0", "--triggers"]);
+    let (status, v) = first.json("POST", "/v1/runs", "");
+    assert_eq!(status, 403, "{v}");
+    assert_eq!(v["error"]["code"], "write_disabled", "{v}");
+    let mut second = std::process::Command::new(common::BIN)
+        .args(["api", "--port", "0", "--triggers"])
+        .current_dir(wd.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ended = common::wait_until(Duration::from_secs(10), || {
+        second.try_wait().unwrap().is_some()
+    });
+    let _ = second.kill();
+    let out = second.wait_with_output().unwrap();
+    assert!(ended, "the second scheduler did not fail");
     assert!(!out.status.success());
     let err = stderr(&out);
     assert!(err.contains("another `mallops api --triggers`"), "{err}");
@@ -301,6 +316,20 @@ fn a_second_scheduler_of_the_same_pipeline_fails_at_startup() {
     drop(spawn(&wd));
     drop(first);
     drop(spawn_scheduler(&wd));
+}
+
+#[test]
+fn a_scheduler_does_not_create_a_store_named_after_an_unset_variable() {
+    let wd = WorkDir::new();
+    let yaml = format!(
+        "version: 1\nname: p\nstore:\n  kind: local\n  path: \"${{env:MALLOPS_UNSET_STORE}}\"\n{BLOCKS}"
+    );
+    wd.write("mallops.yaml", &yaml);
+    let out = run_cli(wd.path(), &["api", "--port", "0", "--triggers"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("not set"), "{err}");
+    assert!(!wd.path().join("${env:MALLOPS_UNSET_STORE}").exists());
 }
 
 #[test]

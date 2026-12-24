@@ -295,6 +295,21 @@ expression: pretty(&schema)
           "type": "string"
         }
       ]
+    },
+    "TriggersConfig": {
+      "additionalProperties": false,
+      "description": "Automatic launches of the pipeline, run by `mallops api --triggers`.",
+      "properties": {
+        "schedule": {
+          "default": [],
+          "description": "Cron expressions (five fields, or `@hourly`, `@daily`, `@weekly`), in UTC.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -353,6 +368,18 @@ expression: pretty(&schema)
         "path": "./.mallops"
       },
       "description": "Artifact store."
+    },
+    "triggers": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/TriggersConfig"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "description": "Optional automatic launches."
     },
     "version": {
       "description": "Schema version.",

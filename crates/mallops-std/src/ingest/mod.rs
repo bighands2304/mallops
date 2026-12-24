@@ -238,9 +238,21 @@ pub(crate) enum Source {
     Remote(remote::Remote),
 }
 
+/// What invalidates the cache of a remote source (`with.cache_by`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum CacheBy {
+    /// The BLAKE3 of the downloaded content (default): every check downloads the object.
+    #[default]
+    Content,
+    /// The strong `ETag` (or version) of a HEAD request: no download when it is unchanged.
+    Etag,
+}
+
 /// Classifies `path`: a `scheme://` string is a URL, anything else a local path.
 ///
-/// `auth_secret`, `max_bytes` and `timeout_secs` only apply to a URL.
+/// `auth_secret`, `max_bytes`, `timeout_secs` and `cache_by` only apply to a URL.
 ///
 /// # Errors
 ///
@@ -250,22 +262,34 @@ pub(crate) fn source(
     auth_secret: Option<&str>,
     max_bytes: Option<u64>,
     timeout_secs: Option<u64>,
+    cache_by: Option<CacheBy>,
 ) -> Result<Source, Error> {
     // Unknown schemes are rejected by the URL check, not mistaken for a local path.
     let Some(url) = path.to_str().filter(|s| s.contains("://")) else {
-        if auth_secret.is_some() || max_bytes.is_some() || timeout_secs.is_some() {
+        if auth_secret.is_some()
+            || max_bytes.is_some()
+            || timeout_secs.is_some()
+            || cache_by.is_some()
+        {
             return Err(Error::Config(
-                "auth_secret, max_bytes and timeout_secs only apply when `path` is a URL"
+                "auth_secret, max_bytes, timeout_secs and cache_by only apply when `path` is a URL"
                     .to_owned(),
             ));
         }
         return Ok(Source::Local(path.to_path_buf()));
     };
     #[cfg(feature = "ingest-remote")]
-    return remote::parse(url, auth_secret, max_bytes, timeout_secs).map(Source::Remote);
+    return remote::parse(
+        url,
+        auth_secret,
+        max_bytes,
+        timeout_secs,
+        cache_by.unwrap_or_default(),
+    )
+    .map(Source::Remote);
     #[cfg(not(feature = "ingest-remote"))]
     {
-        let _ = (url, auth_secret, max_bytes, timeout_secs);
+        let _ = (url, auth_secret, max_bytes, timeout_secs, cache_by);
         Err(Error::Config(
             "a URL `path` requires feature ingest-remote (and store-s3 / store-gcs / store-azure for cloud URLs)"
                 .to_owned(),

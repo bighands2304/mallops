@@ -18,8 +18,9 @@ use serde::Deserialize;
 
 use super::normalize::Normalize;
 use super::{
-    Column, ColumnType, DATA_FILE, OUTPUT, Source, blocking, cache_policy, dataset_outcome,
-    dataset_port, local_file, parse_config, schema_mismatch, source, write_parquet,
+    CacheBy, Column, ColumnType, DATA_FILE, OUTPUT, Source, blocking, cache_policy,
+    dataset_outcome, dataset_port, local_file, parse_config, schema_mismatch, source,
+    write_parquet,
 };
 
 fn default_delimiter() -> char {
@@ -52,6 +53,8 @@ struct CsvConfig {
     max_bytes: Option<u64>,
     /// Total download timeout of a URL source in seconds (default 300).
     timeout_secs: Option<u64>,
+    /// What invalidates the cache of a URL source: `content` (default) or `etag`.
+    cache_by: Option<CacheBy>,
 }
 
 impl CsvConfig {
@@ -61,6 +64,7 @@ impl CsvConfig {
             self.auth_secret.as_deref(),
             self.max_bytes,
             self.timeout_secs,
+            self.cache_by,
         )
     }
 
@@ -1017,6 +1021,8 @@ mod remote_tests {
             json!({ "path": "local.csv", "auth_secret": "tok" }),
             json!({ "path": "local.csv", "max_bytes": 10 }),
             json!({ "path": "local.csv", "timeout_secs": 10 }),
+            json!({ "path": "local.csv", "cache_by": "etag" }),
+            json!({ "path": "local.csv", "cache_by": "content" }),
             json!({ "path": "http://h/a.csv", "auth_secret": "tok" }),
             json!({ "path": "https://u:p@h/a.csv" }),
             json!({ "path": "https://h/a.csv?sig=x" }),
@@ -1030,6 +1036,7 @@ mod remote_tests {
             json!({ "path": "https://host/a/../b.csv" }),
             json!({ "path": "https://h/a.csv", "max_bytes": 0 }),
             json!({ "path": "https://h/a.csv", "timeout_secs": 0 }),
+            json!({ "path": "https://h/a.csv", "cache_by": "mtime" }),
             json!({ "path": "s3://k:s@bucket/a.csv" }),
         ] {
             let err = block.validate_config(&config).unwrap_err();
@@ -1037,8 +1044,70 @@ mod remote_tests {
             assert!(!err.to_string().contains("k:s"), "{err}");
         }
         block
-            .validate_config(&json!({ "path": "https://h/a.csv", "auth_secret": "tok", "max_bytes": 1, "timeout_secs": 2 }))
+            .validate_config(&json!({
+                "path": "https://h/a.csv",
+                "auth_secret": "tok",
+                "max_bytes": 1,
+                "timeout_secs": 2,
+                "cache_by": "etag"
+            }))
             .unwrap();
+        block
+            .validate_config(&json!({ "path": "https://h/a.csv", "cache_by": "content" }))
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn ingest_csv_etag_cache_hit_skips_get_and_matches_content_artifact_id() {
+        use mallops_core::{BlockRegistry, PipelineBuilder, Runtime, RuntimeConfig};
+
+        let server = serve(CSV.as_bytes().to_vec()).await;
+        server.knobs.lock().unwrap().etag = Some("\"v1\"".into());
+
+        let mut reg = BlockRegistry::new();
+        reg.register(Arc::new(IngestCsv::new())).unwrap();
+        let store: Arc<dyn mallops_core::ArtifactStore> = Arc::new(MemoryStore::new());
+        let work = tempfile::tempdir().unwrap();
+
+        let run_once = |cache_by: &str| {
+            let mut builder = PipelineBuilder::new("etag-csv");
+            builder
+                .block("raw", "std/ingest.csv".parse().unwrap())
+                .with(json!({ "path": server.url("/data/in.csv"), "cache_by": cache_by }));
+            let pipeline = builder.build(&reg).unwrap();
+            let mut cfg = RuntimeConfig::new(Arc::clone(&store));
+            cfg.workdir_root = work.path().to_path_buf();
+            async move { Runtime::new(cfg).run(&pipeline).await.unwrap() }
+        };
+
+        // Run 1: miss -> HEAD + GET.
+        let r1 = run_once("etag").await;
+        assert!(r1.is_success(), "{:?}", r1.nodes);
+        assert!(!r1.nodes["raw"].cached);
+        let id1 = r1.nodes["raw"].outputs[OUTPUT].clone();
+        assert_eq!((server.count("HEAD"), server.count("GET")), (1, 1));
+
+        // Run 2: same strong ETag -> cache hit: HEAD without GET, same ArtifactId.
+        let r2 = run_once("etag").await;
+        assert!(r2.is_success(), "{:?}", r2.nodes);
+        assert!(r2.nodes["raw"].cached);
+        assert_eq!(r2.nodes["raw"].outputs[OUTPUT], id1);
+        assert_eq!((server.count("HEAD"), server.count("GET")), (2, 1));
+
+        // Same content with `cache_by: content` produces the exact same ArtifactId.
+        let r_content = run_once("content").await;
+        assert!(r_content.is_success(), "{:?}", r_content.nodes);
+        assert_eq!(r_content.nodes["raw"].outputs[OUTPUT], id1);
+        assert_eq!((server.count("HEAD"), server.count("GET")), (2, 2));
+
+        // Run 3: ETag and body change -> cache miss: HEAD + GET, new ArtifactId.
+        *server.body.lock().unwrap() = b"id,name\n9,z\n".to_vec();
+        server.knobs.lock().unwrap().etag = Some("\"v2\"".into());
+        let r3 = run_once("etag").await;
+        assert!(r3.is_success(), "{:?}", r3.nodes);
+        assert!(!r3.nodes["raw"].cached);
+        assert_ne!(r3.nodes["raw"].outputs[OUTPUT], id1);
+        assert_eq!((server.count("HEAD"), server.count("GET")), (3, 3));
     }
 
     /// `s3://` is a URL, not a local path called `s3:`.

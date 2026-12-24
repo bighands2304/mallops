@@ -6,7 +6,7 @@ use std::fs;
 use std::io::Read as _;
 use std::process::{Command, Stdio};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use common::{Kill, WorkDir, make_tree_writable, run_cli, stderr, stdout};
 use serde_json::Value;
@@ -806,11 +806,13 @@ fn spawn_waiting(wd: &WorkDir, args: &[&str]) -> Kill {
 
 /// Waits a few seconds at most for `child` to end and returns its status, stdout and stderr.
 fn finish(mut child: Kill) -> (Option<i32>, String, String) {
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while child.try_wait().unwrap().is_none() {
-        assert!(Instant::now() < deadline, "run did not end");
-        thread::sleep(Duration::from_millis(50));
-    }
+    assert!(
+        common::wait_until(Duration::from_secs(10), || child
+            .try_wait()
+            .unwrap()
+            .is_some()),
+        "run did not end"
+    );
     let (mut out, mut err) = (String::new(), String::new());
     let pipe = child.stdout.take().unwrap();
     { pipe }.read_to_string(&mut out).unwrap();

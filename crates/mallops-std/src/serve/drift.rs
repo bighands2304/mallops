@@ -236,10 +236,19 @@ impl OnDrift {
         })
     }
 
-    /// Posts `columns` in a task of its own; a failure is only logged, without URL or values.
+    /// Posts the columns of `events` that started drifting, if any, in a task of its own; a failure
+    /// is only logged, without URL or values.
     // ponytail: no retry, and a POST in flight at shutdown is lost; a queue drained by the server
     // if the receiver must not miss an event.
-    pub(super) fn send(&self, package: &ArtifactId, columns: &[String]) {
+    pub(super) fn send(&self, package: &ArtifactId, events: &[Event]) {
+        let columns: Vec<&str> = events
+            .iter()
+            .filter(|e| e.drifting)
+            .map(|e| e.column.as_str())
+            .collect();
+        if columns.is_empty() {
+            return;
+        }
         let body = json!({
             "source": "mallops-serve",
             "status": "firing",

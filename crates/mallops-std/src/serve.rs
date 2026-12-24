@@ -758,20 +758,19 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
     let st = Arc::clone(&state);
     #[cfg(feature = "serve-on-drift")]
     let shared = Arc::clone(&h.0);
+    // Sent from there: the event happens once, and a `504` drops the caller, not this thread.
     let (parsed, permit) = tokio::task::spawn_blocking(move || {
-        let parsed = parse(&st, &body);
-        // Sent from here: the event happens once, and a `504` drops the caller, not this thread.
-        #[cfg(feature = "serve-on-drift")]
-        if let (Some(hook), Ok((_, _, drifted))) = (&shared.on_drift, &parsed)
-            && !drifted.is_empty()
-        {
-            hook.send(&st.id, drifted);
-        }
+        let parsed = parse(
+            &st,
+            &body,
+            #[cfg(feature = "serve-on-drift")]
+            shared.on_drift.as_ref(),
+        );
         (parsed, permit)
     })
     .await
     .map_err(task)?;
-    let (inputs, single, _) = parsed?;
+    let (inputs, single) = parsed?;
     if inputs.is_empty() {
         return Ok(json!([]));
     }
@@ -814,11 +813,13 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
     })
 }
 
-/// The predictor inputs of a `/predict` body, whether it was a single object, and the columns
-/// that started drifting with it.
-type Parsed = (Vec<PredictInput>, bool, Vec<String>);
-
-fn parse(state: &LoadedState, body: &[u8]) -> Result<Parsed, Fail> {
+/// The predictor inputs of a `/predict` body and whether it was a single object; drift events go
+/// to the log and to `hook`.
+fn parse(
+    state: &LoadedState,
+    body: &[u8],
+    #[cfg(feature = "serve-on-drift")] hook: Option<&drift::OnDrift>,
+) -> Result<(Vec<PredictInput>, bool), Fail> {
     // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
     // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
     let value: Value = serde_json::from_slice(body)
@@ -832,18 +833,20 @@ fn parse(state: &LoadedState, body: &[u8]) -> Result<Parsed, Fail> {
         }
     };
     if rows.is_empty() {
-        return Ok((Vec::new(), single, Vec::new()));
+        return Ok((Vec::new(), single));
     }
     // Compared here because `inputs` consumes the rows; counted only if they are accepted.
     let flags = state.drift.as_ref().map(|d| (d, d.check(&rows)));
     let inputs = state.inputs(rows)?;
-    let mut drifted = Vec::new();
     if let Some((d, flags)) = flags {
         let events = d.record(&flags);
         drift::log(&state.id, &events);
-        drifted.extend(events.into_iter().filter(|e| e.drifting).map(|e| e.column));
+        #[cfg(feature = "serve-on-drift")]
+        if let Some(hook) = hook {
+            hook.send(&state.id, &events);
+        }
     }
-    Ok((inputs, single, drifted))
+    Ok((inputs, single))
 }
 
 /// One predictor call; checks that it returns one output per input.
@@ -2287,7 +2290,13 @@ mod tests {
             // out of range, then back in
             for value in [-987_654, 4321] {
                 let rows = serde_json::to_vec(&vec![json!({ "x": value }); 10]).unwrap();
-                parse(&state, &rows).unwrap();
+                parse(
+                    &state,
+                    &rows,
+                    #[cfg(feature = "serve-on-drift")]
+                    None,
+                )
+                .unwrap();
             }
 
             let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();

@@ -6,6 +6,7 @@
 //! following and cancelling runs (issue #201) is in [`runs`].
 
 mod runs;
+mod triggers;
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
@@ -71,6 +72,9 @@ pub(crate) struct Args {
     /// Enable the endpoints that change state (write the pipeline, start runs…).
     #[arg(long)]
     allow_write: bool,
+    /// Start the runs of `triggers.schedule` (independent of `--allow-write`).
+    #[arg(long)]
+    triggers: bool,
     /// Allow cross-origin requests from ORIGIN (exact match, e.g. `http://localhost:5173`; never
     /// `*`). Repeatable.
     #[arg(long = "cors-origin", value_name = "ORIGIN")]
@@ -209,6 +213,13 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             (Digest::hash(t.as_bytes()), Some(t))
         }
     };
+    // Held until the process ends: a second scheduler would run every fire twice.
+    let _scheduler_lock = if args.triggers {
+        triggers::lock(file)?
+    } else {
+        triggers::warn_unused(file);
+        None
+    };
     let host = args.host.trim_start_matches('[').trim_end_matches(']');
     let ip = host.parse::<IpAddr>().ok();
     if !ip.map_or(host.eq_ignore_ascii_case("localhost"), |ip| {
@@ -263,7 +274,18 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             state.runs.shutdown().await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         };
+        let scheduler = async {
+            if args.triggers {
+                tokio::select! {
+                    () = token.cancelled() => {}
+                    () = triggers::run(&state) => {}
+                }
+            }
+            // Its end is not the end of the server.
+            std::future::pending::<()>().await;
+        };
         let res = tokio::select! {
+            () = scheduler => Ok(()),
             r = async { server.await } => r.context("server failed"),
             () = run_over => Ok(()),
         };

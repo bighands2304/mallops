@@ -816,16 +816,20 @@ fn write_metrics(
     }
 }
 
-/// Name of the lock file of pipeline `name`, hashed because the name may hold any character.
-fn lock_file_name(name: &str) -> String {
-    format!("run-{}.lock", &Digest::hash(name.as_bytes()).to_hex()[..16])
+/// Name of the `kind` lock file of pipeline `name`, hashed because the name may hold any
+/// character.
+pub(crate) fn lock_file_name(kind: &str, name: &str) -> String {
+    format!(
+        "{kind}-{}.lock",
+        &Digest::hash(name.as_bytes()).to_hex()[..16]
+    )
 }
 
-/// Takes the exclusive lock of a pipeline, released when the returned file is dropped (or the
+/// Takes an exclusive lock (`busy` says who else may hold it), released when the returned file is dropped (or the
 /// process ends). `None` if the file system cannot lock.
-async fn lock_pipeline(
+pub(crate) async fn lock_pipeline(
     path: &Path,
-    name: &str,
+    busy: &str,
     wait: bool,
     cancel: &CancelToken,
 ) -> anyhow::Result<Option<File>> {
@@ -842,10 +846,7 @@ async fn lock_pipeline(
                 () = cancel.cancelled() => anyhow::bail!("run cancelled while waiting for the lock"),
                 () = tokio::time::sleep(Duration::from_secs(1)) => {}
             },
-            Err(TryLockError::WouldBlock) => anyhow::bail!(
-                "another run of pipeline `{name}` is active (lock {})",
-                path.display()
-            ),
+            Err(TryLockError::WouldBlock) => anyhow::bail!("{busy} (lock {})", path.display()),
             Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => {
                 eprintln!("warning: {}: {e}; running without a lock", path.display());
                 return Ok(None);
@@ -953,8 +954,9 @@ pub(crate) fn run(
     // Taken after the handlers, so that a cancel ends the wait; held until after `register:`.
     let _lock = if matches!(parse_store_kind(&cfg.store.kind)?, StoreKind::Local) {
         // The process is already in the pipeline directory, so `store.path` resolves as is.
-        let path = Path::new(&cfg.store.path).join(lock_file_name(&cfg.name));
-        rt.block_on(lock_pipeline(&path, &cfg.name, wait_lock, &cancelled))?
+        let path = Path::new(&cfg.store.path).join(lock_file_name("run", &cfg.name));
+        let busy = format!("another run of pipeline `{}` is active", cfg.name);
+        rt.block_on(lock_pipeline(&path, &busy, wait_lock, &cancelled))?
     } else {
         None
     };
@@ -1112,9 +1114,9 @@ mallops_run_node_cached{pipeline="p\\\"\nq",node="e"} 0
 
     #[test]
     fn lock_file_name_is_stable_and_a_plain_file_name() {
-        let name = lock_file_name("team/churn");
-        assert_eq!(name, lock_file_name("team/churn"));
-        assert_ne!(name, lock_file_name("team-churn"));
+        let name = lock_file_name("run", "team/churn");
+        assert_eq!(name, lock_file_name("run", "team/churn"));
+        assert_ne!(name, lock_file_name("run", "team-churn"));
         assert!(!name.contains('/') && name.len() == "run-.lock".len() + 16);
     }
 

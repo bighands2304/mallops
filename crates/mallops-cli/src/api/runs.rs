@@ -119,10 +119,10 @@ impl Buffer {
     }
 }
 
-struct ApiRun {
-    id: RunId,
+pub(super) struct ApiRun {
+    pub(super) id: RunId,
     buffer: watch::Sender<Buffer>,
-    cancel: CancelSource,
+    pub(super) cancel: CancelSource,
 }
 
 impl ApiRun {
@@ -141,6 +141,18 @@ impl ApiRun {
     fn active(&self) -> bool {
         !self.buffer.borrow().finished
     }
+
+    /// Waits for the end of the run: its `finished` status.
+    pub(super) async fn ended(&self) -> &'static str {
+        let mut rx = self.buffer.subscribe();
+        let Ok(buffer) = rx.wait_for(|b| b.finished).await else {
+            return "unknown";
+        };
+        match buffer.events.back() {
+            Some((_, RunEvent::Finished { status, .. })) => status,
+            _ => "unknown",
+        }
+    }
 }
 
 /// The runs started by this process, oldest first; at most one is active.
@@ -157,6 +169,51 @@ struct Started {
 impl Runs {
     fn lock(&self) -> MutexGuard<'_, Started> {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn active(&self) -> Option<Arc<ApiRun>> {
+        self.lock().runs.iter().find(|r| r.active()).cloned()
+    }
+
+    /// Waits until no run is active.
+    pub(super) async fn idle(&self) {
+        while let Some(run) = self.active() {
+            run.ended().await;
+        }
+    }
+
+    /// Starts the run whose process `spawn` creates: `409 run_active` while another one is active,
+    /// `503 shutting_down` once [`Runs::shutdown`] began.
+    pub(super) fn start(
+        &self,
+        feed: Option<NodeFeed>,
+        spawn: impl FnOnce(RunId) -> std::io::Result<Child>,
+    ) -> Result<Arc<ApiRun>, ApiError> {
+        // Held from the check to the insert.
+        let mut st = self.lock();
+        if st.closed {
+            let msg = "the API is shutting down";
+            return Err(ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "shutting_down",
+                msg,
+            ));
+        }
+        if let Some(r) = st.runs.iter().find(|r| r.active()) {
+            let msg = format!("run {} is still active", r.id);
+            return Err(ApiError::new(StatusCode::CONFLICT, "run_active", msg));
+        }
+        let id = RunId::new();
+        let child =
+            spawn(id).map_err(|e| ApiError::internal(format!("cannot start the run: {e}")))?;
+        let run = Arc::new(ApiRun::new(id));
+        run.push(RunEvent::Status { status: "running" });
+        if st.runs.len() == KEEP_RUNS {
+            st.runs.pop_front();
+        }
+        st.runs.push_back(Arc::clone(&run));
+        tokio::spawn(supervise(Arc::clone(&run), child, feed));
+        Ok(run)
     }
 
     fn get(&self, id: &str) -> Result<Arc<ApiRun>, ApiError> {
@@ -185,7 +242,7 @@ impl Runs {
 /// `POST /v1/runs` body: the flags of `mallops run`.
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
-struct StartBody {
+pub(super) struct StartBody {
     jobs: Option<usize>,
     #[serde(default)]
     no_cache: bool,
@@ -210,37 +267,23 @@ pub(super) async fn start(
     body: Bytes,
 ) -> Result<(StatusCode, Json<RunRef>), ApiError> {
     let req: StartBody = optional_body(&body)?;
-    let file = api.file.clone();
-    let feed = blocking(move || NodeFeed::new(&file)).await?;
-
-    // Held from the check to the insert; nothing in between awaits.
-    let mut st = api.runs.lock();
-    if st.closed {
-        let msg = "the API is shutting down";
-        return Err(ApiError::new(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "shutting_down",
-            msg,
-        ));
-    }
-    if let Some(r) = st.runs.iter().find(|r| r.active()) {
-        let msg = format!("run {} is still active", r.id);
-        return Err(ApiError::new(StatusCode::CONFLICT, "run_active", msg));
-    }
-    let id = RunId::new();
-    let child = spawn(&api.file, &req, id)
-        .map_err(|e| ApiError::internal(format!("cannot start the run: {e}")))?;
-    let run = Arc::new(ApiRun::new(id));
-    run.push(RunEvent::Status { status: "running" });
-    if st.runs.len() == KEEP_RUNS {
-        st.runs.pop_front();
-    }
-    st.runs.push_back(Arc::clone(&run));
-    tokio::spawn(supervise(Arc::clone(&run), child, feed));
+    let run = start_run(&api, req, false).await?;
     Ok(accepted(&run))
 }
 
-fn spawn(file: &Path, req: &StartBody, id: RunId) -> std::io::Result<Child> {
+/// Starts `mallops run` on the pipeline file; with `wait_lock` it waits for a locked pipeline.
+pub(super) async fn start_run(
+    api: &Api,
+    req: StartBody,
+    wait_lock: bool,
+) -> Result<Arc<ApiRun>, ApiError> {
+    let file = api.file.clone();
+    let feed = blocking(move || NodeFeed::new(&file)).await?;
+    api.runs
+        .start(feed, |id| spawn(&api.file, &req, id, wait_lock))
+}
+
+fn spawn(file: &Path, req: &StartBody, id: RunId, wait_lock: bool) -> std::io::Result<Child> {
     let mut cmd = Command::new(std::env::current_exe()?);
     cmd.arg("-f").arg(file).arg("run");
     if let Some(n) = req.jobs {
@@ -248,6 +291,9 @@ fn spawn(file: &Path, req: &StartBody, id: RunId) -> std::io::Result<Child> {
     }
     if req.no_cache {
         cmd.arg("--no-cache");
+    }
+    if wait_lock {
+        cmd.arg("--wait-lock");
     }
     cmd.args(["--run-id", &id.to_string(), "--cancel-on-stdin-close"])
         .env("NO_COLOR", "1")
@@ -344,7 +390,7 @@ async fn read_lines(run: Arc<ApiRun>, stream: &'static str, src: impl AsyncRead 
 }
 
 /// Reads the node events of a run from the lineage, the source of `runs list`.
-struct NodeFeed {
+pub(super) struct NodeFeed {
     file: PathBuf,
     cfg: Arc<PipelineConfig>,
     /// The `sqlite` database; `None` = the `json` document in the store.

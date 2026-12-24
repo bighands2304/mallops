@@ -35,6 +35,10 @@ mod mlflow;
     feature = "serve-http"
 ))]
 mod monitor;
+#[cfg(feature = "_mqtt")]
+// until 36b/36c
+#[allow(dead_code)]
+mod mqtt;
 #[cfg(feature = "lineage-openlineage")]
 mod openlineage;
 #[cfg(feature = "package")]
@@ -96,6 +100,7 @@ pub(crate) const PROFILE_FILE: &str = "profile.json";
 
 #[cfg(any(
     feature = "_store-cloud",
+    feature = "_mqtt",
     feature = "lineage-openlineage",
     feature = "lineage-mlflow",
     feature = "serve-on-drift"
@@ -225,6 +230,7 @@ pub(crate) async fn enqueue_and_drain<M>(
 /// `{` or `:`.
 #[cfg(any(
     feature = "_ingest", // ingest-*, preprocess-tabular, join, validate, monitor-*, evaluate, predict-*, train-smartcore
+    feature = "_mqtt",
     feature = "external",
     feature = "deploy-local",
     feature = "deploy-docker"

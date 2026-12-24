@@ -97,6 +97,14 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
     `runs/latest.json` and `register:`, so if one of those fails the exit code is `1` while the metric stays `1`.
   - A failure to write the file is a warning on stderr and does not change the exit code.
 
+- **One run per pipeline**: with a `local` store, a second `mallops run` of the same pipeline (same `name`) fails at
+  once with exit code `1`. Different pipelines can run at the same time on one store. `memory` and `object` stores have
+  no lock, and a file system without lock support only prints a warning.
+
+  ```text
+  error: another run of pipeline `churn` is active (lock ./.mallops/run-4f9c2a1b7d3e8a05.lock)
+  ```
+
 - **Last successful run.** Only a run where every block succeeded (none skipped) becomes the run that `mallops serve`
   uses. Otherwise the CLI prints `latest.json not updated: <N> skipped` and the previous package stays in place.
 - **Registration** <!-- md:since 0.2.0 -->: with [`register:`](../guides/pipeline-yaml.md#register), the same condition

@@ -2,15 +2,19 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::Context as _;
 use mallops_core::config::{LineageConfig, PipelineConfig};
 use mallops_core::{
-    ArtifactId, ArtifactStore, CancelSource, JsonSink, LineageSink, LocalStore, MemoryStore,
-    RelPath, RunId, RunSummary, Runtime, RuntimeConfig, Status, ValidatedPipeline,
+    ArtifactId, ArtifactStore, CancelSource, CancelToken, Digest, JsonSink, LineageSink,
+    LocalStore, MemoryStore, RelPath, RunId, RunSummary, Runtime, RuntimeConfig, Status,
+    ValidatedPipeline,
 };
 use mallops_core::{EnvSecretProvider, SecretProvider};
 use mallops_std::{MlflowSink, OpenLineageSink, SqliteSink};
@@ -807,9 +811,48 @@ fn write_metrics(
     }
 }
 
+/// Name of the lock file of pipeline `name`, hashed because the name may hold any character.
+fn lock_file_name(name: &str) -> String {
+    format!("run-{}.lock", &Digest::hash(name.as_bytes()).to_hex()[..16])
+}
+
+/// Takes the exclusive lock of a pipeline, released when the returned file is dropped (or the
+/// process ends). `None` if the file system cannot lock.
+async fn lock_pipeline(
+    path: &Path,
+    name: &str,
+    wait: bool,
+    cancel: &CancelToken,
+) -> anyhow::Result<Option<File>> {
+    let context = || format!("cannot lock {}", path.display());
+    let file = File::options()
+        .append(true)
+        .create(true)
+        .open(path)
+        .with_context(context)?;
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(TryLockError::WouldBlock) if wait => tokio::select! {
+                () = cancel.cancelled() => anyhow::bail!("run cancelled while waiting for the lock"),
+                () = tokio::time::sleep(Duration::from_secs(1)) => {}
+            },
+            Err(TryLockError::WouldBlock) => anyhow::bail!(
+                "another run of pipeline `{name}` is active (lock {})",
+                path.display()
+            ),
+            Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => {
+                eprintln!("warning: {}: {e}; running without a lock", path.display());
+                return Ok(None);
+            }
+            Err(TryLockError::Error(e)) => return Err(e).with_context(context),
+        }
+    }
+}
+
 /// Executes the batch DAG of `file`, prints a summary and records `runs/latest.json` when every
 /// node succeeds. `run_id` replaces the generated id; with `cancel_on_stdin_close` EOF on stdin
-/// cancels the run like Ctrl-C.
+/// cancels the run like Ctrl-C. With `wait_lock` a locked pipeline is waited for, not refused.
 pub(crate) fn run(
     file: &Path,
     jobs: Option<usize>,
@@ -817,6 +860,7 @@ pub(crate) fn run(
     metrics_file: Option<&Path>,
     run_id: Option<RunId>,
     cancel_on_stdin_close: bool,
+    wait_lock: bool,
 ) -> anyhow::Result<()> {
     // Absolute now: the process enters the pipeline directory below.
     let metrics_file = metrics_file.map(std::path::absolute).transpose()?;
@@ -865,6 +909,7 @@ pub(crate) fn run(
     // (e.g. the process group of `std/external`, which no longer receives the terminal's SIGINT).
     // Without the handlers those signals would kill `mallops` and orphan that group.
     let cancel = CancelSource::new();
+    let cancelled = cancel.token();
     rt_cfg.cancel = cancel.token();
 
     let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
@@ -900,6 +945,15 @@ pub(crate) fn run(
             std::process::exit(130);
         }
     });
+    // Taken after the handlers, so that a cancel ends the wait; held until after `register:`.
+    let _lock = if matches!(parse_store_kind(&cfg.store.kind)?, StoreKind::Local) {
+        // The process is already in the pipeline directory, so `store.path` resolves as is.
+        let path = Path::new(&cfg.store.path).join(lock_file_name(&cfg.name));
+        rt.block_on(lock_pipeline(&path, &cfg.name, wait_lock, &cancelled))?
+    } else {
+        None
+    };
+
     let started = std::time::Instant::now();
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;
     if let Some(path) = &metrics_file {
@@ -1050,6 +1104,14 @@ mallops_run_node_cached{pipeline="p\\\"\nq",node="e"} 0
         assert_eq!(text, expected);
     }
     use super::*;
+
+    #[test]
+    fn lock_file_name_is_stable_and_a_plain_file_name() {
+        let name = lock_file_name("team/churn");
+        assert_eq!(name, lock_file_name("team/churn"));
+        assert_ne!(name, lock_file_name("team-churn"));
+        assert!(!name.contains('/') && name.len() == "run-.lock".len() + 16);
+    }
 
     #[test]
     fn env_refs_scans_string_values_only_and_used_env_filters() {

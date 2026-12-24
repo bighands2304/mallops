@@ -269,6 +269,9 @@ pub struct TriggersConfig {
     /// Cron expressions (five fields, or `@hourly`, `@daily`, `@weekly`), in UTC.
     #[serde(default)]
     pub schedule: Vec<String>,
+    /// Starts a run on `POST /v1/triggers/alert` (needs `--triggers`).
+    #[serde(default)]
+    pub alerts: bool,
 }
 
 /// Typed `mallops.yaml`.
@@ -465,8 +468,11 @@ serve:
         assert!(t.schedule.is_empty());
         let c = parse("triggers: { schedule: [\"${env:CRON}\", \"@daily\"] }\n").unwrap();
         assert_eq!(c.triggers.unwrap().schedule, ["${env:CRON}", "@daily"]);
-        let e = parse("triggers: { drift: {} }\n").unwrap_err().to_string();
-        assert!(e.contains("drift"), "{e}");
+        let e = parse("triggers: { nope: {} }\n").unwrap_err().to_string();
+        assert!(e.contains("nope"), "{e}");
+        assert!(!t.alerts);
+        let c = parse("triggers: { alerts: true }\n").unwrap();
+        assert!(c.triggers.unwrap().alerts);
     }
 
     #[test]

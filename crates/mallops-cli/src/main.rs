@@ -3,6 +3,7 @@
 //! `validate` and `graph` never execute blocks or spawn processes (SPEC §4.1).
 
 mod api;
+mod cron;
 mod deploy;
 mod gc;
 mod inspect;

@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use crate::cron::Cron;
 use anyhow::Context as _;
 use mallops_core::config::{LineageConfig, PipelineConfig};
 use mallops_core::{
@@ -399,10 +400,14 @@ pub(crate) fn pipeline_schema() -> serde_json::Value {
     schema
 }
 
-/// Verifies that the store kind and lineage sinks configured in `cfg` are supported by the CLI.
+/// Verifies that the CLI supports the store kind, lineage sinks and schedules configured in `cfg`.
 pub(crate) fn check_backends(cfg: &PipelineConfig) -> anyhow::Result<()> {
     parse_store_kind(&cfg.store.kind)?;
     parse_lineage_sinks(cfg)?;
+    let schedule = cfg.triggers.iter().flat_map(|t| &t.schedule);
+    for (i, expr) in schedule.enumerate() {
+        Cron::parse(expr).map_err(|e| anyhow::anyhow!("triggers.schedule[{i}]: `{expr}`: {e}"))?;
+    }
     Ok(())
 }
 

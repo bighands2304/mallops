@@ -344,6 +344,18 @@ fn a_schedule_without_the_flag_is_a_warning() {
     assert!(err.contains("ignored without `--triggers`"), "{err}");
 }
 
+#[test]
+fn alerts_without_the_flag_are_a_warning() {
+    let wd = WorkDir::new();
+    alerting(&wd);
+    let mut api = spawn(&wd);
+    api.child.kill().unwrap();
+    let mut err = String::new();
+    let mut pipe = api.child.stderr.take().unwrap();
+    pipe.read_to_string(&mut err).unwrap();
+    assert!(err.contains("ignored without `--triggers`"), "{err}");
+}
+
 /// Waits for the next minute of the wall clock: run it by hand (`--ignored`).
 #[test]
 #[ignore = "takes up to a minute"]
@@ -411,6 +423,16 @@ fn alerts_during_a_run_start_one_run_after_it() {
     assert!(common::wait_until(Duration::from_secs(60), || {
         run_rows(&api).len() == 2
     }));
+    // The run after the alerts is slow too: cancelling it must not start a third one.
+    let second = run_rows(&api)
+        .iter()
+        .map(|r| r["run"].as_str().unwrap().to_owned())
+        .find(|r| *r != id)
+        .unwrap();
+    assert_eq!(
+        api.json("POST", &format!("/v1/runs/{second}/cancel"), "").0,
+        202
+    );
     std::thread::sleep(Duration::from_millis(1500));
     assert_eq!(run_rows(&api).len(), 2);
 }

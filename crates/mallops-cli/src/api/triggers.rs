@@ -84,11 +84,7 @@ async fn schedule(
     loop {
         tokio::select! {
             () = fire() => {}
-            () = async {
-                if signals.changed().await.is_err() {
-                    std::future::pending::<()>().await;
-                }
-            } => {}
+            Ok(()) = signals.changed() => {}
         }
         loop {
             runs.idle().await;

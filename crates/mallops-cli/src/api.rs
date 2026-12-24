@@ -739,7 +739,7 @@ struct AlertReport {
     signalled: bool,
 }
 
-/// `POST /v1/triggers/alert` (ADR-0015 D2): tells the scheduler to start a run, unless the body is
+/// `POST /v1/triggers/alert` (ADR-0016): tells the scheduler to start a run, unless the body is
 /// JSON with `status: "resolved"`. The rest of the body is ignored. Needs `--triggers` and
 /// `triggers.alerts: true` (read at each request), not `--allow-write`.
 async fn alert(

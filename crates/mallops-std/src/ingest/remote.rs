@@ -133,26 +133,14 @@ fn part_path(dest: &FsPath) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Streams `key` of `store` into `dest`, returning the BLAKE3 of the content.
+/// Streams `key` of `store` into `dest`, returning the BLAKE3 of the content and the response
+/// metadata.
 ///
 /// The bytes go to `dest.part`, renamed to `dest` once verified (and removed on error).
-/// `max_bytes` is checked against the advertised size and again while counting bytes.
-#[cfg(test)]
-pub(crate) async fn fetch(
-    store: &dyn ObjectStore,
-    key: &Path,
-    dest: &FsPath,
-    max_bytes: u64,
-) -> Result<Digest, Error> {
-    fetch_checked(store, key, dest, max_bytes, None)
-        .await
-        .map(|(digest, _)| digest)
-}
-
-/// [`fetch`] that also returns the metadata of the response and, with `expect`, refuses an
-/// object whose validator differs (`If-Match` for an `ETag`; a server may ignore it, so the
-/// received validator is compared too).
-async fn fetch_checked(
+/// `max_bytes` is checked against the advertised size and again while counting bytes. With
+/// `expect`, refuses an object whose validator differs (`If-Match` for an `ETag`; a server may
+/// ignore it, so the received validator is compared too).
+pub(crate) async fn fetch_checked(
     store: &dyn ObjectStore,
     key: &Path,
     dest: &FsPath,
@@ -234,7 +222,7 @@ async fn stream_to(
 
 /// What a HEAD told about the object, kept to refuse a different one at download time.
 #[derive(Debug, PartialEq, Eq)]
-enum Validator {
+pub(crate) enum Validator {
     /// Strong `ETag`, also sent as `If-Match`.
     ETag(String),
     /// Backend version id, also requested via `GetOptions::version` and compared on the response.
@@ -704,7 +692,9 @@ mod tests {
             .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("source");
-        let digest = fetch(&store, &key, &dest, 1024).await.unwrap();
+        let (digest, _) = fetch_checked(&store, &key, &dest, 1024, None)
+            .await
+            .unwrap();
         assert_eq!(std::fs::read(&dest).unwrap(), b"a,b\n1,2\n");
         assert_eq!(digest, super::super::hash_file(&dest).unwrap());
         assert!(!part_path(&dest).exists());
@@ -717,14 +707,16 @@ mod tests {
         store.put(&key, vec![0u8; 100].into()).await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("source");
-        assert!(fetch(&store, &key, &dest, 100).await.is_ok());
+        assert!(fetch_checked(&store, &key, &dest, 100, None).await.is_ok());
         std::fs::remove_file(&dest).unwrap();
-        let err = fetch(&store, &key, &dest, 99).await.unwrap_err();
+        let err = fetch_checked(&store, &key, &dest, 99, None)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&err, Error::Runtime(m) if m.contains("max_bytes")),
             "{err}"
         );
-        let err = fetch(&store, &Path::from("nope"), &dest, 99)
+        let err = fetch_checked(&store, &Path::from("nope"), &dest, 99, None)
             .await
             .unwrap_err();
         assert!(matches!(err, Error::Runtime(_)), "{err}");
@@ -737,7 +729,9 @@ mod tests {
         let (store, polled) = fake(&key, vec![0u8; 100], 100).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("source");
-        let err = fetch(&store, &key, &dest, 99).await.unwrap_err();
+        let err = fetch_checked(&store, &key, &dest, 99, None)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&err, Error::Runtime(m) if m.contains("max_bytes")),
             "{err}"
@@ -752,7 +746,9 @@ mod tests {
         let (store, _) = fake(&key, vec![0u8; 100], 10).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("source");
-        let err = fetch(&store, &key, &dest, 50).await.unwrap_err();
+        let err = fetch_checked(&store, &key, &dest, 50, None)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&err, Error::Runtime(m) if m.contains("max_bytes")),
             "{err}"
@@ -766,7 +762,9 @@ mod tests {
         let (store, _) = fake(&key, vec![0u8; 100], 200).await;
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("source");
-        let err = fetch(&store, &key, &dest, 1000).await.unwrap_err();
+        let err = fetch_checked(&store, &key, &dest, 1000, None)
+            .await
+            .unwrap_err();
         assert!(
             matches!(&err, Error::Runtime(m) if m.contains("truncated")),
             "{err}"
@@ -1020,7 +1018,7 @@ mod tests {
         let (store, key) = open_remote(&remote, Some(auth)).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("source");
-        fetch(&*store, &key, &dest, 10).await.unwrap();
+        fetch_checked(&*store, &key, &dest, 10, None).await.unwrap();
         assert_eq!(std::fs::read(dest).unwrap(), b"hello");
         let reqs = server.requests.lock().unwrap();
         assert!(reqs.iter().any(|r| r.starts_with("GET /dir/f.txt")));
@@ -1078,7 +1076,7 @@ mod tests {
         let (store, key) = open_remote(&remote, Some(auth)).unwrap();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("source");
-        fetch(&*store, &key, &dest, 10).await.unwrap();
+        fetch_checked(&*store, &key, &dest, 10, None).await.unwrap();
         assert_eq!(std::fs::read(dest).unwrap(), b"hello");
         assert!(
             first_hop

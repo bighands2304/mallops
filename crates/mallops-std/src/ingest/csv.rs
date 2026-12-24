@@ -1141,7 +1141,7 @@ mod remote_tests {
             .unwrap();
         // The URL is never contacted: `run` reuses the copy `fetch` left in the workdir.
         let r = ctx(dir.path(), "r", json!({ "path": "https://h/data/in.csv" }));
-        crate::ingest::remote::fetch(&store, &key, &r.workdir().join("source"), 1024)
+        crate::ingest::remote::fetch_checked(&store, &key, &r.workdir().join("source"), 1024, None)
             .await
             .unwrap();
         let remote_id = commit(block.run(&r, Inputs::new()).await.unwrap()).await;

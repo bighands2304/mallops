@@ -72,8 +72,9 @@ pub(crate) struct Args {
     /// Enable the endpoints that change state (write the pipeline, start runs…).
     #[arg(long)]
     allow_write: bool,
-    /// Start the runs of `triggers.schedule` and of the alerts (`triggers.alerts`,
-    /// `POST /v1/triggers/alert`), independent of `--allow-write`.
+    /// Start the runs of `triggers.schedule`, of the alerts (`triggers.alerts`,
+    /// `POST /v1/triggers/alert`) and of new data (`triggers.new_data`, checked every minute),
+    /// independent of `--allow-write`.
     #[arg(long)]
     triggers: bool,
     /// Allow cross-origin requests from ORIGIN (exact match, e.g. `http://localhost:5173`; never

@@ -1,8 +1,11 @@
 //! The scheduler of `mallops api --triggers` (ADR-0015 D2–D4): one task that waits for the next
-//! fire of `triggers.schedule` or for an alert signal (`POST /v1/triggers/alert`), waits for the
-//! active run, starts one run and starts over. Fires and signals during a run are therefore
+//! fire of `triggers.schedule`, for an alert signal (`POST /v1/triggers/alert`) or for a change of
+//! the data of a source (`triggers.new_data`), waits for the active run, starts one run and starts
+//! over. Fires and signals during a run are therefore
 //! coalesced into one run after it.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
 use std::sync::Arc;
@@ -17,6 +20,7 @@ use crate::run::{
     try_lock_file,
 };
 use anyhow::Context as _;
+use serde::Deserialize;
 use tokio::sync::watch;
 
 /// Longest sleep before the file and the wall clock are read again.
@@ -50,12 +54,12 @@ pub(super) fn lock(file: &Path) -> anyhow::Result<Option<File>> {
     })
 }
 
-/// Without `--triggers`: says that the schedule of the file is not used.
+/// Without `--triggers`: says that `triggers:` in the file is not used.
 pub(super) fn warn_unused(file: &Path) {
     let scheduled = load_config(file, true)
         .ok()
         .and_then(|c| c.triggers)
-        .is_some_and(|t| !t.schedule.is_empty() || t.alerts);
+        .is_some_and(|t| !t.schedule.is_empty() || t.alerts || t.new_data);
     if scheduled {
         eprintln!("warning: `triggers:` is ignored without `--triggers`: nothing starts by itself");
     }
@@ -64,32 +68,43 @@ pub(super) fn warn_unused(file: &Path) {
 /// Runs the scheduler until the API shuts down.
 pub(super) async fn run(api: &Api, signals: &mut watch::Receiver<()>) {
     let mut clock = Clock::default();
+    let watch = RefCell::new(Watch::default());
+    let enabled = async || new_data_on(&api.file).await;
+    let probe = async || probe_sources(&api.file).await;
     schedule(
         &api.runs,
         signals,
         async || next_fire(&api.file, &mut clock).await,
+        async || new_data(&watch, &enabled, &probe, Duration::from_secs(TICK)).await,
+        async || rebase(&watch, &enabled, &probe).await,
         async || start_run(api, StartBody::default(), true).await,
     )
     .await;
 }
 
 /// ADR-0015 D3: `fire` returns at the next fire counted from its call, `signals` changes at each
-/// alert, `start` starts a run. Signals during a run are one run after it.
+/// alert, `new_data` returns at a change of the data, `rebase` takes the data as seen by the run
+/// that is about to start, `start` starts a run. Signals and changes during a run are one run
+/// after it.
 async fn schedule(
     runs: &Runs,
     signals: &mut watch::Receiver<()>,
     mut fire: impl AsyncFnMut(),
+    mut new_data: impl AsyncFnMut(),
+    mut rebase: impl AsyncFnMut(),
     mut start: impl AsyncFnMut() -> Result<Arc<ApiRun>, ApiError>,
 ) {
     loop {
         tokio::select! {
             () = fire() => {}
             Ok(()) = signals.changed() => {}
+            () = new_data() => {}
         }
         loop {
             runs.idle().await;
             // What arrived up to here is what this run answers.
             signals.mark_unchanged();
+            rebase().await;
             match start().await {
                 Ok(run) => {
                     eprintln!("trigger: run {} started", run.id);
@@ -110,6 +125,218 @@ async fn schedule(
             }
         }
     }
+}
+
+/// What `mallops __probe-sources` prints: a node by source.
+#[derive(Deserialize)]
+struct Reading {
+    sources: BTreeMap<String, Source>,
+}
+
+/// One source: `key` identifies its configuration, `fingerprint` its data.
+#[derive(Clone, Deserialize)]
+struct Source {
+    key: String,
+    fingerprint: Option<String>,
+    error: Option<String>,
+}
+
+/// A reading of all the sources, or why there is none.
+type Probe = Result<BTreeMap<String, Source>, String>;
+
+/// What the scheduler knows of a source.
+struct Node {
+    key: String,
+    /// The last fingerprint taken as seen by a run (or by the first reading).
+    good: Option<String>,
+    /// A new fingerprint seen once: it counts after a second equal reading.
+    pending: Option<String>,
+    /// The error of the source was already reported.
+    warned: bool,
+}
+
+/// The sources as last seen, shared by the wait for a change and the re-reading before a run.
+#[derive(Default)]
+struct Watch {
+    nodes: BTreeMap<String, Node>,
+    /// The failure of the whole probe was already reported.
+    warned: bool,
+}
+
+impl Watch {
+    /// Forgets everything, as at the start.
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// One reading; returns whether a source has a new fingerprint that two readings in a row
+    /// agree on (which then becomes the one seen) and any warnings to log.
+    fn observe(&mut self, probe: Probe) -> (bool, Vec<String>) {
+        self.apply(probe, false)
+    }
+
+    /// A reading taken before a run: its fingerprints are the ones seen, whatever changed.
+    fn rebase(&mut self, probe: Probe) -> Vec<String> {
+        self.apply(probe, true).1
+    }
+
+    fn apply(&mut self, probe: Probe, rebase: bool) -> (bool, Vec<String>) {
+        let mut warnings = Vec::new();
+        let sources = match probe {
+            Ok(s) => {
+                self.warned = false;
+                s
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut self.warned, true) {
+                    warnings.push(format!("the probe failed: {e}"));
+                }
+                return (false, warnings);
+            }
+        };
+        // A source that is gone is forgotten.
+        self.nodes.retain(|name, _| sources.contains_key(name));
+        let mut changed = false;
+        for (name, s) in sources {
+            if let Some(e) = &s.error {
+                let known = self.nodes.get_mut(&name).filter(|n| n.key == s.key);
+                let warned = known.as_ref().is_some_and(|n| n.warned);
+                if !warned {
+                    warnings.push(format!("source `{name}`: {e}"));
+                }
+                match known {
+                    Some(n) => {
+                        n.warned = true;
+                        n.pending = None;
+                    }
+                    None => {
+                        let node = Node {
+                            key: s.key,
+                            good: None,
+                            pending: None,
+                            warned: true,
+                        };
+                        self.nodes.insert(name, node);
+                    }
+                }
+                continue;
+            }
+            match self.nodes.get_mut(&name).filter(|n| n.key == s.key) {
+                // A new or reconfigured source is a new baseline.
+                None => {
+                    let node = Node {
+                        key: s.key,
+                        good: s.fingerprint,
+                        pending: None,
+                        warned: false,
+                    };
+                    self.nodes.insert(name, node);
+                }
+                Some(n) => {
+                    n.warned = false;
+                    let Some(fp) = s.fingerprint else {
+                        n.pending = None;
+                        continue;
+                    };
+                    if rebase {
+                        n.good = Some(fp);
+                        n.pending = None;
+                    } else if n.good.as_ref() == Some(&fp) {
+                        n.pending = None;
+                    } else if n.pending.as_ref() == Some(&fp) {
+                        n.good = Some(fp);
+                        n.pending = None;
+                        changed = true;
+                    } else {
+                        n.pending = Some(fp);
+                    }
+                }
+            }
+        }
+        (changed, warnings)
+    }
+}
+
+/// Logs the warnings produced by one reading of the sources.
+fn warn_data(warnings: Vec<String>) {
+    for w in warnings {
+        eprintln!("warning: trigger: new data: {w}");
+    }
+}
+
+/// Returns at a change of the data of a source, reading every `tick`; never if `triggers.new_data`
+/// is off. Turning it off forgets the baseline; an unreadable or invalid file keeps it.
+async fn new_data(
+    watch: &RefCell<Watch>,
+    enabled: &impl AsyncFn() -> Option<bool>,
+    probe: &impl AsyncFn() -> Probe,
+    tick: Duration,
+) {
+    loop {
+        match enabled().await {
+            Some(true) => {
+                let reading = probe().await;
+                let (changed, warnings) = watch.borrow_mut().observe(reading);
+                warn_data(warnings);
+                if changed {
+                    return;
+                }
+            }
+            Some(false) => watch.borrow_mut().reset(),
+            None => {}
+        }
+        tokio::time::sleep(tick).await;
+    }
+}
+
+/// Before a run, whatever started it: its data is what the next change is compared to.
+/// Manual runs (`POST /v1/runs`, `mallops run`) do not pass through here and do not update the
+/// baseline.
+async fn rebase(
+    watch: &RefCell<Watch>,
+    enabled: &impl AsyncFn() -> Option<bool>,
+    probe: &impl AsyncFn() -> Probe,
+) {
+    if enabled().await == Some(true) {
+        let reading = probe().await;
+        let warnings = watch.borrow_mut().rebase(reading);
+        warn_data(warnings);
+    }
+}
+
+/// `triggers.new_data` of the file as it is now: `None` if the file cannot be read or parsed.
+async fn new_data_on(file: &Path) -> Option<bool> {
+    let path = file.to_owned();
+    blocking(move || load_config(&path, true).ok())
+        .await
+        .ok()
+        .flatten()
+        .map(|c| c.triggers.is_some_and(|t| t.new_data))
+}
+
+/// Runs `mallops -f FILE __probe-sources` in a child process.
+// ponytail: the child hashes every file of a source at each TICK; a very large CSV costs that
+// each minute. Way out: compare mtime and size first and hash only if they changed.
+async fn probe_sources(file: &Path) -> Probe {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let out = tokio::process::Command::new(exe)
+        .arg("-f")
+        .arg(file)
+        .arg("__probe-sources")
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .kill_on_drop(true)
+        .output()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("{}: {}", out.status, err.trim()));
+    }
+    serde_json::from_slice::<Reading>(&out.stdout)
+        .map(|r| r.sources)
+        .map_err(|e| format!("unreadable output: {e}"))
 }
 
 /// Returns at the first fire after this call.
@@ -200,7 +427,7 @@ fn now() -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::process::Stdio;
 
     use tokio::process::Command;
@@ -225,9 +452,43 @@ mod tests {
         sleep(Duration::from_millis(100)).await;
     }
 
+    /// A reading of the sources: `(node, key, fingerprint)`.
+    fn reading(nodes: &[(&str, &str, Option<&str>)]) -> Probe {
+        Ok(nodes
+            .iter()
+            .map(|&(n, key, fp)| {
+                let s = Source {
+                    key: key.to_owned(),
+                    fingerprint: fp.map(str::to_owned),
+                    error: None,
+                };
+                (n.to_owned(), s)
+            })
+            .collect())
+    }
+
+    /// The only source `a`, of key `k`, with a fingerprint.
+    fn data(fp: &str) -> Probe {
+        reading(&[("a", "k", Some(fp))])
+    }
+
     /// Runs `body` next to a scheduler whose fires are sent on the channel, and counts its runs.
     /// Like the clock, a fire is only seen if the scheduler is waiting for it.
     fn with_scheduler(
+        body: impl AsyncFnOnce(&Runs, &watch::Sender<()>, &watch::Sender<()>, &Cell<usize>),
+    ) {
+        let idle = RefCell::new(reading(&[]));
+        with_data(false, &idle, Duration::from_secs(10), async |r, f, a, s| {
+            body(r, f, a, s).await;
+        });
+    }
+
+    /// As `with_scheduler`, with `triggers.new_data` `on` and a probe that reads `data`, every
+    /// `tick`.
+    fn with_data(
+        on: bool,
+        data: &RefCell<Probe>,
+        tick: Duration,
         body: impl AsyncFnOnce(&Runs, &watch::Sender<()>, &watch::Sender<()>, &Cell<usize>),
     ) {
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -236,6 +497,9 @@ mod tests {
             let (fires, mut rx) = watch::channel(());
             let (alerts, mut signals) = watch::channel(());
             let started = Cell::new(0);
+            let watching = RefCell::new(Watch::default());
+            let enabled = async || Some(on);
+            let probe = async || data.borrow().clone();
             let scheduler = schedule(
                 &runs,
                 &mut signals,
@@ -243,6 +507,8 @@ mod tests {
                     rx.mark_unchanged();
                     rx.changed().await.unwrap();
                 },
+                async || new_data(&watching, &enabled, &probe, tick).await,
+                async || rebase(&watching, &enabled, &probe).await,
                 async || {
                     let run = runs.start(None, |_| child())?;
                     started.set(started.get() + 1);
@@ -404,6 +670,8 @@ mod tests {
                 &runs,
                 &mut signals,
                 async || {},
+                async || {},
+                async || {},
                 async || {
                     let run = runs.start(None, |_| child())?;
                     started.set(1);
@@ -431,5 +699,181 @@ mod tests {
             Cron::parse("* * * * *").unwrap(),
         ];
         assert_eq!(wait(&two, 0, 30), Some(30));
+    }
+
+    #[test]
+    fn a_stable_change_is_one_run_and_the_baseline_and_no_change_are_none() {
+        let tick = Duration::from_millis(50);
+        let d = RefCell::new(data("x"));
+        with_data(true, &d, tick, async |runs, _, _, started| {
+            sleep(Duration::from_millis(400)).await;
+            assert_eq!(started.get(), 0);
+            let _ = d.replace(data("y"));
+            sleep(Duration::from_millis(400)).await;
+            assert_eq!(started.get(), 1);
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 1);
+        });
+    }
+
+    #[test]
+    fn changes_during_a_run_are_one_run_after_it() {
+        let tick = Duration::from_millis(50);
+        let d = RefCell::new(data("x"));
+        with_data(true, &d, tick, async |runs, _, _, started| {
+            let _ = d.replace(data("y"));
+            sleep(Duration::from_millis(400)).await;
+            assert_eq!(started.get(), 1);
+            for fp in ["z", "w", "v"] {
+                let _ = d.replace(data(fp));
+                sleep(Duration::from_millis(300)).await;
+            }
+            assert_eq!(started.get(), 1);
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 2);
+            // The three changes were one run.
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 2);
+        });
+    }
+
+    #[test]
+    fn a_fire_after_a_change_is_one_run_only() {
+        // Short tick so `new_data` polls several times after the run: without `rebase`, it would
+        // start a second run on `"y"`.
+        let d = RefCell::new(data("x"));
+        with_data(
+            true,
+            &d,
+            Duration::from_millis(50),
+            async |runs, fires, _, started| {
+                let _ = d.replace(data("y"));
+                fires.send(()).unwrap();
+                settle().await;
+                assert_eq!(started.get(), 1);
+                cancel_active(runs);
+                sleep(Duration::from_millis(600)).await;
+                assert_eq!(started.get(), 1);
+            },
+        );
+    }
+
+    #[test]
+    fn new_data_off_never_starts_a_run() {
+        let d = RefCell::new(data("x"));
+        with_data(
+            false,
+            &d,
+            Duration::from_millis(50),
+            async |_, _, _, started| {
+                let _ = d.replace(data("y"));
+                sleep(Duration::from_millis(400)).await;
+                assert_eq!(started.get(), 0);
+            },
+        );
+    }
+
+    /// The readings, one after the other, and whether each one is a change.
+    fn observed(readings: Vec<Probe>) -> Vec<bool> {
+        let mut w = Watch::default();
+        readings.into_iter().map(|r| w.observe(r).0).collect()
+    }
+
+    #[test]
+    fn a_change_counts_after_two_equal_readings() {
+        let seen = observed(vec![data("x"), data("x"), data("y"), data("y"), data("y")]);
+        assert_eq!(seen, [false, false, false, true, false]);
+        // A file written in pieces: nothing until it is the same twice.
+        let seen = observed(vec![data("x"), data("y"), data("z"), data("w"), data("w")]);
+        assert_eq!(seen, [false, false, false, false, true]);
+        // A flicker back to the old one is no change.
+        let seen = observed(vec![data("x"), data("y"), data("x"), data("x")]);
+        assert_eq!(seen, [false; 4]);
+    }
+
+    #[test]
+    fn a_new_or_changed_key_is_a_new_baseline_and_a_gone_source_is_forgotten() {
+        let other = reading(&[("a", "k2", Some("y"))]);
+        let seen = observed(vec![data("x"), other.clone(), other.clone(), other]);
+        assert_eq!(seen, [false; 4]);
+        let seen = observed(vec![
+            data("x"),
+            reading(&[]),
+            data("y"),
+            data("y"),
+            reading(&[("a", "k", Some("y")), ("b", "k", Some("1"))]),
+            reading(&[("a", "k", Some("y")), ("b", "k", Some("1"))]),
+        ]);
+        assert_eq!(seen, [false; 6]);
+    }
+
+    #[test]
+    fn an_error_keeps_the_last_good_fingerprint_and_warns_once() {
+        let broken = || {
+            let mut r = data("x").unwrap();
+            r.get_mut("a").unwrap().fingerprint = None;
+            r.get_mut("a").unwrap().error = Some("no file".to_owned());
+            Ok(r)
+        };
+        let mut w = Watch::default();
+        assert_eq!(w.observe(data("x")), (false, vec![]));
+        let (changed, warns) = w.observe(broken());
+        assert!(!changed);
+        assert_eq!(warns.len(), 1);
+        assert!(warns[0].contains("source `a`"), "{warns:?}");
+        // Repeated error for the same source does not warn again.
+        assert_eq!(w.observe(broken()), (false, vec![]));
+        // Returning to the last good fingerprint is no change, and resets the warning.
+        assert_eq!(w.observe(data("x")), (false, vec![]));
+        assert_eq!(w.observe(data("x")), (false, vec![]));
+        assert_eq!(w.observe(broken()).1.len(), 1);
+
+        let seen = observed(vec![data("x"), broken(), data("y"), data("y")]);
+        assert_eq!(seen, [false, false, false, true]);
+        // A file missing at the start: warns once, then the first stable fingerprint is a change.
+        let mut w = Watch::default();
+        assert_eq!(w.observe(broken()).1.len(), 1);
+        assert_eq!(w.observe(broken()), (false, vec![]));
+        assert_eq!(w.observe(data("y")), (false, vec![]));
+        assert_eq!(w.observe(data("y")), (true, vec![]));
+    }
+
+    #[test]
+    fn a_failed_probe_is_no_change_warns_once_and_keeps_the_baseline() {
+        let fail = || Err("exit 1".to_owned());
+        let mut w = Watch::default();
+        assert_eq!(w.observe(fail()).1.len(), 1);
+        assert_eq!(w.observe(fail()), (false, vec![]));
+        assert_eq!(w.observe(data("x")), (false, vec![]));
+        assert_eq!(w.observe(fail()).1.len(), 1);
+        assert_eq!(w.observe(fail()), (false, vec![]));
+        assert_eq!(w.observe(data("x")), (false, vec![]));
+        assert_eq!(w.observe(data("y")), (false, vec![]));
+
+        let seen = observed(vec![data("x"), fail(), data("y"), data("y")]);
+        assert_eq!(seen, [false, false, false, true]);
+    }
+
+    #[test]
+    fn a_rebase_takes_what_a_run_is_about_to_see() {
+        let mut w = Watch::default();
+        assert!(!w.observe(data("x")).0);
+        assert!(!w.observe(data("y")).0);
+        assert!(w.rebase(data("y")).is_empty());
+        assert!(!w.observe(data("y")).0);
+        assert!(!w.observe(data("y")).0);
+    }
+
+    #[test]
+    fn the_probe_output_is_parsed() {
+        let r: Reading = serde_json::from_str(
+            r#"{"sources":{"a":{"key":"k","fingerprint":"f","error":null},"b":{"key":"k","fingerprint":null,"error":"no"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(r.sources["a"].fingerprint.as_deref(), Some("f"));
+        assert_eq!(r.sources["b"].error.as_deref(), Some("no"));
     }
 }

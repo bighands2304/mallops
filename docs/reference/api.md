@@ -26,6 +26,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 | `--port` | `7700` | bind port (`0` = any free port) |
 | `--token-secret NAME` | generated | read the token from `MALLOPS_SECRET_NAME`; otherwise a random token is generated and printed once at startup |
 | `--allow-write` | off | enable the write endpoints (without it they answer `403 write_disabled`) |
+| `--triggers` | off | start the runs of `triggers.schedule` ([Scheduled runs](#scheduled-runs)) |
 | `--cors-origin ORIGIN` | none | allow this exact origin; repeatable, never `*` |
 | `--static-dir DIR` | none | serve the files of `DIR` at `/` (with `index.html` fallback), so a browser client shares the API origin |
 
@@ -149,6 +150,33 @@ data: {"node":"train","status":"running"}
 - **Cancel** is `Ctrl-C` on `mallops run`: it answers at once, and the run is over at the `finished` event. A run that
   does not stop within 10 seconds is killed. Once ended, cancelling answers `409 run_not_active`.
 - Stopping the API cancels the active run and waits for it.
+
+## Scheduled runs
+
+<!-- md:since 0.3.0 -->
+
+```yaml
+# mallops.yaml
+triggers:
+  schedule: ["0 3 * * *"]   # cron, UTC
+```
+
+```bash
+mallops api -f mallops.yaml --triggers
+# trigger: run 01J… started
+# trigger: run 01J… succeeded
+```
+
+- Nothing starts by itself without `--triggers` (a file with `triggers:` then only logs a warning). The flag does not
+  need `--allow-write` and does not enable the write endpoints.
+- A scheduled run is a run like any other: the one active run, in the same `/v1/runs` endpoints, cancellable with
+  `--allow-write`. During it `POST /v1/runs` still answers `409 run_active`.
+- Fires during a run, however many, start one run after it. If `mallops run` in a terminal holds the pipeline, the
+  scheduled run waits for it.
+- On a `local` store a second `mallops api --triggers` for the same pipeline fails at startup. Restart the API after
+  changing `name` or `store`.
+- Edits to `triggers:` apply within a minute, without a restart. While the file is invalid nothing fires. Fires missed
+  while the API was not running are not recovered.
 
 ## Errors
 

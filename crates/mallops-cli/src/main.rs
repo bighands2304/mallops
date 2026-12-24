@@ -3,6 +3,7 @@
 //! `validate` and `graph` never execute blocks or spawn processes (SPEC §4.1).
 
 mod api;
+mod cron;
 mod deploy;
 mod gc;
 mod inspect;
@@ -65,6 +66,9 @@ enum Cmd {
         /// Cancel the run, like Ctrl-C, when stdin reaches EOF (how `mallops api` cancels).
         #[arg(long, hide = true)]
         cancel_on_stdin_close: bool,
+        /// Wait for a run of the same pipeline to end instead of failing (scheduled runs).
+        #[arg(long, hide = true)]
+        wait_lock: bool,
     },
     /// Serve a packaged model over HTTP (Ctrl-C or SIGTERM stops; SIGHUP reloads on Unix).
     Serve(serve::Args),
@@ -252,6 +256,7 @@ fn main() -> ExitCode {
             metrics_file,
             run_id,
             cancel_on_stdin_close,
+            wait_lock,
         } => run::run(
             &cli.file,
             jobs,
@@ -259,6 +264,7 @@ fn main() -> ExitCode {
             metrics_file.as_deref(),
             run_id,
             cancel_on_stdin_close,
+            wait_lock,
         ),
         Cmd::Serve(args) => serve::serve(&cli.file, &args),
         Cmd::Api(args) => api::api(&cli.file, &args),

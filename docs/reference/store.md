@@ -47,7 +47,8 @@ mallops gc --keep-last 10 --delete
 An artifact is kept if it belongs to a kept run, to the last successful run, to a model registry version, or to a
 deployment of this pipeline folder.
 
-- **Never run `gc` while a pipeline is running on the same store**: there is no lock.
+- **Never run `gc` while a pipeline is running on the same store**: `gc` takes no lock. Do not use it
+  while `mallops api --triggers` is active.
 - Recent artifacts (`--grace`, default 1 hour) are never deleted.
 - Deleted runs still appear in `mallops runs`, without their artifacts.
 - On `local`, `--delete` also cleans up leftovers of interrupted writes. On `object`, such leftovers are not removed:
@@ -56,4 +57,6 @@ deployment of this pipeline folder.
 ## Notes
 
 - On `local`, the store folder must support hard links (not FAT32/exFAT or some network mounts) for `mallops models register`.
-- Run one pipeline at a time per store prefix.
+- Different pipelines can run at the same time on one store. Do not run the same pipeline twice at once: a `local`
+  store [refuses it](cli.md#mallops-run), `memory` and `object` stores do not lock.
+- `runs/latest.json` is one per store: the last successful run overwrites it, whatever its pipeline.

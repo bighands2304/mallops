@@ -382,3 +382,31 @@ blocks:
         .collect();
     assert!(outs.contains(&"validation"), "{outs:?}");
 }
+
+#[test]
+fn inspect_validate_checks_trigger_schedules() {
+    let dir = tempfile::tempdir().unwrap();
+    assert_eq!(run_cli(dir.path(), &["init"]).status.code(), Some(0));
+    let path = dir.path().join("mallops.yaml");
+    let yaml = fs::read_to_string(&path).unwrap();
+    let validate = |schedule: &str| {
+        let triggers = format!("{yaml}\ntriggers: {{ schedule: [{schedule}] }}\n");
+        fs::write(&path, triggers).unwrap();
+        run_cli(dir.path(), &["validate"])
+    };
+
+    let ok = validate("\"*/5 * * * *\", \"@daily\"");
+    assert_eq!(
+        ok.status.code(),
+        Some(0),
+        "stderr: {}",
+        String::from_utf8_lossy(&ok.stderr)
+    );
+    let bad = validate("\"@daily\", \"0 0 30 2 *\"");
+    assert_eq!(bad.status.code(), Some(1));
+    let stderr = String::from_utf8_lossy(&bad.stderr);
+    assert!(
+        stderr.contains("triggers.schedule[1]: `0 0 30 2 *`: never occurs"),
+        "{stderr}"
+    );
+}

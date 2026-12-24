@@ -260,6 +260,17 @@ pub struct RegisterConfig {
     pub model: String,
 }
 
+/// Automatic launches of the pipeline, run by `mallops api --triggers`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct TriggersConfig {
+    /// Cron expressions (five fields, or `@hourly`, `@daily`, `@weekly`), in UTC.
+    #[serde(default)]
+    pub schedule: Vec<String>,
+}
+
 /// Typed `mallops.yaml`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -285,6 +296,9 @@ pub struct PipelineConfig {
     /// Optional post-run registration of the served package (needs `serve:`).
     #[serde(default)]
     pub register: Option<RegisterConfig>,
+    /// Optional automatic launches.
+    #[serde(default)]
+    pub triggers: Option<TriggersConfig>,
 }
 
 #[cfg(feature = "yaml")]
@@ -438,6 +452,21 @@ serve:
             err("version: 1\nname: p\nblocks: {}\nserve: { package: a.b, transport: GRPC }\n")
                 .contains("http")
         );
+    }
+
+    #[test]
+    fn triggers_are_optional_and_never_interpolated() {
+        let parse = |triggers: &str| {
+            let src = format!("version: 1\nname: p\nblocks: {{}}\n{triggers}");
+            PipelineConfig::from_yaml_str(&src, "t.yaml", &|_| Some("x".to_owned()))
+        };
+        assert!(parse("").unwrap().triggers.is_none());
+        let t = parse("triggers: {}\n").unwrap().triggers.unwrap();
+        assert!(t.schedule.is_empty());
+        let c = parse("triggers: { schedule: [\"${env:CRON}\", \"@daily\"] }\n").unwrap();
+        assert_eq!(c.triggers.unwrap().schedule, ["${env:CRON}", "@daily"]);
+        let e = parse("triggers: { drift: {} }\n").unwrap_err().to_string();
+        assert!(e.contains("drift"), "{e}");
     }
 
     #[test]

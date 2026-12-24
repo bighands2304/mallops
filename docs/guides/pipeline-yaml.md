@@ -1,7 +1,7 @@
 # Pipeline YAML (`mallops.yaml`)
 
 A `mallops.yaml` describes a pipeline: the blocks to run and how they connect, where results are stored,
-and optionally which model to serve and register.
+optionally which model to serve and register, and when to run by itself.
 
 ```yaml
 version: 1                      # always 1
@@ -18,6 +18,7 @@ blocks:                         # the steps
     with: { target: churned, steps: [{ split: { test: 0.25 } }] }
 serve: { package: package.package }   # what `mallops serve` exposes (optional)
 register: { model: churn }            # register the package after a run (optional)
+triggers: { schedule: ["@daily"] }    # run by itself (optional)
 ```
 
 Blocks run in dependency order, not file order: `in:` decides what runs after what. Independent blocks run in parallel.
@@ -32,6 +33,7 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 | `blocks` | yes | | [the pipeline steps](#blocks) |
 | `serve` | | | [what `mallops serve` exposes](#serve) |
 | `register` <!-- md:since 0.2.0 --> | | | [register the served package in the model registry](#register) |
+| `triggers` <!-- md:since 0.3.0 --> | | | [run the pipeline on a schedule](#triggers) |
 
 ## `store`
 
@@ -90,7 +92,7 @@ Inside `with:`, `store.path` and lineage `with:` strings:
     `${env:…}` values become part of the configuration: they are saved with the run (`runs/<id>/config.json`),
     shown by `mallops runs`, and sent to MLflow. `${secret:…}` values are never stored or logged. See [Security](../security.md#secrets).
 
-Other `${...}` text (like `${HOME}`) is left as is. `use`, `in`, `serve` and `register` are never interpolated.
+Other `${...}` text (like `${HOME}`) is left as is. `use`, `in`, `serve`, `register` and `triggers` are never interpolated.
 
 ## `serve`
 
@@ -120,6 +122,35 @@ model `churn` in the [model registry](../reference/models.md). Needs `serve:` an
 - If the same package is already a version of the model, nothing is added.
 - New versions have no stage: promote them with `mallops models promote churn <version> production`.
 - If registration fails, `mallops run` exits with `1` even though the run itself succeeded.
+
+## `triggers`
+
+<!-- md:since 0.3.0 -->
+
+```yaml
+triggers:
+  schedule:
+    - "0 3 * * *"       # every day at 03:00 UTC
+    - "*/30 8-18 * * 1-5"  # every half hour, 08:00-18:30 UTC, Monday to Friday
+```
+
+Schedules are run only by `mallops api --triggers`; `mallops run` ignores them. Times are always UTC.
+
+Each expression has five fields: minute (`0-59`), hour (`0-23`), day of month (`1-31`), month (`1-12`)
+and day of week (`0-7`, where `0` and `7` are Sunday).
+
+| Syntax | Meaning |
+|---|---|
+| `*` | every value |
+| `5` | that value |
+| `1-5` | a range |
+| `1,15` | a list |
+| `*/15`, `1-30/5` | every 15th value, every 5th of a range |
+| `5/15` | every 15th value from 5 to the end of the field |
+| `@hourly`, `@daily`, `@weekly` | `0 * * * *`, `0 0 * * *`, `0 0 * * 0` |
+
+If both day of month and day of week are something other than `*`, a day matching **either** one counts.
+Names (`MON`, `JAN`), a step of `0`, inverted ranges and dates that never occur (`0 0 30 2 *`) are errors.
 
 ## A full example
 
@@ -199,6 +230,7 @@ If the quality gate fails, `package` and `score` are skipped and `mallops serve`
 | `required input is not connected` | an input port without `in:` | wire it |
 | `kind mismatch` | wrong kind of data on an input (e.g. a dataset into `model`) | connect a matching output |
 | `dependency cycle` | blocks depend on each other in a loop | remove the loop |
+| `triggers.schedule[…]` | invalid cron expression | see [`triggers`](#triggers) |
 | `unsupported store kind` / sink | unknown `store.kind` or lineage sink | see the lists above |
 | `wasm:, grpc: and plugin/ blocks are not supported` | plugin block references | not available yet; use [`std/external`](../reference/external.md) |
 

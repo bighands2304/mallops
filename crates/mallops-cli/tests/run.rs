@@ -3,8 +3,12 @@
 mod common;
 
 use std::fs;
+use std::io::Read as _;
+use std::process::{Command, Stdio};
+use std::thread;
+use std::time::Duration;
 
-use common::{WorkDir, make_tree_writable, run_cli, stderr, stdout};
+use common::{Kill, WorkDir, make_tree_writable, run_cli, stderr, stdout};
 use serde_json::Value;
 
 /// Two-node DAG where `z` runs before `a` (topological order != alphabetical order).
@@ -769,4 +773,97 @@ fn run_metrics_write_error_is_a_warning() {
     let out = run_cli(wd.path(), &["run", "--metrics-file", "no-such-dir/m.prom"]);
     assert!(out.status.success(), "stderr: {}", stderr(&out));
     assert!(stderr(&out).contains("warning: cannot write metrics file"));
+}
+
+/// Runs `TWO_NODE_PIPELINE` once and returns its lock file, locked by the test.
+fn hold_lock(wd: &WorkDir) -> fs::File {
+    wd.write("mallops.yaml", TWO_NODE_PIPELINE);
+    let out = run_cli(wd.path(), &["run"]);
+    assert!(out.status.success(), "stderr: {}", stderr(&out));
+    let path = fs::read_dir(wd.path().join(".mallops"))
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|e| e == "lock"))
+        .expect("lock file");
+    let file = fs::File::options().write(true).open(path).unwrap();
+    file.try_lock().unwrap();
+    file
+}
+
+fn spawn_waiting(wd: &WorkDir, args: &[&str]) -> Kill {
+    Kill(
+        Command::new(common::BIN)
+            .current_dir(wd.path())
+            .args(["run", "--wait-lock"])
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    )
+}
+
+/// Waits a few seconds at most for `child` to end and returns its status, stdout and stderr.
+fn finish(mut child: Kill) -> (Option<i32>, String, String) {
+    assert!(
+        common::wait_until(Duration::from_secs(10), || child
+            .try_wait()
+            .unwrap()
+            .is_some()),
+        "run did not end"
+    );
+    let (mut out, mut err) = (String::new(), String::new());
+    let pipe = child.stdout.take().unwrap();
+    { pipe }.read_to_string(&mut out).unwrap();
+    let pipe = child.stderr.take().unwrap();
+    { pipe }.read_to_string(&mut err).unwrap();
+    (child.wait().unwrap().code(), out, err)
+}
+
+#[test]
+fn run_refuses_a_locked_pipeline_but_not_another_one() {
+    let wd = WorkDir::new();
+    let _held = hold_lock(&wd);
+
+    let same = run_cli(wd.path(), &["run"]);
+    assert_eq!(same.status.code(), Some(1));
+    assert!(
+        stderr(&same).contains("another run of pipeline `two-node` is active"),
+        "stderr: {}",
+        stderr(&same)
+    );
+    assert!(stdout(&same).is_empty(), "stdout: {}", stdout(&same));
+
+    wd.write(
+        "other.yaml",
+        &TWO_NODE_PIPELINE.replace("two-node", "team/other"),
+    );
+    let other = run_cli(wd.path(), &["-f", "other.yaml", "run"]);
+    assert!(other.status.success(), "stderr: {}", stderr(&other));
+}
+
+#[test]
+fn run_wait_lock_runs_once_the_lock_is_released() {
+    let wd = WorkDir::new();
+    let held = hold_lock(&wd);
+    let mut child = spawn_waiting(&wd, &[]);
+    thread::sleep(Duration::from_millis(1500));
+    assert!(child.try_wait().unwrap().is_none(), "run did not wait");
+    drop(held);
+    let (code, out, err) = finish(child);
+    assert_eq!(code, Some(0), "stderr: {err}");
+    assert!(out.contains("2 cached"), "stdout: {out}");
+}
+
+#[test]
+fn run_wait_lock_is_ended_by_a_cancel() {
+    let wd = WorkDir::new();
+    let _held = hold_lock(&wd);
+    let mut child = spawn_waiting(&wd, &["--cancel-on-stdin-close"]);
+    drop(child.stdin.take());
+    let (code, out, err) = finish(child);
+    assert_eq!(code, Some(1), "stderr: {err}");
+    assert!(err.contains("cancelled while waiting"), "stderr: {err}");
+    assert!(out.is_empty(), "stdout: {out}");
 }

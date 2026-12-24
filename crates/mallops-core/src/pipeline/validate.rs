@@ -526,6 +526,7 @@ mod tests {
                 transport: Default::default(),
             }),
             register: None,
+            triggers: None,
         }
     }
 

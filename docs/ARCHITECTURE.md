@@ -504,6 +504,24 @@ flowchart LR
     R --> L
 ```
 
+### 7.3 Retrain triggers
+
+A trigger waits indefinitely, so like `serve` it is not a DAG node ([ADR-0015](adr/0015-retrain-triggers.md)). The core only carries the `triggers.schedule` strings of `mallops.yaml`; the CLI parses them (`crates/mallops-cli/src/cron.rs`) and validates them in `check_backends`.
+
+- **Scheduler.** With `mallops api --triggers` one task (`crates/mallops-cli/src/api/triggers.rs`) starts runs through the same run manager as `POST /v1/runs`, so there is one active run per process, whoever asked for it. The task sleeps at most 60 s at a time, then re-reads the file and the wall clock.
+- **Coalescing.** The task is sequential: wait for a fire, wait for the end of the active run if there is one, start a run, compute the next fire from the current time. Fires that arrive during a run become one run after it, with no pending state. Fires missed while the process is down are lost.
+- **Lock per pipeline.** On a `local` store `mallops run` holds `<store.path>/run-<hash>.lock` (hash of the pipeline name, `std::fs::File::try_lock`) from the opening of the store until after `register:`. A second run of that pipeline fails; a scheduled one is started with the hidden flag `--wait-lock` and waits. The scheduler holds a separate lock, so two schedulers cannot serve the same pipeline. `memory` and `object` stores have no lock, and `mallops gc` does not take it ([§6.1](#61-artifact-store)).
+- **Promotion.** `register:` creates a version without a stage; promoting it stays manual.
+
+```mermaid
+flowchart LR
+    C[triggers.schedule] -->|fire| M[Run manager<br/>one active run]
+    H[POST /v1/runs] -->|409 if a run is active| M
+    M -->|scheduled runs wait for the lock| R[mallops run]
+    T[mallops run<br/>in a terminal] --> K
+    R --> K[Lock per pipeline] --> D[Batch DAG] --> V[register:<br/>version without stage]
+```
+
 ## 8. Edge and federated learning (v0.3–v0.4)
 
 ```mermaid
@@ -532,6 +550,7 @@ flowchart TB
 - Build: `mallops-edge` is inference-only by default (`profile-edge`); `online` and `fl` add only the training backends they need ([ADR-0008](adr/0008-edge-build-profiles-and-on-device-training.md)).
 - Online learning: a finite DAG on the device produces a new immutable package from the current model (`base` input of incremental train blocks); serving hot-swaps only after the evaluate gate passes, keeps the previous accepted and base packages for rollback, and never mutates a served model.
 - Aggregation strategies are blocks (FedAvg default); privacy techniques plug in at the aggregator.
+- Retrain trigger: the drift alert that starts a run is `triggers.drift` (#251, [ADR-0015](adr/0015-retrain-triggers.md) D6); v0.3 has scheduled and manual triggers ([§7.3](#73-retrain-triggers)).
 - Model weights exchanged in whatever format the flavor defines; the aggregator delegates averaging to a flavor-aware plugin.
 
 ## 9. Cross-cutting concerns

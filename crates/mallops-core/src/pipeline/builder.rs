@@ -154,6 +154,7 @@ impl PipelineBuilder {
             blocks,
             serve: self.serve.clone(),
             register: None,
+            triggers: None,
         };
         match config.validate(registry) {
             Ok(v) if errs.is_empty() => Ok(v),

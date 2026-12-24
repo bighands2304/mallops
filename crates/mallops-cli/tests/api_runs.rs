@@ -1,4 +1,5 @@
-//! `mallops api`: start, follow and cancel runs (issue #201), on every OS.
+//! `mallops api`: start, follow and cancel runs (issue #201), by hand or on a schedule
+//! (issue #206), on every OS.
 
 #[allow(dead_code)] // only part of the shared helpers is used here
 mod common;
@@ -7,7 +8,7 @@ use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpStream;
 use std::time::Duration;
 
-use common::{Api, WorkDir, ok, spawn_api};
+use common::{Api, WorkDir, ok, run_cli, spawn_api, stderr};
 use insta::assert_snapshot;
 use serde_json::{Value, json};
 
@@ -273,4 +274,85 @@ fn sigterm_cancels_the_active_run_and_waits_for_it() {
     assert!(api.child.wait().unwrap().success());
     assert!(cancelled(&wd), "the API did not wait for the run");
     assert_eq!(events.last().unwrap().1["status"], "cancelled");
+}
+
+/// A pipeline with `triggers.schedule`.
+fn scheduled(wd: &WorkDir, cron: &str) {
+    let yaml = format!("version: 1\nname: p\ntriggers:\n  schedule: [\"{cron}\"]\n{BLOCKS}");
+    wd.write("mallops.yaml", &yaml);
+}
+
+/// `mallops api --triggers`, without `--allow-write`.
+fn spawn_scheduler(wd: &WorkDir) -> Api {
+    let args = ["--token-secret", "API_TOKEN", "--triggers"];
+    spawn_api(wd, &args, &[("MALLOPS_SECRET_API_TOKEN", TOKEN)])
+}
+
+#[test]
+fn a_second_scheduler_of_the_same_pipeline_fails_at_startup() {
+    let wd = WorkDir::new();
+    scheduled(&wd, "0 3 * * *");
+    let first = spawn_scheduler(&wd);
+    let (status, v) = first.json("POST", "/v1/runs", "");
+    assert_eq!(status, 403, "{v}");
+    assert_eq!(v["error"]["code"], "write_disabled", "{v}");
+    let mut second = std::process::Command::new(common::BIN)
+        .args(["api", "--port", "0", "--triggers"])
+        .current_dir(wd.path())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let ended = common::wait_until(Duration::from_secs(10), || {
+        second.try_wait().unwrap().is_some()
+    });
+    let _ = second.kill();
+    let out = second.wait_with_output().unwrap();
+    assert!(ended, "the second scheduler did not fail");
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("another `mallops api --triggers`"), "{err}");
+    // Without the flag it is just another API, and the lock ends with its process.
+    drop(spawn(&wd));
+    drop(first);
+    drop(spawn_scheduler(&wd));
+}
+
+#[test]
+fn a_scheduler_does_not_create_a_store_named_after_an_unset_variable() {
+    let wd = WorkDir::new();
+    let yaml = format!(
+        "version: 1\nname: p\nstore:\n  kind: local\n  path: \"${{env:MALLOPS_UNSET_STORE}}\"\n{BLOCKS}"
+    );
+    wd.write("mallops.yaml", &yaml);
+    let out = run_cli(wd.path(), &["api", "--port", "0", "--triggers"]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains("not set"), "{err}");
+    assert!(!wd.path().join("${env:MALLOPS_UNSET_STORE}").exists());
+}
+
+#[test]
+fn a_schedule_without_the_flag_is_a_warning() {
+    let wd = WorkDir::new();
+    scheduled(&wd, "0 3 * * *");
+    let mut api = spawn(&wd);
+    api.child.kill().unwrap();
+    let mut err = String::new();
+    let mut pipe = api.child.stderr.take().unwrap();
+    pipe.read_to_string(&mut err).unwrap();
+    assert!(err.contains("ignored without `--triggers`"), "{err}");
+}
+
+/// Waits for the next minute of the wall clock: run it by hand (`--ignored`).
+#[test]
+#[ignore = "takes up to a minute"]
+fn a_scheduled_run_starts_on_the_next_minute() {
+    let wd = WorkDir::new();
+    scheduled(&wd, "* * * * *");
+    let api = spawn_scheduler(&wd);
+    assert!(common::wait_until(Duration::from_secs(90), || {
+        let (_, runs) = api.json("GET", "/v1/runs", "");
+        runs[0]["status"] == "succeeded"
+    }));
 }

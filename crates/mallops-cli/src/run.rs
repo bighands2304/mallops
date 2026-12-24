@@ -2,15 +2,20 @@
 
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{File, TryLockError};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::time::Duration;
 
+use crate::cron::Cron;
 use anyhow::Context as _;
 use mallops_core::config::{LineageConfig, PipelineConfig};
 use mallops_core::{
-    ArtifactId, ArtifactStore, CancelSource, JsonSink, LineageSink, LocalStore, MemoryStore,
-    RelPath, RunId, RunSummary, Runtime, RuntimeConfig, Status, ValidatedPipeline,
+    ArtifactId, ArtifactStore, CancelSource, CancelToken, Digest, JsonSink, LineageSink,
+    LocalStore, MemoryStore, RelPath, RunId, RunSummary, Runtime, RuntimeConfig, Status,
+    ValidatedPipeline,
 };
 use mallops_core::{EnvSecretProvider, SecretProvider};
 use mallops_std::{MlflowSink, OpenLineageSink, SqliteSink};
@@ -395,11 +400,18 @@ pub(crate) fn pipeline_schema() -> serde_json::Value {
     schema
 }
 
-/// Verifies that the store kind and lineage sinks configured in `cfg` are supported by the CLI.
-pub(crate) fn check_backends(cfg: &PipelineConfig) -> anyhow::Result<()> {
+/// Verifies that the CLI supports the store kind, lineage sinks and schedules configured in `cfg`;
+/// returns the parsed `triggers.schedule`.
+pub(crate) fn check_backends(cfg: &PipelineConfig) -> anyhow::Result<Vec<Cron>> {
     parse_store_kind(&cfg.store.kind)?;
     parse_lineage_sinks(cfg)?;
-    Ok(())
+    let schedule = cfg.triggers.iter().flat_map(|t| &t.schedule);
+    schedule
+        .enumerate()
+        .map(|(i, expr)| {
+            Cron::parse(expr).map_err(|e| anyhow::anyhow!("triggers.schedule[{i}]: `{expr}`: {e}"))
+        })
+        .collect()
 }
 
 /// Fails with `<what> needs a persistent store` for `memory` stores (also `object` on `memory://`).
@@ -807,9 +819,60 @@ fn write_metrics(
     }
 }
 
+/// Name of the `kind` lock file of pipeline `name`, hashed because the name may hold any
+/// character.
+pub(crate) fn lock_file_name(kind: &str, name: &str) -> String {
+    format!(
+        "{kind}-{}.lock",
+        &Digest::hash(name.as_bytes()).to_hex()[..16]
+    )
+}
+
+/// One attempt at the exclusive lock of `path`, released when the returned file is dropped (or the
+/// process ends). `None` if someone else holds it, `Some(None)` if the file system cannot lock.
+pub(crate) fn try_lock_file(path: &Path) -> anyhow::Result<Option<Option<File>>> {
+    let context = || format!("cannot lock {}", path.display());
+    // Write access, not append: on Windows `LockFileEx` refuses an append-only handle.
+    let file = File::options()
+        .write(true)
+        .truncate(false)
+        .create(true)
+        .open(path)
+        .with_context(context)?;
+    match file.try_lock() {
+        Ok(()) => Ok(Some(Some(file))),
+        Err(TryLockError::WouldBlock) => Ok(None),
+        Err(TryLockError::Error(e)) if e.kind() == ErrorKind::Unsupported => {
+            eprintln!("warning: {}: {e}; running without a lock", path.display());
+            Ok(Some(None))
+        }
+        Err(TryLockError::Error(e)) => Err(e).with_context(context),
+    }
+}
+
+/// [`try_lock_file`] for a run: a held lock is an error (`busy` says who may hold it), or with
+/// `wait` is waited for until `cancel`.
+pub(crate) async fn lock_pipeline(
+    path: &Path,
+    busy: &str,
+    wait: bool,
+    cancel: &CancelToken,
+) -> anyhow::Result<Option<File>> {
+    loop {
+        if let Some(lock) = try_lock_file(path)? {
+            return Ok(lock);
+        }
+        anyhow::ensure!(wait, "{busy} (lock {})", path.display());
+        tokio::select! {
+            () = cancel.cancelled() => anyhow::bail!("run cancelled while waiting for the lock"),
+            () = tokio::time::sleep(Duration::from_secs(1)) => {}
+        }
+    }
+}
+
 /// Executes the batch DAG of `file`, prints a summary and records `runs/latest.json` when every
 /// node succeeds. `run_id` replaces the generated id; with `cancel_on_stdin_close` EOF on stdin
-/// cancels the run like Ctrl-C.
+/// cancels the run like Ctrl-C. With `wait_lock` a locked pipeline is waited for, not refused.
 pub(crate) fn run(
     file: &Path,
     jobs: Option<usize>,
@@ -817,6 +880,7 @@ pub(crate) fn run(
     metrics_file: Option<&Path>,
     run_id: Option<RunId>,
     cancel_on_stdin_close: bool,
+    wait_lock: bool,
 ) -> anyhow::Result<()> {
     // Absolute now: the process enters the pipeline directory below.
     let metrics_file = metrics_file.map(std::path::absolute).transpose()?;
@@ -900,6 +964,16 @@ pub(crate) fn run(
             std::process::exit(130);
         }
     });
+    // Taken after the handlers, so that a cancel ends the wait; held until after `register:`.
+    let _lock = if matches!(parse_store_kind(&cfg.store.kind)?, StoreKind::Local) {
+        // The process is already in the pipeline directory, so `store.path` resolves as is.
+        let path = Path::new(&cfg.store.path).join(lock_file_name("run", &cfg.name));
+        let busy = format!("another run of pipeline `{}` is active", cfg.name);
+        rt.block_on(lock_pipeline(&path, &busy, wait_lock, &rt_cfg.cancel))?
+    } else {
+        None
+    };
+
     let started = std::time::Instant::now();
     let summary = rt.block_on(Runtime::new(rt_cfg).run(&pipeline))?;
     if let Some(path) = &metrics_file {
@@ -1050,6 +1124,14 @@ mallops_run_node_cached{pipeline="p\\\"\nq",node="e"} 0
         assert_eq!(text, expected);
     }
     use super::*;
+
+    #[test]
+    fn lock_file_name_is_stable_and_a_plain_file_name() {
+        let name = lock_file_name("run", "team/churn");
+        assert_eq!(name, lock_file_name("run", "team/churn"));
+        assert_ne!(name, lock_file_name("run", "team-churn"));
+        assert!(!name.contains('/') && name.len() == "run-.lock".len() + 16);
+    }
 
     #[test]
     fn env_refs_scans_string_values_only_and_used_env_filters() {

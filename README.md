@@ -25,7 +25,7 @@
 
 ## Why mallops
 
-- **Every MLOps step is a block** — ingestion, data storage, preprocessing, training, model engineering, evaluation, packaging, versioning, deploy, serving, monitoring, retrain. Add, remove or replace any of them.
+- **Every MLOps step is a block** — ingestion, data storage, preprocessing, training, model engineering, evaluation, packaging, versioning, deploy, serving, monitoring. Add, remove or replace any of them.
 - **Bring any model, any library** — ONNX, safetensors, TorchScript, pickle, GGUF, XGBoost, your own format. Train in Rust, Python, or anything that runs in a process.
 - **Three ways to use it** — as a Rust library, with plugins (WASM or external processes in any language), or standalone with a YAML file and the `mallops` CLI.
 - **Edge-ready** — inference on devices over HTTP and MQTT (planned v0.3); distributed monitoring, fleet deploy and federated learning (planned v0.4).

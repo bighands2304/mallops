@@ -305,6 +305,11 @@ expression: pretty(&schema)
           "description": "Starts a run on `POST /v1/triggers/alert` (needs `--triggers`).",
           "type": "boolean"
         },
+        "new_data": {
+          "default": false,
+          "description": "Starts a run when a source (no inputs, cache on) changes, every minute (needs `--triggers`).",
+          "type": "boolean"
+        },
         "schedule": {
           "default": [],
           "description": "Cron expressions (five fields, or `@hourly`, `@daily`, `@weekly`), in UTC.",

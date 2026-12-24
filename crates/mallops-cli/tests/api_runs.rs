@@ -382,10 +382,9 @@ fn a_scheduled_run_starts_on_the_next_minute() {
     }));
 }
 
-/// A change of a CSV starts one run (needs `__probe-sources`, issue #252b): run it by hand
-/// (`--ignored`).
+/// A change of a CSV starts one run: run it by hand (`--ignored`).
 #[test]
-#[ignore = "needs the probe command and takes minutes"]
+#[ignore = "takes minutes"]
 fn new_data_starts_one_run_when_a_csv_changes() {
     let wd = WorkDir::new();
     wd.write("d.csv", "a,y\n1,0\n2,1\n");
@@ -403,6 +402,53 @@ fn new_data_starts_one_run_when_a_csv_changes() {
     }));
     std::thread::sleep(Duration::from_secs(130));
     assert_eq!(run_rows(&api).len(), 1);
+}
+
+#[test]
+fn new_data_scheduler_probes_sources_at_startup() {
+    let wd = WorkDir::new();
+    wd.write("d.csv", "a,y\n1,0\n");
+    let yaml = "version: 1\nname: p\ntriggers:\n  new_data: true\nblocks:\n  \
+        a_raw: { use: std/ingest.csv, with: { path: d.csv } }\n  \
+        z_off: { use: std/ingest.csv, cache: false, with: { path: d.csv } }\n";
+    wd.write("mallops.yaml", yaml);
+    let mut api = spawn_scheduler(&wd);
+    let pipe = api.child.stderr.take().unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reader = BufReader::new(pipe);
+        loop {
+            let mut line = String::new();
+            match reader.read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    let mut seen = String::new();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while let Some(rem) = deadline.checked_duration_since(std::time::Instant::now()) {
+        let Ok(line) = rx.recv_timeout(rem) else {
+            break;
+        };
+        seen.push_str(&line);
+        if seen.contains("source `z_off`: cache disabled") {
+            break;
+        }
+    }
+    assert!(
+        seen.contains("source `z_off`: cache disabled"),
+        "expected warning from real __probe-sources, stderr: {seen:?}"
+    );
+    assert!(
+        !seen.contains("the probe failed") && !seen.contains("source `a_raw`"),
+        "unexpected probe error: {seen:?}"
+    );
+    assert!(run_rows(&api).is_empty());
 }
 
 /// A pipeline with `triggers.alerts`.

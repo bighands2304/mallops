@@ -15,12 +15,12 @@ use super::runs::{ApiRun, Runs, StartBody, start_run};
 use super::{Api, ApiError, blocking, env_lookup, load_config, read_pipeline};
 use crate::cron::Cron;
 use crate::load_str;
+use crate::probe::{Reading, Source};
 use crate::run::{
     StoreKind, base_dir, check_backends, lock_file_name, open_store, parse_store_kind,
     try_lock_file,
 };
 use anyhow::Context as _;
-use serde::Deserialize;
 use tokio::sync::watch;
 
 /// Longest sleep before the file and the wall clock are read again.
@@ -127,24 +127,11 @@ async fn schedule(
     }
 }
 
-/// What `mallops __probe-sources` prints: a node by source.
-#[derive(Deserialize)]
-struct Reading {
-    sources: BTreeMap<String, Source>,
-}
-
-/// One source: `key` identifies its configuration, `fingerprint` its data.
-#[derive(Clone, Deserialize)]
-struct Source {
-    key: String,
-    fingerprint: Option<String>,
-    error: Option<String>,
-}
-
 /// A reading of all the sources, or why there is none.
 type Probe = Result<BTreeMap<String, Source>, String>;
 
 /// What the scheduler knows of a source.
+#[derive(Default)]
 struct Node {
     key: String,
     /// The last fingerprint taken as seen by a run (or by the first reading).
@@ -164,11 +151,6 @@ struct Watch {
 }
 
 impl Watch {
-    /// Forgets everything, as at the start.
-    fn reset(&mut self) {
-        *self = Self::default();
-    }
-
     /// One reading; returns whether a source has a new fingerprint that two readings in a row
     /// agree on (which then becomes the one seen) and any warnings to log.
     fn observe(&mut self, probe: Probe) -> (bool, Vec<String>) {
@@ -198,59 +180,33 @@ impl Watch {
         self.nodes.retain(|name, _| sources.contains_key(name));
         let mut changed = false;
         for (name, s) in sources {
-            if let Some(e) = &s.error {
-                let known = self.nodes.get_mut(&name).filter(|n| n.key == s.key);
-                let warned = known.as_ref().is_some_and(|n| n.warned);
-                if !warned {
+            let fresh = self.nodes.get(&name).is_none_or(|n| n.key != s.key);
+            let node = self.nodes.entry(name.clone()).or_default();
+            if fresh {
+                *node = Node {
+                    key: s.key,
+                    ..Node::default()
+                };
+            }
+            let Some(fp) = s.fingerprint else {
+                if let Some(e) = s.error
+                    && !std::mem::replace(&mut node.warned, true)
+                {
                     warnings.push(format!("source `{name}`: {e}"));
                 }
-                match known {
-                    Some(n) => {
-                        n.warned = true;
-                        n.pending = None;
-                    }
-                    None => {
-                        let node = Node {
-                            key: s.key,
-                            good: None,
-                            pending: None,
-                            warned: true,
-                        };
-                        self.nodes.insert(name, node);
-                    }
-                }
+                node.pending = None;
                 continue;
-            }
-            match self.nodes.get_mut(&name).filter(|n| n.key == s.key) {
-                // A new or reconfigured source is a new baseline.
-                None => {
-                    let node = Node {
-                        key: s.key,
-                        good: s.fingerprint,
-                        pending: None,
-                        warned: false,
-                    };
-                    self.nodes.insert(name, node);
-                }
-                Some(n) => {
-                    n.warned = false;
-                    let Some(fp) = s.fingerprint else {
-                        n.pending = None;
-                        continue;
-                    };
-                    if rebase {
-                        n.good = Some(fp);
-                        n.pending = None;
-                    } else if n.good.as_ref() == Some(&fp) {
-                        n.pending = None;
-                    } else if n.pending.as_ref() == Some(&fp) {
-                        n.good = Some(fp);
-                        n.pending = None;
-                        changed = true;
-                    } else {
-                        n.pending = Some(fp);
-                    }
-                }
+            };
+            node.warned = false;
+            if fresh || rebase || node.good.as_ref() == Some(&fp) {
+                node.good = Some(fp);
+                node.pending = None;
+            } else if node.pending.as_ref() == Some(&fp) {
+                node.good = Some(fp);
+                node.pending = None;
+                changed = true;
+            } else {
+                node.pending = Some(fp);
             }
         }
         (changed, warnings)
@@ -282,14 +238,16 @@ async fn new_data(
                     return;
                 }
             }
-            Some(false) => watch.borrow_mut().reset(),
+            Some(false) => {
+                watch.take();
+            }
             None => {}
         }
         tokio::time::sleep(tick).await;
     }
 }
 
-/// Before a run, whatever started it: its data is what the next change is compared to.
+/// Before a triggered run: its data is what the next change is compared to.
 /// Manual runs (`POST /v1/runs`, `mallops run`) do not pass through here and do not update the
 /// baseline.
 async fn rebase(
@@ -865,15 +823,5 @@ mod tests {
         assert!(w.rebase(data("y")).is_empty());
         assert!(!w.observe(data("y")).0);
         assert!(!w.observe(data("y")).0);
-    }
-
-    #[test]
-    fn the_probe_output_is_parsed() {
-        let r: Reading = serde_json::from_str(
-            r#"{"sources":{"a":{"key":"k","fingerprint":"f","error":null},"b":{"key":"k","fingerprint":null,"error":"no"}}}"#,
-        )
-        .unwrap();
-        assert_eq!(r.sources["a"].fingerprint.as_deref(), Some("f"));
-        assert_eq!(r.sources["b"].error.as_deref(), Some("no"));
     }
 }

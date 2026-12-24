@@ -225,21 +225,10 @@ mallops api -f mallops.yaml --triggers
 # trigger: run 01J… succeeded
 ```
 
-Every 60 s `mallops api --triggers` checks source blocks (blocks with no `in:` and caching enabled: local
-`std/ingest.csv` / `std/ingest.parquet`, `std/external` with `watch_files`, and remote ingest with `cache_by: etag`)
-and starts a run when one changes. Unobservable source blocks log a warning once.
-
-- Uses the same run manager, pipeline lock, `trigger:` logs and coalescing as `schedule` and `alerts` (signals during
-  a run produce one run after it).
-- The state at startup is the baseline (no initial run). A change must hold across two consecutive checks (~1 min extra
-  delay) to avoid half-written files.
-- Editing a source block in `mallops.yaml` resets its baseline without starting a run. A read error logs a warning and
-  keeps the last good state. A missing file that appears starts a run.
-- Before any run starts (whatever the cause), the baseline is refreshed so a scheduled run after a change does not
-  start a second run.
-- Limits: failed runs are not retried until data changes again; changes while the API is stopped are missed; a manual
-  `mallops run` does not update the baseline; replicas with different ETags cause repeated runs; files only (no
-  directories); large local files are re-hashed every 60 s. See [`triggers.new_data`](../guides/pipeline-yaml.md#new_data).
+Every 60 s `mallops api --triggers` checks observable source blocks and starts a run when one changes, through the
+same run manager, pipeline lock and coalescing as `schedule` and `alerts`. Rules, watched block types and limits
+(including that manual `mallops run` and `POST /v1/runs` do not update the baseline) are in
+[`triggers.new_data`](../guides/pipeline-yaml.md#new_data).
 
 ## Errors
 

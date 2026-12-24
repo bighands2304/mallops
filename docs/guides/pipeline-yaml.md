@@ -232,10 +232,11 @@ mallops api -f mallops.yaml --triggers
   across two consecutive checks (~1 min extra delay) so half-written files do not trigger early.
 - A missing file that appears starts a run. Editing a source block in `mallops.yaml` resets its baseline without
   running. A source read error logs a warning and keeps the last good state.
-- Any run started by the API refreshes the baseline first, so a scheduled run after a change does not start a second
-  one.
-- Limits: a failed run is not retried until data changes again; changes while the API is stopped are missed; a manual
-  `mallops run` does not update the baseline; server replicas returning different ETags cause repeated runs; editing a
+- Any run started by the scheduler (`schedule`, `alerts`, or `new_data`) refreshes the baseline first, so a scheduled
+  run after a change does not start a second one.
+- Limits: a failed run is not retried until data changes again; changes while the API is stopped are missed; manual
+  runs (`mallops run` and `POST /v1/runs`) do not update the baseline; with `cache_by: etag`, a weak or missing ETag
+  causes a full download on every 60 s check; server replicas returning different ETags cause repeated runs; editing a
   script in `watch_files` starts a run; files only (no directories); large local files are re-hashed every 60 s.
 
 ## A full example

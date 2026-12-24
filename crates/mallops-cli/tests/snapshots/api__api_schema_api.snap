@@ -4,6 +4,19 @@ expression: pretty(&doc)
 ---
 {
   "$defs": {
+    "AlertReport": {
+      "description": "Answer of `POST /v1/triggers/alert`.",
+      "properties": {
+        "signalled": {
+          "description": "The scheduler was told to start a run (`false` for a resolved alert).",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "signalled"
+      ],
+      "type": "object"
+    },
     "Artifact": {
       "additionalProperties": false,
       "description": "An immutable, content-addressed artifact combining its [`ArtifactId`] and [`Manifest`].",
@@ -1151,6 +1164,13 @@ expression: pretty(&doc)
       "path": "/v1/runs",
       "response": {
         "$ref": "#/$defs/RunRef"
+      }
+    },
+    {
+      "method": "POST",
+      "path": "/v1/triggers/alert",
+      "response": {
+        "$ref": "#/$defs/AlertReport"
       }
     },
     {

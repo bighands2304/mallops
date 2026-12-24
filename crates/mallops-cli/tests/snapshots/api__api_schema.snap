@@ -300,6 +300,11 @@ expression: pretty(&schema)
       "additionalProperties": false,
       "description": "Automatic launches of the pipeline, run by `mallops api --triggers`.",
       "properties": {
+        "alerts": {
+          "default": false,
+          "description": "Starts a run on `POST /v1/triggers/alert` (needs `--triggers`).",
+          "type": "boolean"
+        },
         "schedule": {
           "default": [],
           "description": "Cron expressions (five fields, or `@hourly`, `@daily`, `@weekly`), in UTC.",

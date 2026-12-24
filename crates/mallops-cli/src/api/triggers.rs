@@ -1,6 +1,7 @@
 //! The scheduler of `mallops api --triggers` (ADR-0015 D2–D4): one task that waits for the next
-//! fire of `triggers.schedule`, waits for the active run, starts one run and starts over. Fires
-//! during a run are therefore coalesced into one run after it.
+//! fire of `triggers.schedule` or for an alert signal (`POST /v1/triggers/alert`), waits for the
+//! active run, starts one run and starts over. Fires and signals during a run are therefore
+//! coalesced into one run after it.
 
 use std::fs::File;
 use std::path::Path;
@@ -16,6 +17,7 @@ use crate::run::{
     try_lock_file,
 };
 use anyhow::Context as _;
+use tokio::sync::watch;
 
 /// Longest sleep before the file and the wall clock are read again.
 const TICK: u64 = 60;
@@ -53,33 +55,41 @@ pub(super) fn warn_unused(file: &Path) {
     let scheduled = load_config(file, true)
         .ok()
         .and_then(|c| c.triggers)
-        .is_some_and(|t| !t.schedule.is_empty());
+        .is_some_and(|t| !t.schedule.is_empty() || t.alerts);
     if scheduled {
         eprintln!("warning: `triggers:` is ignored without `--triggers`: nothing starts by itself");
     }
 }
 
 /// Runs the scheduler until the API shuts down.
-pub(super) async fn run(api: &Api) {
+pub(super) async fn run(api: &Api, signals: &mut watch::Receiver<()>) {
     let mut clock = Clock::default();
     schedule(
         &api.runs,
+        signals,
         async || next_fire(&api.file, &mut clock).await,
         async || start_run(api, StartBody::default(), true).await,
     )
     .await;
 }
 
-/// ADR-0015 D3: `fire` returns at the next fire counted from its call, `start` starts a run.
+/// ADR-0015 D3: `fire` returns at the next fire counted from its call, `signals` changes at each
+/// alert, `start` starts a run. Signals during a run are one run after it.
 async fn schedule(
     runs: &Runs,
+    signals: &mut watch::Receiver<()>,
     mut fire: impl AsyncFnMut(),
     mut start: impl AsyncFnMut() -> Result<Arc<ApiRun>, ApiError>,
 ) {
     loop {
-        fire().await;
+        tokio::select! {
+            () = fire() => {}
+            Ok(()) = signals.changed() => {}
+        }
         loop {
             runs.idle().await;
+            // What arrived up to here is what this run answers.
+            signals.mark_unchanged();
             match start().await {
                 Ok(run) => {
                     eprintln!("trigger: run {} started", run.id);
@@ -217,14 +227,18 @@ mod tests {
 
     /// Runs `body` next to a scheduler whose fires are sent on the channel, and counts its runs.
     /// Like the clock, a fire is only seen if the scheduler is waiting for it.
-    fn with_scheduler(body: impl AsyncFnOnce(&Runs, &watch::Sender<()>, &Cell<usize>)) {
+    fn with_scheduler(
+        body: impl AsyncFnOnce(&Runs, &watch::Sender<()>, &watch::Sender<()>, &Cell<usize>),
+    ) {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let runs = Runs::default();
             let (fires, mut rx) = watch::channel(());
+            let (alerts, mut signals) = watch::channel(());
             let started = Cell::new(0);
             let scheduler = schedule(
                 &runs,
+                &mut signals,
                 async || {
                     rx.mark_unchanged();
                     rx.changed().await.unwrap();
@@ -237,7 +251,7 @@ mod tests {
             );
             let test = async {
                 settle().await;
-                body(&runs, &fires, &started).await;
+                body(&runs, &fires, &alerts, &started).await;
                 runs.shutdown().await;
             };
             tokio::select! {
@@ -253,7 +267,7 @@ mod tests {
 
     #[test]
     fn a_fire_starts_one_run_and_fires_during_a_run_only_one_more() {
-        with_scheduler(async |runs, fires, started| {
+        with_scheduler(async |runs, fires, _, started| {
             fires.send(()).unwrap();
             settle().await;
             assert_eq!(started.get(), 1);
@@ -273,8 +287,64 @@ mod tests {
     }
 
     #[test]
+    fn signals_during_a_run_are_one_run_after_it() {
+        with_scheduler(async |runs, _, alerts, started| {
+            alerts.send(()).unwrap();
+            settle().await;
+            assert_eq!(started.get(), 1);
+            for _ in 0..3 {
+                alerts.send(()).unwrap();
+                settle().await;
+            }
+            assert_eq!(started.get(), 1);
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 2);
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 2);
+        });
+    }
+
+    #[test]
+    fn a_signal_and_a_fire_during_a_run_are_one_run_after_it() {
+        with_scheduler(async |runs, fires, alerts, started| {
+            fires.send(()).unwrap();
+            settle().await;
+            assert_eq!(started.get(), 1);
+            alerts.send(()).unwrap();
+            fires.send(()).unwrap();
+            settle().await;
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 2);
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 2);
+        });
+    }
+
+    #[test]
+    fn signals_during_a_manual_run_are_one_run() {
+        with_scheduler(async |runs, _, alerts, started| {
+            let manual = runs.start(None, |_| child()).ok().unwrap();
+            alerts.send(()).unwrap();
+            settle().await;
+            alerts.send(()).unwrap();
+            settle().await;
+            assert_eq!(started.get(), 0);
+            manual.cancel.cancel();
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 1);
+            cancel_active(runs);
+            sleep(Duration::from_millis(600)).await;
+            assert_eq!(started.get(), 1);
+        });
+    }
+
+    #[test]
     fn a_single_fire_is_one_run() {
-        with_scheduler(async |runs, fires, started| {
+        with_scheduler(async |runs, fires, _, started| {
             fires.send(()).unwrap();
             settle().await;
             cancel_active(runs);
@@ -311,7 +381,7 @@ mod tests {
 
     #[test]
     fn a_fire_waits_for_a_manual_run() {
-        with_scheduler(async |runs, fires, started| {
+        with_scheduler(async |runs, fires, _, started| {
             let manual = runs.start(None, |_| child()).ok().unwrap();
             fires.send(()).unwrap();
             settle().await;
@@ -329,8 +399,10 @@ mod tests {
             let runs = Runs::default();
             runs.shutdown().await;
             let started = Cell::new(0);
+            let (_alerts, mut signals) = watch::channel(());
             let scheduler = schedule(
                 &runs,
+                &mut signals,
                 async || {},
                 async || {
                     let run = runs.start(None, |_| child())?;

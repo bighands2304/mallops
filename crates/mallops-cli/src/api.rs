@@ -72,7 +72,8 @@ pub(crate) struct Args {
     /// Enable the endpoints that change state (write the pipeline, start runs…).
     #[arg(long)]
     allow_write: bool,
-    /// Start the runs of `triggers.schedule` (independent of `--allow-write`).
+    /// Start the runs of `triggers.schedule` and of the alerts (`triggers.alerts`,
+    /// `POST /v1/triggers/alert`), independent of `--allow-write`.
     #[arg(long)]
     triggers: bool,
     /// Allow cross-origin requests from ORIGIN (exact match, e.g. `http://localhost:5173`; never
@@ -103,6 +104,8 @@ struct Api {
     pipeline_lock: Arc<tokio::sync::Mutex<()>>,
     /// The runs started by this process.
     runs: runs::Runs,
+    /// Alert signals to the scheduler: `None` without `--triggers`.
+    signals: Option<tokio::sync::watch::Sender<()>>,
 }
 
 /// The one error type of the API: `{"error": {"code", "message", "details"}}` (ADR-0014 D3).
@@ -247,6 +250,7 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             // The only place the token is ever written.
             println!("token: {t}");
         }
+        let (signals, mut scheduler_signals) = tokio::sync::watch::channel(());
         let state = Arc::new(Api {
             file: file.to_owned(),
             token,
@@ -257,6 +261,7 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             allow_write: args.allow_write,
             pipeline_lock: Arc::default(),
             runs: runs::Runs::default(),
+            signals: args.triggers.then_some(signals),
         });
         let stop = CancelSource::new();
         let token = stop.token();
@@ -277,7 +282,7 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
         let res = tokio::select! {
             // Its end (at shutdown) is not the end of the server.
             () = async {
-                triggers::run(&state).await;
+                triggers::run(&state, &mut scheduler_signals).await;
                 std::future::pending().await
             }, if args.triggers => Ok(()),
             r = async { server.await } => r.context("server failed"),
@@ -308,6 +313,7 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/blocks", get(blocks))
         .route("/v1/pipeline", get(pipeline))
         .route("/v1/pipeline/validate", post(validate))
+        .route("/v1/triggers/alert", post(alert))
         .route("/v1/artifacts/{id}", get(artifact))
         .route("/v1/runs", get(runs_list))
         .route("/v1/runs/compare", get(runs_compare))
@@ -554,6 +560,11 @@ fn api_schema_doc() -> Value {
         ),
         ep("POST", "/v1/runs", g.subschema_for::<runs::RunRef>()),
         ep(
+            "POST",
+            "/v1/triggers/alert",
+            g.subschema_for::<AlertReport>(),
+        ),
+        ep(
             "GET",
             "/v1/runs/{id}/events",
             g.subschema_for::<runs::RunEvent>(),
@@ -719,6 +730,51 @@ async fn validate(
     } else {
         Err(ApiError::invalid(rep.errors))
     }
+}
+
+/// Answer of `POST /v1/triggers/alert`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+struct AlertReport {
+    /// The scheduler was told to start a run (`false` for a resolved alert).
+    signalled: bool,
+}
+
+/// `POST /v1/triggers/alert` (ADR-0016): tells the scheduler to start a run, unless the body is
+/// JSON with `status: "resolved"`. The rest of the body is ignored. Needs `--triggers` and
+/// `triggers.alerts: true` (read at each request), not `--allow-write`.
+async fn alert(
+    State(api): State<Arc<Api>>,
+    body: Bytes,
+) -> Result<(StatusCode, Json<AlertReport>), ApiError> {
+    let off = || {
+        ApiError::new(
+            StatusCode::NOT_FOUND,
+            "triggers_off",
+            "alerts are off: needs `--triggers` and `triggers.alerts: true`",
+        )
+    };
+    let Some(signals) = &api.signals else {
+        return Err(off());
+    };
+    let file = api.file.clone();
+    let enabled = blocking(move || load_config(&file, true))
+        .await??
+        .triggers
+        .is_some_and(|t| t.alerts);
+    if !enabled {
+        return Err(off());
+    }
+    let resolved = serde_json::from_slice::<Value>(&body)
+        .is_ok_and(|v| v.get("status").and_then(Value::as_str) == Some("resolved"));
+    if !resolved {
+        signals.send_replace(());
+    }
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(AlertReport {
+            signalled: !resolved,
+        }),
+    ))
 }
 
 /// `GET /v1/artifacts/{id}`: id and manifest (parents included), never the payload.

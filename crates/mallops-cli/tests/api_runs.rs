@@ -344,6 +344,18 @@ fn a_schedule_without_the_flag_is_a_warning() {
     assert!(err.contains("ignored without `--triggers`"), "{err}");
 }
 
+#[test]
+fn alerts_without_the_flag_are_a_warning() {
+    let wd = WorkDir::new();
+    alerting(&wd);
+    let mut api = spawn(&wd);
+    api.child.kill().unwrap();
+    let mut err = String::new();
+    let mut pipe = api.child.stderr.take().unwrap();
+    pipe.read_to_string(&mut err).unwrap();
+    assert!(err.contains("ignored without `--triggers`"), "{err}");
+}
+
 /// Waits for the next minute of the wall clock: run it by hand (`--ignored`).
 #[test]
 #[ignore = "takes up to a minute"]
@@ -355,4 +367,107 @@ fn a_scheduled_run_starts_on_the_next_minute() {
         let (_, runs) = api.json("GET", "/v1/runs", "");
         runs[0]["status"] == "succeeded"
     }));
+}
+
+/// A pipeline with `triggers.alerts`.
+fn alerting(wd: &WorkDir) {
+    let yaml = format!("version: 1\nname: p\ntriggers:\n  alerts: true\n{BLOCKS}");
+    wd.write("mallops.yaml", &yaml);
+}
+
+/// The runs listed by the API.
+fn run_rows(api: &Api) -> Vec<Value> {
+    api.json("GET", "/v1/runs", "")
+        .1
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+#[test]
+fn an_alert_starts_one_run_without_allow_write() {
+    let wd = WorkDir::new();
+    alerting(&wd);
+    let api = spawn_scheduler(&wd);
+    let (status, v) = api.json("POST", "/v1/triggers/alert", r#"{"status":"firing"}"#);
+    assert_eq!((status, v), (202, json!({ "signalled": true })));
+    assert!(common::wait_until(Duration::from_secs(60), || {
+        run_rows(&api)
+            .first()
+            .is_some_and(|r| r["status"] == "succeeded")
+    }));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(run_rows(&api).len(), 1);
+}
+
+#[test]
+fn alerts_during_a_run_start_one_run_after_it() {
+    let wd = WorkDir::new();
+    slow_pipeline(&wd);
+    let yaml = std::fs::read_to_string(wd.path().join("mallops.yaml")).unwrap();
+    wd.write(
+        "mallops.yaml",
+        &yaml.replace("blocks:", "triggers:\n  alerts: true\nblocks:"),
+    );
+    let args = ["--token-secret", "API_TOKEN", "--allow-write", "--triggers"];
+    let api = spawn_api(&wd, &args, &[("MALLOPS_SECRET_API_TOKEN", TOKEN)]);
+    let (id, _events) = start_slow(&api);
+    for _ in 0..2 {
+        let (status, v) = api.json("POST", "/v1/triggers/alert", "");
+        assert_eq!((status, v), (202, json!({ "signalled": true })));
+    }
+    assert_eq!(
+        api.json("POST", &format!("/v1/runs/{id}/cancel"), "").0,
+        202
+    );
+    assert!(common::wait_until(Duration::from_secs(60), || {
+        run_rows(&api).len() == 2
+    }));
+    // The run after the alerts is slow too: cancelling it must not start a third one.
+    let second = run_rows(&api)
+        .iter()
+        .map(|r| r["run"].as_str().unwrap().to_owned())
+        .find(|r| *r != id)
+        .unwrap();
+    assert_eq!(
+        api.json("POST", &format!("/v1/runs/{second}/cancel"), "").0,
+        202
+    );
+    std::thread::sleep(Duration::from_millis(1500));
+    assert_eq!(run_rows(&api).len(), 2);
+}
+
+#[test]
+fn a_resolved_alert_starts_nothing() {
+    let wd = WorkDir::new();
+    alerting(&wd);
+    let api = spawn_scheduler(&wd);
+    let (status, v) = api.json("POST", "/v1/triggers/alert", r#"{"status":"resolved"}"#);
+    assert_eq!((status, v), (202, json!({ "signalled": false })));
+    std::thread::sleep(Duration::from_millis(1500));
+    assert!(run_rows(&api).is_empty());
+}
+
+#[test]
+fn alerts_are_404_without_the_flag_or_the_key() {
+    let wd = WorkDir::new();
+    alerting(&wd);
+    let api = spawn(&wd);
+    let code = api.error("POST", "/v1/triggers/alert", "");
+    assert_eq!(code, (404, "triggers_off".into()));
+
+    scheduled(&wd, "@daily");
+    let api = spawn_scheduler(&wd);
+    let code = api.error("POST", "/v1/triggers/alert", "");
+    assert_eq!(code, (404, "triggers_off".into()));
+}
+
+#[test]
+fn an_alert_with_an_invalid_file_is_422() {
+    let wd = WorkDir::new();
+    alerting(&wd);
+    let api = spawn_scheduler(&wd);
+    wd.write("mallops.yaml", "version: 1\nname: p\nnope: 1\nblocks: {}\n");
+    let code = api.error("POST", "/v1/triggers/alert", "");
+    assert_eq!(code, (422, "pipeline_invalid".into()));
 }

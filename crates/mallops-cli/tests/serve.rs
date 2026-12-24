@@ -410,3 +410,39 @@ fn serve_metrics_endpoint_and_port() {
     assert!(res.contains(&format!("mallops_serve_package_info{{package=\"{id}\"")));
     assert!(get(maddr, "/health", Some("tok")).starts_with("HTTP/1.1 404"));
 }
+
+/// `--on-drift` (issue #251) is checked before the package is loaded.
+#[test]
+fn serve_rejects_bad_on_drift() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", PIPELINE);
+    std::fs::create_dir(wd.path().join(".mallops")).unwrap();
+    let id = "a".repeat(64);
+
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_mallops"))
+        .current_dir(wd.path())
+        .env("MALLOPS_SECRET_DRIFT_TOKEN", "tok")
+        .args(["serve", &id, "--port", "0"])
+        .args(["--on-drift", "http://example.com/v1/triggers/alert"])
+        .args(["--on-drift-token-secret", "DRIFT_TOKEN"])
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("`on_drift_token` needs an https `on_drift`"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!stderr(&out).contains("example.com"), "{}", stderr(&out));
+
+    let out = run_cli(
+        wd.path(),
+        &["serve", &id, "--on-drift-token-secret", "DRIFT_TOKEN"],
+    );
+    assert_eq!(out.status.code(), Some(2));
+    assert!(
+        stderr(&out).contains("--on-drift <URL>"),
+        "{}",
+        stderr(&out)
+    );
+}

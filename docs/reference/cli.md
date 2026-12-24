@@ -211,7 +211,7 @@ over, so `deploy stop` removes it. `PID` shows the container name for docker. Wi
 <!-- md:since 0.3.0 -->
 
 ```bash
-mallops api [--host 127.0.0.1] [--port 7700] [--token-secret NAME] [--allow-write] [--cors-origin ORIGIN]... [--static-dir DIR]
+mallops api [--host 127.0.0.1] [--port 7700] [--token-secret NAME] [--allow-write] [--triggers] [--cors-origin ORIGIN]... [--static-dir DIR]
 ```
 
 ```text
@@ -234,6 +234,7 @@ also cancel the run it started, if one is active.
 - **CORS** is off unless `--cors-origin`, which allows one exact origin such as `http://localhost:5173`
   (repeatable; `*`, `null` and a trailing `/` are refused). Preflight requests from an allowed origin get `204`
   without the token.
+- **`--triggers`** starts the runs of `triggers.schedule` ([scheduled runs](api.md#scheduled-runs)).
 - **`--static-dir DIR`** serves the files of `DIR` at `/` from the same origin, so a browser client needs no CORS.
   `GET`/`HEAD` outside `/v1` need no token (the client asks the user for it); a missing file or a directory gets
   `index.html`, and a path that leaves `DIR` (`..`, a symlink out) gets `404`. `/v1` keeps every rule above.

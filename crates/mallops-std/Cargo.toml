@@ -48,7 +48,7 @@ metrics = []
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
 serve-http = ["metrics", "package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
 # Drift webhook of the server (`ServeOptions::on_drift`, #251): one POST when a column starts drifting.
-serve-on-drift = ["serve-http", "dep:reqwest", "dep:rustls"]
+serve-on-drift = ["serve-http", "_http-client"]
 # gRPC transport of the same server (`Server::run_grpc`, #129): `mallops.v1.Predictor` + `grpc.health.v1.Health`.
 serve-grpc = ["serve-http", "dep:tonic", "dep:tonic-health", "dep:tonic-prost", "dep:prost"]
 # `std/deploy.local` (`deploy` module, #117): detached `mallops serve`; register with `register_deploy`.
@@ -58,9 +58,9 @@ deploy-docker = ["tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
 # SQLite lineage sink (`lineage` module, #109); bundled SQLite, WAL.
 lineage-sqlite = ["dep:rusqlite"]
 # OpenLineage HTTP sink (`openlineage` module, #110); rustls + ring through `install_tls`.
-lineage-openlineage = ["dep:reqwest", "dep:rustls", "dep:tracing", "tokio/time"]
+lineage-openlineage = ["_http-client", "dep:tracing", "tokio/time"]
 # MLflow tracking sink (`mlflow` module, #111); REST 2.0 over rustls + ring through `install_tls`.
-lineage-mlflow = ["dep:reqwest", "dep:rustls", "dep:tracing", "dep:tempfile", "tokio/time"]
+lineage-mlflow = ["_http-client", "dep:tracing", "dep:tempfile", "tokio/time"]
 # Remote artifact store on object_store (`store` module); alone it has only the in-memory backend.
 store-object = ["dep:object_store"]
 # One cloud backend each; credentials only from the environment / provider chain.
@@ -70,6 +70,8 @@ store-azure = ["_store-cloud", "object_store/azure-base"]
 # `std/ingest.*` `path` as an `http(s)://` URL (HttpStore) or `s3://` / `gs://` / `az://` (with the matching store-* feature).
 # `object_store/http-base` only: `object_store/http` would pull aws-lc.
 ingest-remote = ["_ingest", "_store-cloud", "object_store/http-base", "dep:futures-util", "tokio/time"]
+# HTTP client of the webhook and lineage sinks (`install_tls`, `http_client`); not a public feature.
+_http-client = ["dep:reqwest", "dep:rustls"]
 # HTTPS transport: rustls with the `ring` provider (no aws-lc, no OpenSSL); not a public feature.
 _store-cloud = ["store-object", "object_store/reqwest", "object_store/ring", "dep:reqwest", "dep:rustls"]
 # Reading Parquet back into memory (preprocess, train, evaluate, validate, predict-batch, monitor-*); not a public feature.

@@ -111,11 +111,7 @@ pub(crate) fn install_tls() {
 /// Validates an `http(s)` endpoint option (HTTP lineage sinks, drift webhook): no userinfo, query or
 /// fragment, and `has_token` (a credential will be sent) needs `https` or a loopback host.
 /// `url_key` / `token_key` name the options in the messages, which never repeat the URL.
-#[cfg(any(
-    feature = "lineage-openlineage",
-    feature = "lineage-mlflow",
-    feature = "serve-on-drift"
-))]
+#[cfg(feature = "_http-client")]
 pub(crate) fn check_http_url(
     url: &str,
     url_key: &str,
@@ -151,11 +147,7 @@ pub(crate) fn check_http_url(
 }
 
 /// `Authorization: Bearer` header (marked sensitive) of an optional token; `key` names the option.
-#[cfg(any(
-    feature = "lineage-openlineage",
-    feature = "lineage-mlflow",
-    feature = "serve-on-drift"
-))]
+#[cfg(feature = "_http-client")]
 pub(crate) fn bearer(
     token: Option<&mallops_core::Secret>,
     key: &str,
@@ -172,11 +164,7 @@ pub(crate) fn bearer(
 }
 
 /// HTTP client of a lineage sink or the drift webhook: per-request `timeout`, never follows redirects.
-#[cfg(any(
-    feature = "lineage-openlineage",
-    feature = "lineage-mlflow",
-    feature = "serve-on-drift"
-))]
+#[cfg(feature = "_http-client")]
 pub(crate) fn http_client(timeout: std::time::Duration) -> Result<reqwest::Client, Error> {
     install_tls();
     reqwest::Client::builder()

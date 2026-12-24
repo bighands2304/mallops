@@ -1808,7 +1808,7 @@ To run code or models you do not trust, use a container, a VM or a separate unpr
 <tbody>
 <tr>
 <td><code>mallops.yaml</code></td>
-<td>yes: <code>mallops run</code> and <code>mallops api --triggers</code> execute its blocks</td>
+<td>yes: <code>mallops run</code> and <code>mallops api --triggers</code> execute its blocks (including polling sources for <code>triggers.new_data</code>)</td>
 <td>no</td>
 </tr>
 <tr>
@@ -1887,6 +1887,9 @@ Request and response bodies are never logged.</p>
   without <code>--allow-write</code>.</li>
 <li><code>mallops serve --on-drift</code> sends a token only over <code>https</code>, or <code>http</code> on a loopback host. The request holds the
   package id and column names, never values.</li>
+<li>With <code>triggers.new_data: true</code>, <code>mallops api --triggers</code> calls each source block's <code>cache_policy</code> every 60 s (reading
+  configured files, resolving secrets, or making remote requests) even before a run starts: this carries the same trust
+  level as <code>mallops run</code>.</li>
 </ul>
 <h2 id="reporting-a-vulnerability">Reporting a vulnerability<a class="headerlink" href="#reporting-a-vulnerability" title="Permanent link">&para;</a></h2>
 <p>See <a href="https://github.com/bighands2304/mallops/blob/dev/SECURITY.md"><code>SECURITY.md</code></a>.</p>

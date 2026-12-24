@@ -2203,8 +2203,8 @@ also cancel the run it started, if one is active.
 <li><strong>CORS</strong> is off unless <code>--cors-origin</code>, which allows one exact origin such as <code>http://localhost:5173</code>
   (repeatable; <code>*</code>, <code>null</code> and a trailing <code>/</code> are refused). Preflight requests from an allowed origin get <code>204</code>
   without the token.</li>
-<li><strong><code>--triggers</code></strong> starts the runs of <code>triggers</code>: <a href="../api/#scheduled-runs"><code>schedule</code></a> and <span class="md-badge md-badge--new">New in v0.3.0</span>
-  <a href="../api/#alerts"><code>alerts</code></a> received on <code>POST /v1/triggers/alert</code>.</li>
+<li><strong><code>--triggers</code></strong> starts the runs of <code>triggers</code>: <a href="../api/#scheduled-runs"><code>schedule</code></a>, <a href="../api/#alerts"><code>alerts</code></a>
+  received on <code>POST /v1/triggers/alert</code>, and <a href="../api/#new-data"><code>new_data</code></a> <span class="md-badge md-badge--new">New in v0.3.0</span>.</li>
 <li><strong><code>--static-dir DIR</code></strong> serves the files of <code>DIR</code> at <code>/</code> from the same origin, so a browser client needs no CORS.
   <code>GET</code>/<code>HEAD</code> outside <code>/v1</code> need no token (the client asks the user for it); a missing file or a directory gets
   <code>index.html</code>, and a path that leaves <code>DIR</code> (<code>..</code>, a symlink out) gets <code>404</code>. <code>/v1</code> keeps every rule above.</li>

@@ -2004,6 +2004,9 @@ or registered in your own <code>mallops</code> build.</p>
 <li><strong>Skip</strong> with <code>BlockOutcome::Skipped { reason, outputs }</code>: nodes that need your outputs are skipped too; skipped runs are not cached.</li>
 <li><strong>Cache key</strong> = block id + <code>version</code> + <code>with:</code> + node <code>seed</code> + input artifacts + optional <code>extra_hash</code>.
   Use <code>extra_hash</code> for files outside the store, <code>CachePolicy::Uncacheable</code> for side effects. Never hash a secret.</li>
+<li><strong><code>cache_policy</code> may be called without <code>run</code></strong> <span class="md-badge md-badge--new">New in v0.3.0</span>: <code>triggers.new_data</code> polls source blocks every
+  60 s by calling <code>cache_policy</code> with a temporary <code>ctx.workdir()</code> that is deleted right after. Keep <code>cache_policy</code> free
+  of side effects outside <code>ctx.workdir()</code> and cheap enough to run periodically.</li>
 </ul>
 <h2 id="secrets-ctxsecret">Secrets (<code>ctx.secret()</code>)<a class="headerlink" href="#secrets-ctxsecret" title="Permanent link">&para;</a></h2>
 <p><code>ctx.secret(name)</code> returns a <code>Secret</code> (the CLI reads it from <code>MALLOPS_SECRET_&lt;NAME&gt;</code>). It prints as <code>***</code>, cannot be

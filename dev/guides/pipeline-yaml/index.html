@@ -605,6 +605,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#new_data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        new_data
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -1876,6 +1887,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#new_data" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        new_data
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -2016,7 +2038,7 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 <td><code>triggers</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td style="text-align: center;"></td>
 <td></td>
-<td><a href="#triggers">run the pipeline on a schedule or on an alert</a></td>
+<td><a href="#triggers">run the pipeline on a schedule, an alert, or new data</a></td>
 </tr>
 </tbody>
 </table>
@@ -2147,6 +2169,7 @@ model <code>churn</code> in the <a href="../../reference/models/">model registry
 <span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"0</span><span class="nv"> </span><span class="s">3</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*"</span><span class="w">       </span><span class="c1"># every day at 03:00 UTC</span>
 <span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"*/30</span><span class="nv"> </span><span class="s">8-18</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">1-5"</span><span class="w">  </span><span class="c1"># every half hour, 08:00-18:30 UTC, Monday to Friday</span>
 <span class="w">  </span><span class="nt">alerts</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">             </span><span class="c1"># also run when an alert arrives</span>
+<span class="w">  </span><span class="nt">new_data</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">           </span><span class="c1"># also run when a source file or remote object changes</span>
 </code></pre></div>
 <table>
 <thead>
@@ -2166,6 +2189,11 @@ model <code>churn</code> in the <a href="../../reference/models/">model registry
 <td><code>alerts</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td><code>false</code></td>
 <td>accept <a href="../../reference/api/#alerts"><code>POST /v1/triggers/alert</code></a> (<a href="#alerts">below</a>)</td>
+</tr>
+<tr>
+<td><code>new_data</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td><code>false</code></td>
+<td>check sources every 60 s and run when one changes (<a href="#new_data">below</a>)</td>
 </tr>
 </tbody>
 </table>
@@ -2242,6 +2270,56 @@ mallops<span class="w"> </span>serve<span class="w"> </span>-f<span class="w"> <
   keep <code>repeat_interval</code> long.</li>
 <li>The API checks the <code>Host</code> header: with <code>--host 0.0.0.0</code> only IP addresses and <code>localhost</code> pass, not DNS names.</li>
 <li>To send the token to another machine, <code>mallops serve</code> needs an <code>https</code> URL (a reverse proxy in front of the API).</li>
+</ul>
+<h3 id="new_data"><code>new_data</code><a class="headerlink" href="#new_data" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>Re-run the pipeline when a source file or remote object changes:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/ingest.csv</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="s">"s3://bucket/customers.csv"</span><span class="p p-Indicator">,</span><span class="nt"> cache_by</span><span class="p">:</span><span class="w"> </span><span class="nv">etag</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">triggers</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">new_data</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>api<span class="w"> </span>-f<span class="w"> </span>mallops.yaml<span class="w"> </span>--triggers
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Source block (no <code>in:</code>, cache enabled)</th>
+<th>Watched?</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Local <code>std/ingest.csv</code> / <code>std/ingest.parquet</code></td>
+<td>yes (file content)</td>
+</tr>
+<tr>
+<td>Remote <code>std/ingest.csv</code> / <code>std/ingest.parquet</code> with <code>cache_by: etag</code></td>
+<td>yes (ETag / version + size)</td>
+</tr>
+<tr>
+<td><code>std/external</code> with <code>watch_files</code></td>
+<td>yes (listed files)</td>
+</tr>
+<tr>
+<td><code>cache: false</code>, <code>std/external</code> without <code>watch_files</code>, remote ingest with <code>cache_by: content</code></td>
+<td>no (warning logged once)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Sources are checked every 60 s. The state at API startup is the baseline (no initial run), and a change must match
+  across two consecutive checks (~1 min extra delay) so half-written files do not trigger early.</li>
+<li>A missing file that appears starts a run. Editing a source block in <code>mallops.yaml</code> resets its baseline without
+  running. A source read error logs a warning and keeps the last good state.</li>
+<li>Any run started by the scheduler (<code>schedule</code>, <code>alerts</code>, or <code>new_data</code>) refreshes the baseline first, so a scheduled
+  run after a change does not start a second one.</li>
+<li>Limits: a failed run is not retried until data changes again; changes while the API is stopped are missed; manual
+  runs (<code>mallops run</code> and <code>POST /v1/runs</code>) do not update the baseline; with <code>cache_by: etag</code>, a weak or missing ETag
+  causes a full download on every 60 s check; server replicas returning different ETags cause repeated runs; editing a
+  script in <code>watch_files</code> starts a run; files only (no directories); large local files are re-hashed every 60 s.</li>
 </ul>
 <h2 id="a-full-example">A full example<a class="headerlink" href="#a-full-example" title="Permanent link">&para;</a></h2>
 <p><a href="https://github.com/bighands2304/mallops/blob/dev/examples/churn/mallops.yaml"><code>examples/churn/mallops.yaml</code></a>:</p>

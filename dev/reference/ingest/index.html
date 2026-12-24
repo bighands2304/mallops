@@ -1886,6 +1886,12 @@
 <td>300</td>
 <td>download time limit (URLs only)</td>
 </tr>
+<tr>
+<td><code>cache_by</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>both</td>
+<td><code>content</code></td>
+<td>what invalidates the cache of a URL: <code>content</code> (BLAKE3 of the file) or <code>etag</code> (strong <code>ETag</code> / version from a <code>HEAD</code> request, no download on a cache hit)</td>
+</tr>
 </tbody>
 </table>
 <div class="highlight"><pre><span></span><code><span class="nt">raw</span><span class="p">:</span>
@@ -1932,7 +1938,8 @@ instead of <code>T</code>, and plain dates; a value without an offset is read as
 </ul>
 <h2 id="cache">Cache<a class="headerlink" href="#cache" title="Permanent link">&para;</a></h2>
 <p>The block hashes the file content, so <strong>editing the source file re-runs the pipeline</strong> even if <code>mallops.yaml</code> does not change.
-A remote file is downloaded once per run, also when the result comes from the cache (to hash it).
+With <code>cache_by: content</code> (default), a remote file is downloaded once per run, also when the result comes from the cache (to hash it).
+With <code>cache_by: etag</code> <span class="md-badge md-badge--new">New in v0.3.0</span>, a cache hit only sends a <code>HEAD</code> request when the server returns a strong <code>ETag</code> (or object version), and falls back to the content hash otherwise; on a miss the download checks <code>If-Match</code> and fails if the object changed meanwhile.
 Changing the secret's value does not invalidate the cache.</p>
 <h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
 <p>Configuration mistakes (unknown keys, <code>auth_secret</code> on plain HTTP, download options on a local path, invalid URL,

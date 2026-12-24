@@ -237,7 +237,7 @@ async fn stream_to(
 enum Validator {
     /// Strong `ETag`, also sent as `If-Match`.
     ETag(String),
-    /// Backend version id (no conditional GET for it: only compared).
+    /// Backend version id, also requested via `GetOptions::version` and compared on the response.
     Version(String),
 }
 
@@ -258,6 +258,10 @@ impl Validator {
         match self {
             Self::ETag(v) | Self::Version(v) => v,
         }
+    }
+
+    fn policy(&self, remote: &Remote, meta: &ObjectMeta) -> CachePolicy {
+        deterministic(etag_digest(&remote.url, self.value(), meta.size))
     }
 
     fn matches(&self, meta: &ObjectMeta) -> bool {
@@ -392,11 +396,7 @@ pub(crate) async fn policy(ctx: &Context, remote: &Remote) -> Result<CachePolicy
                     std::fs::write(&validator, v.encode()).map_err(|e| {
                         Error::Runtime(format!("cannot write {}: {e}", VALIDATOR_FILE))
                     })?;
-                    return Ok(deterministic(etag_digest(
-                        &remote.url,
-                        v.value(),
-                        meta.size,
-                    )));
+                    return Ok(v.policy(remote, &meta));
                 }
             }
             Err(e @ (Error::Cancelled | Error::Config(_) | Error::Secret(_))) => return Err(e),
@@ -408,11 +408,7 @@ pub(crate) async fn policy(ctx: &Context, remote: &Remote) -> Result<CachePolicy
     if remote.cache_by == CacheBy::Etag
         && let Some(v) = Validator::of(&meta)
     {
-        return Ok(deterministic(etag_digest(
-            &remote.url,
-            v.value(),
-            meta.size,
-        )));
+        return Ok(v.policy(remote, &meta));
     }
     Ok(deterministic(digest))
 }

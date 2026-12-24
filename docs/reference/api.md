@@ -26,7 +26,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 | `--port` | `7700` | bind port (`0` = any free port) |
 | `--token-secret NAME` | generated | read the token from `MALLOPS_SECRET_NAME`; otherwise a random token is generated and printed once at startup |
 | `--allow-write` | off | enable the write endpoints (without it they answer `403 write_disabled`) |
-| `--triggers` | off | start the runs of `triggers`: [`schedule`](#scheduled-runs) and [`alerts`](#alerts) <!-- md:since 0.3.0 --> |
+| `--triggers` | off | start the runs of `triggers`: [`schedule`](#scheduled-runs), [`alerts`](#alerts), and [`new_data`](#new-data) <!-- md:since 0.3.0 --> |
 | `--cors-origin ORIGIN` | none | allow this exact origin; repeatable, never `*` |
 | `--static-dir DIR` | none | serve the files of `DIR` at `/` (with `index.html` fallback), so a browser client shares the API origin |
 
@@ -208,6 +208,27 @@ curl -s -X POST localhost:7700/v1/triggers/alert -H "$AUTH" -d '{"status":"firin
 - It needs the token, not `--allow-write`. Apart from `status`, the body is ignored (at most 1 MiB).
 - Alerts and scheduled fires are merged: any number of them during a run start one run after it.
 - Alerts sent while the API is not running are lost.
+
+## New data
+
+<!-- md:since 0.3.0 -->
+
+```yaml
+# mallops.yaml
+triggers:
+  new_data: true
+```
+
+```bash
+mallops api -f mallops.yaml --triggers
+# trigger: run 01J… started
+# trigger: run 01J… succeeded
+```
+
+Every 60 s `mallops api --triggers` checks observable source blocks and starts a run when one changes, through the
+same run manager, pipeline lock and coalescing as `schedule` and `alerts`. Rules, watched block types and limits
+(including that manual `mallops run` and `POST /v1/runs` do not update the baseline) are in
+[`triggers.new_data`](../guides/pipeline-yaml.md#new_data).
 
 ## Errors
 

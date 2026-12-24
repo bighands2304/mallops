@@ -12,8 +12,8 @@ use serde::Deserialize;
 
 use super::normalize::{Normalize, normalize_schema};
 use super::{
-    Column, DATA_FILE, OUTPUT, Source, blocking, cache_policy, dataset_outcome, dataset_port,
-    local_file, parse_config, schema_mismatch, source, write_parquet,
+    CacheBy, Column, DATA_FILE, OUTPUT, Source, blocking, cache_policy, dataset_outcome,
+    dataset_port, local_file, parse_config, schema_mismatch, source, write_parquet,
 };
 
 #[derive(Debug, Deserialize)]
@@ -30,6 +30,8 @@ struct Config {
     max_bytes: Option<u64>,
     /// Total download timeout of a URL source in seconds (default 300).
     timeout_secs: Option<u64>,
+    /// What invalidates the cache of a URL source: `content` (default) or `etag`.
+    cache_by: Option<CacheBy>,
 }
 
 impl Config {
@@ -39,6 +41,7 @@ impl Config {
             self.auth_secret.as_deref(),
             self.max_bytes,
             self.timeout_secs,
+            self.cache_by,
         )
     }
 }
@@ -509,18 +512,29 @@ mod remote_tests {
         let local = dir.path().join("in.parquet");
         super::tests::write_sample_parquet(&local, &super::tests::sample_batch());
         let server = serve(std::fs::read(&local).unwrap()).await;
+        server.knobs.lock().unwrap().etag = Some("\"p1\"".into());
         let block = IngestParquet::new();
         let mut ids = Vec::new();
-        for (name, path) in [
-            ("l", local.display().to_string()),
-            ("r", server.url("/in.parquet")),
+        for (name, config) in [
+            ("l", json!({ "path": local })),
+            ("r", json!({ "path": server.url("/in.parquet") })),
+            (
+                "e",
+                json!({ "path": server.url("/in.parquet"), "cache_by": "etag" }),
+            ),
         ] {
             let workdir = dir.path().join(name);
             std::fs::create_dir(&workdir).unwrap();
-            let ctx = super::tests::test_context(workdir, json!({ "path": path }));
+            let ctx = super::tests::test_context(workdir, config);
             block.cache_policy(&ctx).await.unwrap();
             ids.push(commit(block.run(&ctx, Inputs::new()).await.unwrap()).await);
         }
         assert_eq!(ids[0], ids[1]);
+        assert_eq!(ids[0], ids[2]);
+        assert!(
+            block
+                .validate_config(&json!({ "path": "local.parquet", "cache_by": "etag" }))
+                .is_err()
+        );
     }
 }

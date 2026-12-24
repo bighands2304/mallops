@@ -33,7 +33,7 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 | `blocks` | yes | | [the pipeline steps](#blocks) |
 | `serve` | | | [what `mallops serve` exposes](#serve) |
 | `register` <!-- md:since 0.2.0 --> | | | [register the served package in the model registry](#register) |
-| `triggers` <!-- md:since 0.3.0 --> | | | [run the pipeline on a schedule or on an alert](#triggers) |
+| `triggers` <!-- md:since 0.3.0 --> | | | [run the pipeline on a schedule, an alert, or new data](#triggers) |
 
 ## `store`
 
@@ -133,12 +133,14 @@ triggers:
     - "0 3 * * *"       # every day at 03:00 UTC
     - "*/30 8-18 * * 1-5"  # every half hour, 08:00-18:30 UTC, Monday to Friday
   alerts: true             # also run when an alert arrives
+  new_data: true           # also run when a source file or remote object changes
 ```
 
 | Key | Default | Meaning |
 |---|---|---|
 | `schedule` | `[]` | cron expressions ([below](#schedule)) |
 | `alerts` <!-- md:since 0.3.0 --> | `false` | accept [`POST /v1/triggers/alert`](../reference/api.md#alerts) ([below](#alerts)) |
+| `new_data` <!-- md:since 0.3.0 --> | `false` | check sources every 60 s and run when one changes ([below](#new_data)) |
 
 Triggers work only with `mallops api --triggers`; `mallops run` ignores them.
 
@@ -199,6 +201,43 @@ receivers:
   keep `repeat_interval` long.
 - The API checks the `Host` header: with `--host 0.0.0.0` only IP addresses and `localhost` pass, not DNS names.
 - To send the token to another machine, `mallops serve` needs an `https` URL (a reverse proxy in front of the API).
+
+### `new_data`
+
+<!-- md:since 0.3.0 -->
+
+Re-run the pipeline when a source file or remote object changes:
+
+```yaml
+blocks:
+  raw:
+    use: std/ingest.csv
+    with: { path: "s3://bucket/customers.csv", cache_by: etag }
+triggers:
+  new_data: true
+```
+
+```bash
+mallops api -f mallops.yaml --triggers
+```
+
+| Source block (no `in:`, cache enabled) | Watched? |
+|---|---|
+| Local `std/ingest.csv` / `std/ingest.parquet` | yes (file content) |
+| Remote `std/ingest.csv` / `std/ingest.parquet` with `cache_by: etag` | yes (ETag / version + size) |
+| `std/external` with `watch_files` | yes (listed files) |
+| `cache: false`, `std/external` without `watch_files`, remote ingest with `cache_by: content` | no (warning logged once) |
+
+- Sources are checked every 60 s. The state at API startup is the baseline (no initial run), and a change must match
+  across two consecutive checks (~1 min extra delay) so half-written files do not trigger early.
+- A missing file that appears starts a run. Editing a source block in `mallops.yaml` resets its baseline without
+  running. A source read error logs a warning and keeps the last good state.
+- Any run started by the scheduler (`schedule`, `alerts`, or `new_data`) refreshes the baseline first, so a scheduled
+  run after a change does not start a second one.
+- Limits: a failed run is not retried until data changes again; changes while the API is stopped are missed; manual
+  runs (`mallops run` and `POST /v1/runs`) do not update the baseline; with `cache_by: etag`, a weak or missing ETag
+  causes a full download on every 60 s check; server replicas returning different ETags cause repeated runs; editing a
+  script in `watch_files` starts a run; files only (no directories); large local files are re-hashed every 60 s.
 
 ## A full example
 

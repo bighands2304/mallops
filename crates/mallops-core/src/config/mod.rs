@@ -272,6 +272,9 @@ pub struct TriggersConfig {
     /// Starts a run on `POST /v1/triggers/alert` (needs `--triggers`).
     #[serde(default)]
     pub alerts: bool,
+    /// Starts a run when a source (no inputs, cache on) changes, every minute (needs `--triggers`).
+    #[serde(default)]
+    pub new_data: bool,
 }
 
 /// Typed `mallops.yaml`.
@@ -473,6 +476,9 @@ serve:
         assert!(!t.alerts);
         let c = parse("triggers: { alerts: true }\n").unwrap();
         assert!(c.triggers.unwrap().alerts);
+        assert!(!t.new_data);
+        let c = parse("triggers: { new_data: true }\n").unwrap();
+        assert!(c.triggers.unwrap().new_data);
     }
 
     #[test]

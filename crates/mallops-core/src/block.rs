@@ -477,6 +477,9 @@ pub trait Block: Send + Sync {
     /// `extra_hash` must not depend on secret values (NFR-4: secrets never enter cache keys).
     /// Not called when the node or the run bypasses the cache.
     ///
+    /// It may also be called with no run following it (the probe of the triggers of
+    /// `mallops api`), so it must have no effect outside `ctx.workdir()`.
+    ///
     /// # Errors
     ///
     /// An [`Error`] if the policy cannot be determined.

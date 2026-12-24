@@ -788,6 +788,29 @@ expression: "String::from_utf8(out.stdout).unwrap()"
             "null"
           ]
         },
+        "cache_by": {
+          "anyOf": [
+            {
+              "description": "What invalidates the cache of a remote source (`with.cache_by`).",
+              "oneOf": [
+                {
+                  "const": "content",
+                  "description": "The BLAKE3 of the downloaded content (default): every check downloads the object.",
+                  "type": "string"
+                },
+                {
+                  "const": "etag",
+                  "description": "The strong `ETag` (or version) of a HEAD request: no download when it is unchanged.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What invalidates the cache of a URL source: `content` (default) or `etag`."
+        },
         "delimiter": {
           "default": ",",
           "description": "Field separator: one ASCII character.",
@@ -892,6 +915,29 @@ expression: "String::from_utf8(out.stdout).unwrap()"
             "string",
             "null"
           ]
+        },
+        "cache_by": {
+          "anyOf": [
+            {
+              "description": "What invalidates the cache of a remote source (`with.cache_by`).",
+              "oneOf": [
+                {
+                  "const": "content",
+                  "description": "The BLAKE3 of the downloaded content (default): every check downloads the object.",
+                  "type": "string"
+                },
+                {
+                  "const": "etag",
+                  "description": "The strong `ETag` (or version) of a HEAD request: no download when it is unchanged.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "What invalidates the cache of a URL source: `content` (default) or `etag`."
         },
         "max_bytes": {
           "description": "Size cap of a URL source in bytes (default 1 GiB).",

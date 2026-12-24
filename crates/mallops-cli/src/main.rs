@@ -9,6 +9,7 @@ mod gc;
 mod inspect;
 mod models;
 mod noop;
+mod probe;
 mod run;
 mod runs;
 mod serve;
@@ -107,6 +108,9 @@ enum Cmd {
         #[command(subcommand)]
         cmd: StoreCmd,
     },
+    /// Fingerprints of the source nodes as JSON (how `mallops api --triggers` watches them).
+    #[command(name = "__probe-sources", hide = true)]
+    ProbeSources,
 }
 
 #[derive(Subcommand)]
@@ -279,6 +283,7 @@ fn main() -> ExitCode {
         Cmd::Store {
             cmd: StoreCmd::Verify { id },
         } => run::verify(&cli.file, &id),
+        Cmd::ProbeSources => probe::probe_sources(&cli.file),
     };
     match res {
         Ok(()) => ExitCode::SUCCESS,

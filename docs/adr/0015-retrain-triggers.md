@@ -1,11 +1,11 @@
 # 0015 — Retrain triggers
 
-- Status: Proposed · 2026-12-24
+- Status: Accepted · 2026-12-24
 - Refines: [0007](0007-core-contracts-revision.md), [0011](0011-model-registry.md), [0014](0014-http-control-api.md)
 
 ## Context
 
-A pipeline runs only when someone types `mallops run` or calls `POST /v1/runs`. FR-RET-1/2 ask for retraining on a schedule, on a drift alert, on new data or on request, and [SPEC](../SPEC.md) planned these triggers "as blocks".
+A pipeline runs only when someone types `mallops run` or calls `POST /v1/runs`. FR-RET-1/2 ask for retraining on a schedule, on a drift alert, on new data or on request, and [SPEC](../SPEC.md) planned these triggers "as blocks". The goal is that launching a pipeline, and so retraining, can be fully automated with nobody at a terminal: `triggers:` is the single place for it, and new trigger kinds are added there as keys.
 
 Constraints:
 
@@ -66,15 +66,15 @@ Any number of fires during a run therefore produce exactly one run after it. Rul
 
 Parsed by a small module of the CLI (`cron.rs`):
 
-- Five fields (minute, hour, day of month, month, day of week with `0` = Sunday), each `*`, a number, a range, a list, or a step (`*/15`, `1-30/5`); plus `@hourly`, `@daily` and `@weekly`. Times are UTC.
+- Five fields (minute, hour, day of month, month, day of week `0`–`7`, where `0` and `7` are Sunday), each `*`, a number, a range, a list, or a step (`*/15`, `1-30/5`); plus `@hourly`, `@daily` and `@weekly`. Times are UTC.
 - When both day of month and day of week are restricted (not `*`), a day matches if **either** does, as in classic cron.
 - Rejected: a zero step (`*/0`), inverted ranges (`5-1`), names (`MON`, `JAN`), and expressions that never occur (`0 0 30 2 *`). The search for the next occurrence is limited to 9 years, enough for 29 February across a skipped leap year (2096 to 2104).
 
-### D6 — Promotion stays manual; drift and new data are follow-ups
+### D6 — Promotion stays manual; drift and new data are follow-ups in v0.3
 
 - A triggered run is an ordinary run. The `std/evaluate` gate decides whether a package is produced, and `register:` then creates a version **without a stage** (ADR-0011). Moving it to `staging` or `production` is still `mallops models promote`. Automatic promotion is opt-in and not part of this ADR.
-- **New data**: a schedule plus the cache already covers local ingests, since a run whose inputs did not change is served from the cache. An event-driven trigger is a follow-up issue.
-- **Drift alert**: a follow-up issue. An alert manager cannot call `POST /v1/runs` directly: it sends its own JSON, which the strict request body rejects, and an alert during a run would get `409` and be lost instead of coalesced. It needs an adapter or a dedicated endpoint.
+- **New data**: a schedule plus the cache already covers local ingests, since a run whose inputs did not change is served from the cache. An event-driven trigger, `triggers.new_data`, is [#252](https://github.com/bighands2304/mallops/issues/252) (v0.3).
+- **Drift alert**: `triggers.drift` is [#251](https://github.com/bighands2304/mallops/issues/251) (v0.3): the scheduler polls the `/monitor` endpoint of `mallops serve`, plus an adapter for external alerts. Both go through the same coalescing and lock as `schedule`. An alert manager cannot call `POST /v1/runs` directly: it sends its own JSON, which the strict request body rejects, and an alert during a run would get `409` and be lost instead of coalesced. It needs an adapter or a dedicated endpoint.
 
 ## Considered options
 

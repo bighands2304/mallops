@@ -550,7 +550,7 @@ flowchart TB
 - Build: `mallops-edge` is inference-only by default (`profile-edge`); `online` and `fl` add only the training backends they need ([ADR-0008](adr/0008-edge-build-profiles-and-on-device-training.md)).
 - Online learning: a finite DAG on the device produces a new immutable package from the current model (`base` input of incremental train blocks); serving hot-swaps only after the evaluate gate passes, keeps the previous accepted and base packages for rollback, and never mutates a served model.
 - Aggregation strategies are blocks (FedAvg default); privacy techniques plug in at the aggregator.
-- Retrain trigger: the drift alert that starts a run is a follow-up of [ADR-0015](adr/0015-retrain-triggers.md) D6; v0.3 has scheduled and manual triggers ([§7.3](#73-retrain-triggers)).
+- Retrain trigger: the drift alert that starts a run is `triggers.drift` (#251, [ADR-0015](adr/0015-retrain-triggers.md) D6); v0.3 has scheduled and manual triggers ([§7.3](#73-retrain-triggers)).
 - Model weights exchanged in whatever format the flavor defines; the aggregator delegates averaging to a flavor-aware plugin.
 
 ## 9. Cross-cutting concerns

@@ -33,7 +33,7 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 | `blocks` | yes | | [the pipeline steps](#blocks) |
 | `serve` | | | [what `mallops serve` exposes](#serve) |
 | `register` <!-- md:since 0.2.0 --> | | | [register the served package in the model registry](#register) |
-| `triggers` <!-- md:since 0.3.0 --> | | | [run the pipeline on a schedule](#triggers) |
+| `triggers` <!-- md:since 0.3.0 --> | | | [run the pipeline on a schedule or on an alert](#triggers) |
 
 ## `store`
 
@@ -132,9 +132,19 @@ triggers:
   schedule:
     - "0 3 * * *"       # every day at 03:00 UTC
     - "*/30 8-18 * * 1-5"  # every half hour, 08:00-18:30 UTC, Monday to Friday
+  alerts: true             # also run when an alert arrives
 ```
 
-Schedules are run only by `mallops api --triggers`; `mallops run` ignores them. Times are always UTC.
+| Key | Default | Meaning |
+|---|---|---|
+| `schedule` | `[]` | cron expressions ([below](#schedule)) |
+| `alerts` <!-- md:since 0.3.0 --> | `false` | accept [`POST /v1/triggers/alert`](../reference/api.md#alerts) ([below](#alerts)) |
+
+Triggers work only with `mallops api --triggers`; `mallops run` ignores them.
+
+### `schedule`
+
+Times are always UTC.
 
 Each expression has five fields: minute (`0-59`), hour (`0-23`), day of month (`1-31`), month (`1-12`)
 and day of week (`0-7`, where `0` and `7` are Sunday).
@@ -151,6 +161,44 @@ and day of week (`0-7`, where `0` and `7` are Sunday).
 
 If both day of month and day of week are something other than `*`, a day matching **either** one counts.
 Names (`MON`, `JAN`), a step of `0`, inverted ranges and dates that never occur (`0 0 30 2 *`) are errors.
+
+### `alerts`
+
+<!-- md:since 0.3.0 -->
+
+Retrain when the input of [`mallops serve`](../reference/serve.md#input-drift) drifts:
+
+```yaml
+triggers:
+  alerts: true
+```
+
+```bash
+export MALLOPS_SECRET_API_TOKEN=change-me
+mallops api -f mallops.yaml --triggers --token-secret API_TOKEN
+# in another terminal, with the same variable
+mallops serve -f mallops.yaml \
+  --on-drift http://127.0.0.1:7700/v1/triggers/alert --on-drift-token-secret API_TOKEN
+```
+
+The same endpoint takes alerts from other tools. For [Alertmanager](https://prometheus.io/docs/alerting/latest/configuration/#webhook_config):
+
+```yaml
+receivers:
+  - name: retrain
+    webhook_configs:
+      - url: http://127.0.0.1:7700/v1/triggers/alert
+        send_resolved: false
+        http_config:
+          authorization:
+            type: Bearer
+            credentials_file: /etc/alertmanager/mallops-token
+```
+
+- Each repetition of an alert (`repeat_interval`) is a new signal. Signals are merged only while a run is active, so
+  keep `repeat_interval` long.
+- The API checks the `Host` header: with `--host 0.0.0.0` only IP addresses and `localhost` pass, not DNS names.
+- To send the token to another machine, `mallops serve` needs an `https` URL (a reverse proxy in front of the API).
 
 ## A full example
 
@@ -230,7 +278,8 @@ If the quality gate fails, `package` and `score` are skipped and `mallops serve`
 | `required input is not connected` | an input port without `in:` | wire it |
 | `kind mismatch` | wrong kind of data on an input (e.g. a dataset into `model`) | connect a matching output |
 | `dependency cycle` | blocks depend on each other in a loop | remove the loop |
-| `triggers.schedule[…]` | invalid cron expression | see [`triggers`](#triggers) |
+| `triggers.schedule[…]` | invalid cron expression | see [`schedule`](#schedule) |
+| `404 triggers_off` on an alert | no `--triggers`, or no `triggers.alerts: true` | see [`alerts`](#alerts) |
 | `unsupported store kind` / sink | unknown `store.kind` or lineage sink | see the lists above |
 | `wasm:, grpc: and plugin/ blocks are not supported` | plugin block references | not available yet; use [`std/external`](../reference/external.md) |
 

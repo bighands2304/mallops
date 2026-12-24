@@ -72,6 +72,16 @@ server {
 only `/metrics` and `/monitor`: do not expose it either, and give your scraper the token.
 Request and response bodies are never logged.
 
+## Retrain alerts
+
+`POST /v1/triggers/alert` of `mallops api` starts a run, so it runs the code of your pipeline.
+
+- It needs the API token, `--triggers` and `triggers.alerts: true` in the file.
+- There is one token for the whole API: whoever sends alerts can also read it. Use a process with `--triggers` and
+  without `--allow-write`.
+- `mallops serve --on-drift` sends a token only over `https`, or `http` on a loopback host. The request holds the
+  package id and column names, never values.
+
 ## Reporting a vulnerability
 
 See [`SECURITY.md`](https://github.com/bighands2304/mallops/blob/dev/SECURITY.md).

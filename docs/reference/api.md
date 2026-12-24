@@ -26,7 +26,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 | `--port` | `7700` | bind port (`0` = any free port) |
 | `--token-secret NAME` | generated | read the token from `MALLOPS_SECRET_NAME`; otherwise a random token is generated and printed once at startup |
 | `--allow-write` | off | enable the write endpoints (without it they answer `403 write_disabled`) |
-| `--triggers` | off | start the runs of `triggers.schedule` ([Scheduled runs](#scheduled-runs)) |
+| `--triggers` | off | start the runs of `triggers`: [`schedule`](#scheduled-runs) and [`alerts`](#alerts) <!-- md:since 0.3.0 --> |
 | `--cors-origin ORIGIN` | none | allow this exact origin; repeatable, never `*` |
 | `--static-dir DIR` | none | serve the files of `DIR` at `/` (with `index.html` fallback), so a browser client shares the API origin |
 
@@ -178,6 +178,36 @@ mallops api -f mallops.yaml --triggers
 - Edits to `triggers:` apply within a minute, without a restart. While the file is invalid nothing fires. Fires missed
   while the API was not running are not recovered.
 
+## Alerts
+
+<!-- md:since 0.3.0 -->
+
+```yaml
+# mallops.yaml
+triggers:
+  alerts: true
+```
+
+```bash
+mallops api -f mallops.yaml --triggers
+curl -s -X POST localhost:7700/v1/triggers/alert -H "$AUTH" -d '{"status":"firing"}'
+# 202 {"signalled":true}
+```
+
+`POST /v1/triggers/alert` asks for a run. [`mallops serve --on-drift`](serve.md#input-drift) and alert managers call it
+([setup](../guides/pipeline-yaml.md#alerts)).
+
+| Answer | When |
+|---|---|
+| `202 {"signalled": true}` | a run starts, or one starts after the active one |
+| `202 {"signalled": false}` | the body is JSON with `"status": "resolved"`: nothing starts |
+| `404 triggers_off` | no `--triggers`, or the file has no `triggers.alerts: true` (read at each request) |
+| `422 pipeline_invalid` | the pipeline file is invalid |
+
+- It needs the token, not `--allow-write`. Apart from `status`, the body is ignored (at most 1 MiB).
+- Alerts and scheduled fires are merged: any number of them during a run start one run after it.
+- Alerts sent while the API is not running are lost.
+
 ## Errors
 
 Every error has the same shape; `details` is a list (empty unless noted):
@@ -191,7 +221,7 @@ Every error has the same shape; `details` is a list (empty unless noted):
 | `400` | `host_not_allowed`, `invalid_artifact_id`, `missing_parameter`, `invalid_model_name`, `if_match_required`, `invalid_body`, `invalid_run_id`, `invalid_version`, `invalid_stage`, `invalid_deployment_name` |
 | `401` | `unauthorized` |
 | `403` | `write_disabled` |
-| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found` |
+| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found`, `triggers_off` |
 | `405` | `method_not_allowed` |
 | `409` | `run_active`, `run_not_active`, `pipeline_changed`, `version_exists` (another register took the number: retry) |
 | `413` | `payload_too_large` |

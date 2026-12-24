@@ -30,6 +30,8 @@ Command-line flags override the `serve:` section of `mallops.yaml`, which overri
 | `--max-batch-size` <!-- md:since 0.2.0 --> | | 1 (off) | merge concurrent requests into one prediction call, up to N rows |
 | `--max-batch-delay-ms` <!-- md:since 0.2.0 --> | | 5 | how long to wait to fill a batch; must be below `--timeout` |
 | `--metrics-port PORT` <!-- md:since 0.3.0 --> | | none | with `--transport grpc`: serve `GET /metrics` and `GET /monitor` over HTTP on this port (`0` = any free port); an error with `http` |
+| `--on-drift URL` <!-- md:since 0.3.0 --> | | none | `POST` to this URL when an input column starts drifting ([Input drift](#input-drift)) |
+| `--on-drift-token-secret NAME` <!-- md:since 0.3.0 --> | | none | send `Authorization: Bearer <token>` with it; the token is read from `MALLOPS_SECRET_NAME` |
 
 `-f` / `--file` (default `mallops.yaml`) selects the pipeline file, which is always needed to find the store.
 The store must be persistent: `memory` is refused. Logs go to stderr at `INFO` (`-v` for `DEBUG`).
@@ -199,6 +201,34 @@ most one change per column.
 
 `rows` counts the rows of the window being filled. `out` and `missing` are the shares of the last full window, `null`
 before the first one. It answers `404` if the package has no profile and `503` while the model loads.
+
+### Act on drift
+
+<!-- md:since 0.3.0 -->
+
+`--on-drift` reports drift to another system, for example to
+[retrain the pipeline](../guides/pipeline-yaml.md#alerts):
+
+```bash
+mallops serve --on-drift http://127.0.0.1:7700/v1/triggers/alert --on-drift-token-secret API_TOKEN
+```
+
+The URL receives:
+
+```json
+{ "source": "mallops-serve", "status": "firing", "package": "<artifact-id>", "columns": ["age"] }
+```
+
+- It is sent when a column **starts** drifting, as set by `window`, `max_out` and `consecutive` of the
+  [profile](profile.md#with): a few isolated values are not enough. One request sends at most one `POST`.
+- Nothing is sent while the column stays drifting, or when it recovers.
+- It never delays `/predict`: 5 s timeout, no retry, redirects not followed. A failure only logs a warning.
+- A URL with a token must be `https`, or `http` on a loopback host. It cannot contain a user, a query or a fragment.
+  An invalid one stops the startup.
+- It works with `--transport grpc` too.
+- The [deploy blocks](deploy.md) do not set it: start `mallops serve` yourself to use it.
+
+### Limits
 
 - Only profile columns that are also inputs of the package are monitored.
 - A missing, `null` or non-number value counts in `missing`, not as out of range.

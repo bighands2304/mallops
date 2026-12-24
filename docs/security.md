@@ -7,7 +7,7 @@ To run code or models you do not trust, use a container, a VM or a separate unpr
 
 | | Runs code? | Isolated? |
 |---|---|---|
-| `mallops.yaml` | yes: `mallops run` executes its blocks | no |
+| `mallops.yaml` | yes: `mallops run` and `mallops api --triggers` execute its blocks | no |
 | Rust blocks, `std/external` commands, deploy blocks | yes | no |
 | `smartcore-*`, `onnx` models | no: data only | n/a |
 | `sklearn-pickle` models | **yes**, when loaded | no |

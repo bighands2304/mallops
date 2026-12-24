@@ -41,12 +41,14 @@ blocks:
     in: { in: unwatched.out }
 "#;
 
-/// Probes `file` from `cwd`, with the temp dir (probe workdirs) set to `tmp`.
+/// Probes `file` from `cwd`, with the temp dir (probe workdirs) set to `tmp` (`TMP` is the one
+/// Windows reads first).
 fn probe(cwd: &std::path::Path, file: &str, tmp: &std::path::Path) -> std::process::Output {
     Command::new(BIN)
         .current_dir(cwd)
         .env("TMPDIR", tmp)
         .env("TEMP", tmp)
+        .env("TMP", tmp)
         .args(["-f", file, "__probe-sources"])
         .output()
         .unwrap()

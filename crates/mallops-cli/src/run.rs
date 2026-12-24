@@ -832,8 +832,10 @@ pub(crate) fn lock_file_name(kind: &str, name: &str) -> String {
 /// process ends). `None` if someone else holds it, `Some(None)` if the file system cannot lock.
 pub(crate) fn try_lock_file(path: &Path) -> anyhow::Result<Option<Option<File>>> {
     let context = || format!("cannot lock {}", path.display());
+    // Write access, not append: on Windows `LockFileEx` refuses an append-only handle.
     let file = File::options()
-        .append(true)
+        .write(true)
+        .truncate(false)
         .create(true)
         .open(path)
         .with_context(context)?;

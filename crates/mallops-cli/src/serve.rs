@@ -54,6 +54,13 @@ pub(crate) struct Args {
     /// Require `Authorization: Bearer <token>`, token read from `MALLOPS_SECRET_<NAME>`.
     #[arg(long, value_name = "NAME")]
     auth_token_secret: Option<String>,
+    /// POST to this URL when input columns start drifting (the package needs an input profile).
+    #[arg(long, value_name = "URL")]
+    on_drift: Option<String>,
+    /// Send `Authorization: Bearer <token>` with `--on-drift`, token read from
+    /// `MALLOPS_SECRET_<NAME>`.
+    #[arg(long, value_name = "NAME", requires = "on_drift")]
+    on_drift_token_secret: Option<String>,
     /// With `--transport grpc`: also serve `GET /metrics` (Prometheus) and `GET /monitor` (input
     /// drift), same token, over HTTP on this port, 0 = OS-assigned (same host).
     #[arg(long, value_name = "PORT")]
@@ -183,6 +190,12 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let id = package_of(&source, &*store).await?;
         opts.auth_token = args
             .auth_token_secret
+            .as_deref()
+            .map(|n| EnvSecretProvider.get(n))
+            .transpose()?;
+        opts.on_drift.clone_from(&args.on_drift);
+        opts.on_drift_token = args
+            .on_drift_token_secret
             .as_deref()
             .map(|n| EnvSecretProvider.get(n))
             .transpose()?;

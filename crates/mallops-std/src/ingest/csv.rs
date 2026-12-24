@@ -1084,7 +1084,7 @@ mod remote_tests {
         let r1 = run_once("etag").await;
         assert!(r1.is_success(), "{:?}", r1.nodes);
         assert!(!r1.nodes["raw"].cached);
-        let id1 = r1.nodes["raw"].outputs[OUTPUT].clone();
+        let id1 = r1.nodes["raw"].outputs[OUTPUT];
         assert_eq!((server.count("HEAD"), server.count("GET")), (1, 1));
 
         // Run 2: same strong ETag -> cache hit: HEAD without GET, same ArtifactId.

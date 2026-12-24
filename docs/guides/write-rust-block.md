@@ -189,6 +189,9 @@ async fn main() -> Result<(), Error> {
 - **Skip** with `BlockOutcome::Skipped { reason, outputs }`: nodes that need your outputs are skipped too; skipped runs are not cached.
 - **Cache key** = block id + `version` + `with:` + node `seed` + input artifacts + optional `extra_hash`.
   Use `extra_hash` for files outside the store, `CachePolicy::Uncacheable` for side effects. Never hash a secret.
+- **`cache_policy` may be called without `run`** <!-- md:since 0.3.0 -->: `triggers.new_data` polls source blocks every
+  60 s by calling `cache_policy` with a temporary `ctx.workdir()` that is deleted right after. Keep `cache_policy` free
+  of side effects outside `ctx.workdir()` and cheap enough to run periodically.
 
 ## Secrets (`ctx.secret()`)
 

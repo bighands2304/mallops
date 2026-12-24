@@ -7,7 +7,7 @@ To run code or models you do not trust, use a container, a VM or a separate unpr
 
 | | Runs code? | Isolated? |
 |---|---|---|
-| `mallops.yaml` | yes: `mallops run` and `mallops api --triggers` execute its blocks | no |
+| `mallops.yaml` | yes: `mallops run` and `mallops api --triggers` execute its blocks (including polling sources for `triggers.new_data`) | no |
 | Rust blocks, `std/external` commands, deploy blocks | yes | no |
 | `smartcore-*`, `onnx` models | no: data only | n/a |
 | `sklearn-pickle` models | **yes**, when loaded | no |
@@ -81,6 +81,9 @@ Request and response bodies are never logged.
   without `--allow-write`.
 - `mallops serve --on-drift` sends a token only over `https`, or `http` on a loopback host. The request holds the
   package id and column names, never values.
+- With `triggers.new_data: true`, `mallops api --triggers` calls each source block's `cache_policy` every 60 s (reading
+  configured files, resolving secrets, or making remote requests) even before a run starts: this carries the same trust
+  level as `mallops run`.
 
 ## Reporting a vulnerability
 

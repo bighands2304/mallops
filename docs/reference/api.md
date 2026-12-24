@@ -26,7 +26,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 | `--port` | `7700` | bind port (`0` = any free port) |
 | `--token-secret NAME` | generated | read the token from `MALLOPS_SECRET_NAME`; otherwise a random token is generated and printed once at startup |
 | `--allow-write` | off | enable the write endpoints (without it they answer `403 write_disabled`) |
-| `--triggers` | off | start the runs of `triggers`: [`schedule`](#scheduled-runs) and [`alerts`](#alerts) <!-- md:since 0.3.0 --> |
+| `--triggers` | off | start the runs of `triggers`: [`schedule`](#scheduled-runs), [`alerts`](#alerts), and [`new_data`](#new-data) <!-- md:since 0.3.0 --> |
 | `--cors-origin ORIGIN` | none | allow this exact origin; repeatable, never `*` |
 | `--static-dir DIR` | none | serve the files of `DIR` at `/` (with `index.html` fallback), so a browser client shares the API origin |
 
@@ -208,6 +208,38 @@ curl -s -X POST localhost:7700/v1/triggers/alert -H "$AUTH" -d '{"status":"firin
 - It needs the token, not `--allow-write`. Apart from `status`, the body is ignored (at most 1 MiB).
 - Alerts and scheduled fires are merged: any number of them during a run start one run after it.
 - Alerts sent while the API is not running are lost.
+
+## New data
+
+<!-- md:since 0.3.0 -->
+
+```yaml
+# mallops.yaml
+triggers:
+  new_data: true
+```
+
+```bash
+mallops api -f mallops.yaml --triggers
+# trigger: run 01J… started
+# trigger: run 01J… succeeded
+```
+
+Every 60 s `mallops api --triggers` checks source blocks (blocks with no `in:` and caching enabled: local
+`std/ingest.csv` / `std/ingest.parquet`, `std/external` with `watch_files`, and remote ingest with `cache_by: etag`)
+and starts a run when one changes. Unobservable source blocks log a warning once.
+
+- Uses the same run manager, pipeline lock, `trigger:` logs and coalescing as `schedule` and `alerts` (signals during
+  a run produce one run after it).
+- The state at startup is the baseline (no initial run). A change must hold across two consecutive checks (~1 min extra
+  delay) to avoid half-written files.
+- Editing a source block in `mallops.yaml` resets its baseline without starting a run. A read error logs a warning and
+  keeps the last good state. A missing file that appears starts a run.
+- Before any run starts (whatever the cause), the baseline is refreshed so a scheduled run after a change does not
+  start a second run.
+- Limits: failed runs are not retried until data changes again; changes while the API is stopped are missed; a manual
+  `mallops run` does not update the baseline; replicas with different ETags cause repeated runs; files only (no
+  directories); large local files are re-hashed every 60 s. See [`triggers.new_data`](../guides/pipeline-yaml.md#new_data).
 
 ## Errors
 

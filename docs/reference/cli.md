@@ -234,8 +234,8 @@ also cancel the run it started, if one is active.
 - **CORS** is off unless `--cors-origin`, which allows one exact origin such as `http://localhost:5173`
   (repeatable; `*`, `null` and a trailing `/` are refused). Preflight requests from an allowed origin get `204`
   without the token.
-- **`--triggers`** starts the runs of `triggers`: [`schedule`](api.md#scheduled-runs) and <!-- md:since 0.3.0 -->
-  [`alerts`](api.md#alerts) received on `POST /v1/triggers/alert`.
+- **`--triggers`** starts the runs of `triggers`: [`schedule`](api.md#scheduled-runs), [`alerts`](api.md#alerts)
+  received on `POST /v1/triggers/alert`, and [`new_data`](api.md#new-data) <!-- md:since 0.3.0 -->.
 - **`--static-dir DIR`** serves the files of `DIR` at `/` from the same origin, so a browser client needs no CORS.
   `GET`/`HEAD` outside `/v1` need no token (the client asks the user for it); a missing file or a directory gets
   `index.html`, and a path that leaves `DIR` (`..`, a symlink out) gets `404`. `/v1` keeps every rule above.

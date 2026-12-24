@@ -785,7 +785,7 @@ fn hold_lock(wd: &WorkDir) -> fs::File {
         .map(|e| e.unwrap().path())
         .find(|p| p.extension().is_some_and(|e| e == "lock"))
         .expect("lock file");
-    let file = fs::File::options().append(true).open(path).unwrap();
+    let file = fs::File::options().write(true).open(path).unwrap();
     file.try_lock().unwrap();
     file
 }

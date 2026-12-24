@@ -1794,7 +1794,8 @@ mallops<span class="w"> </span>gc<span class="w"> </span>--keep-last<span class=
 <p>An artifact is kept if it belongs to a kept run, to the last successful run, to a model registry version, or to a
 deployment of this pipeline folder.</p>
 <ul>
-<li><strong>Never run <code>gc</code> while a pipeline is running on the same store</strong>: there is no lock.</li>
+<li><strong>Never run <code>gc</code> while a pipeline is running on the same store</strong>: <code>gc</code> takes no lock. Do not use it
+  while <code>mallops api --triggers</code> is active.</li>
 <li>Recent artifacts (<code>--grace</code>, default 1 hour) are never deleted.</li>
 <li>Deleted runs still appear in <code>mallops runs</code>, without their artifacts.</li>
 <li>On <code>local</code>, <code>--delete</code> also cleans up leftovers of interrupted writes. On <code>object</code>, such leftovers are not removed:
@@ -1803,7 +1804,9 @@ deployment of this pipeline folder.</p>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
 <li>On <code>local</code>, the store folder must support hard links (not FAT32/exFAT or some network mounts) for <code>mallops models register</code>.</li>
-<li>Run one pipeline at a time per store prefix.</li>
+<li>Different pipelines can run at the same time on one store. Do not run the same pipeline twice at once: a <code>local</code>
+  store <a href="../cli/#mallops-run">refuses it</a>, <code>memory</code> and <code>object</code> stores do not lock.</li>
+<li><code>runs/latest.json</code> is one per store: the last successful run overwrites it, whatever its pipeline.</li>
 </ul>
 
 

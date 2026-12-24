@@ -891,6 +891,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#scheduled-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduled runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1837,6 +1848,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#scheduled-runs" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Scheduled runs
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1924,6 +1946,11 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <td><code>--allow-write</code></td>
 <td>off</td>
 <td>enable the write endpoints (without it they answer <code>403 write_disabled</code>)</td>
+</tr>
+<tr>
+<td><code>--triggers</code></td>
+<td>off</td>
+<td>start the runs of <code>triggers.schedule</code> (<a href="#scheduled-runs">Scheduled runs</a>)</td>
 </tr>
 <tr>
 <td><code>--cors-origin ORIGIN</code></td>
@@ -2137,6 +2164,28 @@ data: {"node":"train","status":"running"}
 <li><strong>Cancel</strong> is <code>Ctrl-C</code> on <code>mallops run</code>: it answers at once, and the run is over at the <code>finished</code> event. A run that
   does not stop within 10 seconds is killed. Once ended, cancelling answers <code>409 run_not_active</code>.</li>
 <li>Stopping the API cancels the active run and waits for it.</li>
+</ul>
+<h2 id="scheduled-runs">Scheduled runs<a class="headerlink" href="#scheduled-runs" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code><span class="c1"># mallops.yaml</span>
+<span class="nt">triggers</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">schedule</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"0</span><span class="nv"> </span><span class="s">3</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># cron, UTC</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>api<span class="w"> </span>-f<span class="w"> </span>mallops.yaml<span class="w"> </span>--triggers
+<span class="c1"># trigger: run 01J… started</span>
+<span class="c1"># trigger: run 01J… succeeded</span>
+</code></pre></div>
+<ul>
+<li>Nothing starts by itself without <code>--triggers</code> (a file with <code>triggers:</code> then only logs a warning). The flag does not
+  need <code>--allow-write</code> and does not enable the write endpoints.</li>
+<li>A scheduled run is a run like any other: the one active run, in the same <code>/v1/runs</code> endpoints, cancellable with
+  <code>--allow-write</code>. During it <code>POST /v1/runs</code> still answers <code>409 run_active</code>.</li>
+<li>Fires during a run, however many, start one run after it. If <code>mallops run</code> in a terminal holds the pipeline, the
+  scheduled run waits for it.</li>
+<li>On a <code>local</code> store a second <code>mallops api --triggers</code> for the same pipeline fails at startup. Restart the API after
+  changing <code>name</code> or <code>store</code>.</li>
+<li>Edits to <code>triggers:</code> apply within a minute, without a restart. While the file is invalid nothing fires. Fires missed
+  while the API was not running are not recovered.</li>
 </ul>
 <h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
 <p>Every error has the same shape; <code>details</code> is a list (empty unless noted):</p>

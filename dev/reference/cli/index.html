@@ -2078,9 +2078,16 @@ node_exporter<span class="w"> </span>--collector.textfile.directory<span class="
 <p>A failure to write the file is a warning on stderr and does not change the exit code.</p>
 </li>
 <li>
-<p><strong>Last successful run.</strong> Only a run where every block succeeded (none skipped) becomes the run that <code>mallops serve</code>
-  uses. Otherwise the CLI prints <code>latest.json not updated: &lt;N&gt; skipped</code> and the previous package stays in place.</p>
+<p><strong>One run per pipeline</strong>: with a <code>local</code> store, a second <code>mallops run</code> of the same pipeline (same <code>name</code>) fails at
+  once with exit code <code>1</code>. Different pipelines can run at the same time on one store. <code>memory</code> and <code>object</code> stores have
+  no lock, and a file system without lock support only prints a warning.</p>
 </li>
+</ul>
+<div class="highlight"><pre><span></span><code>error: another run of pipeline `churn` is active (lock ./.mallops/run-4f9c2a1b7d3e8a05.lock)
+</code></pre></div>
+<ul>
+<li><strong>Last successful run.</strong> Only a run where every block succeeded (none skipped) becomes the run that <code>mallops serve</code>
+  uses. Otherwise the CLI prints <code>latest.json not updated: &lt;N&gt; skipped</code> and the previous package stays in place.</li>
 <li><strong>Registration</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: with <a href="../../guides/pipeline-yaml/#register"><code>register:</code></a>, the same condition
   adds the package to the model registry (<code>churn: registered version 3</code>).</li>
 <li><strong>Run record</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: every run saves its configuration in the store (<code>runs/&lt;run-id&gt;/config.json</code>),
@@ -2176,7 +2183,7 @@ over, so <code>deploy stop</code> removes it. <code>PID</code> shows the contain
 <p><code>--json</code> prints <code>{"deployments": [{name, block, package, endpoint, pid?, container?, status}]}</code>, sorted by name.</p>
 <h2 id="mallops-api"><code>mallops api</code><a class="headerlink" href="#mallops-api" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>api<span class="w"> </span><span class="o">[</span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="o">]</span><span class="w"> </span><span class="o">[</span>--port<span class="w"> </span><span class="m">7700</span><span class="o">]</span><span class="w"> </span><span class="o">[</span>--token-secret<span class="w"> </span>NAME<span class="o">]</span><span class="w"> </span><span class="o">[</span>--allow-write<span class="o">]</span><span class="w"> </span><span class="o">[</span>--cors-origin<span class="w"> </span>ORIGIN<span class="o">]</span>...<span class="w"> </span><span class="o">[</span>--static-dir<span class="w"> </span>DIR<span class="o">]</span>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>api<span class="w"> </span><span class="o">[</span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="o">]</span><span class="w"> </span><span class="o">[</span>--port<span class="w"> </span><span class="m">7700</span><span class="o">]</span><span class="w"> </span><span class="o">[</span>--token-secret<span class="w"> </span>NAME<span class="o">]</span><span class="w"> </span><span class="o">[</span>--allow-write<span class="o">]</span><span class="w"> </span><span class="o">[</span>--triggers<span class="o">]</span><span class="w"> </span><span class="o">[</span>--cors-origin<span class="w"> </span>ORIGIN<span class="o">]</span>...<span class="w"> </span><span class="o">[</span>--static-dir<span class="w"> </span>DIR<span class="o">]</span>
 </code></pre></div>
 <div class="highlight"><pre><span></span><code>listening on http://127.0.0.1:7700
 token: 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28
@@ -2196,6 +2203,7 @@ also cancel the run it started, if one is active.
 <li><strong>CORS</strong> is off unless <code>--cors-origin</code>, which allows one exact origin such as <code>http://localhost:5173</code>
   (repeatable; <code>*</code>, <code>null</code> and a trailing <code>/</code> are refused). Preflight requests from an allowed origin get <code>204</code>
   without the token.</li>
+<li><strong><code>--triggers</code></strong> starts the runs of <code>triggers.schedule</code> (<a href="../api/#scheduled-runs">scheduled runs</a>).</li>
 <li><strong><code>--static-dir DIR</code></strong> serves the files of <code>DIR</code> at <code>/</code> from the same origin, so a browser client needs no CORS.
   <code>GET</code>/<code>HEAD</code> outside <code>/v1</code> need no token (the client asks the user for it); a missing file or a directory gets
   <code>index.html</code>, and a path that leaves <code>DIR</code> (<code>..</code>, a symlink out) gets <code>404</code>. <code>/v1</code> keeps every rule above.</li>

@@ -572,6 +572,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#triggers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        triggers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#a-full-example" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1804,6 +1815,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#triggers" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        triggers
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#a-full-example" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1863,7 +1885,7 @@
 
 <h1 id="pipeline-yaml-mallopsyaml">Pipeline YAML (<code>mallops.yaml</code>)<a class="headerlink" href="#pipeline-yaml-mallopsyaml" title="Permanent link">&para;</a></h1>
 <p>A <code>mallops.yaml</code> describes a pipeline: the blocks to run and how they connect, where results are stored,
-and optionally which model to serve and register.</p>
+optionally which model to serve and register, and when to run by itself.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span><span class="w">                      </span><span class="c1"># always 1</span>
 <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span><span class="w">                     </span><span class="c1"># pipeline name</span>
 <span class="nt">store</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">.mallops</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w">       </span><span class="c1"># where artifacts go (optional)</span>
@@ -1878,6 +1900,7 @@ and optionally which model to serve and register.</p>
 <span class="w">    </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> target</span><span class="p">:</span><span class="w"> </span><span class="nv">churned</span><span class="p p-Indicator">,</span><span class="nt"> steps</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[{</span><span class="nt"> split</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">0.25</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}]</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="nt">serve</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w">   </span><span class="c1"># what `mallops serve` exposes (optional)</span>
 <span class="nt">register</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">churn</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w">            </span><span class="c1"># register the package after a run (optional)</span>
+<span class="nt">triggers</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> schedule</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"@daily"</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w">    </span><span class="c1"># run by itself (optional)</span>
 </code></pre></div>
 <p>Blocks run in dependency order, not file order: <code>in:</code> decides what runs after what. Independent blocks run in parallel.
 Unknown keys and duplicate names are errors, reported with file, line and column.</p>
@@ -1932,6 +1955,12 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 <td style="text-align: center;"></td>
 <td></td>
 <td><a href="#register">register the served package in the model registry</a></td>
+</tr>
+<tr>
+<td><code>triggers</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td style="text-align: center;"></td>
+<td></td>
+<td><a href="#triggers">run the pipeline on a schedule</a></td>
 </tr>
 </tbody>
 </table>
@@ -2033,7 +2062,7 @@ Every block that needs its output is then skipped too.</p>
 <p><code>${env:…}</code> values become part of the configuration: they are saved with the run (<code>runs/&lt;id&gt;/config.json</code>),
 shown by <code>mallops runs</code>, and sent to MLflow. <code>${secret:…}</code> values are never stored or logged. See <a href="../../security/#secrets">Security</a>.</p>
 </div>
-<p>Other <code>${...}</code> text (like <code>${HOME}</code>) is left as is. <code>use</code>, <code>in</code>, <code>serve</code> and <code>register</code> are never interpolated.</p>
+<p>Other <code>${...}</code> text (like <code>${HOME}</code>) is left as is. <code>use</code>, <code>in</code>, <code>serve</code>, <code>register</code> and <code>triggers</code> are never interpolated.</p>
 <h2 id="serve"><code>serve</code><a class="headerlink" href="#serve" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">package</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">package.package</span><span class="w">   </span><span class="c1"># required: a `package` output</span>
@@ -2055,6 +2084,56 @@ model <code>churn</code> in the <a href="../../reference/models/">model registry
 <li>New versions have no stage: promote them with <code>mallops models promote churn &lt;version&gt; production</code>.</li>
 <li>If registration fails, <code>mallops run</code> exits with <code>1</code> even though the run itself succeeded.</li>
 </ul>
+<h2 id="triggers"><code>triggers</code><a class="headerlink" href="#triggers" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code><span class="nt">triggers</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">schedule</span><span class="p">:</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"0</span><span class="nv"> </span><span class="s">3</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*"</span><span class="w">       </span><span class="c1"># every day at 03:00 UTC</span>
+<span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"*/30</span><span class="nv"> </span><span class="s">8-18</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">1-5"</span><span class="w">  </span><span class="c1"># every half hour, 08:00-18:30 UTC, Monday to Friday</span>
+</code></pre></div>
+<p>Schedules are run only by <code>mallops api --triggers</code>; <code>mallops run</code> ignores them. Times are always UTC.</p>
+<p>Each expression has five fields: minute (<code>0-59</code>), hour (<code>0-23</code>), day of month (<code>1-31</code>), month (<code>1-12</code>)
+and day of week (<code>0-7</code>, where <code>0</code> and <code>7</code> are Sunday).</p>
+<table>
+<thead>
+<tr>
+<th>Syntax</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>*</code></td>
+<td>every value</td>
+</tr>
+<tr>
+<td><code>5</code></td>
+<td>that value</td>
+</tr>
+<tr>
+<td><code>1-5</code></td>
+<td>a range</td>
+</tr>
+<tr>
+<td><code>1,15</code></td>
+<td>a list</td>
+</tr>
+<tr>
+<td><code>*/15</code>, <code>1-30/5</code></td>
+<td>every 15th value, every 5th of a range</td>
+</tr>
+<tr>
+<td><code>5/15</code></td>
+<td>every 15th value from 5 to the end of the field</td>
+</tr>
+<tr>
+<td><code>@hourly</code>, <code>@daily</code>, <code>@weekly</code></td>
+<td><code>0 * * * *</code>, <code>0 0 * * *</code>, <code>0 0 * * 0</code></td>
+</tr>
+</tbody>
+</table>
+<p>If both day of month and day of week are something other than <code>*</code>, a day matching <strong>either</strong> one counts.
+Names (<code>MON</code>, <code>JAN</code>), a step of <code>0</code>, inverted ranges and dates that never occur (<code>0 0 30 2 *</code>) are errors.</p>
 <h2 id="a-full-example">A full example<a class="headerlink" href="#a-full-example" title="Permanent link">&para;</a></h2>
 <p><a href="https://github.com/bighands2304/mallops/blob/dev/examples/churn/mallops.yaml"><code>examples/churn/mallops.yaml</code></a>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
@@ -2160,6 +2239,11 @@ model <code>churn</code> in the <a href="../../reference/models/">model registry
 <td><code>dependency cycle</code></td>
 <td>blocks depend on each other in a loop</td>
 <td>remove the loop</td>
+</tr>
+<tr>
+<td><code>triggers.schedule[…]</code></td>
+<td>invalid cron expression</td>
+<td>see <a href="#triggers"><code>triggers</code></a></td>
 </tr>
 <tr>
 <td><code>unsupported store kind</code> / sink</td>

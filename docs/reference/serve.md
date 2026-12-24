@@ -2,6 +2,7 @@
 
 <!-- md:feature serve-http -->
 <!-- md:feature serve-grpc -->
+<!-- md:feature serve-on-drift -->
 
 Serves a `package` built by `mallops run` ([`std/package`](package.md)) over HTTP/JSON or gRPC <!-- md:since 0.2.0 -->.
 It is a long-running process, not a pipeline block. To start it as the last step of a pipeline, use the

@@ -51,6 +51,7 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | `/v1/blocks` | registered blocks: id, version, ports, `config_schema` (as `blocks list --json`) |
 | `/v1/pipeline` | the pipeline as written, plus the validated DAG |
 | `POST /v1/pipeline/validate` | validates a submitted config, saves nothing |
+| `POST /v1/triggers/alert` | asks for a run; needs `--triggers` and `triggers.alerts: true` ([Alerts](#alerts)) |
 | `/v1/artifacts/{id}` | manifest and lineage parents (never the payload) |
 | `/v1/runs` | runs, as `runs list --json` |
 | `/v1/runs/compare?a=&b=` | comparison of two runs |

@@ -506,7 +506,7 @@ flowchart LR
 
 ### 7.3 Retrain triggers
 
-A trigger waits indefinitely, so like `serve` it is not a DAG node ([ADR-0015](adr/0015-retrain-triggers.md)). The core only carries the `triggers` section of `mallops.yaml` (`schedule` strings, `alerts` flag); the CLI parses them (`crates/mallops-cli/src/cron.rs`) and validates them in `check_backends`.
+A trigger waits indefinitely, so like `serve` it is not a DAG node ([ADR-0015](adr/0015-retrain-triggers.md)). The core only carries the `triggers` section of `mallops.yaml` (`schedule` strings, `alerts` flag); the CLI validates them in `check_backends` and parses the `schedule` strings (`crates/mallops-cli/src/cron.rs`); `alerts` is a plain flag.
 
 - **Scheduler.** With `mallops api --triggers` one task (`crates/mallops-cli/src/api/triggers.rs`) starts runs through the same run manager as `POST /v1/runs`, so there is one active run per process, whoever asked for it. The task sleeps at most 60 s at a time, then re-reads the file and the wall clock.
 - **Coalescing.** The task is sequential: wait for a fire, wait for the end of the active run if there is one, start a run, compute the next fire from the current time. Fires that arrive during a run become one run after it, with no pending state. Fires missed while the process is down are lost.
@@ -519,7 +519,7 @@ flowchart LR
     C[triggers.schedule] -->|fire| M[Run manager<br/>one active run]
     S[mallops serve --on-drift<br/>alert manager] -->|POST /v1/triggers/alert| M
     H[POST /v1/runs] -->|409 if a run is active| M
-    M -->|scheduled runs wait for the lock| R[mallops run]
+    M -->|scheduled and alert runs wait for the lock| R[mallops run]
     T[mallops run<br/>in a terminal] --> K
     R --> K[Lock per pipeline] --> D[Batch DAG] --> V[register:<br/>version without stage]
 ```

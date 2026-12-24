@@ -1593,6 +1593,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#retrain-alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Retrain alerts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#reporting-a-vulnerability" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1736,6 +1747,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#retrain-alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Retrain alerts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#reporting-a-vulnerability" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1857,6 +1879,15 @@ handles TLS, limits and authentication. If it listens on any other address, also
 (Prometheus) and <code>GET /monitor</code> (column names and drift shares) follow the token like <code>/predict</code>. With gRPC, <code>--metrics-port</code> opens a second, plain HTTP port that serves
 only <code>/metrics</code> and <code>/monitor</code>: do not expose it either, and give your scraper the token.
 Request and response bodies are never logged.</p>
+<h2 id="retrain-alerts">Retrain alerts<a class="headerlink" href="#retrain-alerts" title="Permanent link">&para;</a></h2>
+<p><code>POST /v1/triggers/alert</code> of <code>mallops api</code> starts a run, so it runs the code of your pipeline.</p>
+<ul>
+<li>It needs the API token, <code>--triggers</code> and <code>triggers.alerts: true</code> in the file.</li>
+<li>There is one token for the whole API: whoever sends alerts can also read it. Use a process with <code>--triggers</code> and
+  without <code>--allow-write</code>.</li>
+<li><code>mallops serve --on-drift</code> sends a token only over <code>https</code>, or <code>http</code> on a loopback host. The request holds the
+  package id and column names, never values.</li>
+</ul>
 <h2 id="reporting-a-vulnerability">Reporting a vulnerability<a class="headerlink" href="#reporting-a-vulnerability" title="Permanent link">&para;</a></h2>
 <p>See <a href="https://github.com/bighands2304/mallops/blob/dev/SECURITY.md"><code>SECURITY.md</code></a>.</p>
 

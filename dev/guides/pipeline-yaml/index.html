@@ -580,6 +580,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="triggers">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#schedule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        schedule
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        alerts
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1823,6 +1851,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="triggers">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#schedule" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        schedule
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        alerts
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1960,7 +2016,7 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 <td><code>triggers</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td style="text-align: center;"></td>
 <td></td>
-<td><a href="#triggers">run the pipeline on a schedule</a></td>
+<td><a href="#triggers">run the pipeline on a schedule or on an alert</a></td>
 </tr>
 </tbody>
 </table>
@@ -2090,8 +2146,32 @@ model <code>churn</code> in the <a href="../../reference/models/">model registry
 <span class="w">  </span><span class="nt">schedule</span><span class="p">:</span>
 <span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"0</span><span class="nv"> </span><span class="s">3</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*"</span><span class="w">       </span><span class="c1"># every day at 03:00 UTC</span>
 <span class="w">    </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="s">"*/30</span><span class="nv"> </span><span class="s">8-18</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">*</span><span class="nv"> </span><span class="s">1-5"</span><span class="w">  </span><span class="c1"># every half hour, 08:00-18:30 UTC, Monday to Friday</span>
+<span class="w">  </span><span class="nt">alerts</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span><span class="w">             </span><span class="c1"># also run when an alert arrives</span>
 </code></pre></div>
-<p>Schedules are run only by <code>mallops api --triggers</code>; <code>mallops run</code> ignores them. Times are always UTC.</p>
+<table>
+<thead>
+<tr>
+<th>Key</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>schedule</code></td>
+<td><code>[]</code></td>
+<td>cron expressions (<a href="#schedule">below</a>)</td>
+</tr>
+<tr>
+<td><code>alerts</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td><code>false</code></td>
+<td>accept <a href="../../reference/api/#alerts"><code>POST /v1/triggers/alert</code></a> (<a href="#alerts">below</a>)</td>
+</tr>
+</tbody>
+</table>
+<p>Triggers work only with <code>mallops api --triggers</code>; <code>mallops run</code> ignores them.</p>
+<h3 id="schedule"><code>schedule</code><a class="headerlink" href="#schedule" title="Permanent link">&para;</a></h3>
+<p>Times are always UTC.</p>
 <p>Each expression has five fields: minute (<code>0-59</code>), hour (<code>0-23</code>), day of month (<code>1-31</code>), month (<code>1-12</code>)
 and day of week (<code>0-7</code>, where <code>0</code> and <code>7</code> are Sunday).</p>
 <table>
@@ -2134,6 +2214,35 @@ and day of week (<code>0-7</code>, where <code>0</code> and <code>7</code> are S
 </table>
 <p>If both day of month and day of week are something other than <code>*</code>, a day matching <strong>either</strong> one counts.
 Names (<code>MON</code>, <code>JAN</code>), a step of <code>0</code>, inverted ranges and dates that never occur (<code>0 0 30 2 *</code>) are errors.</p>
+<h3 id="alerts"><code>alerts</code><a class="headerlink" href="#alerts" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>Retrain when the input of <a href="../../reference/serve/#input-drift"><code>mallops serve</code></a> drifts:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">triggers</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">alerts</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">MALLOPS_SECRET_API_TOKEN</span><span class="o">=</span>change-me
+mallops<span class="w"> </span>api<span class="w"> </span>-f<span class="w"> </span>mallops.yaml<span class="w"> </span>--triggers<span class="w"> </span>--token-secret<span class="w"> </span>API_TOKEN
+<span class="c1"># in another terminal, with the same variable</span>
+mallops<span class="w"> </span>serve<span class="w"> </span>-f<span class="w"> </span>mallops.yaml<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span>--on-drift<span class="w"> </span>http://127.0.0.1:7700/v1/triggers/alert<span class="w"> </span>--on-drift-token-secret<span class="w"> </span>API_TOKEN
+</code></pre></div>
+<p>The same endpoint takes alerts from other tools. For <a href="https://prometheus.io/docs/alerting/latest/configuration/#webhook_config">Alertmanager</a>:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">receivers</span><span class="p">:</span>
+<span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">retrain</span>
+<span class="w">    </span><span class="nt">webhook_configs</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http://127.0.0.1:7700/v1/triggers/alert</span>
+<span class="w">        </span><span class="nt">send_resolved</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">false</span>
+<span class="w">        </span><span class="nt">http_config</span><span class="p">:</span>
+<span class="w">          </span><span class="nt">authorization</span><span class="p">:</span>
+<span class="w">            </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Bearer</span>
+<span class="w">            </span><span class="nt">credentials_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/alertmanager/mallops-token</span>
+</code></pre></div>
+<ul>
+<li>Each repetition of an alert (<code>repeat_interval</code>) is a new signal. Signals are merged only while a run is active, so
+  keep <code>repeat_interval</code> long.</li>
+<li>The API checks the <code>Host</code> header: with <code>--host 0.0.0.0</code> only IP addresses and <code>localhost</code> pass, not DNS names.</li>
+<li>To send the token to another machine, <code>mallops serve</code> needs an <code>https</code> URL (a reverse proxy in front of the API).</li>
+</ul>
 <h2 id="a-full-example">A full example<a class="headerlink" href="#a-full-example" title="Permanent link">&para;</a></h2>
 <p><a href="https://github.com/bighands2304/mallops/blob/dev/examples/churn/mallops.yaml"><code>examples/churn/mallops.yaml</code></a>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
@@ -2243,7 +2352,12 @@ Names (<code>MON</code>, <code>JAN</code>), a step of <code>0</code>, inverted r
 <tr>
 <td><code>triggers.schedule[…]</code></td>
 <td>invalid cron expression</td>
-<td>see <a href="#triggers"><code>triggers</code></a></td>
+<td>see <a href="#schedule"><code>schedule</code></a></td>
+</tr>
+<tr>
+<td><code>404 triggers_off</code> on an alert</td>
+<td>no <code>--triggers</code>, or no <code>triggers.alerts: true</code></td>
+<td>see <a href="#alerts"><code>alerts</code></a></td>
 </tr>
 <tr>
 <td><code>unsupported store kind</code> / sink</td>

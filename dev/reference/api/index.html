@@ -902,6 +902,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Alerts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1859,6 +1870,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#alerts" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Alerts
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#errors" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1950,7 +1972,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <tr>
 <td><code>--triggers</code></td>
 <td>off</td>
-<td>start the runs of <code>triggers.schedule</code> (<a href="#scheduled-runs">Scheduled runs</a>)</td>
+<td>start the runs of <code>triggers</code>: <a href="#scheduled-runs"><code>schedule</code></a> and <a href="#alerts"><code>alerts</code></a> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 </tr>
 <tr>
 <td><code>--cors-origin ORIGIN</code></td>
@@ -2006,6 +2028,10 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <tr>
 <td><code>POST /v1/pipeline/validate</code></td>
 <td>validates a submitted config, saves nothing</td>
+</tr>
+<tr>
+<td><code>POST /v1/triggers/alert</code></td>
+<td>asks for a run; needs <code>--triggers</code> and <code>triggers.alerts: true</code> (<a href="#alerts">Alerts</a>)</td>
 </tr>
 <tr>
 <td><code>/v1/artifacts/{id}</code></td>
@@ -2187,6 +2213,49 @@ data: {"node":"train","status":"running"}
 <li>Edits to <code>triggers:</code> apply within a minute, without a restart. While the file is invalid nothing fires. Fires missed
   while the API was not running are not recovered.</li>
 </ul>
+<h2 id="alerts">Alerts<a class="headerlink" href="#alerts" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code><span class="c1"># mallops.yaml</span>
+<span class="nt">triggers</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">alerts</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>api<span class="w"> </span>-f<span class="w"> </span>mallops.yaml<span class="w"> </span>--triggers
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:7700/v1/triggers/alert<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{"status":"firing"}'</span>
+<span class="c1"># 202 {"signalled":true}</span>
+</code></pre></div>
+<p><code>POST /v1/triggers/alert</code> asks for a run. <a href="../serve/#input-drift"><code>mallops serve --on-drift</code></a> and alert managers call it
+(<a href="../../guides/pipeline-yaml/#alerts">setup</a>).</p>
+<table>
+<thead>
+<tr>
+<th>Answer</th>
+<th>When</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>202 {"signalled": true}</code></td>
+<td>a run starts, or one starts after the active one</td>
+</tr>
+<tr>
+<td><code>202 {"signalled": false}</code></td>
+<td>the body is JSON with <code>"status": "resolved"</code>: nothing starts</td>
+</tr>
+<tr>
+<td><code>404 triggers_off</code></td>
+<td>no <code>--triggers</code>, or the file has no <code>triggers.alerts: true</code> (read at each request)</td>
+</tr>
+<tr>
+<td><code>422 pipeline_invalid</code></td>
+<td>the pipeline file is invalid</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>It needs the token, not <code>--allow-write</code>. Apart from <code>status</code>, the body is ignored (at most 1 MiB).</li>
+<li>Alerts and scheduled fires are merged: any number of them during a run start one run after it.</li>
+<li>Alerts sent while the API is not running are lost.</li>
+</ul>
 <h2 id="errors">Errors<a class="headerlink" href="#errors" title="Permanent link">&para;</a></h2>
 <p>Every error has the same shape; <code>details</code> is a list (empty unless noted):</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"code"</span><span class="p">:</span><span class="w"> </span><span class="s2">"run_not_found"</span><span class="p">,</span><span class="w"> </span><span class="nt">"message"</span><span class="p">:</span><span class="w"> </span><span class="s2">"run not found: 01J…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"details"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
@@ -2213,7 +2282,7 @@ data: {"node":"train","status":"running"}
 </tr>
 <tr>
 <td><code>404</code></td>
-<td><code>not_found</code> (no such endpoint), <code>pipeline_not_found</code>, <code>artifact_not_found</code>, <code>run_not_found</code>, <code>model_not_found</code>, <code>package_not_found</code>, <code>version_not_found</code>, <code>deployment_not_found</code></td>
+<td><code>not_found</code> (no such endpoint), <code>pipeline_not_found</code>, <code>artifact_not_found</code>, <code>run_not_found</code>, <code>model_not_found</code>, <code>package_not_found</code>, <code>version_not_found</code>, <code>deployment_not_found</code>, <code>triggers_off</code></td>
 </tr>
 <tr>
 <td><code>405</code></td>

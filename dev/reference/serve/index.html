@@ -855,6 +855,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Input drift">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#act-on-drift" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Act on drift
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1870,6 +1898,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Input drift">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#act-on-drift" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Act on drift
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1943,7 +1999,8 @@
 
 <h1 id="mallops-serve"><code>mallops serve</code><a class="headerlink" href="#mallops-serve" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-http</code></span>
-<span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-grpc</code></span></p>
+<span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-grpc</code></span>
+<span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-on-drift</code></span></p>
 <p>Serves a <code>package</code> built by <code>mallops run</code> (<a href="../package/"><code>std/package</code></a>) over HTTP/JSON or gRPC <span class="md-badge md-badge--new">New in v0.2.0</span>.
 It is a long-running process, not a pipeline block. To start it as the last step of a pipeline, use the
 <a href="../deploy/"><code>std/deploy.local</code> and <code>std/deploy.docker</code></a> blocks.</p>
@@ -2028,6 +2085,18 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 <td></td>
 <td>none</td>
 <td>with <code>--transport grpc</code>: serve <code>GET /metrics</code> and <code>GET /monitor</code> over HTTP on this port (<code>0</code> = any free port); an error with <code>http</code></td>
+</tr>
+<tr>
+<td><code>--on-drift URL</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td></td>
+<td>none</td>
+<td><code>POST</code> to this URL when an input column starts drifting (<a href="#input-drift">Input drift</a>)</td>
+</tr>
+<tr>
+<td><code>--on-drift-token-secret NAME</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td></td>
+<td>none</td>
+<td>send <code>Authorization: Bearer &lt;token&gt;</code> with it; the token is read from <code>MALLOPS_SECRET_NAME</code></td>
 </tr>
 </tbody>
 </table>
@@ -2258,6 +2327,26 @@ most one change per column.</p>
 </code></pre></div>
 <p><code>rows</code> counts the rows of the window being filled. <code>out</code> and <code>missing</code> are the shares of the last full window, <code>null</code>
 before the first one. It answers <code>404</code> if the package has no profile and <code>503</code> while the model loads.</p>
+<h3 id="act-on-drift">Act on drift<a class="headerlink" href="#act-on-drift" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p><code>--on-drift</code> reports drift to another system, for example to
+<a href="../../guides/pipeline-yaml/#alerts">retrain the pipeline</a>:</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w"> </span>--on-drift<span class="w"> </span>http://127.0.0.1:7700/v1/triggers/alert<span class="w"> </span>--on-drift-token-secret<span class="w"> </span>API_TOKEN
+</code></pre></div>
+<p>The URL receives:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"source"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mallops-serve"</span><span class="p">,</span><span class="w"> </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"firing"</span><span class="p">,</span><span class="w"> </span><span class="nt">"package"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"columns"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"age"</span><span class="p">]</span><span class="w"> </span><span class="p">}</span>
+</code></pre></div>
+<ul>
+<li>It is sent when a column <strong>starts</strong> drifting, as set by <code>window</code>, <code>max_out</code> and <code>consecutive</code> of the
+  <a href="../profile/#with">profile</a>: a few isolated values are not enough. One request sends at most one <code>POST</code>.</li>
+<li>Nothing is sent while the column stays drifting, or when it recovers.</li>
+<li>It never delays <code>/predict</code>: 5 s timeout, no retry, redirects not followed. A failure only logs a warning.</li>
+<li>A URL with a token must be <code>https</code>, or <code>http</code> on a loopback host. It cannot contain a user, a query or a fragment.
+  An invalid one stops the startup.</li>
+<li>It works with <code>--transport grpc</code> too.</li>
+<li>The <a href="../deploy/">deploy blocks</a> do not set it: start <code>mallops serve</code> yourself to use it.</li>
+</ul>
+<h3 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h3>
 <ul>
 <li>Only profile columns that are also inputs of the package are monitored.</li>
 <li>A missing, <code>null</code> or non-number value counts in <code>missing</code>, not as out of range.</li>

@@ -212,6 +212,62 @@ pub(super) fn log(package: &ArtifactId, events: &[Event]) {
     }
 }
 
+/// The webhook told about columns that start drifting ([`super::ServeOptions::on_drift`]).
+#[cfg(feature = "serve-on-drift")]
+pub(super) struct OnDrift {
+    client: reqwest::Client,
+    url: reqwest::Url,
+    auth: Option<reqwest::header::HeaderValue>,
+}
+
+#[cfg(feature = "serve-on-drift")]
+impl OnDrift {
+    /// # Errors
+    ///
+    /// [`Error::Config`] if the URL or the token is not acceptable.
+    pub(super) fn new(url: &str, token: Option<&mallops_core::Secret>) -> Result<Self, Error> {
+        if token.is_some_and(|t| t.expose().trim().is_empty()) {
+            return Err(Error::Config("the `on_drift_token` is empty".into()));
+        }
+        Ok(Self {
+            url: crate::check_http_url(url, "on_drift", token.is_some(), "on_drift_token")?,
+            auth: crate::bearer(token, "on_drift_token")?,
+            client: crate::http_client(std::time::Duration::from_secs(5))?,
+        })
+    }
+
+    /// Posts `columns` in a task of its own; a failure is only logged, without URL or values.
+    // ponytail: no retry, and a POST in flight at shutdown is lost; a queue drained by the server
+    // if the receiver must not miss an event.
+    pub(super) fn send(&self, package: &ArtifactId, columns: &[String]) {
+        let body = json!({
+            "source": "mallops-serve",
+            "status": "firing",
+            "package": package,
+            "columns": columns,
+        });
+        let mut request = self
+            .client
+            .post(self.url.clone())
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(body.to_string());
+        if let Some(auth) = &self.auth {
+            request = request.header(reqwest::header::AUTHORIZATION, auth.clone());
+        }
+        tokio::spawn(async move {
+            match request.send().await {
+                Ok(r) if r.status().is_success() => {}
+                Ok(r) => {
+                    tracing::warn!(status = r.status().as_u16(), "drift notification rejected");
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e.without_url(), "drift notification failed");
+                }
+            }
+        });
+    }
+}
+
 /// Profiles here come from `std/monitor.profile`, so the tests need that feature.
 #[cfg(all(test, feature = "monitor-profile"))]
 pub(super) mod tests {

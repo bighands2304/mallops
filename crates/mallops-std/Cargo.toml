@@ -47,6 +47,8 @@ predict-onnx = ["predictor", "dep:tract-onnx", "dep:tract-onnx-opl"]
 metrics = []
 # HTTP/JSON inference server (`serve` module); not a DAG block (ADR-0007 D5).
 serve-http = ["metrics", "package", "predictor", "dep:axum", "dep:tempfile", "dep:tracing", "tokio/net", "tokio/time"]
+# Drift webhook of the server (`ServeOptions::on_drift`, #251): one POST when a column starts drifting.
+serve-on-drift = ["serve-http", "dep:reqwest", "dep:rustls"]
 # gRPC transport of the same server (`Server::run_grpc`, #129): `mallops.v1.Predictor` + `grpc.health.v1.Health`.
 serve-grpc = ["serve-http", "dep:tonic", "dep:tonic-health", "dep:tonic-prost", "dep:prost"]
 # `std/deploy.local` (`deploy` module, #117): detached `mallops serve`; register with `register_deploy`.

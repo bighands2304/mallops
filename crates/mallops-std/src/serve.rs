@@ -44,6 +44,11 @@
 //! gRPC (feature `serve-grpc`): [`Server::run_grpc`] serves the same `/predict` logic as
 //! `mallops.v1.Predictor/Predict` plus `grpc.health.v1.Health`; codes and health in `docs/reference/serve.md`.
 //!
+//! Drift webhook (feature `serve-on-drift`, [`ServeOptions::on_drift`]): a `/predict` that makes
+//! at least one column start drifting sends one POST
+//! `{"source":"mallops-serve","status":"firing","package":ID,"columns":[…]}`, without waiting for it:
+//! 5 s timeout, no retry, no redirects; recovery sends nothing.
+//!
 //! Hot swap: [`ServeHandle::swap`] builds the new state completely, then swaps it atomically;
 //! requests in flight finish on the old state, which is freed with its last reference.
 
@@ -104,6 +109,13 @@ pub struct ServeOptions {
     /// first one (default 5 ms). Used only when `max_batch_size > 1`, where it must be below
     /// [`ServeOptions::timeout`].
     pub max_batch_delay: Duration,
+    /// URL told with a POST when input columns start drifting; `None` (default) sends nothing.
+    /// No userinfo, query or fragment.
+    #[cfg(feature = "serve-on-drift")]
+    pub on_drift: Option<String>,
+    /// Bearer token of that POST; needs `on_drift` with `https` or a loopback host.
+    #[cfg(feature = "serve-on-drift")]
+    pub on_drift_token: Option<Secret>,
 }
 
 impl Default for ServeOptions {
@@ -118,6 +130,10 @@ impl Default for ServeOptions {
             auth_token: None,
             max_batch_size: 1,
             max_batch_delay: Duration::from_millis(5),
+            #[cfg(feature = "serve-on-drift")]
+            on_drift: None,
+            #[cfg(feature = "serve-on-drift")]
+            on_drift_token: None,
         }
     }
 }
@@ -218,6 +234,8 @@ struct Shared {
     /// Becomes `true` at the first successful swap (gRPC health).
     loaded: watch::Sender<bool>,
     metrics: Arc<Metrics>,
+    #[cfg(feature = "serve-on-drift")]
+    on_drift: Option<drift::OnDrift>,
 }
 
 /// Swaps the served package while the server runs (cheap to clone).
@@ -344,7 +362,9 @@ impl Server {
     /// # Errors
     ///
     /// [`Error::Config`] if the auth token is empty, `max_concurrency` or `max_batch_size` is 0,
-    /// or `max_batch_size > 1` with `max_batch_delay >= timeout`.
+    /// or `max_batch_size > 1` with `max_batch_delay >= timeout`. With `serve-on-drift`, also
+    /// if `on_drift` is not an acceptable URL, or `on_drift_token` is empty, set without
+    /// `on_drift`, or would cross a non-loopback host in clear text.
     pub fn new(opts: ServeOptions) -> Result<Self, Error> {
         let token = match &opts.auth_token {
             Some(t) if t.expose().trim().is_empty() => {
@@ -372,6 +392,14 @@ impl Server {
         } else {
             (None, None)
         };
+        #[cfg(feature = "serve-on-drift")]
+        let on_drift = match (&opts.on_drift, &opts.on_drift_token) {
+            (Some(url), token) => Some(drift::OnDrift::new(url, token.as_ref())?),
+            (None, Some(_)) => {
+                return Err(Error::Config("`on_drift_token` needs `on_drift`".into()));
+            }
+            (None, None) => None,
+        };
         let metrics = Arc::new(Metrics::new());
         Ok(Self {
             handle: ServeHandle(Arc::new(Shared {
@@ -381,6 +409,8 @@ impl Server {
                 queue,
                 loaded: watch::Sender::new(false),
                 metrics: Arc::clone(&metrics),
+                #[cfg(feature = "serve-on-drift")]
+                on_drift,
             })),
             guard: Arc::new(Guard {
                 timeout: opts.timeout,
@@ -726,10 +756,22 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
         |e: tokio::task::JoinError| internal(Error::Runtime(format!("prediction task: {e}")));
     // JSON and transform are CPU-bound: a blocking thread, so the probes and timeouts keep running.
     let st = Arc::clone(&state);
-    let (parsed, permit) = tokio::task::spawn_blocking(move || (parse(&st, &body), permit))
-        .await
-        .map_err(task)?;
-    let (inputs, single) = parsed?;
+    #[cfg(feature = "serve-on-drift")]
+    let shared = Arc::clone(&h.0);
+    let (parsed, permit) = tokio::task::spawn_blocking(move || {
+        let parsed = parse(&st, &body);
+        // Sent from here: the event happens once, and a `504` drops the caller, not this thread.
+        #[cfg(feature = "serve-on-drift")]
+        if let (Some(hook), Ok((_, _, drifted))) = (&shared.on_drift, &parsed)
+            && !drifted.is_empty()
+        {
+            hook.send(&st.id, drifted);
+        }
+        (parsed, permit)
+    })
+    .await
+    .map_err(task)?;
+    let (inputs, single, _) = parsed?;
     if inputs.is_empty() {
         return Ok(json!([]));
     }
@@ -772,8 +814,11 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
     })
 }
 
-/// The predictor inputs of a `/predict` body and whether it was a single object.
-fn parse(state: &LoadedState, body: &[u8]) -> Result<(Vec<PredictInput>, bool), Fail> {
+/// The predictor inputs of a `/predict` body, whether it was a single object, and the columns
+/// that started drifting with it.
+type Parsed = (Vec<PredictInput>, bool, Vec<String>);
+
+fn parse(state: &LoadedState, body: &[u8]) -> Result<Parsed, Fail> {
     // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
     // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
     let value: Value = serde_json::from_slice(body)
@@ -787,15 +832,18 @@ fn parse(state: &LoadedState, body: &[u8]) -> Result<(Vec<PredictInput>, bool), 
         }
     };
     if rows.is_empty() {
-        return Ok((Vec::new(), single));
+        return Ok((Vec::new(), single, Vec::new()));
     }
     // Compared here because `inputs` consumes the rows; counted only if they are accepted.
     let flags = state.drift.as_ref().map(|d| (d, d.check(&rows)));
     let inputs = state.inputs(rows)?;
+    let mut drifted = Vec::new();
     if let Some((d, flags)) = flags {
-        drift::log(&state.id, &d.record(&flags));
+        let events = d.record(&flags);
+        drift::log(&state.id, &events);
+        drifted.extend(events.into_iter().filter(|e| e.drifting).map(|e| e.column));
     }
-    Ok((inputs, single))
+    Ok((inputs, single, drifted))
 }
 
 /// One predictor call; checks that it returns one output per input.
@@ -2087,6 +2135,35 @@ mod tests {
         s.task.await.unwrap().unwrap();
     }
 
+    #[cfg(feature = "serve-on-drift")]
+    #[test]
+    fn server_new_checks_on_drift() {
+        let new = |url: Option<&str>, token: Option<&str>| {
+            let opts = ServeOptions {
+                on_drift: url.map(str::to_owned),
+                on_drift_token: token.map(Secret::new),
+                ..ServeOptions::default()
+            };
+            Server::new(opts).map(drop).map_err(|e| e.to_string())
+        };
+        new(Some("http://example.com/x"), None).unwrap();
+        new(Some("https://example.com/x"), Some("t")).unwrap();
+        new(Some("http://127.0.0.1:1/x"), Some("t")).unwrap();
+        for (url, token) in [
+            (Some("http://example.com/x"), Some("t")),
+            (Some("https://u:p@example.com/x"), None),
+            (Some("https://example.com/x?k=v"), None),
+            (Some("https://example.com/x#f"), None),
+            (Some("ftp://example.com/x"), None),
+            (Some("https://example.com/x"), Some(" ")),
+            (None, Some("t")),
+        ] {
+            let e = new(url, token).unwrap_err();
+            assert!(e.contains("on_drift"), "{url:?}: {e}");
+            assert!(!e.contains("example.com"), "{e}");
+        }
+    }
+
     /// A package of a mock model with `profile` bundled.
     async fn profiled_package(
         store: &Arc<dyn ArtifactStore>,
@@ -2226,6 +2303,139 @@ mod tests {
                 }
             }
             assert!(!text.contains("987654") && !text.contains("4321"), "{text}");
+        }
+
+        /// A fake webhook answering `status`; each request arrives as `(authorization, body)`.
+        #[cfg(feature = "serve-on-drift")]
+        async fn webhook(status: StatusCode) -> (String, mpsc::Receiver<(String, Value)>) {
+            let (tx, rx) = mpsc::channel(8);
+            let hook = axum::routing::post(
+                move |headers: axum::http::HeaderMap, body: Bytes| async move {
+                    let auth = headers
+                        .get("authorization")
+                        .map_or("", |v| v.to_str().unwrap());
+                    let body = serde_json::from_slice(&body).unwrap();
+                    tx.send((auth.to_owned(), body)).await.unwrap();
+                    status
+                },
+            );
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}/hook", l.local_addr().unwrap());
+            let app = Router::new().route("/hook", hook);
+            tokio::spawn(async move { axum::serve(l, app).await });
+            (url, rx)
+        }
+
+        /// Serves a package monitoring `x` (one window of 10 rows = drift) with the webhook `url`.
+        #[cfg(feature = "serve-on-drift")]
+        async fn hooked(url: String) -> (ArtifactId, Running) {
+            let store = new_store();
+            let p = x_profile(&store).await;
+            let id = profiled_package(&store, "A", None, &p).await;
+            let opts = ServeOptions {
+                on_drift: Some(url),
+                on_drift_token: Some(Secret::new("hook-s3cret")),
+                ..ServeOptions::default()
+            };
+            let s = serve(&store, &id, opts).await;
+            (id, s)
+        }
+
+        /// One full window of `x = value`.
+        #[cfg(feature = "serve-on-drift")]
+        async fn window(addr: SocketAddr, value: i64) {
+            let rows = serde_json::to_string(&vec![json!({ "x": value }); 10]).unwrap();
+            assert_eq!(post(addr, &[], &rows).await.0, 200);
+        }
+
+        #[cfg(feature = "serve-on-drift")]
+        #[tokio::test]
+        async fn serve_http_on_drift_posts_once_per_start_of_drift() {
+            let (url, mut hits) = webhook(StatusCode::ACCEPTED).await;
+            let (id, s) = hooked(url).await;
+            let want = json!({
+                "source": "mallops-serve", "status": "firing", "package": id, "columns": ["x"]
+            });
+            let hit = async |hits: &mut mpsc::Receiver<(String, Value)>| {
+                let got = tokio::time::timeout(Duration::from_secs(5), hits.recv()).await;
+                got.expect("no POST").unwrap()
+            };
+            let quiet = async |hits: &mut mpsc::Receiver<(String, Value)>| {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                assert!(hits.try_recv().is_err());
+            };
+            window(s.addr, -5).await;
+            assert_eq!(
+                hit(&mut hits).await,
+                ("Bearer hook-s3cret".into(), want.clone())
+            );
+            window(s.addr, -5).await; // still drifting
+            window(s.addr, 5000).await; // recovered
+            quiet(&mut hits).await;
+            window(s.addr, -5).await;
+            assert_eq!(hit(&mut hits).await.1, want);
+            quiet(&mut hits).await;
+            s.stop.send(()).unwrap();
+            s.task.await.unwrap().unwrap();
+        }
+
+        #[cfg(feature = "serve-on-drift")]
+        #[tokio::test]
+        async fn serve_http_on_drift_never_delays_predict() {
+            // accepts the connection (backlog) and never answers
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_, s) = hooked(format!("http://{}/hook", l.local_addr().unwrap())).await;
+            let start = Instant::now();
+            window(s.addr, -5).await;
+            assert!(
+                start.elapsed() < Duration::from_secs(4),
+                "{:?}",
+                start.elapsed()
+            );
+            s.stop.send(()).unwrap();
+            s.task.await.unwrap().unwrap();
+        }
+
+        #[cfg(feature = "serve-on-drift")]
+        #[tokio::test]
+        async fn serve_http_on_drift_failure_is_logged_without_url_or_values() {
+            global_sink();
+            let logs = Logs::default();
+            let w = logs.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+            let (rejecting, _hits) = webhook(StatusCode::INTERNAL_SERVER_ERROR).await;
+            // nothing listens on the second URL
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let closed = format!("http://{}/hook", l.local_addr().unwrap());
+            drop(l);
+            for (url, message) in [
+                (rejecting, "drift notification rejected"),
+                (closed, "drift notification failed"),
+            ] {
+                let (_, s) = hooked(url).await;
+                window(s.addr, -987_654).await;
+                let text = async {
+                    loop {
+                        let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+                        if text.contains(message) {
+                            break text;
+                        }
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                };
+                let text = tokio::time::timeout(Duration::from_secs(10), text).await;
+                let text = text.expect("no warning");
+                for secret in ["/hook", "s3cret", "987654"] {
+                    assert!(!text.contains(secret), "{secret}: {text}");
+                }
+                s.stop.send(()).unwrap();
+                s.task.await.unwrap().unwrap();
+            }
         }
 
         #[cfg(feature = "preprocess-tabular")]

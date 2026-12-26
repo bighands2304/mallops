@@ -2134,6 +2134,149 @@ expression: "String::from_utf8(out.stdout).unwrap()"
     }
   },
   {
+    "id": "std/storage.mqtt",
+    "version": "0.1.0",
+    "stage": "data_storage",
+    "inputs": [
+      {
+        "name": "dataset",
+        "kind": "dataset",
+        "required": false
+      },
+      {
+        "name": "features",
+        "kind": "features",
+        "required": false
+      },
+      {
+        "name": "metrics",
+        "kind": "metrics",
+        "required": false
+      }
+    ],
+    "outputs": [
+      {
+        "name": "metrics",
+        "kind": "metrics",
+        "required": true
+      }
+    ],
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "connection": {
+          "additionalProperties": false,
+          "description": "MQTT 5 broker connection settings.",
+          "properties": {
+            "client_id": {
+              "description": "Fixed MQTT client identifier (required, non-empty; persistent sessions rely on it).",
+              "type": "string"
+            },
+            "keep_alive_secs": {
+              "default": 30,
+              "description": "Keep-alive ping interval in seconds (default 30; must be > 0).",
+              "format": "uint16",
+              "maximum": 65535,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "password_secret": {
+              "default": null,
+              "description": "Name of the secret holding the MQTT password, resolved through `ctx.secret()`.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "session_expiry_secs": {
+              "default": 86400,
+              "description": "MQTT 5 session expiry interval in seconds for persistent sessions (default 86400; must be > 0).",
+              "format": "uint32",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "tls": {
+              "additionalProperties": false,
+              "default": null,
+              "description": "Optional TLS settings (`mqtts://` only).",
+              "properties": {
+                "ca": {
+                  "default": null,
+                  "description": "Path to a PEM CA certificate bundle; when omitted, platform root certificates are used.",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "cert": {
+                  "default": null,
+                  "description": "Path to a PEM client certificate chain for mTLS (requires `key_secret`).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "key_secret": {
+                  "default": null,
+                  "description": "Name of the secret holding the PEM client private key for mTLS (requires `cert`).",
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": [
+                "object",
+                "null"
+              ]
+            },
+            "url": {
+              "description": "Broker URL: `mqtt://host[:1883]` or `mqtts://host[:8883]`.",
+              "type": "string"
+            },
+            "username": {
+              "default": null,
+              "description": "Optional MQTT username.",
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          "required": [
+            "url",
+            "client_id"
+          ],
+          "type": "object"
+        },
+        "qos": {
+          "default": 1,
+          "description": "MQTT QoS level: `0` (at-most-once) or `1` (at-least-once, default `1`).",
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "retain": {
+          "default": false,
+          "description": "Whether the broker retains published messages (default `false`).",
+          "type": "boolean"
+        },
+        "topic": {
+          "description": "MQTT publish topic or `{column}` template (placeholders are expanded per row for\n`dataset` / `features` and forbidden for `metrics`).",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "connection",
+        "topic"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "id": "std/train.smartcore",
     "version": "0.2.0",
     "stage": "train",

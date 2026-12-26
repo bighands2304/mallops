@@ -1,0 +1,38 @@
+{
+  "valid": [
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "pub-01" },
+      "topic": "devices/{device_id}/predictions"
+    },
+    {
+      "connection": {
+        "url": "mqtts://broker.local:8883",
+        "client_id": "pub-02",
+        "keep_alive_secs": 60,
+        "username": "edge",
+        "password_secret": "MQTT_PASS",
+        "tls": { "ca": "/etc/ssl/ca.pem", "cert": "/etc/ssl/client.pem", "key_secret": "MQTT_KEY" }
+      },
+      "topic": "metrics/latest",
+      "qos": 0,
+      "retain": true
+    },
+    {
+      "connection": { "url": "mqtt://localhost", "client_id": "pub-03" },
+      "topic": "sensors/readings",
+      "qos": 1,
+      "retain": false
+    }
+  ],
+  "invalid": [
+    {},
+    { "connection": { "url": "mqtt://127.0.0.1", "client_id": "pub-01" } },
+    { "topic": "sensors/readings" },
+    { "connection": { "url": "mqtt://127.0.0.1" }, "topic": "sensors/readings" },
+    { "connection": { "url": "mqtt://127.0.0.1", "client_id": "pub-01" }, "topic": "" },
+    { "connection": { "url": "mqtt://127.0.0.1", "client_id": "pub-01" }, "topic": "sensors/readings", "qos": 2 },
+    { "connection": { "url": "mqtt://127.0.0.1", "client_id": "pub-01" }, "topic": "sensors/readings", "qos": -1 },
+    { "connection": { "url": "mqtt://127.0.0.1", "client_id": "pub-01" }, "topic": "sensors/readings", "retain": "yes" },
+    { "connection": { "url": "mqtt://127.0.0.1", "client_id": "pub-01", "password": "secret" }, "topic": "sensors/readings" }
+  ]
+}

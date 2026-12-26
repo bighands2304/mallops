@@ -35,6 +35,8 @@ mod mlflow;
     feature = "serve-http"
 ))]
 mod monitor;
+#[cfg(feature = "_mqtt")]
+mod mqtt;
 #[cfg(feature = "lineage-openlineage")]
 mod openlineage;
 #[cfg(feature = "package")]
@@ -64,6 +66,8 @@ mod rows;
 pub mod serve;
 #[cfg(any(feature = "train-smartcore", feature = "predict-smartcore"))]
 mod smartcore_model;
+#[cfg(feature = "storage-mqtt")]
+mod storage_mqtt;
 #[cfg(feature = "store-object")]
 pub mod store;
 #[cfg(feature = "train-smartcore")]
@@ -96,6 +100,7 @@ pub(crate) const PROFILE_FILE: &str = "profile.json";
 
 #[cfg(any(
     feature = "_store-cloud",
+    feature = "_mqtt",
     feature = "lineage-openlineage",
     feature = "lineage-mlflow",
     feature = "serve-on-drift"
@@ -225,6 +230,7 @@ pub(crate) async fn enqueue_and_drain<M>(
 /// `{` or `:`.
 #[cfg(any(
     feature = "_ingest", // ingest-*, preprocess-tabular, join, validate, monitor-*, evaluate, predict-*, train-smartcore
+    feature = "_mqtt",
     feature = "external",
     feature = "deploy-local",
     feature = "deploy-docker"
@@ -299,6 +305,8 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
 
     #[cfg(feature = "ingest-csv")]
     registry.register(Arc::new(ingest::csv::IngestCsv::new()))?;
+    #[cfg(feature = "ingest-mqtt")]
+    registry.register(Arc::new(ingest::mqtt::IngestMqtt::new()))?;
     #[cfg(feature = "ingest-parquet")]
     registry.register(Arc::new(ingest::parquet::IngestParquet::new()))?;
     #[cfg(feature = "preprocess-tabular")]
@@ -349,6 +357,8 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
     registry.register(Arc::new(monitor::drift::MonitorDrift::new()))?;
     #[cfg(feature = "monitor-profile")]
     registry.register(Arc::new(monitor::profile::MonitorProfile::new()))?;
+    #[cfg(feature = "storage-mqtt")]
+    registry.register(Arc::new(storage_mqtt::StorageMqtt::new()))?;
     Ok(())
 }
 
@@ -458,6 +468,7 @@ mod tests {
         register_std(&mut registry).unwrap();
 
         let csv: BlockRef = "std/ingest.csv".parse().unwrap();
+        let mqtt: BlockRef = "std/ingest.mqtt".parse().unwrap();
         let parquet: BlockRef = "std/ingest.parquet".parse().unwrap();
         let preprocess: BlockRef = "std/preprocess.tabular".parse().unwrap();
         let join: BlockRef = "std/join".parse().unwrap();
@@ -473,8 +484,10 @@ mod tests {
         let profile: BlockRef = "std/monitor.profile".parse().unwrap();
         let predict_batch: BlockRef = "std/predict.batch".parse().unwrap();
         let predict_forecast: BlockRef = "std/predict.forecast".parse().unwrap();
+        let storage_mqtt: BlockRef = "std/storage.mqtt".parse().unwrap();
 
         assert_eq!(registry.contains(&csv), cfg!(feature = "ingest-csv"));
+        assert_eq!(registry.contains(&mqtt), cfg!(feature = "ingest-mqtt"));
         assert_eq!(
             registry.contains(&parquet),
             cfg!(feature = "ingest-parquet")
@@ -508,6 +521,10 @@ mod tests {
             registry.contains(&predict_forecast),
             cfg!(feature = "predict-forecast")
         );
+        assert_eq!(
+            registry.contains(&storage_mqtt),
+            cfg!(feature = "storage-mqtt")
+        );
     }
 
     #[test]
@@ -517,6 +534,7 @@ mod tests {
         let second = register_std(&mut registry);
         if cfg!(any(
             feature = "ingest-csv",
+            feature = "ingest-mqtt",
             feature = "ingest-parquet",
             feature = "preprocess-tabular",
             feature = "external",
@@ -528,7 +546,8 @@ mod tests {
             feature = "validate",
             feature = "monitor-drift",
             feature = "monitor-profile",
-            feature = "join"
+            feature = "join",
+            feature = "storage-mqtt"
         )) {
             assert!(matches!(second, Err(Error::Validation(_))), "{second:?}");
         } else {

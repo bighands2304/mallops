@@ -70,6 +70,12 @@ store-azure = ["_store-cloud", "object_store/azure-base"]
 # `std/ingest.*` `path` as an `http(s)://` URL (HttpStore) or `s3://` / `gs://` / `az://` (with the matching store-* feature).
 # `object_store/http-base` only: `object_store/http` would pull aws-lc.
 ingest-remote = ["_ingest", "_store-cloud", "object_store/http-base", "dep:futures-util", "tokio/time"]
+# Bounded MQTT topic ingest (`std/ingest.mqtt`, #36).
+ingest-mqtt = ["_mqtt", "_ingest"]
+# Publish artifacts to MQTT topics (`std/storage.mqtt`, #36).
+storage-mqtt = ["_mqtt", "_ingest", "_read_parquet"]
+# Shared MQTT connection config and TLS setup (`mqtt` module); not a public feature.
+_mqtt = ["dep:rumqttc-v5-next", "dep:rustls", "dep:tracing", "tokio/time"]
 # HTTP client of the webhook and lineage sinks (`install_tls`, `http_client`); not a public feature.
 _http-client = ["dep:reqwest", "dep:rustls"]
 # HTTPS transport: rustls with the `ring` provider (no aws-lc, no OpenSSL); not a public feature.
@@ -121,6 +127,8 @@ tonic-prost = { version = "0.14.10", default-features = false, optional = true }
 prost = { version = "0.14", default-features = false, features = ["std", "derive"], optional = true }
 # Streams the body of a remote ingest source to disk (#114).
 futures-util = { version = "0.3", default-features = false, features = ["alloc"], optional = true }
+# Shared MQTT 5 client for `ingest-mqtt` / `storage-mqtt` (#36); rustls + ring via `install_tls`.
+rumqttc-v5-next = { version = "0.35", default-features = false, features = ["use-rustls-ring"], optional = true }
 
 # Process-group kill for external (safe `killpg`; `unsafe_code` is forbidden).
 [target.'cfg(unix)'.dependencies]
@@ -134,8 +142,10 @@ async-trait = "0.1"
 futures-util = { version = "0.3", default-features = false, features = ["alloc"] }
 tempfile.workspace = true
 # `net`: local HTTP server of the remote ingest tests.
-tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util", "macros", "net", "rt-multi-thread", "time"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+# In-process MQTT broker for MQTT block tests (#36).
+rumqttd = { version = "0.20", default-features = false }
 # gRPC tests: a client channel, and the drift check of the committed generated code (`pb_up_to_date`).
 tonic = { version = "0.14.10", default-features = false, features = ["channel", "codegen"] }
 protox = "0.10"

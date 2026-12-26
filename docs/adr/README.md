@@ -20,3 +20,4 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0014](0014-http-control-api.md) | HTTP control API | Accepted |
 | [0015](0015-retrain-triggers.md) | Retrain triggers | Accepted |
 | [0016](0016-drift-trigger-by-push.md) | Drift trigger by push | Accepted |
+| [0017](0017-mqtt-blocks-refinements.md) | MQTT blocks refinements | Accepted |

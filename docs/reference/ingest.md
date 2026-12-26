@@ -87,3 +87,75 @@ Changing the secret's value does not invalidate the cache.
 Configuration mistakes (unknown keys, `auth_secret` on plain HTTP, download options on a local path, invalid URL,
 `${secret:…}` in `with:`) are reported by `mallops validate`. A missing file, a failed download, a size or time limit,
 a schema mismatch or a value that does not parse fail at run time.
+
+## `std/ingest.mqtt`
+
+<!-- md:since 0.3.0 -->
+<!-- md:feature ingest-mqtt -->
+
+Reads messages from one or more MQTT 5 topics until a bound is reached and writes them as a Parquet `dataset`.
+
+```yaml
+readings:
+  use: std/ingest.mqtt
+  with:
+    connection:
+      url: mqtts://broker.example.com:8883
+      client_id: edge-ingest-01
+      username: ingest
+      password_secret: MQTT_PASSWORD   # MALLOPS_SECRET_MQTT_PASSWORD="…"
+    topics: ["sensors/+/readings"]
+    max_messages: 20
+    max_duration_secs: 60
+    idle_timeout_secs: 10
+    schema:
+      - { name: device_id, type: string }
+      - { name: temp_c, type: float64 }
+```
+
+Output: `dataset` (Parquet).
+
+### `with:` (MQTT)
+
+| Field | Default | Description |
+|---|---|---|
+| `connection` | required | broker connection settings (table below) |
+| `topics` | required | non-empty list of MQTT topic filters (e.g. `sensors/+/readings`, `$share/group/sensors/+`). Changing `topics` while reusing the same `client_id` drops and acknowledges messages from earlier subscriptions with a warning; they do not count toward `max_messages` |
+| `max_messages` | none | stop after receiving this many messages matching `topics` (≥ 1), including messages skipped under `on_invalid: skip` |
+| `max_duration_secs` | none | stop after this many seconds (≥ 1) |
+| `idle_timeout_secs` | none | stop after this many seconds without a message, from subscribe or the last message (≥ 1) |
+| `max_payload_bytes` | `1048576` (1 MiB) | maximum payload size in bytes (≥ 1). The client advertises an MQTT 5 Maximum Packet Size of at least 4 MiB (`max_payload_bytes + 64 KiB` when larger); conformant brokers drop packets above that limit before delivery, so they do not trigger `on_invalid: fail` or count toward `skip` |
+| `schema` | none | expected JSON object fields: `[{ name, type }]` using the same types as CSV/Parquet; missing fields become null, extra fields are ignored. `topic`, `timestamp`, and `qos` are reserved |
+| `on_invalid` | `fail` | what to do on an oversized payload, non-UTF-8 payload (without `schema`), or JSON not matching `schema`: `fail` stops without acknowledging (redelivered next run); `skip` acknowledges, drops, and logs the count |
+
+At least one of `max_messages`, `max_duration_secs`, or `idle_timeout_secs` is required; the block stops at the **first** bound reached.
+
+### `connection:`
+
+Shared by `std/ingest.mqtt` and [`std/storage.mqtt`](storage-mqtt.md).
+
+| Field | Default | Description |
+|---|---|---|
+| `url` | required | `mqtt://host[:1883]` or `mqtts://host[:8883]` (no userinfo, path, query, or fragment). Plaintext `mqtt://` to a non-loopback host logs a warning |
+| `client_id` | required | non-empty fixed MQTT client identifier; must be unique per block (reusing it in `std/storage.mqtt` or another clean-session client deletes the persistent session and its queued messages) |
+| `keep_alive_secs` | `30` | MQTT keep-alive interval in seconds (≥ 1) |
+| `session_expiry_secs` | `86400` | MQTT 5 session expiry interval in seconds for persistent sessions (≥ 1) |
+| `username` | none | optional broker username |
+| `password_secret` | none | secret name resolved via `MALLOPS_SECRET_<NAME>` |
+| `tls` | none | `mqtts://` only: `{ ca?, cert?, key_secret? }` — PEM CA bundle path (defaults to system roots); for mTLS, `cert` (PEM path) and `key_secret` (secret name holding the PEM private key) must be set together |
+
+### Output columns
+
+Every output dataset has `topic` (`string`), `timestamp` (`timestamp`, UTC milliseconds, receive time), and `qos` (`int64`), followed by either `payload` (`string`, UTF-8) when `schema` is omitted, or the declared `schema` columns. Zero messages produce a valid empty dataset with the same schema.
+
+### Delivery and cache
+
+- **Uncacheable:** each run reads live messages from the broker. Downstream blocks cache normally on the stored dataset.
+- **Persistent session (QoS 1):** uses a persistent MQTT 5 session with the configured `client_id`, so messages published while no run is active are queued by the broker for the next run. Messages published before the first run creates the session, or after `session_expiry_secs` has elapsed while offline, are not queued and will not be read.
+- **Broker in-flight window:** because acknowledgements are sent only after the Parquet file is written, one run can read at most the broker's in-flight window (defaults are small, e.g. 32 on EMQX via `mqtt.max_inflight`, 20 on Mosquitto via `max_inflight_messages`). Raise that broker setting if you need larger batches per run. When neither `max_duration_secs` nor `idle_timeout_secs` is set and at least one message is awaiting acknowledgement, the block closes the batch after 60 s without a new message and logs a warning so the next run can read the rest; with zero messages received it keeps waiting.
+- **At-least-once and duplicates:** messages are acknowledged only after the Parquet file is written, just before the block returns. If a run fails or is cancelled before that point, the broker redelivers them on the next run. Once the Parquet file is written, a `PUBACK` flush error or timeout logs a warning and the block still succeeds so already-acknowledged messages are not lost (unacknowledged ones may be redelivered). Duplicates are possible, so consumers should dedupe.
+- **Commit-failure loss window:** if committing the dataset to the artifact store fails after the block has acknowledged the messages and returned, that batch is lost (see [ADR-0009](https://github.com/bighands2304/mallops/blob/dev/docs/adr/0009-mqtt-blocks-and-serve-transport.md) D1).
+
+### Errors (MQTT)
+
+`mallops validate` rejects missing bounds, unknown keys, reserved column names, invalid URLs, `tls` on `mqtt://`, unpaired `tls.cert`/`tls.key_secret`, and `${secret:…}` in `with:`. Broker connection errors, missing secrets, and invalid messages (with `on_invalid: fail`) fail at run time.

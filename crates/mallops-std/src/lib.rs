@@ -36,8 +36,6 @@ mod mlflow;
 ))]
 mod monitor;
 #[cfg(feature = "_mqtt")]
-// until 36b/36c
-#[allow(dead_code)]
 mod mqtt;
 #[cfg(feature = "lineage-openlineage")]
 mod openlineage;

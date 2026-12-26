@@ -1,4 +1,4 @@
-//! `mallops serve`: HTTP or gRPC inference over a `package` artifact (issues #17, #129).
+//! `mallops serve`: HTTP, gRPC or MQTT inference over a `package` artifact (issues #17, #37, #129).
 
 use std::path::Path;
 use std::time::Duration;
@@ -22,15 +22,17 @@ pub(crate) struct Args {
     /// staging, production, archived; SIGHUP re-resolves it). Default: the `serve.package`
     /// output of the latest successful run.
     package_id: Option<String>,
-    /// Bind host (default: `serve.host`, then 127.0.0.1).
+    /// Bind host (default: `serve.host`, then 127.0.0.1); with `--transport mqtt`, applies to
+    /// `--metrics-port`.
     #[arg(long)]
     host: Option<String>,
-    /// Bind port, 0 = OS-assigned (default: `serve.port`, then 8080).
+    /// Bind port, 0 = OS-assigned (default: `serve.port`, then 8080); not allowed with
+    /// `--transport mqtt`.
     #[arg(long)]
     port: Option<u16>,
-    /// Wire protocol: `http` (`POST /predict`) or `grpc` (`mallops.v1.Predictor` + health)
-    /// (default: `serve.transport`, then http).
-    #[arg(long, value_parser = ["http", "grpc"])]
+    /// Wire protocol: `http` (`POST /predict`), `grpc` (`mallops.v1.Predictor` + health) or `mqtt`
+    /// (MQTT 5, configured under `serve.mqtt`) (default: `serve.transport`, then http).
+    #[arg(long, value_parser = ["http", "grpc", "mqtt"])]
     transport: Option<String>,
     /// Allow model flavors that execute code from the package (e.g. `sklearn-pickle`).
     #[arg(long)]
@@ -51,7 +53,8 @@ pub(crate) struct Args {
     /// without `--max-batch-size` above 1; must be below `--timeout`).
     #[arg(long, value_name = "MS")]
     max_batch_delay_ms: Option<u64>,
-    /// Require `Authorization: Bearer <token>`, token read from `MALLOPS_SECRET_<NAME>`.
+    /// Require `Authorization: Bearer <token>`, token read from `MALLOPS_SECRET_<NAME>`
+    /// (with `--transport mqtt`, requires `--metrics-port` and protects `/metrics` and `/monitor`).
     #[arg(long, value_name = "NAME")]
     auth_token_secret: Option<String>,
     /// POST to this URL when input columns start drifting (the package needs an input profile).
@@ -61,8 +64,9 @@ pub(crate) struct Args {
     /// `MALLOPS_SECRET_<NAME>`.
     #[arg(long, value_name = "NAME", requires = "on_drift")]
     on_drift_token_secret: Option<String>,
-    /// With `--transport grpc`: also serve `GET /metrics` (Prometheus) and `GET /monitor` (input
-    /// drift), same token, over HTTP on this port, 0 = OS-assigned (same host).
+    /// With `--transport grpc` or `mqtt`: also serve `GET /metrics` (Prometheus) and
+    /// `GET /monitor` (input drift), same token, over HTTP on this port, 0 = OS-assigned (same
+    /// host).
     #[arg(long, value_name = "PORT")]
     metrics_port: Option<u16>,
 }
@@ -138,9 +142,26 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, T
     o.trust_unsafe_flavors = args.trust_unsafe_flavors;
     let transport = match args.transport.as_deref() {
         Some("grpc") => Transport::Grpc,
-        Some(_) => Transport::Http, // clap allows only http|grpc
+        Some("mqtt") => Transport::Mqtt,
+        Some(_) => Transport::Http, // clap allows only http|grpc|mqtt
         None => from_yaml.map(|s| s.transport).unwrap_or_default(),
     };
+    if args.metrics_port.is_some() && !matches!(transport, Transport::Grpc | Transport::Mqtt) {
+        anyhow::bail!(
+            "--metrics-port needs --transport grpc or mqtt (with http, GET /metrics and GET /monitor are served on the main port)"
+        );
+    }
+    if transport == Transport::Mqtt {
+        if args.port.is_some() {
+            anyhow::bail!("--port is not allowed with --transport mqtt");
+        }
+        if args.auth_token_secret.is_some() && args.metrics_port.is_none() {
+            anyhow::bail!("--auth-token-secret with --transport mqtt requires --metrics-port");
+        }
+        if from_yaml.and_then(|s| s.mqtt.as_ref()).is_none() {
+            anyhow::bail!("--transport mqtt requires a `serve.mqtt` section in the pipeline file");
+        }
+    }
     Ok((o, transport, source))
 }
 
@@ -182,11 +203,6 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
         let (mut opts, transport, source) = resolve(args, cfg)?;
-        if args.metrics_port.is_some() && transport != Transport::Grpc {
-            anyhow::bail!(
-                "--metrics-port needs --transport grpc (with http, GET /metrics and GET /monitor are served on the main port)"
-            );
-        }
         let id = package_of(&source, &*store).await?;
         opts.auth_token = args
             .auth_token_secret
@@ -205,10 +221,6 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         register_std_predictors(&mut predictors)?;
         let server = Server::new(opts)?;
         let handle = server.handle();
-        let listener = tokio::net::TcpListener::bind((host.as_str(), port))
-            .await
-            .with_context(|| format!("cannot bind {host}:{port}"))?;
-        let addr = listener.local_addr()?;
         let metrics = match args.metrics_port {
             Some(p) => {
                 let l = tokio::net::TcpListener::bind((host.as_str(), p))
@@ -221,20 +233,55 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let maddr = metrics.as_ref().map(|l| l.local_addr()).transpose()?;
         // `/ready` (gRPC health) says loading until the load ends; a failed load returns here
         // and ends the server.
-        let (mut task, scheme) = match transport {
-            Transport::Http => (tokio::spawn(server.run(listener, shutdown)), "http"),
-            Transport::Grpc => match metrics {
-                Some(m) => (
-                    tokio::spawn(server.run_grpc_with_metrics(listener, m, shutdown)),
-                    "grpc",
-                ),
-                None => (tokio::spawn(server.run_grpc(listener, shutdown)), "grpc"),
-            },
+        let (mut task, endpoint) = match transport {
+            Transport::Http => {
+                let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+                    .await
+                    .with_context(|| format!("cannot bind {host}:{port}"))?;
+                let addr = listener.local_addr()?;
+                (
+                    tokio::spawn(server.run(listener, shutdown)),
+                    format!("http://{addr}"),
+                )
+            }
+            Transport::Grpc => {
+                let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+                    .await
+                    .with_context(|| format!("cannot bind {host}:{port}"))?;
+                let addr = listener.local_addr()?;
+                let task = match metrics {
+                    Some(m) => tokio::spawn(server.run_grpc_with_metrics(listener, m, shutdown)),
+                    None => tokio::spawn(server.run_grpc(listener, shutdown)),
+                };
+                (task, format!("grpc://{addr}"))
+            }
+            Transport::Mqtt => {
+                let mqtt = cfg.serve.as_ref().and_then(|s| s.mqtt.clone()).context(
+                    "--transport mqtt requires a `serve.mqtt` section in the pipeline file",
+                )?;
+                let topic = mqtt.request_topic.clone();
+                let task = tokio::spawn(async move {
+                    server
+                        .run_mqtt(&mqtt, &EnvSecretProvider, metrics, shutdown)
+                        .await
+                });
+                (task, format!("mqtt ({topic})"))
+            }
             other => anyhow::bail!("unsupported transport `{other:?}`"),
         };
-        handle.swap(&*store, &id, &predictors).await?;
+        tokio::select! {
+            biased;
+            res = &mut task => {
+                drop(handle);
+                res.context("server task failed")??;
+                return Ok(());
+            }
+            swap = handle.swap(&*store, &id, &predictors) => {
+                swap?;
+            }
+        }
         if !task.is_finished() {
-            println!("serving {id} on {scheme}://{addr}");
+            println!("serving {id} on {endpoint}");
             if let Some(m) = maddr {
                 println!("metrics on http://{m}/metrics");
             }
@@ -412,5 +459,72 @@ mod tests {
         .unwrap();
         let e = crate::load(&file).unwrap_err().to_string();
         assert!(e.contains("blocks.serve: unknown field `package`"), "{e}");
+    }
+
+    #[test]
+    fn cli_serve_mqtt_resolve_and_errors() {
+        let mqtt_yaml = cfg(
+            "serve:\n  package: package.package\n  transport: mqtt\n  mqtt:\n    \
+             connection: { url: mqtt://broker.local, client_id: edge-01 }\n    \
+             request_topic: sensors/+/readings\n    response_topic: predictions/{topic.1}\n",
+        );
+        let http_with_mqtt = cfg("serve:\n  package: package.package\n  mqtt:\n    \
+             connection: { url: mqtt://broker.local, client_id: edge-01 }\n    \
+             request_topic: sensors/+/readings\n    response_topic: predictions/{topic.1}\n");
+        let http_only = cfg("serve: { package: package.package }\n");
+
+        // YAML transport: mqtt resolves cleanly (default serve.port is ignored).
+        let (o, transport, _) = resolve(&args(&[]), &mqtt_yaml).unwrap();
+        assert_eq!(transport, Transport::Mqtt);
+        assert_eq!(o.host, "127.0.0.1");
+
+        // CLI --transport mqtt overrides YAML default http when serve.mqtt is present.
+        let (_, transport, _) = resolve(&args(&["--transport", "mqtt"]), &http_with_mqtt).unwrap();
+        assert_eq!(transport, Transport::Mqtt);
+
+        // --metrics-port and --auth-token-secret together are allowed with mqtt (--host applies).
+        let (o, transport, _) = resolve(
+            &args(&[
+                "--host",
+                "127.0.0.2",
+                "--metrics-port",
+                "9100",
+                "--auth-token-secret",
+                "TOK",
+            ]),
+            &mqtt_yaml,
+        )
+        .unwrap();
+        assert_eq!(transport, Transport::Mqtt);
+        assert_eq!(o.host, "127.0.0.2");
+
+        // --metrics-port with http is rejected.
+        let e = resolve(&args(&["--metrics-port", "9100"]), &http_only).unwrap_err();
+        assert!(e.to_string().contains("--metrics-port"), "{e}");
+
+        // --port with mqtt is rejected (both from YAML transport and --transport mqtt).
+        for (a, c) in [
+            (args(&["--port", "8080"]), &mqtt_yaml),
+            (
+                args(&["--transport", "mqtt", "--port", "0"]),
+                &http_with_mqtt,
+            ),
+        ] {
+            let e = resolve(&a, c).unwrap_err();
+            assert!(e.to_string().contains("--port"), "{e}");
+        }
+
+        // --auth-token-secret with mqtt requires --metrics-port.
+        let e = resolve(&args(&["--auth-token-secret", "TOK"]), &mqtt_yaml).unwrap_err();
+        assert!(e.to_string().contains("--metrics-port"), "{e}");
+
+        // --transport mqtt without serve.mqtt is rejected (with or without serve:).
+        for (a, c) in [
+            (args(&["--transport", "mqtt"]), &http_only),
+            (args(&[ID_B, "--transport", "mqtt"]), &cfg("")),
+        ] {
+            let e = resolve(&a, c).unwrap_err();
+            assert!(e.to_string().contains("serve.mqtt"), "{e}");
+        }
     }
 }

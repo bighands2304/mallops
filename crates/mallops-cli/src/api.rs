@@ -1193,11 +1193,13 @@ struct SecretRow {
 
 /// `with` fields whose value is a secret NAME (string) or a list of names (`secrets`).
 // ponytail: fixed field list; upgrade: blocks declare their secret fields (needs an ADR)
-const SECRET_NAME_FIELDS: [&str; 5] = [
+const SECRET_NAME_FIELDS: [&str; 7] = [
     "auth_secret",
     "auth_token_secret",
     "api_key_secret",
     "token_secret",
+    "password_secret",
+    "key_secret",
     "secrets",
 ];
 
@@ -1212,8 +1214,9 @@ fn add(refs: &mut Refs, name: &str, path: &str) {
     }
 }
 
-/// Adds every `${secret:NAME}` found in the strings of `v` (at `path`) to `refs`.
-fn scan_secret_refs(v: &Value, path: &str, refs: &mut Refs) {
+/// The secrets the `with` of `path` refers to: `${secret:…}` and [`SECRET_NAME_FIELDS`] at any
+/// depth.
+fn collect_with(v: &Value, path: &str, refs: &mut Refs) {
     match v {
         Value::String(s) => {
             for part in s.split("${secret:").skip(1) {
@@ -1224,33 +1227,27 @@ fn scan_secret_refs(v: &Value, path: &str, refs: &mut Refs) {
         }
         Value::Array(a) => {
             for (i, x) in a.iter().enumerate() {
-                scan_secret_refs(x, &format!("{path}.{i}"), refs);
+                collect_with(x, &format!("{path}.{i}"), refs);
             }
         }
         Value::Object(m) => {
             for (k, x) in m {
-                scan_secret_refs(x, &format!("{path}.{k}"), refs);
+                let at = format!("{path}.{k}");
+                if SECRET_NAME_FIELDS.contains(&k.as_str()) {
+                    match x {
+                        Value::String(s) => add(refs, s, &at),
+                        Value::Array(a) => {
+                            for (i, item) in a.iter().enumerate() {
+                                add(refs, item.as_str().unwrap_or(""), &format!("{at}.{i}"));
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                collect_with(x, &at, refs);
             }
         }
         _ => {}
-    }
-}
-
-/// The secrets the `with` of `path` refers to: `${secret:…}` anywhere, plus the names in
-/// [`SECRET_NAME_FIELDS`].
-fn collect_with(with: &Value, path: &str, refs: &mut Refs) {
-    scan_secret_refs(with, path, refs);
-    for f in SECRET_NAME_FIELDS {
-        let at = format!("{path}.{f}");
-        match with.get(f) {
-            Some(Value::String(s)) => add(refs, s, &at),
-            Some(Value::Array(a)) => {
-                for (i, x) in a.iter().enumerate() {
-                    add(refs, x.as_str().unwrap_or(""), &format!("{at}.{i}"));
-                }
-            }
-            _ => {}
-        }
     }
 }
 
@@ -1264,6 +1261,19 @@ fn secrets_report(cfg: &PipelineConfig, is_set: impl Fn(&str) -> bool) -> Vec<Se
     if let LineageConfig::Sinks(sinks) = &cfg.lineage {
         for (i, s) in sinks.iter().enumerate() {
             collect_with(&s.with, &format!("lineage.{i}.with"), &mut refs);
+        }
+    }
+    if let Some(conn) = cfg
+        .serve
+        .as_ref()
+        .and_then(|s| s.mqtt.as_ref())
+        .map(|m| &m.connection)
+    {
+        if let Some(name) = &conn.password_secret {
+            add(&mut refs, name, "serve.mqtt.connection.password_secret");
+        }
+        if let Some(name) = conn.tls.as_ref().and_then(|t| t.key_secret.as_deref()) {
+            add(&mut refs, name, "serve.mqtt.connection.tls.key_secret");
         }
     }
     refs.into_iter()
@@ -1611,6 +1621,71 @@ mod tests {
                     "K",
                     false,
                     "lineage.1.with.api_key_secret,lineage.1.with.n.0".to_owned()
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn secret_refs_include_nested_mqtt_blocks_and_serve_mqtt() {
+        let yaml = r#"version: 1
+name: mqtt-secrets
+blocks:
+  pub:
+    use: std/storage.mqtt
+    with:
+      connection:
+        url: mqtts://broker.local:8883
+        client_id: pub-01
+        username: edge
+        password_secret: BLOCK_PASS
+        tls:
+          cert: /etc/ssl/client.pem
+          key_secret: BLOCK_KEY
+      topic: predictions/out
+serve:
+  package: pub.published
+  transport: mqtt
+  mqtt:
+    connection:
+      url: mqtts://broker.local:8883
+      client_id: edge-01
+      username: edge
+      password_secret: SERVE_PASS
+      tls:
+        cert: /etc/ssl/client.pem
+        key_secret: SERVE_KEY
+    request_topic: sensors/+/readings
+    response_topic: predictions/{topic.1}
+"#;
+        let cfg = PipelineConfig::from_yaml_str(yaml, "t", &|_| None).unwrap();
+        let rows = secrets_report(&cfg, |n| n == "BLOCK_PASS" || n == "SERVE_KEY");
+        let got: Vec<_> = rows
+            .iter()
+            .map(|r| (r.name.as_str(), r.set, r.used_by.join(",")))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (
+                    "BLOCK_KEY",
+                    false,
+                    "blocks.pub.with.connection.tls.key_secret".to_owned()
+                ),
+                (
+                    "BLOCK_PASS",
+                    true,
+                    "blocks.pub.with.connection.password_secret".to_owned()
+                ),
+                (
+                    "SERVE_KEY",
+                    true,
+                    "serve.mqtt.connection.tls.key_secret".to_owned()
+                ),
+                (
+                    "SERVE_PASS",
+                    false,
+                    "serve.mqtt.connection.password_secret".to_owned()
                 ),
             ]
         );

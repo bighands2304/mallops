@@ -1,0 +1,80 @@
+{
+  "valid": [
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "topics": ["sensors/+"],
+      "max_messages": 100
+    },
+    {
+      "connection": {
+        "url": "mqtts://broker.local:8883",
+        "client_id": "edge-02",
+        "keep_alive_secs": 60,
+        "session_expiry_secs": 3600,
+        "username": "sensor",
+        "password_secret": "MQTT_PASSWORD",
+        "tls": { "ca": "/etc/ssl/ca.pem", "cert": "/etc/ssl/client.pem", "key_secret": "MQTT_KEY" }
+      },
+      "topics": ["sensors/+/temp", "alerts/#"],
+      "max_duration_secs": 30,
+      "idle_timeout_secs": 5,
+      "max_payload_bytes": 65536,
+      "schema": [
+        { "name": "temp", "type": "float64" },
+        { "name": "ok", "type": "bool" }
+      ],
+      "on_invalid": "skip"
+    }
+  ],
+  "invalid": [
+    {},
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "max_messages": 10
+    },
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01", "password": "raw" },
+      "topics": ["sensors/+"],
+      "max_messages": 10
+    },
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "topics": ["sensors/+"],
+      "max_messages": 0
+    },
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "topics": ["sensors/+"],
+      "max_duration_secs": 0
+    },
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "topics": ["sensors/+"],
+      "idle_timeout_secs": 0
+    },
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "topics": ["sensors/+"],
+      "max_messages": 10,
+      "max_payload_bytes": 0
+    },
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "topics": ["sensors/+"],
+      "max_messages": 10,
+      "on_invalid": "drop"
+    },
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "topics": ["sensors/+"],
+      "max_messages": 10,
+      "schema": [{ "name": "a", "type": "int32" }]
+    },
+    {
+      "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-01" },
+      "topics": ["sensors/+"],
+      "max_messages": 10,
+      "qos": 1
+    }
+  ]
+}

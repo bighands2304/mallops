@@ -12,6 +12,7 @@ std/evaluate.regression      0.1.0    evaluate    model:model,test:features     
 std/explain.permutation      0.1.0    evaluate    model:model,test:features                                         explanation:metrics
 std/external                 0.1.0    custom      -                                                                 -
 std/ingest.csv               0.2.0    ingest      -                                                                 dataset:dataset
+std/ingest.mqtt              0.2.0    ingest      -                                                                 dataset:dataset
 std/ingest.parquet           0.2.0    ingest      -                                                                 dataset:dataset
 std/join                     0.1.0    preprocess  left:dataset,right:dataset                                        data:dataset
 std/monitor.drift            0.1.0    monitor     reference:dataset,current:dataset                                 drift:metrics

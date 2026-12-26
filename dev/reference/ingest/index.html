@@ -16,7 +16,7 @@
         <link rel="prev" href="../lineage/">
       
       
-        <link rel="next" href="../validate/">
+        <link rel="next" href="../storage-mqtt/">
       
       
         
@@ -1069,10 +1069,110 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#stdingestmqtt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        std/ingest.mqtt
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="std/ingest.mqtt">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#with-mqtt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        with: (MQTT)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#connection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        connection:
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#output-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Output columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-and-cache" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery and cache
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors-mqtt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors (MQTT)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../storage-mqtt/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/storage.mqtt
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -1794,6 +1894,78 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#stdingestmqtt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        std/ingest.mqtt
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="std/ingest.mqtt">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#with-mqtt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        with: (MQTT)
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#connection" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        connection:
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#output-columns" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Output columns
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-and-cache" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery and cache
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#errors-mqtt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Errors (MQTT)
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1945,6 +2117,140 @@ Changing the secret's value does not invalidate the cache.</p>
 <p>Configuration mistakes (unknown keys, <code>auth_secret</code> on plain HTTP, download options on a local path, invalid URL,
 <code>${secret:…}</code> in <code>with:</code>) are reported by <code>mallops validate</code>. A missing file, a failed download, a size or time limit,
 a schema mismatch or a value that does not parse fail at run time.</p>
+<h2 id="stdingestmqtt"><code>std/ingest.mqtt</code><a class="headerlink" href="#stdingestmqtt" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span>
+<span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>ingest-mqtt</code></span></p>
+<p>Reads messages from one or more MQTT 5 topics until a bound is reached and writes them as a Parquet <code>dataset</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">readings</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/ingest.mqtt</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">connection</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mqtts://broker.example.com:8883</span>
+<span class="w">      </span><span class="nt">client_id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">edge-ingest-01</span>
+<span class="w">      </span><span class="nt">username</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">ingest</span>
+<span class="w">      </span><span class="nt">password_secret</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MQTT_PASSWORD</span><span class="w">   </span><span class="c1"># MALLOPS_SECRET_MQTT_PASSWORD="…"</span>
+<span class="w">    </span><span class="nt">topics</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"sensors/+/readings"</span><span class="p p-Indicator">]</span>
+<span class="w">    </span><span class="nt">max_messages</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">20</span>
+<span class="w">    </span><span class="nt">max_duration_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">60</span>
+<span class="w">    </span><span class="nt">idle_timeout_secs</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">10</span>
+<span class="w">    </span><span class="nt">schema</span><span class="p">:</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">device_id</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">string</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">temp_c</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">float64</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
+<p>Output: <code>dataset</code> (Parquet).</p>
+<h3 id="with-mqtt"><code>with:</code> (MQTT)<a class="headerlink" href="#with-mqtt" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>connection</code></td>
+<td>required</td>
+<td>broker connection settings (table below)</td>
+</tr>
+<tr>
+<td><code>topics</code></td>
+<td>required</td>
+<td>non-empty list of MQTT topic filters (e.g. <code>sensors/+/readings</code>, <code>$share/group/sensors/+</code>). Changing <code>topics</code> while reusing the same <code>client_id</code> drops and acknowledges messages from earlier subscriptions with a warning; they do not count toward <code>max_messages</code></td>
+</tr>
+<tr>
+<td><code>max_messages</code></td>
+<td>none</td>
+<td>stop after receiving this many messages matching <code>topics</code> (≥ 1), including messages skipped under <code>on_invalid: skip</code></td>
+</tr>
+<tr>
+<td><code>max_duration_secs</code></td>
+<td>none</td>
+<td>stop after this many seconds (≥ 1)</td>
+</tr>
+<tr>
+<td><code>idle_timeout_secs</code></td>
+<td>none</td>
+<td>stop after this many seconds without a message, from subscribe or the last message (≥ 1)</td>
+</tr>
+<tr>
+<td><code>max_payload_bytes</code></td>
+<td><code>1048576</code> (1 MiB)</td>
+<td>maximum payload size in bytes (≥ 1). The client advertises an MQTT 5 Maximum Packet Size of at least 4 MiB (<code>max_payload_bytes + 64 KiB</code> when larger); conformant brokers drop packets above that limit before delivery, so they do not trigger <code>on_invalid: fail</code> or count toward <code>skip</code></td>
+</tr>
+<tr>
+<td><code>schema</code></td>
+<td>none</td>
+<td>expected JSON object fields: <code>[{ name, type }]</code> using the same types as CSV/Parquet; missing fields become null, extra fields are ignored. <code>topic</code>, <code>timestamp</code>, and <code>qos</code> are reserved</td>
+</tr>
+<tr>
+<td><code>on_invalid</code></td>
+<td><code>fail</code></td>
+<td>what to do on an oversized payload, non-UTF-8 payload (without <code>schema</code>), or JSON not matching <code>schema</code>: <code>fail</code> stops without acknowledging (redelivered next run); <code>skip</code> acknowledges, drops, and logs the count</td>
+</tr>
+</tbody>
+</table>
+<p>At least one of <code>max_messages</code>, <code>max_duration_secs</code>, or <code>idle_timeout_secs</code> is required; the block stops at the <strong>first</strong> bound reached.</p>
+<h3 id="connection"><code>connection:</code><a class="headerlink" href="#connection" title="Permanent link">&para;</a></h3>
+<p>Shared by <code>std/ingest.mqtt</code> and <a href="../storage-mqtt/"><code>std/storage.mqtt</code></a>.</p>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>Description</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>url</code></td>
+<td>required</td>
+<td><code>mqtt://host[:1883]</code> or <code>mqtts://host[:8883]</code> (no userinfo, path, query, or fragment). Plaintext <code>mqtt://</code> to a non-loopback host logs a warning</td>
+</tr>
+<tr>
+<td><code>client_id</code></td>
+<td>required</td>
+<td>non-empty fixed MQTT client identifier; must be unique per block (reusing it in <code>std/storage.mqtt</code> or another clean-session client deletes the persistent session and its queued messages)</td>
+</tr>
+<tr>
+<td><code>keep_alive_secs</code></td>
+<td><code>30</code></td>
+<td>MQTT keep-alive interval in seconds (≥ 1)</td>
+</tr>
+<tr>
+<td><code>session_expiry_secs</code></td>
+<td><code>86400</code></td>
+<td>MQTT 5 session expiry interval in seconds for persistent sessions (≥ 1)</td>
+</tr>
+<tr>
+<td><code>username</code></td>
+<td>none</td>
+<td>optional broker username</td>
+</tr>
+<tr>
+<td><code>password_secret</code></td>
+<td>none</td>
+<td>secret name resolved via <code>MALLOPS_SECRET_&lt;NAME&gt;</code></td>
+</tr>
+<tr>
+<td><code>tls</code></td>
+<td>none</td>
+<td><code>mqtts://</code> only: <code>{ ca?, cert?, key_secret? }</code> — PEM CA bundle path (defaults to system roots); for mTLS, <code>cert</code> (PEM path) and <code>key_secret</code> (secret name holding the PEM private key) must be set together</td>
+</tr>
+</tbody>
+</table>
+<h3 id="output-columns">Output columns<a class="headerlink" href="#output-columns" title="Permanent link">&para;</a></h3>
+<p>Every output dataset has <code>topic</code> (<code>string</code>), <code>timestamp</code> (<code>timestamp</code>, UTC milliseconds, receive time), and <code>qos</code> (<code>int64</code>), followed by either <code>payload</code> (<code>string</code>, UTF-8) when <code>schema</code> is omitted, or the declared <code>schema</code> columns. Zero messages produce a valid empty dataset with the same schema.</p>
+<h3 id="delivery-and-cache">Delivery and cache<a class="headerlink" href="#delivery-and-cache" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Uncacheable:</strong> each run reads live messages from the broker. Downstream blocks cache normally on the stored dataset.</li>
+<li><strong>Persistent session (QoS 1):</strong> uses a persistent MQTT 5 session with the configured <code>client_id</code>, so messages published while no run is active are queued by the broker for the next run. Messages published before the first run creates the session, or after <code>session_expiry_secs</code> has elapsed while offline, are not queued and will not be read.</li>
+<li><strong>Broker in-flight window:</strong> because acknowledgements are sent only after the Parquet file is written, one run can read at most the broker's in-flight window (defaults are small, e.g. 32 on EMQX via <code>mqtt.max_inflight</code>, 20 on Mosquitto via <code>max_inflight_messages</code>). Raise that broker setting if you need larger batches per run. When neither <code>max_duration_secs</code> nor <code>idle_timeout_secs</code> is set and at least one message is awaiting acknowledgement, the block closes the batch after 60 s without a new message and logs a warning so the next run can read the rest; with zero messages received it keeps waiting.</li>
+<li><strong>At-least-once and duplicates:</strong> messages are acknowledged only after the Parquet file is written, just before the block returns. If a run fails or is cancelled before that point, the broker redelivers them on the next run. Once the Parquet file is written, a <code>PUBACK</code> flush error or timeout logs a warning and the block still succeeds so already-acknowledged messages are not lost (unacknowledged ones may be redelivered). Duplicates are possible, so consumers should dedupe.</li>
+<li><strong>Commit-failure loss window:</strong> if committing the dataset to the artifact store fails after the block has acknowledged the messages and returned, that batch is lost (see <a href="https://github.com/bighands2304/mallops/blob/dev/docs/adr/0009-mqtt-blocks-and-serve-transport.md">ADR-0009</a> D1).</li>
+</ul>
+<h3 id="errors-mqtt">Errors (MQTT)<a class="headerlink" href="#errors-mqtt" title="Permanent link">&para;</a></h3>
+<p><code>mallops validate</code> rejects missing bounds, unknown keys, reserved column names, invalid URLs, <code>tls</code> on <code>mqtt://</code>, unpaired <code>tls.cert</code>/<code>tls.key_secret</code>, and <code>${secret:…}</code> in <code>with:</code>. Broker connection errors, missing secrets, and invalid messages (with <code>on_invalid: fail</code>) fail at run time.</p>
 
 
 
@@ -1997,13 +2303,13 @@ a schema mismatch or a value that does not parse fail at run time.</p>
         
         
           
-          <a href="../validate/" class="md-footer__link md-footer__link--next" aria-label="Next: std/validate.tabular">
+          <a href="../storage-mqtt/" class="md-footer__link md-footer__link--next" aria-label="Next: std/storage.mqtt">
             <div class="md-footer__title">
               <span class="md-footer__direction">
                 Next
               </span>
               <div class="md-ellipsis">
-                std/validate.tabular
+                std/storage.mqtt
               </div>
             </div>
             <div class="md-footer__button md-icon">

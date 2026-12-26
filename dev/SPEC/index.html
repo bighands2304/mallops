@@ -953,6 +953,34 @@
   
   
     <li class="md-nav__item">
+      <a href="../reference/storage-mqtt/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/storage.mqtt
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../reference/validate/" class="md-nav__link">
         
   
@@ -2048,13 +2076,13 @@
 <li>Changing <code>timeout_secs</code>, <code>max_bytes</code>, or <code>cache_by</code> changes <code>config_hash</code> and invalidates the cache. See <a href="../reference/ingest/"><code>std/ingest.csv</code> and <code>std/ingest.parquet</code></a>.</li>
 </ul>
 </li>
-<li>FR-ING-3: read from databases (PostgreSQL, SQLite) and streams (Kafka, MQTT) — MQTT v0.3, databases and Kafka v0.5. MQTT: <code>std/ingest.mqtt</code>, a bounded read (<code>max_messages</code>, <code>max_duration</code> or <code>idle_timeout</code>) into a <code>dataset</code>, uncacheable, at-least-once up to the block return (<a href="../adr/0009-mqtt-blocks-and-serve-transport/">ADR-0009</a>).</li>
+<li>FR-ING-3: read from databases (PostgreSQL, SQLite) and streams (Kafka, MQTT) — MQTT v0.3, databases and Kafka v0.5. MQTT: <code>std/ingest.mqtt</code> (feature <code>ingest-mqtt</code>, not in <code>default</code>, enabled in <code>mallops-cli</code>; <code>Stage::Ingest</code>), a bounded MQTT 5 read (<code>max_messages</code>, <code>max_duration_secs</code>, or <code>idle_timeout_secs</code>, at least one required, stopping at the first bound reached) into a Parquet <code>dataset</code> (<code>topic</code>, <code>timestamp</code> ms UTC, <code>qos</code> int64 + <code>payload</code> UTF-8 string or declared <code>schema</code> columns; <code>max_payload_bytes</code> default 1 MiB; <code>on_invalid: fail | skip</code>), QoS 1 persistent session (<code>connection:</code> with <code>password_secret</code>/<code>tls.key_secret</code>, <code>${secret:</code> rejected), <code>CachePolicy::Uncacheable</code>, at-least-once up to the block return with the documented commit-failure loss window (<a href="../adr/0009-mqtt-blocks-and-serve-transport/">ADR-0009</a>, <a href="../adr/0017-mqtt-blocks-refinements/">ADR-0017</a>; see <a href="../reference/ingest/#stdingestmqtt"><code>std/ingest.mqtt</code></a>).</li>
 <li>FR-ING-4: optional schema validation accepts the column type subset <code>bool | int64 | float64 | string | date32 | timestamp</code> (Arrow <code>Boolean</code>, <code>Int64</code>, <code>Float64</code>, <code>Utf8</code>, <code>Date32</code>, <code>Timestamp(Millisecond, "UTC")</code>; nullability ignored), checked as header names (or column count when <code>has_header: false</code>) plus typed parsing for <code>std/ingest.csv</code> and exact column names and types in order for <code>std/ingest.parquet</code>. <code>timestamp</code> is always stored as <code>Timestamp(ms, UTC)</code>: <code>std/ingest.csv</code> parses RFC 3339 / ISO-8601 (offsets converted, naive values read as UTC; optional <code>timestamp_format</code> for other layouts) and <code>std/ingest.parquet</code> converts any <code>Timestamp</code> unit and time zone (also when no <code>schema</code> is given); sub-millisecond precision is truncated (toward zero for Parquet and for an inferred CSV schema; with a CSV <code>schema</code>, rounded down, so pre-1970 values move toward −∞); incremental ingestion is deferred to sources that support it.</li>
 </ul>
 <h3 id="32-data-storage">3.2 Data storage<a class="headerlink" href="#32-data-storage" title="Permanent link">&para;</a></h3>
 <p>Two distinct concerns, deliberately kept apart (<a href="../adr/0006-store-and-lineage-contracts/">ADR-0006</a>):</p>
 <p><strong>a) Data storage blocks</strong> — persisting <em>user data</em> to external systems is an ordinary, optional stage.
-- FR-STO-1: blocks that write datasets/features to object stores, data lakes (Delta, Iceberg), databases and feature stores — v0.5; <code>std/storage.mqtt</code> publishes artifacts to MQTT topics — v0.3 (<a href="../adr/0009-mqtt-blocks-and-serve-transport/">ADR-0009</a>).</p>
+- FR-STO-1: blocks that write datasets/features to object stores, data lakes (Delta, Iceberg), databases and feature stores — v0.5; <code>std/storage.mqtt</code> (feature <code>storage-mqtt</code>, not in <code>default</code>, enabled in <code>mallops-cli</code>; <code>Stage::DataStorage</code>) — v0.3: three optional inputs (<code>dataset</code>, <code>features</code>, <code>metrics</code>; exactly one wired), publishes one JSON message per row (<code>dataset</code>/<code>features</code>) or <code>metrics.json</code> (<code>metrics</code>) to a <code>topic</code> template (<code>{column}</code> for tabular inputs), <code>qos: 0 | 1</code> (default <code>1</code>, waits for every <code>PUBACK</code>), <code>retain</code> (default <code>false</code>), clean MQTT 5 session (<code>connection:</code>), <code>CachePolicy::Uncacheable</code>, outputs <code>metrics</code> (<code>{"published", "failed"}</code>, failing if <code>failed &gt; 0</code>) (<a href="../adr/0009-mqtt-blocks-and-serve-transport/">ADR-0009</a>, <a href="../adr/0017-mqtt-blocks-refinements/">ADR-0017</a>; see <a href="../reference/storage-mqtt/"><code>std/storage.mqtt</code></a>).</p>
 <p><strong>b) Artifact store</strong> — the internal mechanism through which blocks hand artifacts to each other. Not a block: it sits on every edge of the DAG.
 - FR-STO-2: the core defines the immutable <code>ArtifactStore</code> contract (plus an auxiliary metadata API for cache entries, run lineage records, and future registry entries) and ships two minimal implementations: <code>local</code> (filesystem, default) and <code>memory</code> (ephemeral, for tests and throwaway runs) — v0.1 (<a href="../adr/0007-core-contracts-revision/">ADR-0007</a>). An artifact is never modified, only removed whole: v0.2 adds <code>list</code> (committed artifacts with their write time), an idempotent <code>delete</code>, and the create-only metadata write <code>put_meta_if_absent</code> (atomic on every shipped store) (<a href="../adr/0013-store-delete-list-and-cas/">ADR-0013</a>).
 - FR-STO-3: remote backends (S3, GCS, Azure, …) are optional (<code>mallops-std</code> features or plugins) — v0.2. <code>ObjectArtifactStore</code> in <code>mallops-std</code> (features <code>store-s3</code>, <code>store-gcs</code>, <code>store-azure</code>; <code>mallops-cli</code> feature <code>store-remote</code>, on by default) implements it on <code>object_store</code>: <code>store: { kind: object, path: "s3://bucket/prefix" }</code> (also <code>gs://</code>, <code>az://</code>). Credentials come only from the environment / provider chain; URLs with user info are rejected. See <a href="../reference/store/">Artifact stores</a>.

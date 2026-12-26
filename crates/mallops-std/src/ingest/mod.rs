@@ -5,6 +5,8 @@
 
 #[cfg(feature = "ingest-csv")]
 pub(crate) mod csv;
+#[cfg(feature = "ingest-mqtt")]
+pub(crate) mod mqtt;
 #[cfg(any(feature = "ingest-csv", feature = "ingest-parquet"))]
 pub(crate) mod normalize;
 #[cfg(feature = "ingest-parquet")]
@@ -16,7 +18,11 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 
 // `_ingest` pulls arrow-cast; named here so `ingest-remote` alone (no block uses it) stays warning-free.
-#[cfg(not(any(feature = "ingest-csv", feature = "ingest-parquet")))]
+#[cfg(not(any(
+    feature = "ingest-csv",
+    feature = "ingest-parquet",
+    feature = "ingest-mqtt"
+)))]
 use arrow_cast as _;
 
 use ::parquet::arrow::ArrowWriter;
@@ -119,7 +125,11 @@ pub(crate) struct Column {
 /// Parses an RFC 3339 / ISO-8601 timestamp to milliseconds since the Unix epoch (UTC). Offsets are
 /// converted; a naive value is read as UTC; `YYYY-MM-DD` and a space separator are also accepted.
 /// Sub-millisecond digits are truncated.
-#[cfg(any(feature = "validate", feature = "preprocess-tabular"))]
+#[cfg(any(
+    feature = "validate",
+    feature = "preprocess-tabular",
+    feature = "ingest-mqtt"
+))]
 pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     let utc: arrow_array::timezone::Tz = "+00:00".parse().ok()?;
     Some(

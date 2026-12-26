@@ -305,6 +305,8 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
 
     #[cfg(feature = "ingest-csv")]
     registry.register(Arc::new(ingest::csv::IngestCsv::new()))?;
+    #[cfg(feature = "ingest-mqtt")]
+    registry.register(Arc::new(ingest::mqtt::IngestMqtt::new()))?;
     #[cfg(feature = "ingest-parquet")]
     registry.register(Arc::new(ingest::parquet::IngestParquet::new()))?;
     #[cfg(feature = "preprocess-tabular")]
@@ -464,6 +466,7 @@ mod tests {
         register_std(&mut registry).unwrap();
 
         let csv: BlockRef = "std/ingest.csv".parse().unwrap();
+        let mqtt: BlockRef = "std/ingest.mqtt".parse().unwrap();
         let parquet: BlockRef = "std/ingest.parquet".parse().unwrap();
         let preprocess: BlockRef = "std/preprocess.tabular".parse().unwrap();
         let join: BlockRef = "std/join".parse().unwrap();
@@ -481,6 +484,7 @@ mod tests {
         let predict_forecast: BlockRef = "std/predict.forecast".parse().unwrap();
 
         assert_eq!(registry.contains(&csv), cfg!(feature = "ingest-csv"));
+        assert_eq!(registry.contains(&mqtt), cfg!(feature = "ingest-mqtt"));
         assert_eq!(
             registry.contains(&parquet),
             cfg!(feature = "ingest-parquet")
@@ -523,6 +527,7 @@ mod tests {
         let second = register_std(&mut registry);
         if cfg!(any(
             feature = "ingest-csv",
+            feature = "ingest-mqtt",
             feature = "ingest-parquet",
             feature = "preprocess-tabular",
             feature = "external",

@@ -10,31 +10,27 @@
 //! cache hit never skips publishing. The output is a `metrics` artifact (`metrics.json`) with
 //! `{"published": n, "failed": n}`; the block returns `Ok` only when `failed == 0`.
 
-use std::collections::HashMap;
-use std::pin::pin;
-use std::task::Poll;
 use std::time::Duration;
 
 use arrow_array::temporal_conversions::{as_date, as_datetime};
 use arrow_array::types::{Date32Type, TimestampMillisecondType};
 use arrow_array::{
-    Array, BooleanArray, Date32Array, Float32Array, Float64Array, Int8Array, Int16Array,
-    Int32Array, Int64Array, LargeStringArray, RecordBatch, StringArray, TimestampMillisecondArray,
-    UInt8Array, UInt16Array, UInt32Array, UInt64Array,
+    Array, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray,
+    TimestampMillisecondArray,
 };
 use mallops_core::{
     Artifact, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, CancelToken,
     Context, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage,
 };
 use rumqttc::mqttbytes::QoS;
-use rumqttc::mqttbytes::v5::{ConnectReturnCode, Packet, PubAckReason};
+use rumqttc::mqttbytes::v5::{Packet, PubAckReason};
 use rumqttc::{AsyncClient, Event, MqttOptions, Outgoing, PublishOptions};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
-use crate::mqtt::Connection;
+use crate::mqtt::{Connection, poll_event};
 
 const DATASET: &str = "dataset";
 const FEATURES: &str = "features";
@@ -111,83 +107,48 @@ impl TopicTemplate {
             return Err(Error::Config("`topic` must not be empty".into()));
         }
         let mut segments = Vec::new();
-        let mut buf = String::new();
-        let mut in_placeholder = false;
-
-        for ch in raw.chars() {
-            if in_placeholder {
-                match ch {
-                    '}' => {
-                        if buf.trim().is_empty() {
-                            return Err(Error::Config(
-                                "invalid `topic` template: empty `{}` placeholder".into(),
-                            ));
-                        }
-                        if buf != buf.trim() {
-                            return Err(Error::Config(
-                                "invalid `topic` template: placeholder name must not have leading or trailing whitespace"
-                                    .into(),
-                            ));
-                        }
-                        segments.push(TopicSegment::Column(std::mem::take(&mut buf)));
-                        in_placeholder = false;
-                    }
-                    '{' => {
-                        return Err(Error::Config(
-                            "invalid `topic` template: nested `{` inside placeholder".into(),
-                        ));
-                    }
-                    '\0' => {
-                        return Err(Error::Config(
-                            "invalid `topic` template: NUL character is not allowed".into(),
-                        ));
-                    }
-                    _ => buf.push(ch),
-                }
-            } else {
-                match ch {
-                    '{' => {
-                        if !buf.is_empty() {
-                            segments.push(TopicSegment::Literal(std::mem::take(&mut buf)));
-                        }
-                        in_placeholder = true;
-                    }
-                    '}' => {
-                        return Err(Error::Config(
-                            "invalid `topic` template: unmatched `}`".into(),
-                        ));
-                    }
-                    '+' | '#' | '\0' => {
-                        return Err(Error::Config(
-                            "invalid `topic`: MQTT publish topics must not contain `+`, `#`, or NUL"
-                                .into(),
-                        ));
-                    }
-                    _ => buf.push(ch),
-                }
+        let mut rest = raw;
+        while let Some((lit, after_open)) = rest.split_once('{') {
+            if !lit.is_empty() {
+                validate_literal(lit)?;
+                segments.push(TopicSegment::Literal(lit.to_owned()));
             }
+            let (name, tail) = after_open
+                .split_once('}')
+                .ok_or_else(|| Error::Config("invalid `topic` template: unclosed `{`".into()))?;
+            if name.trim().is_empty() {
+                return Err(Error::Config(
+                    "invalid `topic` template: empty `{}` placeholder".into(),
+                ));
+            }
+            if name != name.trim() {
+                return Err(Error::Config(
+                    "invalid `topic` template: placeholder name must not have leading or trailing whitespace"
+                        .into(),
+                ));
+            }
+            if name.contains('{') {
+                return Err(Error::Config(
+                    "invalid `topic` template: nested `{` inside placeholder".into(),
+                ));
+            }
+            if name.contains('\0') {
+                return Err(Error::Config(
+                    "invalid `topic` template: NUL character is not allowed".into(),
+                ));
+            }
+            segments.push(TopicSegment::Column(name.to_owned()));
+            rest = tail;
         }
-
-        if in_placeholder {
-            return Err(Error::Config(
-                "invalid `topic` template: unclosed `{`".into(),
-            ));
-        }
-        if !buf.is_empty() {
-            segments.push(TopicSegment::Literal(buf));
+        if !rest.is_empty() {
+            validate_literal(rest)?;
+            segments.push(TopicSegment::Literal(rest.to_owned()));
         }
         if !segments
             .iter()
             .any(|s| matches!(s, TopicSegment::Column(_)))
         {
-            let literal: String = segments
-                .iter()
-                .filter_map(|s| match s {
-                    TopicSegment::Literal(l) => Some(l.as_str()),
-                    TopicSegment::Column(_) => None,
-                })
-                .collect();
-            validate_rendered_topic(&literal, None)?;
+            validate_rendered_topic(raw, None)?;
         }
         Ok(Self { segments })
     }
@@ -211,14 +172,7 @@ impl TopicTemplate {
                 "`topic` template placeholders are not supported for `metrics` input".into(),
             ));
         }
-        let mut out = String::new();
-        for seg in &self.segments {
-            if let TopicSegment::Literal(lit) = seg {
-                out.push_str(lit);
-            }
-        }
-        validate_rendered_topic(&out, None)?;
-        Ok(out)
+        self.render(&Map::new(), 0)
     }
 
     fn render(&self, row: &Map<String, Value>, row_idx: usize) -> Result<String, Error> {
@@ -226,33 +180,36 @@ impl TopicTemplate {
         for seg in &self.segments {
             match seg {
                 TopicSegment::Literal(lit) => out.push_str(lit),
-                TopicSegment::Column(col) => {
-                    let val = row.get(col).ok_or_else(|| {
-                        Error::Config(format!(
-                            "topic placeholder `{{{col}}}` references unknown column `{col}`"
-                        ))
-                    })?;
-                    match val {
-                        Value::Null => {
-                            return Err(Error::Runtime(format!(
-                                "topic placeholder `{{{col}}}` has a null value at row {row_idx}"
-                            )));
-                        }
-                        Value::String(s) => out.push_str(s),
-                        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
-                        Value::Number(n) => out.push_str(&n.to_string()),
-                        other => {
-                            return Err(Error::Runtime(format!(
-                                "topic placeholder `{{{col}}}` has unsupported value `{other}` at row {row_idx}"
-                            )));
-                        }
+                TopicSegment::Column(col) => match row.get(col) {
+                    None | Some(Value::Null) => {
+                        return Err(Error::Runtime(format!(
+                            "topic placeholder `{{{col}}}` has a null value at row {row_idx}"
+                        )));
                     }
-                }
+                    Some(Value::String(s)) => out.push_str(s),
+                    Some(Value::Bool(b)) => out.push_str(if *b { "true" } else { "false" }),
+                    Some(Value::Number(n)) => out.push_str(&n.to_string()),
+                    Some(_) => unreachable!("ColumnView::json only produces scalars"),
+                },
             }
         }
         validate_rendered_topic(&out, Some(row_idx))?;
         Ok(out)
     }
+}
+
+fn validate_literal(lit: &str) -> Result<(), Error> {
+    if lit.contains('}') {
+        return Err(Error::Config(
+            "invalid `topic` template: unmatched `}`".into(),
+        ));
+    }
+    if lit.chars().any(|c| matches!(c, '+' | '#' | '\0')) {
+        return Err(Error::Config(
+            "invalid `topic`: MQTT publish topics must not contain `+`, `#`, or NUL".into(),
+        ));
+    }
+    Ok(())
 }
 
 fn validate_rendered_topic(topic: &str, row_idx: Option<usize>) -> Result<(), Error> {
@@ -272,21 +229,12 @@ fn validate_rendered_topic(topic: &str, row_idx: Option<usize>) -> Result<(), Er
     Ok(())
 }
 
-/// Typed view over one Arrow column for JSON row serialization.
+/// Typed view over one Arrow column for JSON row serialization (standard block column types).
 enum ColumnView<'a> {
     Bool(&'a BooleanArray),
-    I8(&'a Int8Array),
-    I16(&'a Int16Array),
-    I32(&'a Int32Array),
-    I64(&'a Int64Array),
-    U8(&'a UInt8Array),
-    U16(&'a UInt16Array),
-    U32(&'a UInt32Array),
-    U64(&'a UInt64Array),
-    F32(&'a Float32Array),
-    F64(&'a Float64Array),
+    Int64(&'a Int64Array),
+    Float64(&'a Float64Array),
     Utf8(&'a StringArray),
-    LargeUtf8(&'a LargeStringArray),
     Date32(&'a Date32Array),
     TimestampMs(&'a TimestampMillisecondArray),
 }
@@ -297,18 +245,9 @@ impl<'a> ColumnView<'a> {
         let any = array.as_any();
         any.downcast_ref::<BooleanArray>()
             .map(Self::Bool)
-            .or_else(|| any.downcast_ref::<Int8Array>().map(Self::I8))
-            .or_else(|| any.downcast_ref::<Int16Array>().map(Self::I16))
-            .or_else(|| any.downcast_ref::<Int32Array>().map(Self::I32))
-            .or_else(|| any.downcast_ref::<Int64Array>().map(Self::I64))
-            .or_else(|| any.downcast_ref::<UInt8Array>().map(Self::U8))
-            .or_else(|| any.downcast_ref::<UInt16Array>().map(Self::U16))
-            .or_else(|| any.downcast_ref::<UInt32Array>().map(Self::U32))
-            .or_else(|| any.downcast_ref::<UInt64Array>().map(Self::U64))
-            .or_else(|| any.downcast_ref::<Float32Array>().map(Self::F32))
-            .or_else(|| any.downcast_ref::<Float64Array>().map(Self::F64))
+            .or_else(|| any.downcast_ref::<Int64Array>().map(Self::Int64))
+            .or_else(|| any.downcast_ref::<Float64Array>().map(Self::Float64))
             .or_else(|| any.downcast_ref::<StringArray>().map(Self::Utf8))
-            .or_else(|| any.downcast_ref::<LargeStringArray>().map(Self::LargeUtf8))
             .or_else(|| any.downcast_ref::<Date32Array>().map(Self::Date32))
             .or_else(|| {
                 any.downcast_ref::<TimestampMillisecondArray>()
@@ -325,23 +264,11 @@ impl<'a> ColumnView<'a> {
     fn json(&self, row: usize) -> Value {
         match self {
             Self::Bool(a) if a.is_valid(row) => a.value(row).into(),
-            Self::I8(a) if a.is_valid(row) => a.value(row).into(),
-            Self::I16(a) if a.is_valid(row) => a.value(row).into(),
-            Self::I32(a) if a.is_valid(row) => a.value(row).into(),
-            Self::I64(a) if a.is_valid(row) => a.value(row).into(),
-            Self::U8(a) if a.is_valid(row) => a.value(row).into(),
-            Self::U16(a) if a.is_valid(row) => a.value(row).into(),
-            Self::U32(a) if a.is_valid(row) => a.value(row).into(),
-            Self::U64(a) if a.is_valid(row) => a.value(row).into(),
-            Self::F32(a) if a.is_valid(row) => {
-                serde_json::Number::from_f64(f64::from(a.value(row)))
-                    .map_or(Value::Null, Value::Number)
-            }
-            Self::F64(a) if a.is_valid(row) => {
+            Self::Int64(a) if a.is_valid(row) => a.value(row).into(),
+            Self::Float64(a) if a.is_valid(row) => {
                 serde_json::Number::from_f64(a.value(row)).map_or(Value::Null, Value::Number)
             }
             Self::Utf8(a) if a.is_valid(row) => a.value(row).into(),
-            Self::LargeUtf8(a) if a.is_valid(row) => a.value(row).into(),
             Self::Date32(a) if a.is_valid(row) => as_date::<Date32Type>(i64::from(a.value(row)))
                 .map_or(Value::Null, |d| {
                     Value::String(d.format("%Y-%m-%d").to_string())
@@ -422,45 +349,18 @@ fn select_input(inputs: &Inputs) -> Result<SelectedInput<'_>, Error> {
     }
 }
 
-enum PollOutcome<T> {
-    Ready(T),
-    TimedOut,
-    Cancelled,
-}
-
-async fn poll_with_deadline<F, T>(fut: F, deadline: Instant, cancel: &CancelToken) -> PollOutcome<T>
-where
-    F: std::future::Future<Output = T>,
-{
-    let mut fut = pin!(fut);
-    let mut sleep = pin!(tokio::time::sleep_until(deadline));
-    let mut cancelled = pin!(cancel.cancelled());
-    std::future::poll_fn(|cx| {
-        if cancelled.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(PollOutcome::Cancelled);
-        }
-        if let Poll::Ready(val) = fut.as_mut().poll(cx) {
-            return Poll::Ready(PollOutcome::Ready(val));
-        }
-        if sleep.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(PollOutcome::TimedOut);
-        }
-        Poll::Pending
-    })
-    .await
-}
-
-struct PublishCounts {
-    published: u64,
-    failed: u64,
-    last_error: Option<String>,
-}
-
 fn is_puback_success(reason: PubAckReason) -> bool {
     matches!(
         reason,
         PubAckReason::Success | PubAckReason::NoMatchingSubscribers
     )
+}
+
+fn incomplete(published: u64, total: u64, detail: impl std::fmt::Display) -> Error {
+    Error::Runtime(format!(
+        "MQTT publish incomplete (published: {published}, failed: {}): {detail}",
+        total - published
+    ))
 }
 
 async fn publish_messages(
@@ -470,92 +370,96 @@ async fn publish_messages(
     retain: bool,
     ack_timeout: Duration,
     cancel: &CancelToken,
-) -> Result<PublishCounts, Error> {
+) -> Result<u64, Error> {
     let total = messages.len() as u64;
     if total == 0 {
-        return Ok(PublishCounts {
-            published: 0,
-            failed: 0,
-            last_error: None,
-        });
+        return Ok(0);
     }
 
     let (client, mut eventloop) = AsyncClient::builder(opts).capacity(CLIENT_CAPACITY).build();
 
-    // Wait for CONNACK before publishing.
+    // Wait for CONNACK (non-Success CONNACK returns `Err` from rumqttc).
     let connect_deadline = Instant::now() + ack_timeout;
     let max_inflight = loop {
-        match poll_with_deadline(eventloop.poll(), connect_deadline, cancel).await {
-            PollOutcome::Cancelled => return Err(Error::Cancelled),
-            PollOutcome::TimedOut => {
-                return Ok(PublishCounts {
-                    published: 0,
-                    failed: total,
-                    last_error: Some("timed out waiting for MQTT CONNACK".into()),
-                });
-            }
-            PollOutcome::Ready(Ok(Event::Incoming(Packet::ConnAck(ack)))) => {
-                if ack.code != ConnectReturnCode::Success {
-                    return Ok(PublishCounts {
-                        published: 0,
-                        failed: total,
-                        last_error: Some(format!(
-                            "MQTT broker rejected connection: {:?}",
-                            ack.code
-                        )),
-                    });
-                }
+        match poll_event(&mut eventloop, cancel, Some(connect_deadline)).await {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(Error::Runtime(msg)) => return Err(incomplete(0, total, msg)),
+            Err(e) => return Err(e),
+            Ok(None) => return Err(incomplete(0, total, "timed out waiting for MQTT CONNACK")),
+            Ok(Some(Event::Incoming(Packet::ConnAck(ack)))) => {
                 let broker_max = ack
                     .properties
                     .and_then(|p| p.receive_max)
                     .map_or(MAX_INFLIGHT, usize::from);
                 break broker_max.clamp(1, MAX_INFLIGHT);
             }
-            PollOutcome::Ready(Ok(_)) => {}
-            PollOutcome::Ready(Err(e)) => {
-                return Ok(PublishCounts {
-                    published: 0,
-                    failed: total,
-                    last_error: Some(format!("MQTT connection error: {e}")),
-                });
-            }
+            Ok(Some(_)) => {}
         }
     };
 
     let pub_opts = PublishOptions::new(qos).retain(retain);
-
-    let counts = match qos {
-        QoS::AtMostOnce => {
-            publish_qos0(
-                &client,
-                &mut eventloop,
-                messages,
-                pub_opts,
-                ack_timeout,
-                cancel,
-            )
-            .await?
-        }
-        QoS::AtLeastOnce => {
-            publish_qos1(
-                &client,
-                &mut eventloop,
-                messages,
-                pub_opts,
-                max_inflight,
-                ack_timeout,
-                cancel,
-            )
-            .await?
-        }
-        QoS::ExactlyOnce => unreachable!("QoS 2 is rejected during config validation"),
+    let window = if qos == QoS::AtMostOnce {
+        1
+    } else {
+        max_inflight
     };
+    let mut iter = messages.into_iter();
+    let mut in_flight: usize = 0;
+    let mut published: u64 = 0;
+    let mut deadline = Instant::now() + ack_timeout;
+
+    while published < total {
+        while in_flight < window {
+            let Some(msg) = iter.next() else {
+                break;
+            };
+            client
+                .publish(msg.topic, msg.payload, pub_opts.clone())
+                .await
+                .map_err(|e| {
+                    incomplete(published, total, format!("MQTT publish enqueue error: {e}"))
+                })?;
+            in_flight += 1;
+        }
+
+        match poll_event(&mut eventloop, cancel, Some(deadline)).await {
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(Error::Runtime(msg)) => return Err(incomplete(published, total, msg)),
+            Err(e) => return Err(e),
+            Ok(None) => {
+                let msg = if qos == QoS::AtMostOnce {
+                    "timed out sending QoS 0 MQTT publish"
+                } else {
+                    "timed out waiting for MQTT PUBACK"
+                };
+                return Err(incomplete(published, total, msg));
+            }
+            Ok(Some(Event::Outgoing(Outgoing::Publish(_)))) if qos == QoS::AtMostOnce => {
+                in_flight -= 1;
+                published += 1;
+                deadline = Instant::now() + ack_timeout;
+            }
+            Ok(Some(Event::Incoming(Packet::PubAck(ack)))) if qos == QoS::AtLeastOnce => {
+                if is_puback_success(ack.reason) {
+                    in_flight = in_flight.saturating_sub(1);
+                    published += 1;
+                    deadline = Instant::now() + ack_timeout;
+                } else {
+                    return Err(incomplete(
+                        published,
+                        total,
+                        format!("MQTT broker rejected publish: {:?}", ack.reason),
+                    ));
+                }
+            }
+            Ok(Some(_)) => {}
+        }
+    }
 
     // Best-effort clean disconnect so all buffered packets (especially QoS 0) flush to the wire.
-    if counts.failed == 0 && client.disconnect().await.is_ok() {
+    if client.disconnect().await.is_ok() {
         let disconnect_deadline = Instant::now() + DISCONNECT_TIMEOUT;
-        while let PollOutcome::Ready(Ok(ev)) =
-            poll_with_deadline(eventloop.poll(), disconnect_deadline, cancel).await
+        while let Ok(Some(ev)) = poll_event(&mut eventloop, cancel, Some(disconnect_deadline)).await
         {
             if matches!(ev, Event::Outgoing(Outgoing::Disconnect)) {
                 break;
@@ -563,164 +467,7 @@ async fn publish_messages(
         }
     }
 
-    Ok(counts)
-}
-
-async fn publish_qos0(
-    client: &AsyncClient,
-    eventloop: &mut rumqttc::EventLoop,
-    messages: Vec<Message>,
-    pub_opts: PublishOptions,
-    send_timeout: Duration,
-    cancel: &CancelToken,
-) -> Result<PublishCounts, Error> {
-    let mut published: u64 = 0;
-    let mut iter = messages.into_iter();
-    while let Some(msg) = iter.next() {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        if let Err(e) = client
-            .publish(msg.topic, msg.payload, pub_opts.clone())
-            .await
-        {
-            let failed = 1 + iter.len() as u64;
-            return Ok(PublishCounts {
-                published,
-                failed,
-                last_error: Some(format!("MQTT publish enqueue error: {e}")),
-            });
-        }
-        let deadline = Instant::now() + send_timeout;
-        loop {
-            match poll_with_deadline(eventloop.poll(), deadline, cancel).await {
-                PollOutcome::Cancelled => return Err(Error::Cancelled),
-                PollOutcome::TimedOut => {
-                    let failed = 1 + iter.len() as u64;
-                    return Ok(PublishCounts {
-                        published,
-                        failed,
-                        last_error: Some("timed out sending QoS 0 MQTT publish".into()),
-                    });
-                }
-                PollOutcome::Ready(Ok(Event::Outgoing(Outgoing::Publish(_)))) => {
-                    published += 1;
-                    break;
-                }
-                PollOutcome::Ready(Ok(_)) => {}
-                PollOutcome::Ready(Err(e)) => {
-                    let failed = 1 + iter.len() as u64;
-                    return Ok(PublishCounts {
-                        published,
-                        failed,
-                        last_error: Some(format!("MQTT connection error: {e}")),
-                    });
-                }
-            }
-        }
-    }
-    Ok(PublishCounts {
-        published,
-        failed: 0,
-        last_error: None,
-    })
-}
-
-async fn publish_qos1(
-    client: &AsyncClient,
-    eventloop: &mut rumqttc::EventLoop,
-    messages: Vec<Message>,
-    pub_opts: PublishOptions,
-    max_inflight: usize,
-    ack_timeout: Duration,
-    cancel: &CancelToken,
-) -> Result<PublishCounts, Error> {
-    let mut iter = messages.into_iter();
-    let mut queued: usize = 0;
-    let mut queued_deadline: Option<Instant> = None;
-    let mut inflight: HashMap<u16, Instant> = HashMap::new();
-    let mut published: u64 = 0;
-    let mut failed: u64 = 0;
-    let mut last_error: Option<String> = None;
-
-    while iter.len() > 0 || queued > 0 || !inflight.is_empty() {
-        if cancel.is_cancelled() {
-            return Err(Error::Cancelled);
-        }
-        while queued + inflight.len() < max_inflight {
-            let Some(msg) = iter.next() else {
-                break;
-            };
-            if let Err(e) = client
-                .publish(msg.topic, msg.payload, pub_opts.clone())
-                .await
-            {
-                failed += 1 + (iter.len() + queued + inflight.len()) as u64;
-                last_error = Some(format!("MQTT publish enqueue error: {e}"));
-                return Ok(PublishCounts {
-                    published,
-                    failed,
-                    last_error,
-                });
-            }
-            queued += 1;
-            queued_deadline.get_or_insert_with(|| Instant::now() + ack_timeout);
-        }
-
-        let deadline = inflight
-            .values()
-            .copied()
-            .min()
-            .or(queued_deadline)
-            .unwrap_or_else(|| Instant::now() + ack_timeout);
-
-        match poll_with_deadline(eventloop.poll(), deadline, cancel).await {
-            PollOutcome::Cancelled => return Err(Error::Cancelled),
-            PollOutcome::TimedOut => {
-                let now = Instant::now();
-                let before = inflight.len();
-                inflight.retain(|_, exp| *exp > now);
-                let expired = before - inflight.len();
-                if expired > 0 {
-                    failed += expired as u64;
-                    last_error.get_or_insert_with(|| "timed out waiting for MQTT PUBACK".into());
-                } else if queued > 0 {
-                    failed += (queued + iter.len()) as u64;
-                    last_error = Some("timed out sending MQTT publish".into());
-                    break;
-                }
-            }
-            PollOutcome::Ready(Ok(Event::Outgoing(Outgoing::Publish(pkid)))) => {
-                queued = queued.saturating_sub(1);
-                queued_deadline = (queued > 0).then(|| Instant::now() + ack_timeout);
-                inflight.insert(pkid, Instant::now() + ack_timeout);
-            }
-            PollOutcome::Ready(Ok(Event::Incoming(Packet::PubAck(ack)))) => {
-                if inflight.remove(&ack.pkid).is_some() {
-                    if is_puback_success(ack.reason) {
-                        published += 1;
-                    } else {
-                        failed += 1;
-                        last_error.get_or_insert_with(|| {
-                            format!("MQTT broker rejected publish: {:?}", ack.reason)
-                        });
-                    }
-                }
-            }
-            PollOutcome::Ready(Ok(_)) => {}
-            PollOutcome::Ready(Err(e)) => {
-                failed += (inflight.len() + queued + iter.len()) as u64;
-                last_error = Some(format!("MQTT connection error: {e}"));
-                break;
-            }
-        }
-    }
-
-    Ok(PublishCounts {
-        published,
-        failed,
-        last_error,
-    })
+    Ok(published)
 }
 
 /// The `std/storage.mqtt` block.
@@ -824,7 +571,7 @@ impl Block for StorageMqtt {
                 }
             };
 
-            let counts = publish_messages(
+            let published = publish_messages(
                 mqtt_opts,
                 messages,
                 cfg.mqtt_qos(),
@@ -834,21 +581,10 @@ impl Block for StorageMqtt {
             )
             .await?;
 
-            if counts.failed > 0 {
-                let detail = counts
-                    .last_error
-                    .as_deref()
-                    .map_or(String::new(), |e| format!(": {e}"));
-                return Err(Error::Runtime(format!(
-                    "MQTT publish incomplete (published: {}, failed: {}){detail}",
-                    counts.published, counts.failed
-                )));
-            }
-
             let metrics_path = ctx.workdir().join(METRICS_FILE);
             let payload = serde_json::to_vec(&json!({
-                "published": counts.published,
-                "failed": counts.failed,
+                "published": published,
+                "failed": 0,
             }))
             .map_err(|e| Error::Runtime(format!("failed to serialize metrics: {e}")))?;
             std::fs::write(&metrics_path, payload)
@@ -1322,10 +1058,8 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn storage_mqtt_qos1_puback_timeout_fails_with_both_counts() {
-        // Minimal mock MQTT 5 server: sends CONNACK(Success) and swallows all PUBLISH packets
-        // without sending PUBACK so the bounded timeout triggers.
+    /// Minimal mock MQTT 5 server: sends CONNACK(Success) and swallows all PUBLISH packets.
+    async fn silent_broker() -> (u16, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = tokio::spawn(async move {
@@ -1337,7 +1071,6 @@ mod tests {
                 .write_all(&[0x20, 0x03, 0x00, 0x00, 0x00])
                 .await
                 .unwrap();
-            // Keep connection open and drain incoming PUBLISH packets without acking.
             loop {
                 match socket.read(&mut buf).await {
                     Ok(0) | Err(_) => break,
@@ -1345,6 +1078,12 @@ mod tests {
                 }
             }
         });
+        (port, server)
+    }
+
+    #[tokio::test]
+    async fn storage_mqtt_qos1_puback_timeout_fails_with_both_counts() {
+        let (port, server) = silent_broker().await;
 
         let store = Arc::new(MemoryStore::new());
         let ds = put_parquet(&store, ArtifactKind::Dataset, &sample_dataset()).await;
@@ -1370,24 +1109,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn storage_mqtt_qos1_stops_at_first_puback_timeout_across_windows() {
+        let (port, server) = silent_broker().await;
+
+        let total = 320usize; // 10 windows of MAX_INFLIGHT (32)
+        let ids: Vec<String> = (0..total).map(|i| format!("d-{i}")).collect();
+        let batch = RecordBatch::try_from_iter([(
+            "device_id",
+            Arc::new(StringArray::from(ids)) as ArrayRef,
+        )])
+        .unwrap();
+
+        let store = Arc::new(MemoryStore::new());
+        let ds = put_parquet(&store, ArtifactKind::Dataset, &batch).await;
+        let (ctx, _c, _d) = test_ctx(
+            store,
+            json!({
+                "connection": { "url": format!("mqtt://127.0.0.1:{port}"), "client_id": "pub-fast-fail" },
+                "topic": "devices/{device_id}/pred",
+                "qos": 1,
+            }),
+        );
+        let block = StorageMqtt::with_ack_timeout(Duration::from_millis(200));
+        let started = Instant::now();
+        let err = block
+            .run(&ctx, Inputs::new().with(DATASET, ds))
+            .await
+            .unwrap_err();
+        let elapsed = started.elapsed();
+        let msg = err.to_string();
+        assert!(
+            elapsed < Duration::from_secs(1),
+            "should fail at first PUBACK timeout instead of waiting per window, took {elapsed:?}"
+        );
+        assert!(
+            msg.contains("published: 0")
+                && msg.contains(&format!("failed: {total}"))
+                && msg.contains("PUBACK"),
+            "expected both counts and PUBACK in error, got: {msg}"
+        );
+        server.abort();
+    }
+
+    #[tokio::test]
     async fn storage_mqtt_respects_cancellation_in_flight() {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let server = tokio::spawn(async move {
-            let (mut socket, _) = listener.accept().await.unwrap();
-            let mut buf = [0u8; 256];
-            let _ = socket.read(&mut buf).await;
-            socket
-                .write_all(&[0x20, 0x03, 0x00, 0x00, 0x00])
-                .await
-                .unwrap();
-            loop {
-                match socket.read(&mut buf).await {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {}
-                }
-            }
-        });
+        let (port, server) = silent_broker().await;
 
         let store = Arc::new(MemoryStore::new());
         let met = put_metrics(&store, &json!({ "a": 1 })).await;
@@ -1538,73 +1304,42 @@ mod tests {
             block.validate_config(&ok).unwrap();
         }
 
-        for bad in [
-            // Unknown key
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "a/b",
-                "extra": 1,
-            }),
-            // `${secret:...}` anywhere in with:
-            json!({
-                "connection": {
-                    "url": "mqtts://broker.local",
-                    "client_id": "c1",
-                    "password_secret": "${secret:MQTT_PW}",
-                },
-                "topic": "a/b",
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "a/${secret:X}",
-            }),
-            // Literal password key
-            json!({
-                "connection": {
-                    "url": "mqtts://broker.local",
-                    "client_id": "c1",
-                    "password": "plain",
-                },
-                "topic": "a/b",
-            }),
-            // QoS 2
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "a/b",
-                "qos": 2,
-            }),
-            // Bad templates
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "",
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "devices/{id",
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "devices/id}",
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "devices/{}/pred",
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "devices/{{id}}/pred",
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "devices/+/pred",
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                "topic": "devices/#",
-            }),
+        for (topic, extra) in [
+            ("a/b", json!({ "extra": 1 })),
+            (
+                "a/b",
+                json!({ "connection": { "url": "mqtts://broker.local", "password_secret": "${secret:MQTT_PW}" } }),
+            ),
+            ("a/${secret:X}", json!({})),
+            (
+                "a/b",
+                json!({ "connection": { "url": "mqtts://broker.local", "password": "plain" } }),
+            ),
+            ("a/b", json!({ "qos": 2 })),
+            ("", json!({})),
+            ("devices/{id", json!({})),
+            ("devices/id}", json!({})),
+            ("devices/{}/pred", json!({})),
+            ("devices/{{id}}/pred", json!({})),
+            ("devices/+/pred", json!({})),
+            ("devices/#", json!({})),
         ] {
-            let err = block.validate_config(&bad).unwrap_err();
-            assert!(matches!(err, Error::Config(_)), "{bad} -> {err}");
+            let mut cfg = json!({
+                "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
+                "topic": topic,
+            });
+            for (k, v) in extra.as_object().unwrap() {
+                if k == "connection" {
+                    cfg["connection"]
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(v.as_object().unwrap().clone());
+                } else {
+                    cfg[k] = v.clone();
+                }
+            }
+            let err = block.validate_config(&cfg).unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{cfg} -> {err}");
         }
     }
 }

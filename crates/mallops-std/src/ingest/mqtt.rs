@@ -3,27 +3,20 @@
 
 use std::collections::HashSet;
 use std::future::Future;
+use std::num::NonZeroU64;
 use std::path::Path;
-use std::pin::pin;
 use std::sync::Arc;
-use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use arrow_array::types::Date32Type;
 use arrow_array::{
-    ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch,
-    RecordBatchIterator, StringArray, TimestampMillisecondArray,
+    ArrayRef, Int64Array, RecordBatch, RecordBatchIterator, StringArray, TimestampMillisecondArray,
 };
-use arrow_cast::parse::Parser;
 use arrow_schema::{DataType, Field, Schema};
 use mallops_core::{
-    Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, CancelToken, Context, Error, Inputs,
-    Stage,
+    Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context, Error, Inputs, Stage,
 };
 use rumqttc::mqttbytes::QoS;
-use rumqttc::mqttbytes::v5::{
-    ConnectReturnCode, Packet, Publish, RetainForwardRule, SubscribeReasonCode,
-};
+use rumqttc::mqttbytes::v5::{Packet, Publish, RetainForwardRule, SubscribeReasonCode};
 use rumqttc::{
     AckMode, AsyncClient, Event, EventLoop, IncomingPacketSizeLimit, ManualAck, Outgoing,
     PersistedAckMode, PersistedSession, SessionStore, SessionStoreError, SessionStoreKey,
@@ -33,12 +26,12 @@ use serde::Deserialize;
 use tokio::time::Instant;
 
 use super::{
-    Column, ColumnType, DATA_FILE, OUTPUT, blocking, dataset_outcome, dataset_port, parse_config,
-    parse_rfc3339_ms, write_parquet,
+    Column, ColumnType, DATA_FILE, OUTPUT, blocking, build_column, dataset_outcome, dataset_port,
+    parse_config, write_parquet,
 };
-use crate::mqtt::Connection;
+use crate::mqtt::{Connection, poll_event};
 
-const DEFAULT_MAX_PAYLOAD_BYTES: u64 = 1024 * 1024; // 1 MiB
+const DEFAULT_MAX_PAYLOAD_BYTES: NonZeroU64 = NonZeroU64::MIN.saturating_add(1024 * 1024 - 1); // 1 MiB
 const MIN_DECODER_PACKET_LIMIT: u64 = 4 * 1024 * 1024; // 4 MiB so oversized payloads are classified cleanly
 const PACKET_HEADER_HEADROOM: u64 = 64 * 1024;
 const RESERVED_COLUMNS: [&str; 3] = ["topic", "timestamp", "qos"];
@@ -48,7 +41,7 @@ const INFLIGHT_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const ACK_FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
 const DISCONNECT_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
-const fn default_max_payload_bytes() -> u64 {
+const fn default_max_payload_bytes() -> NonZeroU64 {
     DEFAULT_MAX_PAYLOAD_BYTES
 }
 
@@ -73,18 +66,14 @@ struct Config {
     /// MQTT topic filters to subscribe to at QoS 1 (at least one).
     topics: Vec<String>,
     /// Stop after receiving this many messages (at least 1).
-    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
-    max_messages: Option<u64>,
+    max_messages: Option<NonZeroU64>,
     /// Stop after this many seconds from subscribing (at least 1).
-    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
-    max_duration_secs: Option<u64>,
+    max_duration_secs: Option<NonZeroU64>,
     /// Stop after this many seconds with no incoming message (at least 1).
-    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
-    idle_timeout_secs: Option<u64>,
+    idle_timeout_secs: Option<NonZeroU64>,
     /// Maximum accepted payload size in bytes (default 1 MiB; at least 1).
     #[serde(default = "default_max_payload_bytes")]
-    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
-    max_payload_bytes: u64,
+    max_payload_bytes: NonZeroU64,
     /// Optional JSON payload schema; when omitted, UTF-8 payloads are stored in a `payload` column.
     schema: Option<Vec<Column>>,
     /// How to handle invalid messages: `fail` (default) or `skip`.
@@ -114,24 +103,6 @@ impl Config {
             return Err(Error::Config(
                 "at least one bound (`max_messages`, `max_duration_secs` or `idle_timeout_secs`) is required"
                     .into(),
-            ));
-        }
-        if cfg.max_messages == Some(0) {
-            return Err(Error::Config("`max_messages` must be at least 1".into()));
-        }
-        if cfg.max_duration_secs == Some(0) {
-            return Err(Error::Config(
-                "`max_duration_secs` must be at least 1".into(),
-            ));
-        }
-        if cfg.idle_timeout_secs == Some(0) {
-            return Err(Error::Config(
-                "`idle_timeout_secs` must be at least 1".into(),
-            ));
-        }
-        if cfg.max_payload_bytes == 0 {
-            return Err(Error::Config(
-                "`max_payload_bytes` must be at least 1".into(),
             ));
         }
 
@@ -165,65 +136,11 @@ impl Config {
     }
 }
 
-enum TypedColumn {
-    Bool(Vec<Option<bool>>),
-    Int64(Vec<Option<i64>>),
-    Float64(Vec<Option<f64>>),
-    String(Vec<Option<String>>),
-    Date32(Vec<Option<i32>>),
-    Timestamp(Vec<Option<i64>>),
-}
-
-enum TypedValue {
-    Bool(Option<bool>),
-    Int64(Option<i64>),
-    Float64(Option<f64>),
-    String(Option<String>),
-    Date32(Option<i32>),
-    Timestamp(Option<i64>),
-}
-
-impl TypedColumn {
-    fn new(ty: ColumnType) -> Self {
-        match ty {
-            ColumnType::Bool => Self::Bool(Vec::new()),
-            ColumnType::Int64 => Self::Int64(Vec::new()),
-            ColumnType::Float64 => Self::Float64(Vec::new()),
-            ColumnType::String => Self::String(Vec::new()),
-            ColumnType::Date32 => Self::Date32(Vec::new()),
-            ColumnType::Timestamp => Self::Timestamp(Vec::new()),
-        }
-    }
-
-    fn push(&mut self, value: TypedValue) {
-        match (self, value) {
-            (Self::Bool(v), TypedValue::Bool(x)) => v.push(x),
-            (Self::Int64(v), TypedValue::Int64(x)) => v.push(x),
-            (Self::Float64(v), TypedValue::Float64(x)) => v.push(x),
-            (Self::String(v), TypedValue::String(x)) => v.push(x),
-            (Self::Date32(v), TypedValue::Date32(x)) => v.push(x),
-            (Self::Timestamp(v), TypedValue::Timestamp(x)) => v.push(x),
-            _ => unreachable!("TypedValue variant always matches TypedColumn"),
-        }
-    }
-
-    fn into_array(self) -> ArrayRef {
-        match self {
-            Self::Bool(v) => Arc::new(BooleanArray::from(v)),
-            Self::Int64(v) => Arc::new(Int64Array::from(v)),
-            Self::Float64(v) => Arc::new(Float64Array::from(v)),
-            Self::String(v) => Arc::new(StringArray::from(v)),
-            Self::Date32(v) => Arc::new(Date32Array::from(v)),
-            Self::Timestamp(v) => Arc::new(TimestampMillisecondArray::from(v).with_timezone("UTC")),
-        }
-    }
-}
-
 enum PayloadBuffer {
     Raw(Vec<String>),
     Typed {
         schema: Vec<Column>,
-        columns: Vec<TypedColumn>,
+        rows: Vec<serde_json::Map<String, serde_json::Value>>,
     },
 }
 
@@ -238,13 +155,10 @@ impl RowBuffer {
     fn new(schema: Option<Vec<Column>>) -> Self {
         let payload = match schema {
             None => PayloadBuffer::Raw(Vec::new()),
-            Some(cols) => {
-                let columns = cols.iter().map(|c| TypedColumn::new(c.ty)).collect();
-                PayloadBuffer::Typed {
-                    schema: cols,
-                    columns,
-                }
-            }
+            Some(schema) => PayloadBuffer::Typed {
+                schema,
+                rows: Vec::new(),
+            },
         };
         Self {
             topics: Vec::new(),
@@ -261,41 +175,47 @@ impl RowBuffer {
         publish: &Publish,
         received_at_ms: i64,
         max_payload_bytes: u64,
-    ) -> Result<(), String> {
+    ) -> Result<(), Error> {
         if publish.payload.len() as u64 > max_payload_bytes {
-            return Err(format!(
+            return Err(Error::Runtime(format!(
                 "MQTT message payload ({} bytes) exceeds max_payload_bytes ({max_payload_bytes})",
                 publish.payload.len()
-            ));
+            )));
         }
         let topic = std::str::from_utf8(&publish.topic)
-            .map_err(|_| "MQTT message topic is not valid UTF-8".to_owned())?;
+            .map_err(|_| Error::Runtime("MQTT message topic is not valid UTF-8".into()))?;
 
         match &mut self.payload {
             PayloadBuffer::Raw(payloads) => {
-                let text = std::str::from_utf8(&publish.payload)
-                    .map_err(|_| "MQTT message payload is not valid UTF-8".to_owned())?;
+                let text = std::str::from_utf8(&publish.payload).map_err(|_| {
+                    Error::Runtime("MQTT message payload is not valid UTF-8".into())
+                })?;
                 payloads.push(text.to_owned());
             }
-            PayloadBuffer::Typed { schema, columns } => {
+            PayloadBuffer::Typed { schema, rows } => {
                 let value: serde_json::Value = serde_json::from_slice(&publish.payload)
-                    .map_err(|_| "MQTT message payload is not valid JSON".to_owned())?;
-                let Some(obj) = value.as_object() else {
-                    return Err("MQTT message payload is not a JSON object".to_owned());
+                    .map_err(|_| Error::Runtime("MQTT message payload is not valid JSON".into()))?;
+                let serde_json::Value::Object(obj) = value else {
+                    return Err(Error::Runtime(
+                        "MQTT message payload is not a JSON object".into(),
+                    ));
                 };
-                let mut row = Vec::with_capacity(schema.len());
                 for col in schema.iter() {
-                    row.push(parse_json_field(col, obj.get(&col.name))?);
+                    build_column(
+                        col,
+                        true,
+                        &[&obj],
+                        serde_json::Value::as_i64,
+                        "MQTT message",
+                    )?;
                 }
-                for (col_buf, val) in columns.iter_mut().zip(row) {
-                    col_buf.push(val);
-                }
+                rows.push(obj);
             }
         }
 
         self.topics.push(topic.to_owned());
         self.timestamps.push(received_at_ms);
-        self.qos.push(qos_to_i64(publish.qos));
+        self.qos.push(i64::from(publish.qos as u8));
         Ok(())
     }
 
@@ -316,84 +236,19 @@ impl RowBuffer {
                 fields.push(Field::new("payload", DataType::Utf8, false));
                 arrays.push(Arc::new(StringArray::from(payloads)));
             }
-            PayloadBuffer::Typed { schema, columns } => {
-                for (col, buf) in schema.into_iter().zip(columns) {
+            PayloadBuffer::Typed { schema, rows } => {
+                let refs: Vec<&serde_json::Map<String, serde_json::Value>> = rows.iter().collect();
+                for col in schema {
+                    let array =
+                        build_column(&col, true, &refs, serde_json::Value::as_i64, "MQTT message")?;
                     fields.push(Field::new(&col.name, col.ty.data_type(), true));
-                    arrays.push(buf.into_array());
+                    arrays.push(array);
                 }
             }
         }
 
         RecordBatch::try_new(Arc::new(Schema::new(fields)), arrays)
             .map_err(|e| Error::Runtime(format!("failed to build MQTT dataset batch: {e}")))
-    }
-}
-
-fn parse_json_field(col: &Column, value: Option<&serde_json::Value>) -> Result<TypedValue, String> {
-    let val = match value {
-        None | Some(serde_json::Value::Null) => {
-            return Ok(match col.ty {
-                ColumnType::Bool => TypedValue::Bool(None),
-                ColumnType::Int64 => TypedValue::Int64(None),
-                ColumnType::Float64 => TypedValue::Float64(None),
-                ColumnType::String => TypedValue::String(None),
-                ColumnType::Date32 => TypedValue::Date32(None),
-                ColumnType::Timestamp => TypedValue::Timestamp(None),
-            });
-        }
-        Some(v) => v,
-    };
-
-    let bad = |expected: &str| {
-        format!(
-            "MQTT message field `{}` does not match expected type {expected}",
-            col.name
-        )
-    };
-
-    Ok(match col.ty {
-        ColumnType::Bool => TypedValue::Bool(Some(val.as_bool().ok_or_else(|| bad("bool"))?)),
-        ColumnType::Int64 => TypedValue::Int64(Some(val.as_i64().ok_or_else(|| bad("int64"))?)),
-        ColumnType::Float64 => TypedValue::Float64(Some(
-            val.as_f64()
-                .filter(|f| f.is_finite())
-                .ok_or_else(|| bad("float64"))?,
-        )),
-        ColumnType::String => {
-            TypedValue::String(Some(val.as_str().ok_or_else(|| bad("string"))?.to_owned()))
-        }
-        ColumnType::Date32 => TypedValue::Date32(Some(
-            val.as_str()
-                .and_then(parse_iso_date32)
-                .ok_or_else(|| bad("date32 (YYYY-MM-DD)"))?,
-        )),
-        ColumnType::Timestamp => TypedValue::Timestamp(Some(
-            val.as_str()
-                .and_then(parse_rfc3339_ms)
-                .ok_or_else(|| bad("timestamp (RFC 3339)"))?,
-        )),
-    })
-}
-
-fn parse_iso_date32(s: &str) -> Option<i32> {
-    let bytes = s.as_bytes();
-    if bytes.len() != 10
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !bytes[0..4].iter().all(u8::is_ascii_digit)
-        || !bytes[5..7].iter().all(u8::is_ascii_digit)
-        || !bytes[8..10].iter().all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-    Date32Type::parse(s)
-}
-
-fn qos_to_i64(qos: QoS) -> i64 {
-    match qos {
-        QoS::AtMostOnce => 0,
-        QoS::AtLeastOnce => 1,
-        QoS::ExactlyOnce => 2,
     }
 }
 
@@ -424,44 +279,6 @@ fn now_utc_ms() -> i64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default();
     i64::try_from(dur.as_millis()).unwrap_or(i64::MAX)
-}
-
-/// Polls the MQTT event loop while checking `cancel` and an optional `deadline`.
-///
-/// Returns `Ok(Some(event))` for the next MQTT event, `Ok(None)` when `deadline` elapses,
-/// `Err(Error::Cancelled)` if cancelled, or `Err(Error::Runtime(_))` on a connection error.
-async fn poll_event(
-    eventloop: &mut EventLoop,
-    cancel: &CancelToken,
-    deadline: Option<Instant>,
-) -> Result<Option<Event>, Error> {
-    if cancel.is_cancelled() {
-        return Err(Error::Cancelled);
-    }
-    let mut cancelled = pin!(cancel.cancelled());
-    let mut polled = pin!(eventloop.poll());
-    let mut sleep = pin!(async {
-        match deadline {
-            Some(at) => tokio::time::sleep_until(at).await,
-            None => std::future::pending().await,
-        }
-    });
-    std::future::poll_fn(|cx| {
-        if cancelled.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Err(Error::Cancelled));
-        }
-        if let Poll::Ready(ev) = polled.as_mut().poll(cx) {
-            return Poll::Ready(
-                ev.map(Some)
-                    .map_err(|e| Error::Runtime(format!("MQTT connection error: {e}"))),
-            );
-        }
-        if sleep.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(Ok(None));
-        }
-        Poll::Pending
-    })
-    .await
 }
 
 /// Sends every manual PUBACK in bounded batches (so the client channel never fills and deadlocks),
@@ -626,16 +443,12 @@ impl Block for IngestMqtt {
     ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
         Box::pin(async move {
             let cancel = ctx.cancel();
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-
             let (cfg, filters) = Config::parse(ctx.config())?;
+            let max_payload_bytes = cfg.max_payload_bytes.get();
             let mut opts = cfg.connection.options(ctx, true)?;
             opts.set_ack_mode(AckMode::Manual);
             opts.set_session_store(SubscriberSessionStore(opts.session_expiry_interval()));
-            let decoder_limit = cfg
-                .max_payload_bytes
+            let decoder_limit = max_payload_bytes
                 .saturating_add(PACKET_HEADER_HEADROOM)
                 .max(MIN_DECODER_PACKET_LIMIT)
                 .min(u64::from(u32::MAX)) as u32;
@@ -644,24 +457,10 @@ impl Block for IngestMqtt {
             let capacity = CLIENT_CHANNEL_CAPACITY.max(filters.len().saturating_add(16));
             let (client, mut eventloop) = AsyncClient::builder(opts).capacity(capacity).build();
 
-            // 1. Wait for CONNACK.
+            // 1. Wait for CONNACK (non-Success CONNACK and DISCONNECT arrive as `Err` from poll).
             loop {
                 match poll_event(&mut eventloop, cancel, None).await? {
-                    Some(Event::Incoming(Packet::ConnAck(ack))) => {
-                        if ack.code != ConnectReturnCode::Success {
-                            return Err(Error::Runtime(format!(
-                                "MQTT broker rejected connection: {:?}",
-                                ack.code
-                            )));
-                        }
-                        break;
-                    }
-                    Some(Event::Incoming(Packet::Disconnect(d))) => {
-                        return Err(Error::Runtime(format!(
-                            "MQTT broker disconnected during connect: {:?}",
-                            d.reason_code
-                        )));
-                    }
+                    Some(Event::Incoming(Packet::ConnAck(_))) => break,
                     Some(_) => {}
                     None => unreachable!("no deadline during connect"),
                 }
@@ -681,22 +480,19 @@ impl Block for IngestMqtt {
                 .map_err(|e| Error::Runtime(format!("MQTT subscribe failed: {e}")))?;
 
             // 3. Read messages until the first bound (max_messages, max_duration_secs,
-            //    idle_timeout_secs) is reached or cancellation fires.
-            //    Initialize deadlines at subscribe time (and refresh on SubAck if no messages
-            //    arrived yet) so a broker that omits SubAck on a resumed session cannot stall.
+            //    idle_timeout_secs, or in-flight stall fallback) is reached or cancellation fires.
             let mut rows = RowBuffer::new(cfg.schema);
             let mut pending_acks: Vec<ManualAck> = Vec::new();
             let mut received: u64 = 0;
             let mut skipped: u64 = 0;
             let mut unmatched: u64 = 0;
-            let mut subscribed = false;
             let sub_start = Instant::now();
-            let mut duration_deadline = cfg
+            let duration_deadline = cfg
                 .max_duration_secs
-                .map(|secs| sub_start + Duration::from_secs(secs));
+                .map(|secs| sub_start + Duration::from_secs(secs.get()));
             let mut idle_deadline = cfg
                 .idle_timeout_secs
-                .map(|secs| sub_start + Duration::from_secs(secs));
+                .map(|secs| sub_start + Duration::from_secs(secs.get()));
             let has_time_bound = duration_deadline.is_some() || idle_deadline.is_some();
             let mut stall_deadline: Option<Instant> = None;
 
@@ -726,18 +522,6 @@ impl Block for IngestMqtt {
                                 )));
                             }
                         }
-                        if !subscribed {
-                            subscribed = true;
-                            if received == 0 {
-                                let now = Instant::now();
-                                if let Some(secs) = cfg.max_duration_secs {
-                                    duration_deadline = Some(now + Duration::from_secs(secs));
-                                }
-                                if let Some(secs) = cfg.idle_timeout_secs {
-                                    idle_deadline = Some(now + Duration::from_secs(secs));
-                                }
-                            }
-                        }
                     }
                     Some(Event::Incoming(Packet::Publish(publish))) => {
                         if let Ok(topic) = std::str::from_utf8(&publish.topic)
@@ -753,11 +537,9 @@ impl Block for IngestMqtt {
                             continue;
                         }
                         let received_at_ms = now_utc_ms();
-                        if let Err(reason) =
-                            rows.push(&publish, received_at_ms, cfg.max_payload_bytes)
-                        {
+                        if let Err(err) = rows.push(&publish, received_at_ms, max_payload_bytes) {
                             match cfg.on_invalid {
-                                OnInvalid::Fail => return Err(Error::Runtime(reason)),
+                                OnInvalid::Fail => return Err(err),
                                 OnInvalid::Skip => skipped += 1,
                             }
                         }
@@ -766,27 +548,17 @@ impl Block for IngestMqtt {
                         }
                         received += 1;
                         if let Some(secs) = cfg.idle_timeout_secs {
-                            idle_deadline = Some(Instant::now() + Duration::from_secs(secs));
+                            idle_deadline = Some(Instant::now() + Duration::from_secs(secs.get()));
                         }
                         if !has_time_bound && !pending_acks.is_empty() {
                             stall_deadline = Some(Instant::now() + self.stall_timeout);
                         }
-                        if cfg.max_messages.is_some_and(|max| received >= max) {
+                        if cfg.max_messages.is_some_and(|max| received >= max.get()) {
                             break;
                         }
                     }
-                    Some(Event::Incoming(Packet::Disconnect(d))) => {
-                        return Err(Error::Runtime(format!(
-                            "MQTT broker disconnected: {:?}",
-                            d.reason_code
-                        )));
-                    }
                     Some(_) => {}
                 }
-            }
-
-            if cancel.is_cancelled() {
-                return Err(Error::Cancelled);
             }
 
             // 4. Write the Parquet draft BEFORE acknowledging any QoS 1 messages.
@@ -935,150 +707,84 @@ mod tests {
             block.validate_config(&cfg).unwrap();
         }
 
-        // Invalid configs.
-        let cases: &[(&str, Value)] = &[
+        // Invalid configs (each patches `base_config` with `max_messages: 1` unless omitted).
+        let with_bound = |patch: Value| {
+            let mut cfg = base_config(1883, "c1");
+            cfg["max_messages"] = json!(1);
+            for (k, v) in patch.as_object().unwrap() {
+                if k == "connection" {
+                    cfg["connection"]
+                        .as_object_mut()
+                        .unwrap()
+                        .extend(v.as_object().unwrap().clone());
+                } else {
+                    cfg[k] = v.clone();
+                }
+            }
+            cfg
+        };
+        let cases: Vec<(&str, Value)> = vec![
             ("missing bounds", base_config(1883, "c1")),
-            (
-                "empty topics",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": [],
-                    "max_messages": 1,
-                }),
-            ),
+            ("empty topics", with_bound(json!({ "topics": [] }))),
             (
                 "invalid topic filter (# mid-level)",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/#/temp"],
-                    "max_messages": 1,
-                }),
+                with_bound(json!({ "topics": ["sensors/#/temp"] })),
             ),
             (
                 "invalid topic filter (+ attached)",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/a+"],
-                    "max_messages": 1,
-                }),
+                with_bound(json!({ "topics": ["sensors/a+"] })),
             ),
             (
                 "zero max_messages",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_messages": 0,
-                }),
+                with_bound(json!({ "max_messages": 0 })),
             ),
             (
                 "zero max_duration_secs",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_duration_secs": 0,
-                }),
+                with_bound(json!({ "max_duration_secs": 0 })),
             ),
             (
                 "zero idle_timeout_secs",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "idle_timeout_secs": 0,
-                }),
+                with_bound(json!({ "idle_timeout_secs": 0 })),
             ),
             (
                 "zero max_payload_bytes",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                    "max_payload_bytes": 0,
-                }),
+                with_bound(json!({ "max_payload_bytes": 0 })),
             ),
             (
                 "unknown top-level key (qos not exposed)",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                    "qos": 1,
-                }),
+                with_bound(json!({ "qos": 1 })),
             ),
             (
                 "literal password rejected",
-                json!({
-                    "connection": {
-                        "url": "mqtt://127.0.0.1:1883",
-                        "client_id": "c1",
-                        "password": "literal-password",
-                    },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                }),
+                with_bound(json!({ "connection": { "password": "literal-password" } })),
             ),
             (
                 "${secret:} rejected",
-                json!({
-                    "connection": {
-                        "url": "mqtt://127.0.0.1:1883",
-                        "client_id": "c1",
-                        "password_secret": "${secret:MQTT_PW}",
-                    },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                }),
+                with_bound(json!({ "connection": { "password_secret": "${secret:MQTT_PW}" } })),
             ),
             (
                 "reserved column topic",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                    "schema": [{ "name": "topic", "type": "string" }],
-                }),
+                with_bound(json!({ "schema": [{ "name": "topic", "type": "string" }] })),
             ),
             (
                 "reserved column timestamp",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                    "schema": [{ "name": "timestamp", "type": "timestamp" }],
-                }),
+                with_bound(json!({ "schema": [{ "name": "timestamp", "type": "timestamp" }] })),
             ),
             (
                 "reserved column qos",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                    "schema": [{ "name": "qos", "type": "int64" }],
-                }),
+                with_bound(json!({ "schema": [{ "name": "qos", "type": "int64" }] })),
             ),
             (
                 "duplicate schema column",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                    "schema": [
-                        { "name": "x", "type": "int64" },
-                        { "name": "x", "type": "float64" },
-                    ],
-                }),
+                with_bound(json!({ "schema": [
+                    { "name": "x", "type": "int64" },
+                    { "name": "x", "type": "float64" },
+                ] })),
             ),
-            (
-                "empty schema list",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                    "topics": ["sensors/+"],
-                    "max_messages": 1,
-                    "schema": [],
-                }),
-            ),
+            ("empty schema list", with_bound(json!({ "schema": [] }))),
         ];
 
-        for (label, cfg) in cases {
+        for (label, cfg) in &cases {
             let err = block.validate_config(cfg).unwrap_err();
             assert!(
                 matches!(err, Error::Config(_)),

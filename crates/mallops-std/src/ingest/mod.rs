@@ -139,6 +139,118 @@ pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
     )
 }
 
+/// Parses a strict `YYYY-MM-DD` date string into Arrow `Date32` days since the Unix epoch.
+#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+pub(crate) fn parse_iso_date32(s: &str) -> Option<i32> {
+    use arrow_cast::parse::Parser;
+    let bytes = s.as_bytes();
+    if bytes.len() != 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[0..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    arrow_array::types::Date32Type::parse(s)
+}
+
+#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+fn map_column<'a, T, F>(
+    label: &str,
+    name: &str,
+    optional: bool,
+    rows: &[&'a serde_json::Map<String, serde_json::Value>],
+    expected: &str,
+    mut parse: F,
+) -> Result<Vec<Option<T>>, Error>
+where
+    F: FnMut(&'a serde_json::Value) -> Option<T>,
+{
+    rows.iter()
+        .enumerate()
+        .map(|(i, obj)| match obj.get(name) {
+            None if optional => Ok(None),
+            None => Err(Error::Runtime(format!(
+                "{label}: row {i}: missing column '{name}'"
+            ))),
+            Some(serde_json::Value::Null) => Ok(None),
+            Some(v) => parse(v).map(Some).ok_or_else(|| {
+                Error::Runtime(format!(
+                    "{label}: row {i}, column '{name}': expected {expected}"
+                ))
+            }),
+        })
+        .collect()
+}
+
+/// Builds one typed Arrow column from JSON row objects (`label` prefixes errors; never echoes values).
+#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+pub(crate) fn build_column(
+    col: &Column,
+    optional: bool,
+    rows: &[&serde_json::Map<String, serde_json::Value>],
+    int_parser: fn(&serde_json::Value) -> Option<i64>,
+    label: &str,
+) -> Result<arrow_array::ArrayRef, Error> {
+    use std::sync::Arc;
+
+    use arrow_array::{
+        BooleanArray, Date32Array, Float64Array, Int64Array, StringArray, TimestampMillisecondArray,
+    };
+
+    let n = &col.name;
+    Ok(match col.ty {
+        ColumnType::Bool => Arc::new(BooleanArray::from(map_column(
+            label,
+            n,
+            optional,
+            rows,
+            "bool",
+            serde_json::Value::as_bool,
+        )?)),
+        ColumnType::Int64 => Arc::new(Int64Array::from(map_column(
+            label, n, optional, rows, "int64", int_parser,
+        )?)),
+        ColumnType::Float64 => Arc::new(Float64Array::from(map_column(
+            label,
+            n,
+            optional,
+            rows,
+            "float64",
+            |v| v.as_f64().filter(|f| f.is_finite()),
+        )?)),
+        ColumnType::String => Arc::new(StringArray::from(map_column(
+            label,
+            n,
+            optional,
+            rows,
+            "string",
+            serde_json::Value::as_str,
+        )?)),
+        ColumnType::Date32 => Arc::new(Date32Array::from(map_column(
+            label,
+            n,
+            optional,
+            rows,
+            "date32 (YYYY-MM-DD)",
+            |v| v.as_str().and_then(parse_iso_date32),
+        )?)),
+        ColumnType::Timestamp => Arc::new(
+            TimestampMillisecondArray::from(map_column(
+                label,
+                n,
+                optional,
+                rows,
+                "timestamp (RFC 3339 string)",
+                |v| v.as_str().and_then(parse_rfc3339_ms),
+            )?)
+            .with_timezone("UTC"),
+        ),
+    })
+}
+
 /// Formats milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
 #[cfg(feature = "validate")]
 pub(crate) fn ms_to_rfc3339(ms: i64) -> String {

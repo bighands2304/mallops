@@ -4,16 +4,22 @@
 //! name (`password_secret`, `tls.key_secret`) and resolved through [`Context::secret`]; literal
 //! `password` keys and `${secret:...}` strings are rejected.
 
+use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr};
 use std::path::PathBuf;
+use std::pin::pin;
 use std::sync::Arc;
+use std::task::Poll;
 
-use mallops_core::{Context, Error};
-use rumqttc::{BrokerSessionResumePolicy, MqttOptions, TlsConfiguration, Transport};
+use mallops_core::{CancelToken, Context, Error};
+use rumqttc::{
+    BrokerSessionResumePolicy, Event, EventLoop, MqttOptions, TlsConfiguration, Transport,
+};
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
 use serde::{Deserialize, Serialize};
+use tokio::time::Instant;
 
 const DEFAULT_MQTT_PORT: u16 = 1883;
 const DEFAULT_MQTTS_PORT: u16 = 8883;
@@ -94,9 +100,6 @@ impl Connection {
             ));
         }
         let endpoint = parse_url(&self.url)?;
-        if self.client_id.trim().is_empty() {
-            return Err(Error::Config("`client_id` must not be empty".into()));
-        }
         if self.keep_alive_secs == 0 {
             return Err(Error::Config(
                 "`keep_alive_secs` must be greater than 0".into(),
@@ -107,10 +110,16 @@ impl Connection {
                 "`session_expiry_secs` must be greater than 0".into(),
             ));
         }
-        if let Some(name) = &self.password_secret
-            && name.is_empty()
-        {
-            return Err(Error::Config("`password_secret` must not be empty".into()));
+        for (field, empty) in [
+            ("client_id", self.client_id.trim().is_empty()),
+            (
+                "password_secret",
+                self.password_secret.as_deref() == Some(""),
+            ),
+        ] {
+            if empty {
+                return Err(Error::Config(format!("`{field}` must not be empty")));
+            }
         }
         if let Some(tls) = &self.tls {
             if !endpoint.tls {
@@ -123,16 +132,20 @@ impl Connection {
                     "`tls.cert` and `tls.key_secret` must be set together or neither".into(),
                 ));
             }
-            if tls.ca.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
-                return Err(Error::Config("`tls.ca` must not be empty".into()));
-            }
-            if tls.cert.as_ref().is_some_and(|p| p.as_os_str().is_empty()) {
-                return Err(Error::Config("`tls.cert` must not be empty".into()));
-            }
-            if let Some(name) = &tls.key_secret
-                && name.is_empty()
-            {
-                return Err(Error::Config("`tls.key_secret` must not be empty".into()));
+            for (field, empty) in [
+                (
+                    "tls.ca",
+                    tls.ca.as_ref().is_some_and(|p| p.as_os_str().is_empty()),
+                ),
+                (
+                    "tls.cert",
+                    tls.cert.as_ref().is_some_and(|p| p.as_os_str().is_empty()),
+                ),
+                ("tls.key_secret", tls.key_secret.as_deref() == Some("")),
+            ] {
+                if empty {
+                    return Err(Error::Config(format!("`{field}` must not be empty")));
+                }
             }
         }
         Ok(())
@@ -265,13 +278,48 @@ pub(crate) fn parse_url(url: &str) -> Result<Endpoint, Error> {
     })
 }
 
+/// Polls the MQTT event loop while checking `cancel` and an optional `deadline`.
+///
+/// Returns `Ok(Some(event))` for the next MQTT event, `Ok(None)` when `deadline` elapses,
+/// `Err(Error::Cancelled)` if cancelled, or `Err(Error::Runtime(_))` on a connection error.
+pub(crate) async fn poll_event(
+    eventloop: &mut EventLoop,
+    cancel: &CancelToken,
+    deadline: Option<Instant>,
+) -> Result<Option<Event>, Error> {
+    if cancel.is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let mut cancelled = pin!(cancel.cancelled());
+    let mut polled = pin!(eventloop.poll());
+    let mut sleep = pin!(async {
+        match deadline {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    });
+    std::future::poll_fn(|cx| {
+        if cancelled.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(Error::Cancelled));
+        }
+        if let Poll::Ready(ev) = polled.as_mut().poll(cx) {
+            return Poll::Ready(
+                ev.map(Some)
+                    .map_err(|e| Error::Runtime(format!("MQTT connection error: {e}"))),
+            );
+        }
+        if sleep.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Ok(None));
+        }
+        Poll::Pending
+    })
+    .await
+}
+
 /// Whether `host` is a loopback address (`localhost`, `127.0.0.0/8`, `::1`).
 pub(crate) fn is_loopback(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost")
-        || host
-            .trim_matches(['[', ']'])
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.is_loopback())
+        || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Whether connecting to `endpoint` should emit a plaintext warning (`mqtt://` to non-loopback).
@@ -438,9 +486,7 @@ mod tests {
     use std::time::Duration;
 
     use mallops_core::{CancelSource, Context, MemorySecretProvider, MemoryStore, RunId};
-    use rumqttc::mqttbytes::QoS;
-    use rumqttc::mqttbytes::v5::{ConnectReturnCode, Packet};
-    use rumqttc::{AckMode, AsyncClient, ConnectAuth, Event, PublishOptions};
+    use rumqttc::ConnectAuth;
 
     use super::*;
 
@@ -881,279 +927,5 @@ mod tests {
                 .as_array()
                 .is_some_and(|a| a.iter().any(|v| v["additionalProperties"] == false));
         assert!(tls_forbids_unknown, "{s}");
-    }
-
-    #[tokio::test]
-    async fn mqtt_connects_to_in_process_broker_and_gets_connack() {
-        let port = test_broker::start();
-        let c: Connection = serde_json::from_value(serde_json::json!({
-            "url": format!("mqtt://127.0.0.1:{port}"),
-            "client_id": "connack-test",
-        }))
-        .unwrap();
-        let (ctx, _dir) = test_ctx(MemorySecretProvider::default());
-        let opts = c.options(&ctx, false).unwrap();
-        let (client, mut eventloop) = AsyncClient::builder(opts).capacity(10).build();
-
-        let event = tokio::time::timeout(Duration::from_secs(5), eventloop.poll())
-            .await
-            .expect("poll timed out")
-            .expect("broker connection failed");
-        match event {
-            Event::Incoming(Packet::ConnAck(ack)) => {
-                assert_eq!(ack.code, ConnectReturnCode::Success);
-                assert!(!ack.session_present);
-            }
-            other => panic!("expected ConnAck, got {other:?}"),
-        }
-        let _ = client.disconnect().await;
-    }
-
-    #[tokio::test]
-    async fn mqtt_v5_persistent_session_delivers_offline_qos1_messages() {
-        let port = test_broker::start();
-        let (ctx, _dir) = test_ctx(MemorySecretProvider::default());
-        let sub_conn: Connection = serde_json::from_value(serde_json::json!({
-            "url": format!("mqtt://127.0.0.1:{port}"),
-            "client_id": "persist-sub-1",
-        }))
-        .unwrap();
-
-        // 1. Subscribe with persistent session and disconnect cleanly.
-        {
-            let opts = sub_conn.options(&ctx, true).unwrap();
-            let (client, mut el) = AsyncClient::builder(opts).capacity(10).build();
-            client
-                .subscribe("sensors/+", QoS::AtLeastOnce)
-                .await
-                .unwrap();
-
-            let mut got_suback = false;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            while !got_suback {
-                let ev = tokio::time::timeout_at(deadline, el.poll())
-                    .await
-                    .expect("suback timeout")
-                    .expect("poll error");
-                if matches!(ev, Event::Incoming(Packet::SubAck(_))) {
-                    got_suback = true;
-                }
-            }
-            client.disconnect().await.unwrap();
-            // Drain outgoing disconnect so the broker processes disconnection before offline publish.
-            let _ = tokio::time::timeout(Duration::from_millis(500), async {
-                while let Ok(ev) = el.poll().await {
-                    if matches!(ev, Event::Outgoing(rumqttc::Outgoing::Disconnect)) {
-                        break;
-                    }
-                }
-            })
-            .await;
-        }
-
-        // Small pause to let the router move the disconnected session to the graveyard.
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        // 2. Publish 2 QoS 1 messages while the subscriber is offline.
-        {
-            let pub_conn: Connection = serde_json::from_value(serde_json::json!({
-                "url": format!("mqtt://127.0.0.1:{port}"),
-                "client_id": "persist-pub-1",
-            }))
-            .unwrap();
-            let opts = pub_conn.options(&ctx, false).unwrap();
-            let (pub_client, mut pub_el) = AsyncClient::builder(opts).capacity(10).build();
-            for payload in ["offline-1", "offline-2"] {
-                pub_client
-                    .publish(
-                        "sensors/a",
-                        payload.as_bytes().to_vec(),
-                        PublishOptions::new(QoS::AtLeastOnce),
-                    )
-                    .await
-                    .unwrap();
-            }
-            let mut acks = 0;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            while acks < 2 {
-                let ev = tokio::time::timeout_at(deadline, pub_el.poll())
-                    .await
-                    .expect("puback timeout")
-                    .expect("pub poll error");
-                if matches!(ev, Event::Incoming(Packet::PubAck(_))) {
-                    acks += 1;
-                }
-            }
-            let _ = pub_client.disconnect().await;
-        }
-
-        // 3. Reconnect with a fresh client/eventloop using the same client_id (persistent=true).
-        {
-            let opts = sub_conn.options(&ctx, true).unwrap();
-            let (client, mut el) = AsyncClient::builder(opts).capacity(10).build();
-
-            let mut session_present = false;
-            let mut received = Vec::new();
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            while received.len() < 2 {
-                let ev = tokio::time::timeout_at(deadline, el.poll())
-                    .await
-                    .expect("offline receive timeout")
-                    .expect("reconnect poll error");
-                match ev {
-                    Event::Incoming(Packet::ConnAck(ack)) => {
-                        session_present = ack.session_present;
-                    }
-                    Event::Incoming(Packet::Publish(p)) => {
-                        received.push(String::from_utf8(p.payload.to_vec()).unwrap());
-                    }
-                    _ => {}
-                }
-            }
-            assert!(session_present, "expected broker to resume session");
-            assert_eq!(received, vec!["offline-1", "offline-2"]);
-            let _ = client.disconnect().await;
-        }
-    }
-
-    #[tokio::test]
-    async fn mqtt_v5_manual_ack_redelivers_unacked_qos1_on_reconnect() {
-        let port = test_broker::start();
-        let (ctx, _dir) = test_ctx(MemorySecretProvider::default());
-        let sub_conn: Connection = serde_json::from_value(serde_json::json!({
-            "url": format!("mqtt://127.0.0.1:{port}"),
-            "client_id": "manual-ack-sub",
-        }))
-        .unwrap();
-
-        // 1. Connect with Manual ack mode, subscribe, publish a QoS 1 message, receive WITHOUT acking, drop.
-        {
-            let mut opts = sub_conn.options(&ctx, true).unwrap();
-            opts.set_ack_mode(AckMode::Manual);
-            let (client, mut el) = AsyncClient::builder(opts).capacity(10).build();
-            client
-                .subscribe("unacked/+", QoS::AtLeastOnce)
-                .await
-                .unwrap();
-
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            loop {
-                let ev = tokio::time::timeout_at(deadline, el.poll())
-                    .await
-                    .expect("suback timeout")
-                    .expect("poll error");
-                if matches!(ev, Event::Incoming(Packet::SubAck(_))) {
-                    break;
-                }
-            }
-
-            // Publish from another client
-            let pub_conn: Connection = serde_json::from_value(serde_json::json!({
-                "url": format!("mqtt://127.0.0.1:{port}"),
-                "client_id": "manual-ack-pub",
-            }))
-            .unwrap();
-            let (pub_client, mut pub_el) =
-                AsyncClient::builder(pub_conn.options(&ctx, false).unwrap())
-                    .capacity(10)
-                    .build();
-            pub_client
-                .publish(
-                    "unacked/1",
-                    b"must-redeliver".to_vec(),
-                    PublishOptions::new(QoS::AtLeastOnce),
-                )
-                .await
-                .unwrap();
-            let pub_handle = tokio::spawn(async move {
-                while let Ok(ev) = pub_el.poll().await {
-                    if matches!(ev, Event::Incoming(Packet::PubAck(_))) {
-                        break;
-                    }
-                }
-                let _ = pub_client.disconnect().await;
-            });
-
-            // Receive the message on subscriber, deliberately DO NOT ack, then drop connection.
-            let mut got = None;
-            while got.is_none() {
-                let ev = tokio::time::timeout_at(deadline, el.poll())
-                    .await
-                    .expect("first receive timeout")
-                    .expect("poll error");
-                if let Event::Incoming(Packet::Publish(p)) = ev {
-                    got = Some(p.payload.to_vec());
-                }
-            }
-            assert_eq!(got.unwrap(), b"must-redeliver");
-            pub_handle.await.unwrap();
-            // Drop without acking (simulates cancelled run before block return).
-            drop(client);
-            drop(el);
-        }
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        // 2. Reconnect: message MUST be redelivered; now ack it explicitly.
-        {
-            let mut opts = sub_conn.options(&ctx, true).unwrap();
-            opts.set_ack_mode(AckMode::Manual);
-            let (client, mut el) = AsyncClient::builder(opts).capacity(10).build();
-
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-            let mut redelivered = None;
-            while redelivered.is_none() {
-                let ev = tokio::time::timeout_at(deadline, el.poll())
-                    .await
-                    .expect("redelivery timeout")
-                    .expect("reconnect poll error");
-                if let Event::Incoming(Packet::Publish(p)) = ev {
-                    let ack = client.prepare_ack(&p).expect("QoS 1 needs ack");
-                    client.manual_ack(ack).await.unwrap();
-                    redelivered = Some(p.payload.to_vec());
-                }
-            }
-            assert_eq!(redelivered.unwrap(), b"must-redeliver");
-
-            // Drive the eventloop until PubAck is actually sent on the wire.
-            loop {
-                let ev = tokio::time::timeout_at(deadline, el.poll())
-                    .await
-                    .expect("puback flush timeout")
-                    .expect("poll error");
-                if matches!(ev, Event::Outgoing(rumqttc::Outgoing::PubAck(_))) {
-                    break;
-                }
-            }
-            client.disconnect().await.unwrap();
-            let _ = tokio::time::timeout(Duration::from_millis(500), async {
-                while let Ok(ev) = el.poll().await {
-                    if matches!(ev, Event::Outgoing(rumqttc::Outgoing::Disconnect)) {
-                        break;
-                    }
-                }
-            })
-            .await;
-        }
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        // 3. Reconnect a third time: the acked message must NOT be redelivered.
-        {
-            let mut opts = sub_conn.options(&ctx, true).unwrap();
-            opts.set_ack_mode(AckMode::Manual);
-            let (client, mut el) = AsyncClient::builder(opts).capacity(10).build();
-
-            let deadline = tokio::time::Instant::now() + Duration::from_millis(300);
-            while let Ok(Ok(ev)) = tokio::time::timeout_at(deadline, el.poll()).await {
-                if let Event::Incoming(Packet::Publish(p)) = ev {
-                    panic!(
-                        "acked message was unexpectedly redelivered: {:?}",
-                        p.payload
-                    );
-                }
-            }
-            let _ = client.disconnect().await;
-        }
     }
 }

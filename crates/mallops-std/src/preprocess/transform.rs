@@ -8,12 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_array::types::Date32Type;
-use arrow_array::{
-    ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray,
-    TimestampMillisecondArray,
-};
-use arrow_cast::parse::Parser;
+use arrow_array::RecordBatch;
 use arrow_schema::Field;
 use mallops_core::Error;
 use serde::{Deserialize, Serialize};
@@ -21,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use super::calendar::CalendarStep;
 use super::series::{DiffStep, LagStep, WindowStep};
 use super::steps::{self, json_as_exact_i64};
-use crate::ingest::{Column, ColumnType, parse_rfc3339_ms};
+use crate::ingest::{Column, build_column};
 
 /// File name of the payload of a `transform` artifact.
 pub const TRANSFORM_FILE: &str = "transform.json";
@@ -164,7 +159,7 @@ impl FittedTransform {
             if is_target && !has_target {
                 continue;
             }
-            let array = build_column(col, is_target, &objs)?;
+            let array = build_column(col, is_target, &objs, json_as_exact_i64, "apply_json")?;
             fields.push(Field::new(&col.name, col.ty.data_type(), true));
             arrays.push(array);
         }
@@ -261,109 +256,18 @@ impl FittedTransform {
     }
 }
 
-fn map_column<'a, T, F>(
-    name: &str,
-    optional: bool,
-    rows: &[&'a serde_json::Map<String, serde_json::Value>],
-    expected: &str,
-    mut parse: F,
-) -> Result<Vec<Option<T>>, Error>
-where
-    F: FnMut(&'a serde_json::Value) -> Option<T>,
-{
-    rows.iter()
-        .enumerate()
-        .map(|(i, obj)| match obj.get(name) {
-            None if optional => Ok(None),
-            None => Err(Error::Runtime(format!(
-                "apply_json: row {i}: missing column '{name}'"
-            ))),
-            Some(serde_json::Value::Null) => Ok(None),
-            Some(v) => parse(v).map(Some).ok_or_else(|| {
-                Error::Runtime(format!(
-                    "apply_json: row {i}, column '{name}': expected {expected}"
-                ))
-            }),
-        })
-        .collect()
-}
-
-fn build_column(
-    col: &Column,
-    optional: bool,
-    rows: &[&serde_json::Map<String, serde_json::Value>],
-) -> Result<ArrayRef, Error> {
-    let n = &col.name;
-    Ok(match col.ty {
-        ColumnType::Bool => Arc::new(BooleanArray::from(map_column(
-            n,
-            optional,
-            rows,
-            "bool",
-            serde_json::Value::as_bool,
-        )?)),
-        ColumnType::Int64 => Arc::new(Int64Array::from(map_column(
-            n,
-            optional,
-            rows,
-            "int64",
-            json_as_exact_i64,
-        )?)),
-        ColumnType::Float64 => Arc::new(Float64Array::from(map_column(
-            n,
-            optional,
-            rows,
-            "float64",
-            |v| v.as_f64().filter(|f| f.is_finite()),
-        )?)),
-        ColumnType::String => Arc::new(StringArray::from(map_column(
-            n,
-            optional,
-            rows,
-            "string",
-            serde_json::Value::as_str,
-        )?)),
-        ColumnType::Date32 => Arc::new(Date32Array::from(map_column(
-            n,
-            optional,
-            rows,
-            "date32 (YYYY-MM-DD)",
-            |v| v.as_str().and_then(parse_iso_date32),
-        )?)),
-        ColumnType::Timestamp => Arc::new(
-            TimestampMillisecondArray::from(map_column(
-                n,
-                optional,
-                rows,
-                "timestamp (RFC 3339 string)",
-                |v| v.as_str().and_then(parse_rfc3339_ms),
-            )?)
-            .with_timezone("UTC"),
-        ),
-    })
-}
-
-fn parse_iso_date32(s: &str) -> Option<i32> {
-    let bytes = s.as_bytes();
-    if bytes.len() != 10
-        || bytes[4] != b'-'
-        || bytes[7] != b'-'
-        || !bytes[0..4].iter().all(u8::is_ascii_digit)
-        || !bytes[5..7].iter().all(u8::is_ascii_digit)
-        || !bytes[8..10].iter().all(u8::is_ascii_digit)
-    {
-        return None;
-    }
-    Date32Type::parse(s)
-}
-
 #[cfg(test)]
 mod tests {
     use arrow_array::cast::AsArray;
     use arrow_array::types::{Date32Type, Float64Type, Int64Type};
+    use arrow_array::{
+        ArrayRef, BooleanArray, Date32Array, Float64Array, Int64Array, StringArray,
+        TimestampMillisecondArray,
+    };
     use serde_json::json;
 
     use super::*;
+    use crate::ingest::{ColumnType, parse_iso_date32};
 
     fn sample_transform() -> FittedTransform {
         FittedTransform::new(

@@ -204,6 +204,150 @@ expression: pretty(&schema)
         }
       ]
     },
+    "MqttConfig": {
+      "additionalProperties": false,
+      "description": "MQTT 5 serving settings (`serve.mqtt`, required when `serve.transport` is `mqtt`).",
+      "properties": {
+        "connection": {
+          "$ref": "#/$defs/MqttConnection",
+          "description": "MQTT 5 broker connection settings."
+        },
+        "drift_topic": {
+          "default": null,
+          "description": "Optional MQTT topic for online input drift events.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "error_topic": {
+          "default": null,
+          "description": "Optional MQTT topic or template for failed requests; when omitted, defaults to `<response_topic>/error`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "qos": {
+          "default": 1,
+          "description": "MQTT QoS level for outbound predictions and errors: `0` (at-most-once) or `1` (at-least-once, default `1`).",
+          "format": "uint8",
+          "maximum": 1,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "request_topic": {
+          "description": "MQTT topic filter subscribed for inference requests.",
+          "type": "string"
+        },
+        "response_topic": {
+          "default": null,
+          "description": "Optional MQTT response topic or template; when omitted, each request must carry an MQTT 5 response topic.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "connection",
+        "request_topic"
+      ],
+      "type": "object"
+    },
+    "MqttConnection": {
+      "additionalProperties": false,
+      "description": "Shared MQTT 5 broker connection settings (`with:` fields of MQTT blocks and `serve.mqtt`).",
+      "properties": {
+        "client_id": {
+          "description": "Fixed MQTT client identifier (required, non-empty; persistent sessions rely on it).",
+          "type": "string"
+        },
+        "keep_alive_secs": {
+          "default": 30,
+          "description": "Keep-alive ping interval in seconds (default 30; must be > 0).",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "password_secret": {
+          "default": null,
+          "description": "Name of the secret holding the MQTT password, resolved through `ctx.secret()`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_expiry_secs": {
+          "default": 86400,
+          "description": "MQTT 5 session expiry interval in seconds for persistent sessions (default 86400; must be > 0).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tls": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MqttTls"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "Optional TLS settings (`mqtts://` only)."
+        },
+        "url": {
+          "description": "Broker URL: `mqtt://host[:1883]` or `mqtts://host[:8883]`.",
+          "type": "string"
+        },
+        "username": {
+          "default": null,
+          "description": "Optional MQTT username.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "url",
+        "client_id"
+      ],
+      "type": "object"
+    },
+    "MqttTls": {
+      "additionalProperties": false,
+      "description": "Optional TLS settings for an `mqtts://` connection.",
+      "properties": {
+        "ca": {
+          "default": null,
+          "description": "Path to a PEM CA certificate bundle; when omitted, platform root certificates are used.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cert": {
+          "default": null,
+          "description": "Path to a PEM client certificate chain for mTLS (requires `key_secret`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "key_secret": {
+          "default": null,
+          "description": "Name of the secret holding the PEM client private key for mTLS (requires `cert`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "RegisterConfig": {
       "additionalProperties": false,
       "description": "Registration of the `serve.package` package in the model registry after a successful run.",
@@ -226,6 +370,18 @@ expression: pretty(&schema)
           "default": "127.0.0.1",
           "description": "Bind host (default `127.0.0.1`).",
           "type": "string"
+        },
+        "mqtt": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/MqttConfig"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "MQTT 5 serving settings (required when `transport` is `mqtt`)."
         },
         "package": {
           "description": "Package reference, `<block>.<output>`.",
@@ -292,6 +448,11 @@ expression: pretty(&schema)
         {
           "const": "grpc",
           "description": "gRPC (`mallops.v1.Predictor/Predict`) with the standard `grpc.health.v1.Health` service.",
+          "type": "string"
+        },
+        {
+          "const": "mqtt",
+          "description": "MQTT 5 request/response serving (`serve.mqtt`).",
           "type": "string"
         }
       ]

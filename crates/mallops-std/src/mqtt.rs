@@ -1,82 +1,33 @@
-//! Shared MQTT 5 connection configuration, validation, TLS setup and test broker (#36, ADR-0009 D4).
+//! Shared MQTT 5 connection validation, TLS setup, session helpers and test broker (#36, #37, ADR-0009 D4).
 //!
-//! Used by `std/ingest.mqtt` and `std/storage.mqtt` (behind `_mqtt`). Secrets are referenced by
-//! name (`password_secret`, `tls.key_secret`) and resolved through [`Context::secret`]; literal
-//! `password` keys and `${secret:...}` strings are rejected.
+//! Used by `std/ingest.mqtt`, `std/storage.mqtt` and the `serve-mqtt` transport (behind `_mqtt`).
+//! Secrets are referenced by name (`password_secret`, `tls.key_secret`) and resolved through
+//! [`SecretProvider`]; literal `password` keys and `${secret:...}` strings are rejected.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr};
-use std::path::PathBuf;
 use std::pin::pin;
 use std::sync::Arc;
 use std::task::Poll;
 
-use mallops_core::{CancelToken, Context, Error};
+pub(crate) use mallops_core::config::{MqttConnection as Connection, MqttTls as TlsConfig};
+use mallops_core::{CancelToken, Error, SecretProvider};
 use rumqttc::{
     BrokerSessionResumePolicy, Event, EventLoop, MqttOptions, TlsConfiguration, Transport,
+};
+#[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
+use rumqttc::{
+    PersistedAckMode, PersistedSession, SessionStore, SessionStoreError, SessionStoreKey,
 };
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
-use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 const DEFAULT_MQTT_PORT: u16 = 1883;
 const DEFAULT_MQTTS_PORT: u16 = 8883;
-const DEFAULT_KEEP_ALIVE_SECS: u16 = 30;
-const DEFAULT_SESSION_EXPIRY_SECS: u32 = 86_400; // 1 day
 
-const fn default_keep_alive_secs() -> u16 {
-    DEFAULT_KEEP_ALIVE_SECS
-}
-
-const fn default_session_expiry_secs() -> u32 {
-    DEFAULT_SESSION_EXPIRY_SECS
-}
-
-/// Shared MQTT 5 broker connection settings (`with:` fields of MQTT blocks).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub(crate) struct Connection {
-    /// Broker URL: `mqtt://host[:1883]` or `mqtts://host[:8883]`.
-    pub(crate) url: String,
-    /// Fixed MQTT client identifier (required, non-empty; persistent sessions rely on it).
-    pub(crate) client_id: String,
-    /// Keep-alive ping interval in seconds (default 30; must be > 0).
-    #[serde(default = "default_keep_alive_secs")]
-    pub(crate) keep_alive_secs: u16,
-    /// MQTT 5 session expiry interval in seconds for persistent sessions (default 86400; must be > 0).
-    #[serde(default = "default_session_expiry_secs")]
-    pub(crate) session_expiry_secs: u32,
-    /// Optional MQTT username.
-    #[serde(default)]
-    pub(crate) username: Option<String>,
-    /// Name of the secret holding the MQTT password, resolved through `ctx.secret()`.
-    #[serde(default)]
-    pub(crate) password_secret: Option<String>,
-    /// Optional TLS settings (`mqtts://` only).
-    #[serde(default)]
-    pub(crate) tls: Option<TlsConfig>,
-}
-
-/// Optional TLS settings for an `mqtts://` connection.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
-#[serde(deny_unknown_fields)]
-pub(crate) struct TlsConfig {
-    /// Path to a PEM CA certificate bundle; when omitted, platform root certificates are used.
-    #[serde(default)]
-    pub(crate) ca: Option<PathBuf>,
-    /// Path to a PEM client certificate chain for mTLS (requires `key_secret`).
-    #[serde(default)]
-    pub(crate) cert: Option<PathBuf>,
-    /// Name of the secret holding the PEM client private key for mTLS (requires `cert`).
-    #[serde(default)]
-    pub(crate) key_secret: Option<String>,
-}
-
-/// Validated broker endpoint parsed from [`Connection::url`].
+/// Validated broker endpoint parsed from `Connection::url`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Endpoint {
     pub(crate) tls: bool,
@@ -84,7 +35,8 @@ pub(crate) struct Endpoint {
     pub(crate) port: u16,
 }
 
-impl Connection {
+/// Validation and `rumqttc` option building for [`Connection`].
+pub(crate) trait ConnectionExt {
     /// Static validation of the connection settings; performs no network or filesystem I/O and
     /// does not resolve secrets.
     ///
@@ -93,7 +45,33 @@ impl Connection {
     /// [`Error::Config`] if any field is invalid, `${secret:...}` appears in the configuration,
     /// `tls` is configured with plaintext `mqtt://`, or `tls.cert` and `tls.key_secret` are not
     /// paired. Error messages never echo `url`.
-    pub(crate) fn validate(&self) -> Result<(), Error> {
+    fn validate(&self) -> Result<(), Error>;
+
+    /// Builds MQTT 5 [`MqttOptions`] from this connection, resolving secrets via `secrets` and
+    /// loading TLS material when using `mqtts://`.
+    ///
+    /// When `persistent` is `true`, sets `clean_start(false)`, `session_expiry_interval` to
+    /// `session_expiry_secs`, and [`BrokerSessionResumePolicy::AllowBrokerOnly`] so a fresh
+    /// pipeline run can resume the broker-retained session. When `persistent` is `false`, starts
+    /// a clean session with no broker-side session retention.
+    ///
+    /// Emits one `tracing::warn!` when connecting over plaintext `mqtt://` to a non-loopback host.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if validation fails or TLS material cannot be read/parsed;
+    /// [`Error::Secret`] if a referenced secret cannot be resolved. Secret values never appear in
+    /// errors or logs.
+    #[cfg_attr(
+        not(any(feature = "ingest-mqtt", feature = "storage-mqtt")),
+        allow(dead_code)
+    )] // 37b removes this
+    fn options(&self, secrets: &dyn SecretProvider, persistent: bool)
+    -> Result<MqttOptions, Error>;
+}
+
+impl ConnectionExt for Connection {
+    fn validate(&self) -> Result<(), Error> {
         if crate::has_secret_ref(self) {
             return Err(Error::Config(
                 "`${secret:...}` is not supported in MQTT config; use `password_secret` / `tls.key_secret` with the secret name".into(),
@@ -151,22 +129,11 @@ impl Connection {
         Ok(())
     }
 
-    /// Builds MQTT 5 [`MqttOptions`] from this connection, resolving secrets via `ctx` and
-    /// loading TLS material when using `mqtts://`.
-    ///
-    /// When `persistent` is `true`, sets `clean_start(false)`, `session_expiry_interval` to
-    /// `session_expiry_secs`, and [`BrokerSessionResumePolicy::AllowBrokerOnly`] so a fresh
-    /// pipeline run can resume the broker-retained session. When `persistent` is `false`, starts
-    /// a clean session with no broker-side session retention.
-    ///
-    /// Emits one `tracing::warn!` when connecting over plaintext `mqtt://` to a non-loopback host.
-    ///
-    /// # Errors
-    ///
-    /// [`Error::Config`] if validation fails or TLS material cannot be read/parsed;
-    /// [`Error::Secret`] if a referenced secret cannot be resolved. Secret values never appear in
-    /// errors or logs.
-    pub(crate) fn options(&self, ctx: &Context, persistent: bool) -> Result<MqttOptions, Error> {
+    fn options(
+        &self,
+        secrets: &dyn SecretProvider,
+        persistent: bool,
+    ) -> Result<MqttOptions, Error> {
         self.validate()?;
         let endpoint = parse_url(&self.url)?;
 
@@ -195,21 +162,21 @@ impl Connection {
 
         match (&self.username, &self.password_secret) {
             (Some(user), Some(secret_name)) => {
-                let password = ctx.secret(secret_name)?;
+                let password = secrets.get(secret_name)?;
                 opts.set_credentials(user.clone(), password.expose().as_bytes().to_vec());
             }
             (Some(user), None) => {
                 opts.set_username(user.clone());
             }
             (None, Some(secret_name)) => {
-                let password = ctx.secret(secret_name)?;
+                let password = secrets.get(secret_name)?;
                 opts.set_password(password.expose().as_bytes().to_vec());
             }
             (None, None) => {}
         }
 
         if endpoint.tls {
-            let tls_cfg = build_tls(self.tls.as_ref(), ctx)?;
+            let tls_cfg = build_tls(self.tls.as_ref(), secrets)?;
             opts.set_transport(Transport::tls_with_config(tls_cfg));
         }
 
@@ -282,6 +249,10 @@ pub(crate) fn parse_url(url: &str) -> Result<Endpoint, Error> {
 ///
 /// Returns `Ok(Some(event))` for the next MQTT event, `Ok(None)` when `deadline` elapses,
 /// `Err(Error::Cancelled)` if cancelled, or `Err(Error::Runtime(_))` on a connection error.
+#[cfg_attr(
+    not(any(feature = "ingest-mqtt", feature = "storage-mqtt")),
+    allow(dead_code)
+)] // 37b removes this
 pub(crate) async fn poll_event(
     eventloop: &mut EventLoop,
     cancel: &CancelToken,
@@ -327,8 +298,83 @@ pub(crate) fn warns_plaintext(endpoint: &Endpoint) -> bool {
     !endpoint.tls && !is_loopback(&endpoint.host)
 }
 
+/// MQTT 5 topic filter matching (including `$share/<group>/<filter>` shared subscriptions).
+#[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
+#[cfg_attr(not(feature = "ingest-mqtt"), allow(dead_code))] // 37b removes this
+pub(crate) fn topic_matches_filter(topic: &str, raw_filter: &str) -> bool {
+    let filter = raw_filter
+        .strip_prefix("$share/")
+        .and_then(|rest| rest.split_once('/'))
+        .map_or(raw_filter, |(_, f)| f);
+    if topic.starts_with('$') && (filter.starts_with('+') || filter.starts_with('#')) {
+        return false;
+    }
+    let mut topic_levels = topic.split('/');
+    let mut filter_levels = filter.split('/');
+    loop {
+        match (filter_levels.next(), topic_levels.next()) {
+            (Some("#"), _) => return true,
+            (Some("+"), Some(_)) => {}
+            (Some(fl), Some(tl)) if fl == tl => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
+/// Stateless [`SessionStore`] for persistent sessions with manual QoS 1 acknowledgements.
+///
+/// `rumqttc-v5-next` rejects outbound `SUBSCRIBE` packets under `AllowBrokerOnly` when no local
+/// checkpoint exists (to prevent packet-ID collisions with in-flight outbound publishes). An empty
+/// checkpoint is safe for subscriber-only clients (`std/ingest.mqtt`) and also with outbound
+/// QoS 0/1 publishes (`serve-mqtt`), though not with outbound QoS 2 (which needs persisted
+/// packet-ID state across reconnects).
+#[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
+#[cfg_attr(not(feature = "ingest-mqtt"), allow(dead_code))] // 37b removes this
+#[derive(Debug)]
+pub(crate) struct SubscriberSessionStore(pub(crate) Option<u32>);
+
+#[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
+#[cfg_attr(not(feature = "ingest-mqtt"), allow(dead_code))] // 37b removes this
+type SessionFuture<'a, T> =
+    std::pin::Pin<Box<dyn Future<Output = Result<T, SessionStoreError>> + Send + 'a>>;
+
+#[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
+impl SessionStore for SubscriberSessionStore {
+    fn load<'a>(&'a self, key: &'a SessionStoreKey) -> SessionFuture<'a, Option<PersistedSession>> {
+        let session = PersistedSession {
+            format_version: 1,
+            client_id: key.client_id().to_owned(),
+            clean_start: false,
+            session_expiry_interval: self.0,
+            outgoing_inflight_upper_limit: None,
+            ack_mode: PersistedAckMode::Manual,
+            last_pkid: 0,
+            last_puback: 0,
+            replay: Vec::new(),
+            incoming_qos2: Vec::new(),
+        };
+        Box::pin(async move { Ok(Some(session)) })
+    }
+
+    fn save<'a>(
+        &'a self,
+        _key: &'a SessionStoreKey,
+        _session: &'a PersistedSession,
+    ) -> SessionFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn clear<'a>(&'a self, _key: &'a SessionStoreKey) -> SessionFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// Builds the rustls [`TlsConfiguration`] (ring provider) from optional `tls` settings.
-fn build_tls(tls: Option<&TlsConfig>, ctx: &Context) -> Result<TlsConfiguration, Error> {
+fn build_tls(
+    tls: Option<&TlsConfig>,
+    secrets: &dyn SecretProvider,
+) -> Result<TlsConfiguration, Error> {
     crate::install_tls();
 
     let client_auth = match tls.and_then(|t| t.cert.as_ref().zip(t.key_secret.as_ref())) {
@@ -340,7 +386,7 @@ fn build_tls(tls: Option<&TlsConfig>, ctx: &Context) -> Result<TlsConfiguration,
                 ))
             })?;
             let certs = parse_certs(&cert_pem, "tls.cert")?;
-            let key_secret_val = ctx.secret(key_secret)?;
+            let key_secret_val = secrets.get(key_secret)?;
             let key = parse_private_key(key_secret_val.expose().as_bytes())?;
             Some((certs, key))
         }
@@ -410,8 +456,12 @@ fn parse_private_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, Error> {
 }
 
 /// In-process `rumqttd` MQTT 5 broker for unit tests (shared by `mqtt`, `ingest.mqtt`,
-/// `storage.mqtt`).
+/// `storage.mqtt`, `serve-mqtt`).
 #[cfg(test)]
+#[cfg_attr(
+    not(any(feature = "ingest-mqtt", feature = "storage-mqtt")),
+    allow(dead_code)
+)] // 37b removes this
 pub(crate) mod test_broker {
     use std::collections::HashMap;
     use std::net::{SocketAddr, TcpListener, TcpStream};

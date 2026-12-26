@@ -2,7 +2,6 @@
 //! `dataset` (#36, ADR-0009 D1).
 
 use std::collections::HashSet;
-use std::future::Future;
 use std::num::NonZeroU64;
 use std::path::Path;
 use std::sync::Arc;
@@ -19,7 +18,6 @@ use rumqttc::mqttbytes::QoS;
 use rumqttc::mqttbytes::v5::{Packet, Publish, RetainForwardRule, SubscribeReasonCode};
 use rumqttc::{
     AckMode, AsyncClient, Event, EventLoop, IncomingPacketSizeLimit, ManualAck, Outgoing,
-    PersistedAckMode, PersistedSession, SessionStore, SessionStoreError, SessionStoreKey,
     SubscribeFilterInput, ValidatedTopicFilter,
 };
 use serde::Deserialize;
@@ -29,7 +27,9 @@ use super::{
     Column, ColumnType, DATA_FILE, OUTPUT, blocking, build_column, dataset_outcome, dataset_port,
     parse_config, write_parquet,
 };
-use crate::mqtt::{Connection, poll_event};
+use crate::mqtt::{
+    Connection, ConnectionExt as _, SubscriberSessionStore, poll_event, topic_matches_filter,
+};
 
 const DEFAULT_MAX_PAYLOAD_BYTES: NonZeroU64 = NonZeroU64::MIN.saturating_add(1024 * 1024 - 1); // 1 MiB
 const MIN_DECODER_PACKET_LIMIT: u64 = 4 * 1024 * 1024; // 4 MiB so oversized payloads are classified cleanly
@@ -252,28 +252,6 @@ impl RowBuffer {
     }
 }
 
-/// MQTT 5 topic filter matching (including `$share/<group>/<filter>` shared subscriptions).
-fn topic_matches_filter(topic: &str, raw_filter: &str) -> bool {
-    let filter = raw_filter
-        .strip_prefix("$share/")
-        .and_then(|rest| rest.split_once('/'))
-        .map_or(raw_filter, |(_, f)| f);
-    if topic.starts_with('$') && (filter.starts_with('+') || filter.starts_with('#')) {
-        return false;
-    }
-    let mut topic_levels = topic.split('/');
-    let mut filter_levels = filter.split('/');
-    loop {
-        match (filter_levels.next(), topic_levels.next()) {
-            (Some("#"), _) => return true,
-            (Some("+"), Some(_)) => {}
-            (Some(fl), Some(tl)) if fl == tl => {}
-            (None, None) => return true,
-            _ => return false,
-        }
-    }
-}
-
 fn now_utc_ms() -> i64 {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -355,48 +333,6 @@ async fn flush_acks_and_disconnect(
                 break;
             }
         }
-    }
-}
-
-/// Stateless [`SessionStore`] for subscriber-only QoS 1 persistent sessions.
-///
-/// `rumqttc-v5-next` rejects outbound `SUBSCRIBE` packets under `AllowBrokerOnly` when no local
-/// checkpoint exists (to prevent packet-ID collisions with in-flight outbound QoS 1/2 publishes).
-/// `std/ingest.mqtt` never publishes, so an empty checkpoint is exact and lets resumed runs
-/// subscribe to updated `topics` filters cleanly.
-#[derive(Debug)]
-struct SubscriberSessionStore(Option<u32>);
-
-type SessionFuture<'a, T> =
-    std::pin::Pin<Box<dyn Future<Output = Result<T, SessionStoreError>> + Send + 'a>>;
-
-impl SessionStore for SubscriberSessionStore {
-    fn load<'a>(&'a self, key: &'a SessionStoreKey) -> SessionFuture<'a, Option<PersistedSession>> {
-        let session = PersistedSession {
-            format_version: 1,
-            client_id: key.client_id().to_owned(),
-            clean_start: false,
-            session_expiry_interval: self.0,
-            outgoing_inflight_upper_limit: None,
-            ack_mode: PersistedAckMode::Manual,
-            last_pkid: 0,
-            last_puback: 0,
-            replay: Vec::new(),
-            incoming_qos2: Vec::new(),
-        };
-        Box::pin(async move { Ok(Some(session)) })
-    }
-
-    fn save<'a>(
-        &'a self,
-        _key: &'a SessionStoreKey,
-        _session: &'a PersistedSession,
-    ) -> SessionFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
-    }
-
-    fn clear<'a>(&'a self, _key: &'a SessionStoreKey) -> SessionFuture<'a, ()> {
-        Box::pin(async { Ok(()) })
     }
 }
 

@@ -66,6 +66,10 @@ use axum::routing::{get, post};
 use axum::{Extension, Router};
 #[cfg(feature = "preprocess-tabular")]
 use mallops_core::Manifest;
+#[cfg(feature = "serve-mqtt")]
+use mallops_core::SecretProvider;
+#[cfg(feature = "serve-mqtt")]
+use mallops_core::config::MqttConfig;
 use mallops_core::{ArtifactId, ArtifactStore, Error, Secret};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -74,6 +78,8 @@ use tokio::time::Instant as TokioInstant;
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
 use crate::Package;
+#[cfg(feature = "serve-mqtt")]
+use crate::mqtt::ConnectionExt as _;
 use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry};
 
 mod drift;
@@ -530,6 +536,31 @@ impl Server {
         };
         drained.await;
         res
+    }
+
+    /// Like [`Server::run`], over MQTT 5: subscribes to `config.request_topic`, runs inference,
+    /// and publishes predictions, errors, and optional drift events (ADR-0009 D3).
+    ///
+    /// When `metrics` is `Some`, also serves `GET /metrics` and `GET /monitor` over HTTP on that
+    /// listener (same Bearer token as `/predict`, same shutdown).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if `config` is invalid, [`Error::Secret`] if a configured secret cannot
+    /// be resolved, or [`Error::Runtime`] on broker or transport failure.
+    #[cfg(feature = "serve-mqtt")]
+    pub async fn run_mqtt(
+        self,
+        config: &MqttConfig,
+        secrets: &dyn SecretProvider,
+        metrics: Option<tokio::net::TcpListener>,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), Error> {
+        let _ = (self, secrets, metrics, shutdown);
+        config.connection.validate()?;
+        Err(Error::Runtime(
+            "the MQTT transport is not implemented yet".into(),
+        ))
     }
 
     fn spawn_batcher(&mut self) {
@@ -2917,6 +2948,64 @@ mod tests {
                 t0.elapsed() >= Duration::from_millis(1000),
                 "{:?}",
                 t0.elapsed()
+            );
+        }
+    }
+
+    #[cfg(feature = "serve-mqtt")]
+    mod mqtt_tests {
+        use super::*;
+        use mallops_core::MemorySecretProvider;
+        use mallops_core::config::MqttConfig;
+
+        #[tokio::test]
+        async fn serve_run_mqtt_validates_connection_then_reports_unimplemented() {
+            let secrets = MemorySecretProvider::default();
+
+            // Invalid connection URL rejected as Error::Config.
+            let bad_url: MqttConfig = serde_json::from_value(json!({
+                "connection": { "url": "http://127.0.0.1:1883", "client_id": "edge-1" },
+                "request_topic": "sensors/+",
+            }))
+            .unwrap();
+            let err = Server::new(ServeOptions::default())
+                .unwrap()
+                .run_mqtt(&bad_url, &secrets, None, std::future::pending())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{err:?}");
+
+            // `${secret:...}` rejected as Error::Config.
+            let bad_secret: MqttConfig = serde_json::from_value(json!({
+                "connection": {
+                    "url": "mqtts://broker.local",
+                    "client_id": "edge-1",
+                    "password_secret": "${secret:MQTT_PW}",
+                },
+                "request_topic": "sensors/+",
+            }))
+            .unwrap();
+            let err = Server::new(ServeOptions::default())
+                .unwrap()
+                .run_mqtt(&bad_secret, &secrets, None, std::future::pending())
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Error::Config(_)), "{err:?}");
+
+            // Valid connection returns the unimplemented stub Error::Runtime.
+            let ok_cfg: MqttConfig = serde_json::from_value(json!({
+                "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-1" },
+                "request_topic": "sensors/+",
+            }))
+            .unwrap();
+            let err = Server::new(ServeOptions::default())
+                .unwrap()
+                .run_mqtt(&ok_cfg, &secrets, None, std::future::pending())
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(err, Error::Runtime(ref m) if m == "the MQTT transport is not implemented yet"),
+                "{err:?}"
             );
         }
     }

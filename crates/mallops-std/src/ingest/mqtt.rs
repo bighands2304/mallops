@@ -41,6 +41,7 @@ const PACKET_HEADER_HEADROOM: u64 = 64 * 1024;
 const RESERVED_COLUMNS: [&str; 3] = ["topic", "timestamp", "qos"];
 const CLIENT_CHANNEL_CAPACITY: usize = 64;
 const ACK_WINDOW: usize = 32;
+const INFLIGHT_STALL_TIMEOUT: Duration = Duration::from_secs(60);
 const ACK_FLUSH_TIMEOUT: Duration = Duration::from_secs(30);
 const DISCONNECT_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -440,15 +441,20 @@ async fn poll_event(
 
 /// Sends every manual PUBACK in bounded batches (so the client channel never fills and deadlocks),
 /// polls until every PUBACK is flushed on the wire, then disconnects cleanly.
+///
+/// The Parquet draft is already complete when this runs: any flush error or timeout is logged as a
+/// warning and does not fail the block (at-least-once: unacknowledged messages may be redelivered,
+/// whereas failing after partial acks would lose the already-acknowledged ones).
 async fn flush_acks_and_disconnect(
     client: &AsyncClient,
     eventloop: &mut EventLoop,
     pending_acks: Vec<ManualAck>,
-) -> Result<(), Error> {
+) {
     let total = pending_acks.len();
     let mut iter = pending_acks.into_iter();
     let mut sent = 0usize;
     let mut flushed = 0usize;
+    let mut clean = true;
 
     if total > 0 {
         let deadline = Instant::now() + ACK_FLUSH_TIMEOUT;
@@ -457,63 +463,85 @@ async fn flush_acks_and_disconnect(
                 let Some(ack) = iter.next() else {
                     break;
                 };
-                client
-                    .manual_ack(ack)
-                    .await
-                    .map_err(|e| Error::Runtime(format!("MQTT manual ack failed: {e}")))?;
+                if let Err(e) = client.manual_ack(ack).await {
+                    tracing::warn!(
+                        flushed,
+                        total,
+                        error = %e,
+                        "std/ingest.mqtt failed to enqueue PUBACK; unacknowledged messages may be redelivered"
+                    );
+                    clean = false;
+                    break;
+                }
                 sent += 1;
+            }
+            if !clean {
+                break;
             }
             match tokio::time::timeout_at(deadline, eventloop.poll()).await {
                 Ok(Ok(Event::Outgoing(Outgoing::PubAck(_)))) => {
                     flushed += 1;
                 }
-                Ok(Ok(Event::Incoming(Packet::Disconnect(d)))) => {
-                    return Err(Error::Runtime(format!(
-                        "MQTT broker disconnected while flushing PUBACKs: {:?}",
-                        d.reason_code
-                    )));
-                }
                 Ok(Ok(_)) => {}
                 Ok(Err(e)) => {
-                    return Err(Error::Runtime(format!(
-                        "MQTT error while flushing PUBACKs: {e}"
-                    )));
+                    tracing::warn!(
+                        flushed,
+                        total,
+                        error = %e,
+                        "std/ingest.mqtt error while flushing PUBACKs; unacknowledged messages may be redelivered"
+                    );
+                    clean = false;
+                    break;
                 }
                 Err(_) => {
-                    return Err(Error::Runtime(format!(
-                        "timed out flushing MQTT PUBACKs ({flushed}/{total} sent)"
-                    )));
+                    tracing::warn!(
+                        flushed,
+                        total,
+                        "std/ingest.mqtt timed out flushing PUBACKs; unacknowledged messages may be redelivered"
+                    );
+                    clean = false;
+                    break;
                 }
             }
         }
     }
 
-    let _ = client.disconnect().await;
-    let disc_deadline = Instant::now() + DISCONNECT_FLUSH_TIMEOUT;
-    while let Ok(Ok(ev)) = tokio::time::timeout_at(disc_deadline, eventloop.poll()).await {
-        if matches!(ev, Event::Outgoing(Outgoing::Disconnect)) {
-            break;
+    if clean && client.disconnect().await.is_ok() {
+        let disc_deadline = Instant::now() + DISCONNECT_FLUSH_TIMEOUT;
+        while let Ok(Ok(ev)) = tokio::time::timeout_at(disc_deadline, eventloop.poll()).await {
+            if matches!(ev, Event::Outgoing(Outgoing::Disconnect)) {
+                break;
+            }
         }
     }
-    Ok(())
 }
 
 /// `std/ingest.mqtt` block.
-pub(crate) struct IngestMqtt(BlockSpec);
+pub(crate) struct IngestMqtt {
+    spec: BlockSpec,
+    stall_timeout: Duration,
+}
 
 impl IngestMqtt {
     pub(crate) fn new() -> Self {
+        Self::with_stall_timeout(INFLIGHT_STALL_TIMEOUT)
+    }
+
+    fn with_stall_timeout(stall_timeout: Duration) -> Self {
         let spec =
             BlockSpec::new("std/ingest.mqtt", "0.2.0", Stage::Ingest).with_output(dataset_port());
         #[cfg(feature = "schema")]
         let spec = spec.with_config_schema(crate::schema_of::<Config>());
-        Self(spec)
+        Self {
+            spec,
+            stall_timeout,
+        }
     }
 }
 
 impl Block for IngestMqtt {
     fn spec(&self) -> &BlockSpec {
-        &self.0
+        &self.spec
     }
 
     fn validate_config(&self, config: &serde_json::Value) -> Result<(), Error> {
@@ -597,16 +625,27 @@ impl Block for IngestMqtt {
             let mut idle_deadline = cfg
                 .idle_timeout_secs
                 .map(|secs| sub_start + Duration::from_secs(secs));
+            let has_time_bound = duration_deadline.is_some() || idle_deadline.is_some();
+            let mut stall_deadline: Option<Instant> = None;
 
             loop {
-                let deadline = match (duration_deadline, idle_deadline) {
-                    (Some(a), Some(b)) => Some(a.min(b)),
-                    (Some(a), None) | (None, Some(a)) => Some(a),
-                    (None, None) => None,
-                };
+                let deadline = [duration_deadline, idle_deadline, stall_deadline]
+                    .into_iter()
+                    .flatten()
+                    .min();
 
                 match poll_event(&mut eventloop, cancel, deadline).await? {
-                    None => break,
+                    None => {
+                        if !has_time_bound && stall_deadline.is_some() {
+                            tracing::warn!(
+                                received,
+                                pending_acks = pending_acks.len(),
+                                stall_timeout_secs = self.stall_timeout.as_secs(),
+                                "std/ingest.mqtt closing batch after stall with unacknowledged messages; broker in-flight window may be full"
+                            );
+                        }
+                        break;
+                    }
                     Some(Event::Incoming(Packet::SubAck(suback))) => {
                         for code in suback.return_codes {
                             if !matches!(code, SubscribeReasonCode::Success(_)) {
@@ -645,6 +684,9 @@ impl Block for IngestMqtt {
                         if let Some(secs) = cfg.idle_timeout_secs {
                             idle_deadline = Some(Instant::now() + Duration::from_secs(secs));
                         }
+                        if !has_time_bound && !pending_acks.is_empty() {
+                            stall_deadline = Some(Instant::now() + self.stall_timeout);
+                        }
                         if cfg.max_messages.is_some_and(|max| received >= max) {
                             break;
                         }
@@ -680,7 +722,7 @@ impl Block for IngestMqtt {
             }
 
             // 5. Acknowledge every processed QoS 1 message, flush PUBACKs, disconnect cleanly.
-            flush_acks_and_disconnect(&client, &mut eventloop, pending_acks).await?;
+            flush_acks_and_disconnect(&client, &mut eventloop, pending_acks).await;
 
             if skipped > 0 {
                 tracing::warn!(skipped, "std/ingest.mqtt skipped invalid MQTT messages");
@@ -1590,6 +1632,199 @@ blocks:
                 .iter()
                 .collect::<Vec<_>>(),
             vec![Some("12345")]
+        );
+    }
+
+    #[tokio::test]
+    async fn ingest_mqtt_closes_batch_on_inflight_stall_and_next_run_reads_rest() {
+        let port = test_broker::start();
+        let block = IngestMqtt::with_stall_timeout(Duration::from_millis(300));
+
+        // 0 messages received: must keep waiting past stall_timeout until a message arrives.
+        let dir0 = tempfile::tempdir().unwrap();
+        let mut cfg0 = base_config(port, "inflight-zero-wait");
+        cfg0["max_messages"] = json!(1);
+        let (ctx0, _c0) = make_ctx(dir0.path().to_path_buf(), cfg0);
+        let pub0 = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(500)).await;
+            publish_qos1(port, "zero-wait-pub", vec![("sensors/z", b"late".to_vec())]).await;
+        });
+        block.run(&ctx0, Inputs::new()).await.unwrap();
+        pub0.await.unwrap();
+        let (_, batch0) = read_parquet(&dir0.path().join(DATA_FILE));
+        assert_eq!(batch0.num_rows(), 1);
+
+        // Establish persistent session before queuing >100 messages (rumqttd window is 100).
+        let dir_init = tempfile::tempdir().unwrap();
+        let mut cfg_init = base_config(port, "inflight-stall-client");
+        cfg_init["idle_timeout_secs"] = json!(1);
+        let (ctx_init, _ci) = make_ctx(dir_init.path().to_path_buf(), cfg_init);
+        block.run(&ctx_init, Inputs::new()).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let total = 150usize;
+        let msgs: Vec<(&str, Vec<u8>)> = (0..total)
+            .map(|i| ("sensors/s", format!("msg-{i:03}").into_bytes()))
+            .collect();
+        publish_qos1(port, "inflight-pub", msgs).await;
+
+        // Run 1: only max_messages (no duration/idle). Hits broker in-flight window (100),
+        // closes after stall_timeout with a warn, and acks those 100.
+        let dir1 = tempfile::tempdir().unwrap();
+        let mut cfg1 = base_config(port, "inflight-stall-client");
+        cfg1["max_messages"] = json!(total);
+        let (ctx1, _c1) = make_ctx(dir1.path().to_path_buf(), cfg1);
+
+        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let logs_writer = Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || SharedBuf(Arc::clone(&logs_writer)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        block.run(&ctx1, Inputs::new()).await.unwrap();
+        drop(_guard);
+
+        let log_text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(
+            log_text.contains("in-flight window") && log_text.contains("received=100"),
+            "expected in-flight window stall warning with counts: {log_text}"
+        );
+        assert!(
+            !log_text.contains("msg-"),
+            "payload leaked into stall warning: {log_text}"
+        );
+
+        let (_, batch1) = read_parquet(&dir1.path().join(DATA_FILE));
+        assert_eq!(batch1.num_rows(), 100);
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Run 2: reads the remaining 50 messages; combined set has all 150 with no duplicates.
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut cfg2 = base_config(port, "inflight-stall-client");
+        cfg2["max_messages"] = json!(total);
+        let (ctx2, _c2) = make_ctx(dir2.path().to_path_buf(), cfg2);
+        block.run(&ctx2, Inputs::new()).await.unwrap();
+
+        let (_, batch2) = read_parquet(&dir2.path().join(DATA_FILE));
+        assert_eq!(batch2.num_rows(), 50);
+
+        let mut got: Vec<String> = batch1
+            .column_by_name("payload")
+            .unwrap()
+            .as_string::<i32>()
+            .iter()
+            .chain(
+                batch2
+                    .column_by_name("payload")
+                    .unwrap()
+                    .as_string::<i32>()
+                    .iter(),
+            )
+            .map(|s| s.unwrap().to_owned())
+            .collect();
+        let unique: HashSet<&str> = got.iter().map(String::as_str).collect();
+        assert_eq!(got.len(), total);
+        assert_eq!(unique.len(), total, "unexpected duplicates across runs");
+        got.sort();
+        let expected: Vec<String> = (0..total).map(|i| format!("msg-{i:03}")).collect();
+        assert_eq!(got, expected);
+    }
+
+    #[tokio::test]
+    async fn ingest_mqtt_puback_flush_failure_returns_ok_with_all_rows() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        fn read_pkt(socket: &mut std::net::TcpStream) -> (u8, Vec<u8>) {
+            let mut hdr = [0u8; 2];
+            socket.read_exact(&mut hdr).unwrap();
+            let pkt_type = hdr[0] >> 4;
+            let len = usize::from(hdr[1]);
+            let mut body = vec![0u8; len];
+            socket.read_exact(&mut body).unwrap();
+            (pkt_type, body)
+        }
+
+        let total = 80usize;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let (pkt_type, _) = read_pkt(&mut socket);
+            assert_eq!(pkt_type, 1, "expected CONNECT");
+            // CONNACK(Success)
+            socket.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).unwrap();
+
+            let (pkt_type, sub_body) = read_pkt(&mut socket);
+            assert_eq!(pkt_type, 8, "expected SUBSCRIBE");
+            // SUBACK(QoS 1 granted = 0x01)
+            socket
+                .write_all(&[0x90, 0x04, sub_body[0], sub_body[1], 0x00, 0x01])
+                .unwrap();
+
+            // Send `total` QoS 1 PUBLISH packets on topic "sensors/x".
+            let topic = b"sensors/x";
+            for idx in 0..total {
+                let pkid = (idx as u16) + 1;
+                let payload = format!("row-{idx:02}");
+                let mut body = Vec::new();
+                body.extend_from_slice(&(topic.len() as u16).to_be_bytes());
+                body.extend_from_slice(topic);
+                body.extend_from_slice(&pkid.to_be_bytes());
+                body.push(0x00); // properties length
+                body.extend_from_slice(payload.as_bytes());
+                let mut pkt = vec![0x32, body.len() as u8];
+                pkt.extend_from_slice(&body);
+                socket.write_all(&pkt).unwrap();
+            }
+            socket.flush().unwrap();
+
+            // Wait for the first PUBACK, then send DISCONNECT(0x8B) and close abruptly.
+            let (pkt_type, _) = read_pkt(&mut socket);
+            assert_eq!(pkt_type, 4, "expected PUBACK");
+            let _ = socket.write_all(&[0xE0, 0x02, 0x8B, 0x00]);
+            let _ = socket.flush();
+            drop(socket);
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = base_config(port, "flush-fail-client");
+        cfg["max_messages"] = json!(total);
+        let (ctx, _c) = make_ctx(dir.path().to_path_buf(), cfg);
+
+        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let logs_writer = Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || SharedBuf(Arc::clone(&logs_writer)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        let outcome = IngestMqtt::new().run(&ctx, Inputs::new()).await.unwrap();
+        drop(_guard);
+        server.join().unwrap();
+
+        assert!(matches!(outcome, BlockOutcome::Produced(_)));
+        let (_, batch) = read_parquet(&dir.path().join(DATA_FILE));
+        assert_eq!(batch.num_rows(), total);
+        let got: Vec<&str> = batch
+            .column_by_name("payload")
+            .unwrap()
+            .as_string::<i32>()
+            .iter()
+            .map(Option::unwrap)
+            .collect();
+        let expected: Vec<String> = (0..total).map(|i| format!("row-{i:02}")).collect();
+        let expected_refs: Vec<&str> = expected.iter().map(String::as_str).collect();
+        assert_eq!(got, expected_refs);
+        let log_text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(
+            log_text.contains("PUBACK"),
+            "expected PUBACK flush warning: {log_text}"
         );
     }
 

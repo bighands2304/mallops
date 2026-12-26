@@ -212,6 +212,35 @@ pub(super) fn log(package: &ArtifactId, events: &[Event]) {
     }
 }
 
+/// Enqueues one JSON message per drift event (firing or resolved) for the MQTT transport, without
+/// blocking: a full or closed channel drops the event and logs a warning. Never includes request
+/// values.
+#[cfg(feature = "serve-mqtt")]
+pub(super) fn send_mqtt(
+    tx: &tokio::sync::mpsc::Sender<Vec<u8>>,
+    package: &ArtifactId,
+    events: &[Event],
+) {
+    for e in events {
+        let status = if e.drifting { "firing" } else { "resolved" };
+        let body = json!({
+            "source": "mallops-serve",
+            "status": status,
+            "package": package,
+            "column": e.column,
+            "out": e.out,
+            "consecutive": e.consecutive,
+        });
+        let Ok(bytes) = serde_json::to_vec(&body) else {
+            tracing::warn!("failed to serialize MQTT drift event");
+            continue;
+        };
+        if tx.try_send(bytes).is_err() {
+            tracing::warn!("MQTT drift event dropped: channel full or closed");
+        }
+    }
+}
+
 /// The webhook told about columns that start drifting ([`super::ServeOptions::on_drift`]).
 #[cfg(feature = "serve-on-drift")]
 pub(super) struct OnDrift {

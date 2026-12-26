@@ -4,17 +4,26 @@
 //! Secrets are referenced by name (`password_secret`, `tls.key_secret`) and resolved through
 //! [`SecretProvider`]; literal `password` keys and `${secret:...}` strings are rejected.
 
+#[cfg(any(
+    feature = "ingest-mqtt",
+    feature = "storage-mqtt",
+    feature = "serve-mqtt"
+))]
 use std::future::Future;
 use std::net::{IpAddr, Ipv6Addr};
+#[cfg(any(feature = "ingest-mqtt", feature = "storage-mqtt"))]
 use std::pin::pin;
 use std::sync::Arc;
+#[cfg(any(feature = "ingest-mqtt", feature = "storage-mqtt"))]
 use std::task::Poll;
 
+#[cfg(any(feature = "ingest-mqtt", feature = "storage-mqtt"))]
+use mallops_core::CancelToken;
 pub(crate) use mallops_core::config::{MqttConnection as Connection, MqttTls as TlsConfig};
-use mallops_core::{CancelToken, Error, SecretProvider};
-use rumqttc::{
-    BrokerSessionResumePolicy, Event, EventLoop, MqttOptions, TlsConfiguration, Transport,
-};
+use mallops_core::{Error, SecretProvider};
+use rumqttc::{BrokerSessionResumePolicy, MqttOptions, TlsConfiguration, Transport};
+#[cfg(any(feature = "ingest-mqtt", feature = "storage-mqtt"))]
+use rumqttc::{Event, EventLoop};
 #[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
 use rumqttc::{
     PersistedAckMode, PersistedSession, SessionStore, SessionStoreError, SessionStoreKey,
@@ -22,6 +31,7 @@ use rumqttc::{
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ClientConfig, RootCertStore};
+#[cfg(any(feature = "ingest-mqtt", feature = "storage-mqtt"))]
 use tokio::time::Instant;
 
 const DEFAULT_MQTT_PORT: u16 = 1883;
@@ -62,10 +72,6 @@ pub(crate) trait ConnectionExt {
     /// [`Error::Config`] if validation fails or TLS material cannot be read/parsed;
     /// [`Error::Secret`] if a referenced secret cannot be resolved. Secret values never appear in
     /// errors or logs.
-    #[cfg_attr(
-        not(any(feature = "ingest-mqtt", feature = "storage-mqtt")),
-        allow(dead_code)
-    )] // 37b removes this
     fn options(&self, secrets: &dyn SecretProvider, persistent: bool)
     -> Result<MqttOptions, Error>;
 }
@@ -249,10 +255,7 @@ pub(crate) fn parse_url(url: &str) -> Result<Endpoint, Error> {
 ///
 /// Returns `Ok(Some(event))` for the next MQTT event, `Ok(None)` when `deadline` elapses,
 /// `Err(Error::Cancelled)` if cancelled, or `Err(Error::Runtime(_))` on a connection error.
-#[cfg_attr(
-    not(any(feature = "ingest-mqtt", feature = "storage-mqtt")),
-    allow(dead_code)
-)] // 37b removes this
+#[cfg(any(feature = "ingest-mqtt", feature = "storage-mqtt"))]
 pub(crate) async fn poll_event(
     eventloop: &mut EventLoop,
     cancel: &CancelToken,
@@ -300,7 +303,6 @@ pub(crate) fn warns_plaintext(endpoint: &Endpoint) -> bool {
 
 /// MQTT 5 topic filter matching (including `$share/<group>/<filter>` shared subscriptions).
 #[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
-#[cfg_attr(not(feature = "ingest-mqtt"), allow(dead_code))] // 37b removes this
 pub(crate) fn topic_matches_filter(topic: &str, raw_filter: &str) -> bool {
     let filter = raw_filter
         .strip_prefix("$share/")
@@ -330,12 +332,10 @@ pub(crate) fn topic_matches_filter(topic: &str, raw_filter: &str) -> bool {
 /// QoS 0/1 publishes (`serve-mqtt`), though not with outbound QoS 2 (which needs persisted
 /// packet-ID state across reconnects).
 #[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
-#[cfg_attr(not(feature = "ingest-mqtt"), allow(dead_code))] // 37b removes this
 #[derive(Debug)]
 pub(crate) struct SubscriberSessionStore(pub(crate) Option<u32>);
 
 #[cfg(any(feature = "ingest-mqtt", feature = "serve-mqtt"))]
-#[cfg_attr(not(feature = "ingest-mqtt"), allow(dead_code))] // 37b removes this
 type SessionFuture<'a, T> =
     std::pin::Pin<Box<dyn Future<Output = Result<T, SessionStoreError>> + Send + 'a>>;
 
@@ -458,10 +458,6 @@ fn parse_private_key(pem: &[u8]) -> Result<PrivateKeyDer<'static>, Error> {
 /// In-process `rumqttd` MQTT 5 broker for unit tests (shared by `mqtt`, `ingest.mqtt`,
 /// `storage.mqtt`, `serve-mqtt`).
 #[cfg(test)]
-#[cfg_attr(
-    not(any(feature = "ingest-mqtt", feature = "storage-mqtt")),
-    allow(dead_code)
-)] // 37b removes this
 pub(crate) mod test_broker {
     use std::collections::HashMap;
     use std::net::{SocketAddr, TcpListener, TcpStream};

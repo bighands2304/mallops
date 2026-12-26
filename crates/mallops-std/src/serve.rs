@@ -44,6 +44,12 @@
 //! gRPC (feature `serve-grpc`): [`Server::run_grpc`] serves the same `/predict` logic as
 //! `mallops.v1.Predictor/Predict` plus `grpc.health.v1.Health`; codes and health in `docs/reference/serve.md`.
 //!
+//! MQTT 5 (feature `serve-mqtt`): [`Server::run_mqtt`] subscribes to `request_topic` once a
+//! package is loaded, runs the same `/predict` logic on each message, publishes predictions to
+//! `response_topic` (or the MQTT 5 response topic) and errors to `error_topic` with correlation
+//! properties, and optionally publishes drift events to `drift_topic` and `/metrics` + `/monitor`
+//! on a separate HTTP listener.
+//!
 //! Drift webhook (feature `serve-on-drift`, [`ServeOptions::on_drift`]): a `/predict` that makes
 //! at least one column start drifting sends one POST
 //! `{"source":"mallops-serve","status":"firing","package":ID,"columns":[…]}`, without waiting for it:
@@ -78,14 +84,14 @@ use tokio::time::Instant as TokioInstant;
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
 use crate::Package;
-#[cfg(feature = "serve-mqtt")]
-use crate::mqtt::ConnectionExt as _;
 use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry};
 
 mod drift;
 #[cfg(feature = "serve-grpc")]
 mod grpc;
 mod metrics;
+#[cfg(feature = "serve-mqtt")]
+mod mqtt;
 
 use drift::Drift;
 use metrics::Metrics;
@@ -242,6 +248,8 @@ struct Shared {
     metrics: Arc<Metrics>,
     #[cfg(feature = "serve-on-drift")]
     on_drift: Option<drift::OnDrift>,
+    #[cfg(feature = "serve-mqtt")]
+    mqtt_drift: std::sync::OnceLock<mpsc::Sender<Vec<u8>>>,
 }
 
 /// Swaps the served package while the server runs (cheap to clone).
@@ -417,6 +425,8 @@ impl Server {
                 metrics: Arc::clone(&metrics),
                 #[cfg(feature = "serve-on-drift")]
                 on_drift,
+                #[cfg(feature = "serve-mqtt")]
+                mqtt_drift: std::sync::OnceLock::new(),
             })),
             guard: Arc::new(Guard {
                 timeout: opts.timeout,
@@ -556,11 +566,58 @@ impl Server {
         metrics: Option<tokio::net::TcpListener>,
         shutdown: impl Future<Output = ()> + Send + 'static,
     ) -> Result<(), Error> {
-        let _ = (self, secrets, metrics, shutdown);
-        config.connection.validate()?;
-        Err(Error::Runtime(
-            "the MQTT transport is not implemented yet".into(),
-        ))
+        self.run_mqtt_inner(config, secrets, metrics, shutdown, mqtt::Timing::default())
+            .await
+    }
+
+    #[cfg(feature = "serve-mqtt")]
+    async fn run_mqtt_inner(
+        mut self,
+        config: &MqttConfig,
+        secrets: &dyn SecretProvider,
+        metrics: Option<tokio::net::TcpListener>,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+        timing: mqtt::Timing,
+    ) -> Result<(), Error> {
+        let (validated, opts) =
+            mqtt::prepare(config, secrets, self.max_concurrency, self.max_body_bytes)?;
+        let drift_rx = if validated.has_drift_topic() {
+            let (tx, rx) = mpsc::channel(mqtt::DRIFT_CHANNEL_CAPACITY);
+            let _ = self.handle.0.mqtt_drift.set(tx);
+            Some(rx)
+        } else {
+            None
+        };
+        self.spawn_batcher();
+        let drained = drain(
+            Arc::clone(&self.guard.permits),
+            self.max_concurrency,
+            self.drain_limit,
+        );
+        let scrape = metrics.map(|m| axum::serve(m, metrics_router(&self.handle, &self.guard)));
+        let scrape = async {
+            match scrape {
+                Some(s) => drop(s.await),
+                None => std::future::pending().await,
+            }
+        };
+        let res = tokio::select! {
+            r = mqtt::run(
+                self.handle,
+                self.guard,
+                self.max_concurrency,
+                self.max_body_bytes,
+                self.drain_limit,
+                validated,
+                opts,
+                drift_rx,
+                shutdown,
+                timing,
+            ) => r,
+            () = scrape => Err(Error::Runtime("serve: metrics listener stopped".into())),
+        };
+        drained.await;
+        res
     }
 
     fn spawn_batcher(&mut self) {
@@ -787,7 +844,7 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
         |e: tokio::task::JoinError| internal(Error::Runtime(format!("prediction task: {e}")));
     // JSON and transform are CPU-bound: a blocking thread, so the probes and timeouts keep running.
     let st = Arc::clone(&state);
-    #[cfg(feature = "serve-on-drift")]
+    #[cfg(any(feature = "serve-on-drift", feature = "serve-mqtt"))]
     let shared = Arc::clone(&h.0);
     // Sent from there: the event happens once, and a `504` drops the caller, not this thread.
     let (parsed, permit) = tokio::task::spawn_blocking(move || {
@@ -796,6 +853,8 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
             &body,
             #[cfg(feature = "serve-on-drift")]
             shared.on_drift.as_ref(),
+            #[cfg(feature = "serve-mqtt")]
+            shared.mqtt_drift.get(),
         );
         (parsed, permit)
     })
@@ -845,11 +904,12 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
 }
 
 /// The predictor inputs of a `/predict` body and whether it was a single object; drift events go
-/// to the log and to `hook`.
+/// to the log and to any configured drift hooks.
 fn parse(
     state: &LoadedState,
     body: &[u8],
     #[cfg(feature = "serve-on-drift")] hook: Option<&drift::OnDrift>,
+    #[cfg(feature = "serve-mqtt")] mqtt_drift: Option<&mpsc::Sender<Vec<u8>>>,
 ) -> Result<(Vec<PredictInput>, bool), Fail> {
     // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
     // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
@@ -875,6 +935,10 @@ fn parse(
         #[cfg(feature = "serve-on-drift")]
         if let Some(hook) = hook {
             hook.send(&state.id, &events);
+        }
+        #[cfg(feature = "serve-mqtt")]
+        if let Some(tx) = mqtt_drift {
+            drift::send_mqtt(tx, &state.id, &events);
         }
     }
     Ok((inputs, single))
@@ -990,7 +1054,7 @@ mod tests {
     use crate::package::PackageBlock;
     use crate::predictor::Predictor;
 
-    const MOCK: &str = "mock";
+    pub(super) const MOCK: &str = "mock";
     const UNSAFE: &str = "mock-unsafe";
 
     struct Mock(&'static [&'static str], bool, Arc<AtomicUsize>);
@@ -1061,7 +1125,7 @@ mod tests {
         }
     }
 
-    fn predictors() -> PredictorRegistry {
+    pub(super) fn predictors() -> PredictorRegistry {
         counting().0
     }
 
@@ -1076,11 +1140,15 @@ mod tests {
         (r, calls)
     }
 
-    fn new_store() -> Arc<dyn ArtifactStore> {
+    pub(super) fn new_store() -> Arc<dyn ArtifactStore> {
         Arc::new(MemoryStore::new())
     }
 
-    async fn put(store: &Arc<dyn ArtifactStore>, m: Manifest, src: PayloadSource<'_>) -> Artifact {
+    pub(super) async fn put(
+        store: &Arc<dyn ArtifactStore>,
+        m: Manifest,
+        src: PayloadSource<'_>,
+    ) -> Artifact {
         let id = store.put(m.clone(), src).await.unwrap();
         Artifact::new(id, m)
     }
@@ -1094,7 +1162,7 @@ mod tests {
         package_with(store, model, transform, None).await
     }
 
-    async fn package_with(
+    pub(super) async fn package_with(
         store: &Arc<dyn ArtifactStore>,
         model: &Artifact,
         transform: Option<&Artifact>,
@@ -1127,7 +1195,7 @@ mod tests {
     }
 
     /// A package of a mock model whose payload is `answer`.
-    async fn mock_package(
+    pub(super) async fn mock_package(
         store: &Arc<dyn ArtifactStore>,
         flavor: &str,
         answer: &str,
@@ -1147,7 +1215,7 @@ mod tests {
     /// A global INFO subscriber that discards everything, installed before any server runs: a
     /// callsite first hit by a thread without a subscriber could otherwise cache `Interest::never`
     /// and hide events from the thread-local subscriber of `serve_http_hardening`.
-    fn global_sink() {
+    pub(super) fn global_sink() {
         static ONCE: std::sync::Once = std::sync::Once::new();
         ONCE.call_once(|| {
             let sink = tracing_subscriber::fmt()
@@ -1185,7 +1253,7 @@ mod tests {
     }
 
     /// Minimal HTTP/1.1 client: returns status, raw head and body.
-    async fn call(
+    pub(super) async fn call(
         addr: SocketAddr,
         method: &str,
         path: &str,
@@ -2326,6 +2394,8 @@ mod tests {
                     &rows,
                     #[cfg(feature = "serve-on-drift")]
                     None,
+                    #[cfg(feature = "serve-mqtt")]
+                    None,
                 )
                 .unwrap();
             }
@@ -2948,64 +3018,6 @@ mod tests {
                 t0.elapsed() >= Duration::from_millis(1000),
                 "{:?}",
                 t0.elapsed()
-            );
-        }
-    }
-
-    #[cfg(feature = "serve-mqtt")]
-    mod mqtt_tests {
-        use super::*;
-        use mallops_core::MemorySecretProvider;
-        use mallops_core::config::MqttConfig;
-
-        #[tokio::test]
-        async fn serve_run_mqtt_validates_connection_then_reports_unimplemented() {
-            let secrets = MemorySecretProvider::default();
-
-            // Invalid connection URL rejected as Error::Config.
-            let bad_url: MqttConfig = serde_json::from_value(json!({
-                "connection": { "url": "http://127.0.0.1:1883", "client_id": "edge-1" },
-                "request_topic": "sensors/+",
-            }))
-            .unwrap();
-            let err = Server::new(ServeOptions::default())
-                .unwrap()
-                .run_mqtt(&bad_url, &secrets, None, std::future::pending())
-                .await
-                .unwrap_err();
-            assert!(matches!(err, Error::Config(_)), "{err:?}");
-
-            // `${secret:...}` rejected as Error::Config.
-            let bad_secret: MqttConfig = serde_json::from_value(json!({
-                "connection": {
-                    "url": "mqtts://broker.local",
-                    "client_id": "edge-1",
-                    "password_secret": "${secret:MQTT_PW}",
-                },
-                "request_topic": "sensors/+",
-            }))
-            .unwrap();
-            let err = Server::new(ServeOptions::default())
-                .unwrap()
-                .run_mqtt(&bad_secret, &secrets, None, std::future::pending())
-                .await
-                .unwrap_err();
-            assert!(matches!(err, Error::Config(_)), "{err:?}");
-
-            // Valid connection returns the unimplemented stub Error::Runtime.
-            let ok_cfg: MqttConfig = serde_json::from_value(json!({
-                "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "edge-1" },
-                "request_topic": "sensors/+",
-            }))
-            .unwrap();
-            let err = Server::new(ServeOptions::default())
-                .unwrap()
-                .run_mqtt(&ok_cfg, &secrets, None, std::future::pending())
-                .await
-                .unwrap_err();
-            assert!(
-                matches!(err, Error::Runtime(ref m) if m == "the MQTT transport is not implemented yet"),
-                "{err:?}"
             );
         }
     }

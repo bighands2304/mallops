@@ -98,6 +98,7 @@ nav:
           - Lineage sinks: reference/lineage.md
       - Blocks:
           - std/ingest: reference/ingest.md
+          - std/storage.mqtt: reference/storage-mqtt.md
           - std/validate.tabular: reference/validate.md
           - std/preprocess.tabular: reference/preprocess.md
           - std/join: reference/join.md

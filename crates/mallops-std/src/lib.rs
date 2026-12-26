@@ -68,6 +68,8 @@ mod rows;
 pub mod serve;
 #[cfg(any(feature = "train-smartcore", feature = "predict-smartcore"))]
 mod smartcore_model;
+#[cfg(feature = "storage-mqtt")]
+mod storage_mqtt;
 #[cfg(feature = "store-object")]
 pub mod store;
 #[cfg(feature = "train-smartcore")]
@@ -357,6 +359,8 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
     registry.register(Arc::new(monitor::drift::MonitorDrift::new()))?;
     #[cfg(feature = "monitor-profile")]
     registry.register(Arc::new(monitor::profile::MonitorProfile::new()))?;
+    #[cfg(feature = "storage-mqtt")]
+    registry.register(Arc::new(storage_mqtt::StorageMqtt::new()))?;
     Ok(())
 }
 
@@ -482,6 +486,7 @@ mod tests {
         let profile: BlockRef = "std/monitor.profile".parse().unwrap();
         let predict_batch: BlockRef = "std/predict.batch".parse().unwrap();
         let predict_forecast: BlockRef = "std/predict.forecast".parse().unwrap();
+        let storage_mqtt: BlockRef = "std/storage.mqtt".parse().unwrap();
 
         assert_eq!(registry.contains(&csv), cfg!(feature = "ingest-csv"));
         assert_eq!(registry.contains(&mqtt), cfg!(feature = "ingest-mqtt"));
@@ -518,6 +523,10 @@ mod tests {
             registry.contains(&predict_forecast),
             cfg!(feature = "predict-forecast")
         );
+        assert_eq!(
+            registry.contains(&storage_mqtt),
+            cfg!(feature = "storage-mqtt")
+        );
     }
 
     #[test]
@@ -539,7 +548,8 @@ mod tests {
             feature = "validate",
             feature = "monitor-drift",
             feature = "monitor-profile",
-            feature = "join"
+            feature = "join",
+            feature = "storage-mqtt"
         )) {
             assert!(matches!(second, Err(Error::Validation(_))), "{second:?}");
         } else {

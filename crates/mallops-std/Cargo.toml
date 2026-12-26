@@ -73,7 +73,7 @@ ingest-remote = ["_ingest", "_store-cloud", "object_store/http-base", "dep:futur
 # Bounded MQTT topic ingest (`std/ingest.mqtt`, #36).
 ingest-mqtt = ["_mqtt", "_ingest", "tokio/time"]
 # Publish artifacts to MQTT topics (`std/storage.mqtt`, #36).
-storage-mqtt = ["_mqtt", "_ingest", "_read_parquet"]
+storage-mqtt = ["_mqtt", "_ingest", "_read_parquet", "tokio/time"]
 # Shared MQTT connection config and TLS setup (`mqtt` module); not a public feature.
 _mqtt = ["dep:rumqttc-v5-next", "dep:rustls", "dep:tracing"]
 # HTTP client of the webhook and lineage sinks (`install_tls`, `http_client`); not a public feature.

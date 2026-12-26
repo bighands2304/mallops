@@ -21,7 +21,7 @@ Implementing `std/ingest.mqtt` and `std/storage.mqtt` ([#36](https://github.com/
 - Zero messages produce a valid empty Parquet dataset with the same schema.
 - `qos` is fixed to `1` and not exposed in `with:`.
 - `on_invalid: fail | skip` (default `fail`) controls invalid messages (payload over `max_payload_bytes`, non-UTF-8 payload without `schema`, or JSON not matching `schema`): `fail` fails the block without acknowledging the batch (messages are redelivered); `skip` acknowledges and drops invalid messages and logs only the skipped count.
-- The delivery semantics of ADR-0009 D1 are unchanged: QoS 1, persistent session, manual acknowledgements after the Parquet draft is written (at-least-once up to block return, with the documented commit-failure loss window), and `CachePolicy::Uncacheable`.
+- The delivery semantics of ADR-0009 D1 are unchanged: QoS 1, persistent session, manual acknowledgements after the Parquet draft is written (at-least-once up to block return, with the documented commit-failure loss window), and `CachePolicy::Uncacheable`. Because messages are acknowledged only after the draft is written, a single run reads at most the broker's in-flight window (with a 60 s stall fallback when only `max_messages` is set), and a `PUBACK` flush error or timeout after the draft is written logs a warning and still returns `Ok` to avoid losing already-acknowledged messages.
 
 ### D2 — `std/storage.mqtt` uses three optional input ports
 - `std/storage.mqtt` declares three optional input ports — `dataset` (`kind: dataset`, Parquet), `features` (`kind: features`, Parquet), and `metrics` (`kind: metrics`, JSON) — and requires **exactly one** to be wired, checked at run time with `Error::Config`.

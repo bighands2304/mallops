@@ -21,3 +21,4 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0015](0015-retrain-triggers.md) | Retrain triggers | Accepted |
 | [0016](0016-drift-trigger-by-push.md) | Drift trigger by push | Accepted |
 | [0017](0017-mqtt-blocks-refinements.md) | MQTT blocks refinements | Accepted |
+| [0018](0018-mqtt-serving-transport.md) | MQTT serving transport | Accepted |

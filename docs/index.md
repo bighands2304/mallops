@@ -21,7 +21,7 @@ Wire blocks together in a `mallops.yaml` and run them with the `mallops` CLI, or
 - **Composable blocks.** Add, remove or replace any step. Write your own in Rust, or in any language as an external process.
 - **Any model format.** Native Rust models (smartcore), ONNX, scikit-learn, or your own `flavor`.
 - **Reproducible runs.** Every output is a content-addressed artifact; unchanged steps come from the cache; every run records its lineage.
-- **From run to endpoint.** `mallops serve` exposes the packaged model over HTTP or gRPC; deploy blocks start it as a local process or a Docker container.
+- **From run to endpoint.** `mallops serve` exposes the packaged model over HTTP, gRPC, or MQTT; deploy blocks start it as a local process or a Docker container.
 
 ```mermaid
 flowchart LR

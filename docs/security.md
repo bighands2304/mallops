@@ -68,8 +68,8 @@ server {
 ```
 
 `/health`, `/ready` and the gRPC health service do not require the token, so probes keep working. `GET /metrics`
-(Prometheus) and `GET /monitor` (column names and drift shares) follow the token like `/predict`. With gRPC, `--metrics-port` opens a second, plain HTTP port that serves
-only `/metrics` and `/monitor`: do not expose it either, and give your scraper the token.
+(Prometheus) and `GET /monitor` (column names and drift shares) follow the token like `/predict`. With gRPC or MQTT, `--metrics-port` opens a second, plain HTTP port that serves
+only `/metrics` and `/monitor`: do not expose it either, and give your scraper the token. Over MQTT, inference clients are authenticated and authorized by the broker (`mqtts://` and broker ACLs; see [`mallops serve` security](reference/serve.md#security)).
 Request and response bodies are never logged.
 
 ## Retrain alerts

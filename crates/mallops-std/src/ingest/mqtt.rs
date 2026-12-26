@@ -21,9 +21,12 @@ use mallops_core::{
     Stage,
 };
 use rumqttc::mqttbytes::QoS;
-use rumqttc::mqttbytes::v5::{ConnectReturnCode, Packet, Publish, SubscribeReasonCode};
+use rumqttc::mqttbytes::v5::{
+    ConnectReturnCode, Packet, Publish, RetainForwardRule, SubscribeReasonCode,
+};
 use rumqttc::{
     AckMode, AsyncClient, Event, EventLoop, IncomingPacketSizeLimit, ManualAck, Outgoing,
+    PersistedAckMode, PersistedSession, SessionStore, SessionStoreError, SessionStoreKey,
     SubscribeFilterInput, ValidatedTopicFilter,
 };
 use serde::Deserialize;
@@ -394,6 +397,28 @@ fn qos_to_i64(qos: QoS) -> i64 {
     }
 }
 
+/// MQTT 5 topic filter matching (including `$share/<group>/<filter>` shared subscriptions).
+fn topic_matches_filter(topic: &str, raw_filter: &str) -> bool {
+    let filter = raw_filter
+        .strip_prefix("$share/")
+        .and_then(|rest| rest.split_once('/'))
+        .map_or(raw_filter, |(_, f)| f);
+    if topic.starts_with('$') && (filter.starts_with('+') || filter.starts_with('#')) {
+        return false;
+    }
+    let mut topic_levels = topic.split('/');
+    let mut filter_levels = filter.split('/');
+    loop {
+        match (filter_levels.next(), topic_levels.next()) {
+            (Some("#"), _) => return true,
+            (Some("+"), Some(_)) => {}
+            (Some(fl), Some(tl)) if fl == tl => {}
+            (None, None) => return true,
+            _ => return false,
+        }
+    }
+}
+
 fn now_utc_ms() -> i64 {
     let dur = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -516,6 +541,48 @@ async fn flush_acks_and_disconnect(
     }
 }
 
+/// Stateless [`SessionStore`] for subscriber-only QoS 1 persistent sessions.
+///
+/// `rumqttc-v5-next` rejects outbound `SUBSCRIBE` packets under `AllowBrokerOnly` when no local
+/// checkpoint exists (to prevent packet-ID collisions with in-flight outbound QoS 1/2 publishes).
+/// `std/ingest.mqtt` never publishes, so an empty checkpoint is exact and lets resumed runs
+/// subscribe to updated `topics` filters cleanly.
+#[derive(Debug)]
+struct SubscriberSessionStore(Option<u32>);
+
+type SessionFuture<'a, T> =
+    std::pin::Pin<Box<dyn Future<Output = Result<T, SessionStoreError>> + Send + 'a>>;
+
+impl SessionStore for SubscriberSessionStore {
+    fn load<'a>(&'a self, key: &'a SessionStoreKey) -> SessionFuture<'a, Option<PersistedSession>> {
+        let session = PersistedSession {
+            format_version: 1,
+            client_id: key.client_id().to_owned(),
+            clean_start: false,
+            session_expiry_interval: self.0,
+            outgoing_inflight_upper_limit: None,
+            ack_mode: PersistedAckMode::Manual,
+            last_pkid: 0,
+            last_puback: 0,
+            replay: Vec::new(),
+            incoming_qos2: Vec::new(),
+        };
+        Box::pin(async move { Ok(Some(session)) })
+    }
+
+    fn save<'a>(
+        &'a self,
+        _key: &'a SessionStoreKey,
+        _session: &'a PersistedSession,
+    ) -> SessionFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn clear<'a>(&'a self, _key: &'a SessionStoreKey) -> SessionFuture<'a, ()> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
 /// `std/ingest.mqtt` block.
 pub(crate) struct IngestMqtt {
     spec: BlockSpec,
@@ -566,6 +633,7 @@ impl Block for IngestMqtt {
             let (cfg, filters) = Config::parse(ctx.config())?;
             let mut opts = cfg.connection.options(ctx, true)?;
             opts.set_ack_mode(AckMode::Manual);
+            opts.set_session_store(SubscriberSessionStore(opts.session_expiry_interval()));
             let decoder_limit = cfg
                 .max_payload_bytes
                 .saturating_add(PACKET_HEADER_HEADROOM)
@@ -602,7 +670,10 @@ impl Block for IngestMqtt {
             // 2. Subscribe to every configured topic filter at QoS 1.
             let sub_inputs: Vec<SubscribeFilterInput> = filters
                 .into_iter()
-                .map(|f| SubscribeFilterInput::validated(f, QoS::AtLeastOnce))
+                .map(|f| {
+                    SubscribeFilterInput::validated(f, QoS::AtLeastOnce)
+                        .retain_forward_rule(RetainForwardRule::OnNewSubscribe)
+                })
                 .collect();
             client
                 .subscribe_many(sub_inputs)
@@ -617,6 +688,7 @@ impl Block for IngestMqtt {
             let mut pending_acks: Vec<ManualAck> = Vec::new();
             let mut received: u64 = 0;
             let mut skipped: u64 = 0;
+            let mut unmatched: u64 = 0;
             let mut subscribed = false;
             let sub_start = Instant::now();
             let mut duration_deadline = cfg
@@ -668,6 +740,18 @@ impl Block for IngestMqtt {
                         }
                     }
                     Some(Event::Incoming(Packet::Publish(publish))) => {
+                        if let Ok(topic) = std::str::from_utf8(&publish.topic)
+                            && !cfg.topics.iter().any(|f| topic_matches_filter(topic, f))
+                        {
+                            if let Some(ack) = client.prepare_ack(&publish) {
+                                pending_acks.push(ack);
+                            }
+                            unmatched += 1;
+                            if !has_time_bound && !pending_acks.is_empty() {
+                                stall_deadline = Some(Instant::now() + self.stall_timeout);
+                            }
+                            continue;
+                        }
                         let received_at_ms = now_utc_ms();
                         if let Err(reason) =
                             rows.push(&publish, received_at_ms, cfg.max_payload_bytes)
@@ -726,6 +810,12 @@ impl Block for IngestMqtt {
 
             if skipped > 0 {
                 tracing::warn!(skipped, "std/ingest.mqtt skipped invalid MQTT messages");
+            }
+            if unmatched > 0 {
+                tracing::warn!(
+                    unmatched,
+                    "std/ingest.mqtt dropped messages outside configured `topics`"
+                );
             }
 
             Ok(dataset_outcome(ctx.workdir().join(DATA_FILE), OUTPUT))
@@ -1317,9 +1407,15 @@ blocks:
             cancel1.cancel();
         });
 
+        let started = Instant::now();
         let err = block.run(&ctx1, Inputs::new()).await.unwrap_err();
+        let elapsed = started.elapsed();
         trigger.await.unwrap();
         assert!(matches!(err, Error::Cancelled), "expected Cancelled: {err}");
+        assert!(
+            elapsed < Duration::from_secs(3),
+            "cancellation should stop reading promptly, took {elapsed:?}"
+        );
         assert!(!dir1.path().join(DATA_FILE).exists());
 
         tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1825,6 +1921,177 @@ blocks:
         assert!(
             log_text.contains("PUBACK"),
             "expected PUBACK flush warning: {log_text}"
+        );
+    }
+
+    #[test]
+    fn ingest_mqtt_topic_matches_filter_rules() {
+        assert!(topic_matches_filter("sensors/a", "sensors/+"));
+        assert!(!topic_matches_filter("sensors/a/b", "sensors/+"));
+        assert!(topic_matches_filter("sensors/a", "sensors/a/#"));
+        assert!(topic_matches_filter("sensors/a/b/c", "sensors/a/#"));
+        assert!(!topic_matches_filter("sensors", "sensors/a/#"));
+        assert!(topic_matches_filter("/finance", "+/+"));
+        assert!(topic_matches_filter("/finance", "/+"));
+        assert!(!topic_matches_filter("/finance", "+"));
+        assert!(!topic_matches_filter("$SYS/load", "#"));
+        assert!(!topic_matches_filter("$SYS/load", "+/load"));
+        assert!(topic_matches_filter("$SYS/load", "$SYS/#"));
+        assert!(topic_matches_filter("sensors/a", "$share/group1/sensors/+"));
+        assert!(topic_matches_filter(
+            "sensors/a/b",
+            "$share/workers/sensors/#"
+        ));
+        assert!(!topic_matches_filter("other/a", "$share/group1/sensors/+"));
+    }
+
+    #[tokio::test]
+    async fn ingest_mqtt_drops_and_acks_unmatched_topics_after_topic_change() {
+        let port = test_broker::start();
+        let block = IngestMqtt::new();
+
+        // Run 1: establish persistent session on old/+.
+        let dir1 = tempfile::tempdir().unwrap();
+        let mut cfg1 = base_config(port, "topic-change-client");
+        cfg1["topics"] = json!(["old/+"]);
+        cfg1["idle_timeout_secs"] = json!(1);
+        let (ctx1, _c1) = make_ctx(dir1.path().to_path_buf(), cfg1);
+        block.run(&ctx1, Inputs::new()).await.unwrap();
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Publish stale messages to old/+ while offline.
+        publish_qos1(
+            port,
+            "topic-change-pub-old",
+            vec![
+                ("old/1", b"stale-1".to_vec()),
+                ("old/2", b"stale-2".to_vec()),
+            ],
+        )
+        .await;
+
+        // Run 2: same client_id, changed topics to new/+, max_messages = 1.
+        // Stale old/* messages must be dropped & acked without counting toward max_messages.
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut cfg2 = base_config(port, "topic-change-client");
+        cfg2["topics"] = json!(["new/+"]);
+        cfg2["max_messages"] = json!(1);
+        cfg2["idle_timeout_secs"] = json!(3);
+        let (ctx2, _c2) = make_ctx(dir2.path().to_path_buf(), cfg2);
+
+        let pub_new = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            publish_qos1(
+                port,
+                "topic-change-pub-new",
+                vec![("new/1", b"fresh-1".to_vec())],
+            )
+            .await;
+        });
+
+        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let logs_writer = Arc::clone(&logs);
+        let subscriber = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_writer(move || SharedBuf(Arc::clone(&logs_writer)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(subscriber);
+
+        block.run(&ctx2, Inputs::new()).await.unwrap();
+        drop(_guard);
+        pub_new.await.unwrap();
+
+        let log_text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(
+            log_text.contains("unmatched=2"),
+            "expected unmatched=2 warn: {log_text}"
+        );
+        assert!(
+            !log_text.contains("stale-") && !log_text.contains("old/"),
+            "topic or payload leaked into unmatched warning: {log_text}"
+        );
+
+        let (_, batch2) = read_parquet(&dir2.path().join(DATA_FILE));
+        assert_eq!(
+            batch2
+                .column_by_name("topic")
+                .unwrap()
+                .as_string::<i32>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some("new/1")]
+        );
+        assert_eq!(
+            batch2
+                .column_by_name("payload")
+                .unwrap()
+                .as_string::<i32>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some("fresh-1")]
+        );
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Run 3: stale messages were acked, so nothing is redelivered.
+        let dir3 = tempfile::tempdir().unwrap();
+        let mut cfg3 = base_config(port, "topic-change-client");
+        cfg3["topics"] = json!(["new/+"]);
+        cfg3["idle_timeout_secs"] = json!(1);
+        let (ctx3, _c3) = make_ctx(dir3.path().to_path_buf(), cfg3);
+        block.run(&ctx3, Inputs::new()).await.unwrap();
+
+        let (_, batch3) = read_parquet(&dir3.path().join(DATA_FILE));
+        assert_eq!(batch3.num_rows(), 0);
+    }
+
+    #[tokio::test]
+    async fn ingest_mqtt_parquet_write_failure_redelivers_messages() {
+        let port = test_broker::start();
+        let block = IngestMqtt::new();
+
+        // Run 1: pre-create a directory at data.parquet so writing the draft fails.
+        let dir1 = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir1.path().join(DATA_FILE)).unwrap();
+        let mut cfg1 = base_config(port, "write-fail-client");
+        cfg1["max_messages"] = json!(1);
+        cfg1["idle_timeout_secs"] = json!(5);
+        let (ctx1, _c1) = make_ctx(dir1.path().to_path_buf(), cfg1);
+
+        let pub_task = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            publish_qos1(
+                port,
+                "write-fail-pub",
+                vec![("sensors/w", b"must-redeliver-after-write-fail".to_vec())],
+            )
+            .await;
+        });
+
+        let err = block.run(&ctx1, Inputs::new()).await.unwrap_err();
+        pub_task.await.unwrap();
+        assert!(matches!(err, Error::Runtime(_)), "{err}");
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        // Run 2: same client_id receives the redelivered message because Run 1 did not ack.
+        let dir2 = tempfile::tempdir().unwrap();
+        let mut cfg2 = base_config(port, "write-fail-client");
+        cfg2["max_messages"] = json!(1);
+        cfg2["idle_timeout_secs"] = json!(5);
+        let (ctx2, _c2) = make_ctx(dir2.path().to_path_buf(), cfg2);
+        block.run(&ctx2, Inputs::new()).await.unwrap();
+
+        let (_, batch) = read_parquet(&dir2.path().join(DATA_FILE));
+        assert_eq!(
+            batch
+                .column_by_name("payload")
+                .unwrap()
+                .as_string::<i32>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some("must-redeliver-after-write-fail")]
         );
     }
 

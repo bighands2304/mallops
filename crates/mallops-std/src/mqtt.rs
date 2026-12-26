@@ -227,68 +227,42 @@ pub(crate) fn parse_url(url: &str) -> Result<Endpoint, Error> {
         ));
     }
 
-    let (host, port) = if let Some(after_open) = rest.strip_prefix('[') {
+    let (host, port_str) = if let Some(after_open) = rest.strip_prefix('[') {
         let (addr, tail) = after_open
             .split_once(']')
             .ok_or_else(|| bad("unterminated IPv6 host"))?;
         addr.parse::<Ipv6Addr>()
             .map_err(|_| bad("invalid IPv6 host"))?;
-        let port = parse_optional_port(tail, default_port)?;
-        (addr.to_owned(), port)
+        let port_str = match tail {
+            "" => None,
+            s => Some(
+                s.strip_prefix(':')
+                    .ok_or_else(|| bad("unexpected characters after host"))?,
+            ),
+        };
+        (addr, port_str)
     } else if let Some((h, p)) = rest.split_once(':') {
-        let port = parse_port(p)?;
-        validate_host(h)?;
-        (h.to_owned(), port)
+        (h, Some(p))
     } else {
-        validate_host(rest)?;
-        (rest.to_owned(), default_port)
+        (rest, None)
     };
 
-    Ok(Endpoint { tls, host, port })
-}
-
-fn parse_optional_port(tail: &str, default_port: u16) -> Result<u16, Error> {
-    if tail.is_empty() {
-        return Ok(default_port);
+    if host.is_empty() {
+        return Err(bad("missing host"));
     }
-    let Some(p) = tail.strip_prefix(':') else {
-        return Err(Error::Config(
-            "invalid MQTT `url`: unexpected characters after host".into(),
-        ));
+    let port = match port_str {
+        None => default_port,
+        Some(p) => match p.parse::<u16>() {
+            Ok(n) if n > 0 => n,
+            _ => return Err(bad("invalid port")),
+        },
     };
-    parse_port(p)
-}
 
-fn parse_port(raw: &str) -> Result<u16, Error> {
-    let port: u16 = raw
-        .parse()
-        .map_err(|_| Error::Config("invalid MQTT `url`: invalid port".into()))?;
-    if port == 0 {
-        return Err(Error::Config(
-            "invalid MQTT `url`: port must be greater than 0".into(),
-        ));
-    }
-    Ok(port)
-}
-
-fn validate_host(host: &str) -> Result<(), Error> {
-    let bad = || Error::Config("invalid MQTT `url`: invalid host".into());
-    if host.is_empty() || host.contains(':') {
-        return Err(bad());
-    }
-    if host.parse::<IpAddr>().is_ok() {
-        return Ok(());
-    }
-    if host.starts_with('.') || host.ends_with('.') || host.contains("..") {
-        return Err(bad());
-    }
-    if !host
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))
-    {
-        return Err(bad());
-    }
-    Ok(())
+    Ok(Endpoint {
+        tls,
+        host: host.to_owned(),
+        port,
+    })
 }
 
 /// Whether `host` is a loopback address (`localhost`, `127.0.0.0/8`, `::1`).
@@ -525,6 +499,14 @@ mod tests {
             }
         );
         assert_eq!(
+            parse_url("mqtt://mqtt_broker:1883").unwrap(),
+            Endpoint {
+                tls: false,
+                host: "mqtt_broker".into(),
+                port: 1883,
+            }
+        );
+        assert_eq!(
             parse_url("mqtt://[::1]").unwrap(),
             Endpoint {
                 tls: false,
@@ -710,6 +692,55 @@ mod tests {
 
         let secure = parse_url("mqtts://broker.local").unwrap();
         assert!(!warns_plaintext(&secure));
+    }
+
+    #[test]
+    fn mqtt_plaintext_non_loopback_emits_warning_log() {
+        use std::sync::Mutex;
+
+        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for SharedBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let (ctx, _dir) = test_ctx(MemorySecretProvider::default());
+        let capture = |url: &str| {
+            let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+            let writer = Arc::clone(&logs);
+            let subscriber = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_writer(move || SharedBuf(Arc::clone(&writer)))
+                .finish();
+            let _guard = tracing::subscriber::set_default(subscriber);
+            let c: Connection = serde_json::from_value(serde_json::json!({
+                "url": url,
+                "client_id": "warn-test",
+            }))
+            .unwrap();
+            c.options(&ctx, false).unwrap();
+            drop(_guard);
+            String::from_utf8(logs.lock().unwrap().clone()).unwrap()
+        };
+
+        let remote_log = capture("mqtt://broker.local:1883");
+        assert!(
+            remote_log.contains("WARN") && remote_log.contains("plaintext mqtt://"),
+            "expected plaintext warning for remote mqtt://, got: {remote_log}"
+        );
+        assert!(
+            capture("mqtt://127.0.0.1:1883").is_empty(),
+            "loopback mqtt:// should not warn"
+        );
+        assert!(
+            capture("mqtts://broker.local:8883").is_empty(),
+            "mqtts:// should not warn"
+        );
     }
 
     #[test]

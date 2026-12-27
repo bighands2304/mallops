@@ -16,6 +16,9 @@ workspace = true
 
 [features]
 default = ["ingest", "preprocess-tabular"]
+# Build profiles (ADR-0008 D1): only combine existing features.
+profile-edge = ["serve-mqtt", "predict-smartcore", "predict-onnx", "preprocess-tabular"]
+profile-server = ["ingest", "preprocess-tabular", "train-smartcore", "evaluate", "package", "serve-http", "predict-smartcore", "predict-onnx"]
 # `JsonSchema` of the types the control API returns (`deploy::Deployment`) and the
 # `config_schema` of every block (#240).
 schema = ["dep:schemars", "mallops-core/schema"]

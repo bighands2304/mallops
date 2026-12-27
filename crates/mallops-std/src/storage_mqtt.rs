@@ -30,7 +30,7 @@ use serde_json::{Map, Value, json};
 use tokio::time::Instant;
 
 use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
-use crate::mqtt::{Connection, poll_event};
+use crate::mqtt::{Connection, ConnectionExt as _, poll_event};
 
 const DATASET: &str = "dataset";
 const FEATURES: &str = "features";

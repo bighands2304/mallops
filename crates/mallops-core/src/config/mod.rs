@@ -7,6 +7,7 @@
 mod interp;
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -19,6 +20,22 @@ pub(crate) fn default_host() -> String {
 
 pub(crate) fn default_port() -> u16 {
     8080
+}
+
+const DEFAULT_MQTT_QOS: u8 = 1;
+const DEFAULT_MQTT_KEEP_ALIVE_SECS: u16 = 30;
+const DEFAULT_MQTT_SESSION_EXPIRY_SECS: u32 = 86_400; // 1 day
+
+const fn default_mqtt_qos() -> u8 {
+    DEFAULT_MQTT_QOS
+}
+
+const fn default_mqtt_keep_alive_secs() -> u16 {
+    DEFAULT_MQTT_KEEP_ALIVE_SECS
+}
+
+const fn default_mqtt_session_expiry_secs() -> u32 {
+    DEFAULT_MQTT_SESSION_EXPIRY_SECS
 }
 
 /// Artifact store settings (`store:`); defaults to a local store at `./.mallops`.
@@ -235,6 +252,9 @@ pub struct ServeConfig {
     /// Wire protocol (default `http`).
     #[serde(default)]
     pub transport: Transport,
+    /// MQTT 5 serving settings (required when `transport` is `mqtt`).
+    #[serde(default)]
+    pub mqtt: Option<MqttConfig>,
 }
 
 /// Wire protocol of `mallops serve`: one per process.
@@ -248,6 +268,77 @@ pub enum Transport {
     Http,
     /// gRPC (`mallops.v1.Predictor/Predict`) with the standard `grpc.health.v1.Health` service.
     Grpc,
+    /// MQTT 5 request/response serving (`serve.mqtt`).
+    Mqtt,
+}
+
+/// MQTT 5 serving settings (`serve.mqtt`, required when `serve.transport` is `mqtt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MqttConfig {
+    /// MQTT 5 broker connection settings.
+    pub connection: MqttConnection,
+    /// MQTT topic filter subscribed for inference requests.
+    pub request_topic: String,
+    /// Optional MQTT response topic or template; when omitted, each request must carry an MQTT 5 response topic.
+    #[serde(default)]
+    pub response_topic: Option<String>,
+    /// Optional MQTT topic or template for failed requests; when omitted, defaults to `<response_topic>/error`.
+    #[serde(default)]
+    pub error_topic: Option<String>,
+    /// Optional MQTT topic for online input drift events.
+    #[serde(default)]
+    pub drift_topic: Option<String>,
+    /// MQTT QoS level for outbound predictions and errors: `0` (at-most-once) or `1` (at-least-once, default `1`).
+    #[serde(default = "default_mqtt_qos")]
+    #[cfg_attr(feature = "schema", schemars(range(min = 0, max = 1)))]
+    pub qos: u8,
+}
+
+/// Shared MQTT 5 broker connection settings (`with:` fields of MQTT blocks and `serve.mqtt`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MqttConnection {
+    /// Broker URL: `mqtt://host[:1883]` or `mqtts://host[:8883]`.
+    pub url: String,
+    /// Fixed MQTT client identifier (required, non-empty; persistent sessions rely on it).
+    pub client_id: String,
+    /// Keep-alive ping interval in seconds (default 30; must be > 0).
+    #[serde(default = "default_mqtt_keep_alive_secs")]
+    pub keep_alive_secs: u16,
+    /// MQTT 5 session expiry interval in seconds for persistent sessions (default 86400; must be > 0).
+    #[serde(default = "default_mqtt_session_expiry_secs")]
+    pub session_expiry_secs: u32,
+    /// Optional MQTT username.
+    #[serde(default)]
+    pub username: Option<String>,
+    /// Name of the secret holding the MQTT password, resolved through `ctx.secret()`.
+    #[serde(default)]
+    pub password_secret: Option<String>,
+    /// Optional TLS settings (`mqtts://` only).
+    #[serde(default)]
+    pub tls: Option<MqttTls>,
+}
+
+/// Optional TLS settings for an `mqtts://` connection.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct MqttTls {
+    /// Path to a PEM CA certificate bundle; when omitted, platform root certificates are used.
+    #[serde(default)]
+    pub ca: Option<PathBuf>,
+    /// Path to a PEM client certificate chain for mTLS (requires `key_secret`).
+    #[serde(default)]
+    pub cert: Option<PathBuf>,
+    /// Name of the secret holding the PEM client private key for mTLS (requires `cert`).
+    #[serde(default)]
+    pub key_secret: Option<String>,
 }
 
 /// Registration of the `serve.package` package in the model registry after a successful run.
@@ -337,7 +428,7 @@ impl PipelineConfig {
         Ok(cfg)
     }
 
-    /// Interpolates only `blocks.*.with`, lineage sink `with` and `store.path`.
+    /// Interpolates only `blocks.*.with`, lineage sink `with`, `store.path` and `serve.mqtt`.
     fn interpolate_env(
         &mut self,
         origin: &str,
@@ -358,6 +449,13 @@ impl PipelineConfig {
         for (id, b) in &mut self.blocks {
             interp::interpolate(&mut b.with, env).map_err(|e| ctx(format!("block `{id}`"), e))?;
         }
+        if let Some(mqtt) = self.serve.as_mut().and_then(|s| s.mqtt.as_mut()) {
+            let err = |e| ctx("serve.mqtt".into(), e);
+            let mut value =
+                yaml_serde::to_value(&*mqtt).map_err(|e| err(Error::Config(e.to_string())))?;
+            interpolate_mqtt_value(&mut value, env).map_err(err)?;
+            *mqtt = yaml_serde::from_value(value).map_err(|e| err(Error::Config(e.to_string())))?;
+        }
         Ok(())
     }
 
@@ -375,6 +473,32 @@ impl PipelineConfig {
         let src =
             std::fs::read_to_string(path).map_err(|e| Error::Config(format!("{origin}: {e}")))?;
         Self::from_yaml_str(&src, &origin, env)
+    }
+}
+
+#[cfg(feature = "yaml")]
+fn interpolate_mqtt_value(
+    v: &mut yaml_serde::Value,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), Error> {
+    match v {
+        yaml_serde::Value::String(s) => {
+            interp::interpolate_str(s, env)?;
+            if s.contains("${secret:") {
+                return Err(Error::Config(
+                    "`${secret:...}` is not supported in `serve.mqtt`; use `password_secret` / `tls.key_secret` with the secret name"
+                        .into(),
+                ));
+            }
+            Ok(())
+        }
+        yaml_serde::Value::Sequence(items) => items
+            .iter_mut()
+            .try_for_each(|i| interpolate_mqtt_value(i, env)),
+        yaml_serde::Value::Mapping(map) => map
+            .values_mut()
+            .try_for_each(|val| interpolate_mqtt_value(val, env)),
+        _ => Ok(()),
     }
 }
 
@@ -682,6 +806,185 @@ serve:
             assert!(!out.contains(SENTINEL));
             assert!(out.contains("${secret:API_TOKEN}") || out.contains("secret:API_TOKEN"));
         }
+    }
+
+    #[test]
+    fn serve_mqtt_full_example_and_defaults() {
+        let full = r#"
+version: 1
+name: edge-predictor
+blocks: {}
+serve:
+  package: pkg.package
+  transport: mqtt
+  mqtt:
+    connection:
+      url: mqtts://broker.local:8883
+      client_id: edge-01
+      keep_alive_secs: 45
+      session_expiry_secs: 3600
+      username: alice
+      password_secret: MQTT_PASSWORD
+      tls:
+        ca: /etc/ssl/ca.pem
+        cert: /etc/ssl/client.pem
+        key_secret: MQTT_CLIENT_KEY
+    request_topic: sensors/+/readings
+    response_topic: predictions/{topic.1}
+    error_topic: errors/{topic.1}
+    drift_topic: drift/edge-01
+    qos: 0
+"#;
+        let c = parse(full).unwrap();
+        let s = c.serve.unwrap();
+        assert_eq!(s.transport, Transport::Mqtt);
+        let m = s.mqtt.unwrap();
+        assert_eq!(m.connection.url, "mqtts://broker.local:8883");
+        assert_eq!(m.connection.client_id, "edge-01");
+        assert_eq!(m.connection.keep_alive_secs, 45);
+        assert_eq!(m.connection.session_expiry_secs, 3600);
+        assert_eq!(m.connection.username.as_deref(), Some("alice"));
+        assert_eq!(
+            m.connection.password_secret.as_deref(),
+            Some("MQTT_PASSWORD")
+        );
+        let tls = m.connection.tls.unwrap();
+        assert_eq!(tls.ca, Some(PathBuf::from("/etc/ssl/ca.pem")));
+        assert_eq!(tls.cert, Some(PathBuf::from("/etc/ssl/client.pem")));
+        assert_eq!(tls.key_secret.as_deref(), Some("MQTT_CLIENT_KEY"));
+        assert_eq!(m.request_topic, "sensors/+/readings");
+        assert_eq!(m.response_topic.as_deref(), Some("predictions/{topic.1}"));
+        assert_eq!(m.error_topic.as_deref(), Some("errors/{topic.1}"));
+        assert_eq!(m.drift_topic.as_deref(), Some("drift/edge-01"));
+        assert_eq!(m.qos, 0);
+
+        // Defaults when optional fields are omitted.
+        let minimal = r#"
+version: 1
+name: p
+blocks: {}
+serve:
+  package: a.b
+  transport: mqtt
+  mqtt:
+    connection:
+      url: mqtt://127.0.0.1
+      client_id: edge-02
+    request_topic: sensors/+
+"#;
+        let m = parse(minimal).unwrap().serve.unwrap().mqtt.unwrap();
+        assert_eq!(m.connection.keep_alive_secs, 30);
+        assert_eq!(m.connection.session_expiry_secs, 86_400);
+        assert_eq!(m.connection.username, None);
+        assert_eq!(m.connection.password_secret, None);
+        assert_eq!(m.connection.tls, None);
+        assert_eq!(m.response_topic, None);
+        assert_eq!(m.error_topic, None);
+        assert_eq!(m.drift_topic, None);
+        assert_eq!(m.qos, 1);
+
+        // `serve.mqtt` defaults to `None` when omitted.
+        let no_mqtt = parse("version: 1\nname: p\nblocks: {}\nserve: { package: a.b }\n").unwrap();
+        assert_eq!(no_mqtt.serve.unwrap().mqtt, None);
+    }
+
+    #[test]
+    fn serve_mqtt_rejects_unknown_keys_literal_password_and_secret_refs() {
+        let yaml = |mqtt: &str| {
+            format!(
+                "version: 1\nname: p\nblocks: {{}}\nserve:\n  package: a.b\n  transport: mqtt\n  mqtt:\n{mqtt}"
+            )
+        };
+        // Unknown key on serve.mqtt
+        assert!(
+            err(&yaml(
+                "    connection: { url: mqtt://127.0.0.1, client_id: c1 }\n    request_topic: t\n    bogus: 1\n"
+            ))
+            .contains("bogus")
+        );
+        // Literal `password` on connection (and unknown key on connection / tls)
+        assert!(
+            err(&yaml(
+                "    connection: { url: mqtt://127.0.0.1, client_id: c1, password: secret }\n    request_topic: t\n"
+            ))
+            .contains("password")
+        );
+        assert!(
+            err(&yaml(
+                "    connection: { url: mqtts://broker.local, client_id: c1, tls: { key: /tmp/k.pem } }\n    request_topic: t\n"
+            ))
+            .contains("key")
+        );
+        // `${secret:}` and `${secret:NAME}` rejected in serve.mqtt
+        for bad in ["${secret:}", "${secret:MQTT_PW}"] {
+            let e = err(&yaml(&format!(
+                "    connection: {{ url: mqtts://broker.local, client_id: c1, password_secret: \"{bad}\" }}\n    request_topic: t\n"
+            )));
+            assert!(
+                e.contains("serve.mqtt") && e.contains("${secret:"),
+                "{bad} -> {e}"
+            );
+        }
+        let e = err(&yaml(
+            "    connection: { url: mqtts://broker.local, client_id: c1, tls: { cert: /tmp/c.pem, key_secret: \"${secret:KEY}\" } }\n    request_topic: t\n",
+        ));
+        assert!(e.contains("serve.mqtt") && e.contains("${secret:"), "{e}");
+    }
+
+    #[test]
+    fn serve_mqtt_interpolates_env() {
+        let env = |k: &str| match k {
+            "BROKER" => Some("broker.local".to_owned()),
+            "CID" => Some("edge-99".to_owned()),
+            "USER" => Some("svc".to_owned()),
+            "PW_NAME" => Some("MQTT_PW".to_owned()),
+            "TLS_DIR" => Some("/etc/mqtt".to_owned()),
+            "KEY_NAME" => Some("MQTT_KEY".to_owned()),
+            "SITE" => Some("plant1".to_owned()),
+            _ => None,
+        };
+        let src = r#"
+version: 1
+name: p
+blocks: {}
+serve:
+  package: a.b
+  transport: mqtt
+  mqtt:
+    connection:
+      url: "mqtts://${env:BROKER}:8883"
+      client_id: "${env:CID}"
+      username: "${env:USER}"
+      password_secret: "${env:PW_NAME}"
+      tls:
+        ca: "${env:TLS_DIR}/ca.pem"
+        cert: "${env:TLS_DIR}/client.pem"
+        key_secret: "${env:KEY_NAME}"
+    request_topic: "${env:SITE}/sensors/+"
+    response_topic: "${env:SITE}/pred/{topic.2}"
+    error_topic: "${env:SITE}/err/{topic.2}"
+    drift_topic: "${env:SITE}/drift"
+"#;
+        let c = PipelineConfig::from_yaml_str(src, "t.yaml", &env).unwrap();
+        let m = c.serve.unwrap().mqtt.unwrap();
+        assert_eq!(m.connection.url, "mqtts://broker.local:8883");
+        assert_eq!(m.connection.client_id, "edge-99");
+        assert_eq!(m.connection.username.as_deref(), Some("svc"));
+        assert_eq!(m.connection.password_secret.as_deref(), Some("MQTT_PW"));
+        let tls = m.connection.tls.unwrap();
+        assert_eq!(tls.ca, Some(PathBuf::from("/etc/mqtt/ca.pem")));
+        assert_eq!(tls.cert, Some(PathBuf::from("/etc/mqtt/client.pem")));
+        assert_eq!(tls.key_secret.as_deref(), Some("MQTT_KEY"));
+        assert_eq!(m.request_topic, "plant1/sensors/+");
+        assert_eq!(m.response_topic.as_deref(), Some("plant1/pred/{topic.2}"));
+        assert_eq!(m.error_topic.as_deref(), Some("plant1/err/{topic.2}"));
+        assert_eq!(m.drift_topic.as_deref(), Some("plant1/drift"));
+
+        let missing = err(src);
+        assert!(
+            missing.contains("t.yaml: serve.mqtt:") && missing.contains("BROKER"),
+            "{missing}"
+        );
     }
 }
 

@@ -51,6 +51,8 @@ serve-http = ["metrics", "package", "predictor", "dep:axum", "dep:tempfile", "de
 serve-on-drift = ["serve-http", "_http-client"]
 # gRPC transport of the same server (`Server::run_grpc`, #129): `mallops.v1.Predictor` + `grpc.health.v1.Health`.
 serve-grpc = ["serve-http", "dep:tonic", "dep:tonic-health", "dep:tonic-prost", "dep:prost"]
+# MQTT 5 transport of the same server (`Server::run_mqtt`, #37): request/response topics + drift events.
+serve-mqtt = ["serve-http", "_mqtt"]
 # `std/deploy.local` (`deploy` module, #117): detached `mallops serve`; register with `register_deploy`.
 deploy-local = ["dep:nix", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
 # `std/deploy.docker` (`deploy` module, #117): `docker run` of `mallops serve`; no nix.

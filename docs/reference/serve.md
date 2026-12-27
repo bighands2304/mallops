@@ -2,9 +2,10 @@
 
 <!-- md:feature serve-http -->
 <!-- md:feature serve-grpc -->
+<!-- md:feature serve-mqtt -->
 <!-- md:feature serve-on-drift -->
 
-Serves a `package` built by `mallops run` ([`std/package`](package.md)) over HTTP/JSON or gRPC <!-- md:since 0.2.0 -->.
+Serves a `package` built by `mallops run` ([`std/package`](package.md)) over HTTP/JSON, gRPC <!-- md:since 0.2.0 -->, or MQTT 5 <!-- md:since 0.3.0 -->.
 It is a long-running process, not a pipeline block. To start it as the last step of a pipeline, use the
 [`std/deploy.local` and `std/deploy.docker`](deploy.md) blocks.
 
@@ -20,17 +21,18 @@ Command-line flags override the `serve:` section of `mallops.yaml`, which overri
 
 | Flag | `serve:` key | Default | Meaning |
 |---|---|---|---|
-| `--transport http\|grpc` <!-- md:since 0.2.0 --> | `transport` | `http` | protocol (one per process) |
-| `--host` | `host` | `127.0.0.1` | bind address |
-| `--port` | `port` | `8080` | bind port (`0` = any free port) |
-| `--auth-token-secret NAME` | | none | require `Authorization: Bearer <token>`; the token is read from `MALLOPS_SECRET_NAME` |
+| `--transport http\|grpc\|mqtt` <!-- md:since 0.2.0 --> | `transport` | `http` | protocol (one per process; `mqtt` <!-- md:since 0.3.0 -->) |
+| `--host` | `host` | `127.0.0.1` | bind address (with `mqtt`, applies only to `--metrics-port`) |
+| `--port` | `port` | `8080` | bind port (`0` = any free port); an error with `mqtt` |
+| | `mqtt` <!-- md:since 0.3.0 --> | none | MQTT 5 broker and topic settings (required with `transport: mqtt`, see [MQTT](#mqtt)) |
+| `--auth-token-secret NAME` | | none | require `Authorization: Bearer <token>`; the token is read from `MALLOPS_SECRET_NAME` (with `mqtt`, requires `--metrics-port` and protects `/metrics` and `/monitor`) |
 | `--trust-unsafe-flavors` | | off | allow models that run code when loaded (pickle) |
 | `--max-body-bytes` | | 10 MiB | largest request |
 | `--timeout` | | 30 s | per-request timeout |
 | `--max-concurrency` | | 64 | requests processed at once |
 | `--max-batch-size` <!-- md:since 0.2.0 --> | | 1 (off) | merge concurrent requests into one prediction call, up to N rows |
 | `--max-batch-delay-ms` <!-- md:since 0.2.0 --> | | 5 | how long to wait to fill a batch; must be below `--timeout` |
-| `--metrics-port PORT` <!-- md:since 0.3.0 --> | | none | with `--transport grpc`: serve `GET /metrics` and `GET /monitor` over HTTP on this port (`0` = any free port); an error with `http` |
+| `--metrics-port PORT` <!-- md:since 0.3.0 --> | | none | with `--transport grpc` or `mqtt`: serve `GET /metrics` and `GET /monitor` over HTTP on this port (`0` = any free port); an error with `http` |
 | `--on-drift URL` <!-- md:since 0.3.0 --> | | none | `POST` to this URL when an input column starts drifting ([Input drift](#input-drift)) |
 | `--on-drift-token-secret NAME` <!-- md:since 0.3.0 --> | | none | send `Authorization: Bearer <token>` with it; the token is read from `MALLOPS_SECRET_NAME` |
 
@@ -124,6 +126,91 @@ grpc_health_probe -addr=127.0.0.1:8080
 
 gRPC clients usually refuse responses over 4 MiB: raise the client limit for large batches (`grpcurl -max-msg-sz`).
 
+## MQTT
+
+<!-- md:since 0.3.0 -->
+<!-- md:feature serve-mqtt -->
+
+`--transport mqtt` (or `serve.transport: mqtt`) subscribes to an MQTT 5 topic for inference requests, runs the same
+predictions and hot swap as HTTP, and publishes answers back to the broker. No HTTP serving port is opened; configure
+MQTT in `mallops.yaml`:
+
+```yaml
+serve:
+  package: pkg.package
+  transport: mqtt
+  mqtt:
+    connection:
+      url: mqtts://broker.local:8883
+      client_id: edge-01
+      username: edge
+      password_secret: MQTT_PASSWORD          # MALLOPS_SECRET_MQTT_PASSWORD="…"
+    request_topic: sensors/+/readings
+    response_topic: predictions/{topic.1}     # omit to use the request's MQTT 5 response topic
+    error_topic: predictions/{topic.1}/error  # default: {response_topic}/error
+    drift_topic: monitoring/drift             # optional
+    qos: 1                                    # 0 or 1 (outbound only; requests are always QoS 1)
+```
+
+`${env:…}` is interpolated in `serve.mqtt` strings; secrets are referenced by name in `password_secret` and
+`connection.tls.key_secret`.
+
+### `serve.mqtt` options
+
+| Field | Default | Meaning |
+|---|---|---|
+| `connection` | required | broker connection settings — same fields as [`std/ingest.mqtt`](ingest.md#connection) (`url`, `client_id`, `keep_alive_secs`, `session_expiry_secs`, `username`, `password_secret`, `tls`) |
+| `request_topic` | required | MQTT topic filter subscribed for requests (supports `+`, `#`, and `$share/<group>/…`) |
+| `response_topic` | none | response topic or template; when omitted, each request must carry an MQTT 5 response topic |
+| `error_topic` | `{response_topic}/error` | topic or template for failed requests; required when `response_topic` is omitted |
+| `drift_topic` | none | optional topic for online input drift events (no placeholders) |
+| `qos` | `1` | outbound QoS for predictions and errors: `0` or `1` |
+
+### Topics, payloads, and correlation
+
+- **Topic templates:** `{topic.N}` expands to the 0-based level of the request topic (for `$share/<group>/…` filters,
+  levels are counted on the underlying filter). Only levels guaranteed by `request_topic` are allowed; no other
+  placeholder syntax is accepted. `response_topic`, `error_topic`, and `drift_topic` must not match `request_topic`.
+- **Payloads and errors:** request and response bodies use the same JSON as `POST /predict`. Errors are published to
+  `error_topic` as `{"error": "...", "status": <code>}` with status `400` (bad input), `413` (over `--max-body-bytes`),
+  `500` (prediction failed or response larger than the broker's maximum packet size), or `504` (`--timeout` exceeded).
+  A requester-chosen response topic that is missing, invalid (empty, wildcards, NUL, or over 65 535 bytes), rejected by
+  the broker, or matches `request_topic` also routes to `error_topic`. If the rendered `error_topic` is itself invalid
+  or the error still exceeds the broker's maximum packet size without properties, the server logs a warning without the
+  topic, counts the error in metrics, acknowledges the request, and continues.
+- **Topics rejected by the broker** (for example by its ACL): if a configured topic without placeholders is rejected,
+  the server exits with an error and leaves the request unacknowledged. With `{topic.N}` the publisher chooses part of
+  the topic, so the server reports status `400` on `error_topic` (or only logs a warning if that topic has placeholders
+  and is rejected too), acknowledges the request, and continues: that prediction is lost.
+- **Correlation:** if the request carries MQTT 5 `correlation_data`, it is copied to the response or error. Otherwise,
+  user properties `request_topic` and `request_packet_id` are attached. `request_packet_id` is not a deduplication key;
+  send `correlation_data` if you need to dedupe.
+- **Drift events:** when `drift_topic` is set, each drift transition publishes
+  `{"source":"mallops-serve","status":"firing"|"resolved","package":"<id>","column":"<col>","out":<float>,"consecutive":<int>}`
+  (never request values). Publishing is best-effort and never delays predictions.
+
+### Delivery, reconnection, and shutdown
+
+- **At-least-once delivery:** the server subscribes at QoS 1 with a persistent session once the package is loaded, and
+  acknowledges a request only after its response or error is published (`PUBACK` at QoS 1, or flush at QoS 0).
+  Duplicates are possible after disconnects or restarts — dedupe with `correlation_data`.
+- **Reconnection:** failing the initial connection exits with an error. Later drops reconnect with backoff up to 30 s
+  and re-subscribe; five consecutive drops with work in flight and no progress in between (a broker `PUBACK` or a
+  completed request) exit with an error.
+- **Shutdown:** on `Ctrl-C` or `SIGTERM`, the server stops accepting new requests (leaving them unacknowledged on the
+  broker), finishes running ones (up to 30 s), publishes and acknowledges them, and disconnects.
+
+### MQTT limits
+
+- **One `client_id` per server:** do not share `client_id` with another server or MQTT block.
+- **MQTT 5 required:** the broker must support MQTT 5.
+- **Packet size limits:** messages larger than the advertised limit (`--max-body-bytes` + 64 KiB) are dropped by the
+  broker before delivery. Responses larger than the broker's maximum packet size produce a `500` on `error_topic` (or are
+  logged without the topic, counted as errors, and acknowledged if the error itself cannot be delivered).
+- **In-flight QoS 0 cap:** when `max(--max-concurrency, 128)` requests are already in flight, additional incoming QoS 0
+  requests are dropped (QoS 1 requests remain bounded by `receive_maximum`).
+- **No ordering guarantee:** responses may arrive in a different order than requests.
+
 ## Metrics
 
 <!-- md:since 0.3.0 -->
@@ -131,7 +218,7 @@ gRPC clients usually refuse responses over 4 MiB: raise the client limit for lar
 `GET /metrics` returns the [Prometheus text format](https://prometheus.io/docs/instrumenting/exposition_formats/)
 (0.0.4, `text/plain; version=0.0.4`). It needs the same `Authorization: Bearer` token as `/predict` when
 `--auth-token-secret` is set (`401` with `WWW-Authenticate: Bearer` otherwise); `/health` and `/ready` stay open. A scrape
-is not counted as a `/predict` request and takes no concurrency slot. Over gRPC there is no HTTP port, so pass
+is not counted as a `/predict` request and takes no concurrency slot. Over gRPC or MQTT there is no HTTP serving port, so pass
 `--metrics-port PORT`: a second listener (same host, same token, same shutdown) serves only `/metrics` and `/monitor`, and the
 startup prints `metrics on http://<addr>/metrics`.
 
@@ -139,7 +226,7 @@ startup prints `metrics on http://<addr>/metrics`.
 scrape_configs:
   - job_name: mallops
     static_configs:
-      - targets: ["127.0.0.1:8080"]   # with gRPC: the --metrics-port address
+      - targets: ["127.0.0.1:8080"]   # with gRPC or MQTT: the --metrics-port address
     authorization:                    # only with --auth-token-secret
       type: Bearer
       credentials_file: /etc/prometheus/mallops-token
@@ -147,7 +234,7 @@ scrape_configs:
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `mallops_serve_requests_total` | counter | `route`, `status` | requests by route (`/predict` on HTTP, `Predict` on gRPC) and status (HTTP code, or gRPC code name such as `Ok`, `InvalidArgument`) |
+| `mallops_serve_requests_total` | counter | `route`, `status` | requests by route (`/predict` on HTTP, `Predict` on gRPC, `mqtt` on MQTT) and status (HTTP code, gRPC code name such as `Ok` / `InvalidArgument`, or MQTT status `200`/`400`/`413`/`500`/`504`) |
 | `mallops_serve_request_duration_seconds` | histogram | | request duration; buckets 0.001 to 10 s |
 | `mallops_serve_requests_in_flight` | gauge | | requests being served |
 | `mallops_serve_batch_size` | histogram | | rows per predictor call; only with `--max-batch-size` above 1 |
@@ -226,7 +313,8 @@ The URL receives:
 - It never delays `/predict`: 5 s timeout, no retry, redirects not followed. A failure only logs a warning.
 - A URL with a token must be `https`, or `http` on a loopback host. It cannot contain a user, a query or a fragment.
   An invalid one stops the startup.
-- It works with `--transport grpc` too.
+- It works with `--transport grpc` and `--transport mqtt` too. On MQTT, you can also set `serve.mqtt.drift_topic` to
+  publish both `firing` and `resolved` events to the broker.
 - The [deploy blocks](deploy.md) do not set it: start `mallops serve` yourself to use it.
 
 ### Limits
@@ -267,14 +355,19 @@ On shutdown, requests in progress are completed (waiting at most 30 s) before ex
 
 ## Security
 
-- **Authentication**: with `--auth-token-secret NAME` every prediction needs `Authorization: Bearer <token>`
-  (gRPC: `authorization` metadata). Health endpoints stay open for probes.
+- **Authentication**: with `--auth-token-secret NAME` every HTTP or gRPC prediction needs `Authorization: Bearer <token>`
+  (gRPC: `authorization` metadata). Health endpoints stay open for probes. Over MQTT, clients are authenticated and
+  authorized by the broker (ACLs decide who may publish to `request_topic` or subscribe to responses); `--auth-token-secret`
+  requires `--metrics-port` and protects `/metrics` and `/monitor`.
+- **MQTT response topics**: when `serve.mqtt.response_topic` is omitted, each requester chooses the topic the server
+  publishes to. Prefer a fixed `response_topic` (or template) unless broker ACLs restrict where clients can route replies.
 - **Bind address**: the default `127.0.0.1` is reachable only locally. If you bind `0.0.0.0`, enable authentication.
-- **TLS**: `mallops serve` has none. In production put it behind a reverse proxy (nginx, Caddy, Envoy) for TLS,
-  connection limits and slow-client protection.
+- **TLS**: HTTP and gRPC have none; in production put them behind a reverse proxy (nginx, Caddy, Envoy) for TLS,
+  connection limits and slow-client protection. MQTT supports TLS and mTLS via `mqtts://` and `connection.tls`
+  (plaintext `mqtt://` to a non-loopback host logs a warning).
 - **Pickle models** run code when loaded: they are refused unless you pass `--trust-unsafe-flavors`, also on reload.
   See [Security](../security.md#models-that-execute-code).
-- **Logs** contain one line per request with method, path, status, latency and sizes: never bodies or input values.
+- **Logs** contain one line per request with route/method, status, latency and sizes: never topics, bodies or input values.
 
 ## Limitations
 
@@ -285,7 +378,7 @@ On shutdown, requests in progress are completed (waiting at most 30 s) before ex
 
 ## Rust API
 
-The server is `mallops_std::serve` (features `serve-http` and `serve-grpc`):
+The server is `mallops_std::serve` (features `serve-http`, `serve-grpc`, and `serve-mqtt`):
 
 ```rust
 use mallops_std::serve::{ServeOptions, Server};
@@ -293,7 +386,7 @@ use mallops_std::serve::{ServeOptions, Server};
 let server = Server::load(store.as_ref(), &package_id, &predictors, ServeOptions::default()).await?;
 let handle = server.handle();           // handle.swap(store, id, predictors) hot-swaps
 let listener = tokio::net::TcpListener::bind("127.0.0.1:8080").await?;
-server.run(listener, shutdown_signal).await?;   // or run_grpc(...)
+server.run(listener, shutdown_signal).await?;   // or run_grpc(...) / run_mqtt(&mqtt_cfg, &secrets, metrics, shutdown)
 ```
 
 `Server::new(opts)` <!-- md:since 0.2.0 --> creates a server with no package, so you can start listening first and load

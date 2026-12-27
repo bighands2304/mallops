@@ -9,7 +9,7 @@ mallops [-f mallops.yaml] [-v] <command>
 | [`init`](#mallops-init) | creates a minimal `mallops.yaml` | |
 | [`validate`](#mallops-validate) | checks a pipeline | |
 | [`run`](#mallops-run) | runs a pipeline | ✓ |
-| [`serve`](serve.md) | serves a packaged model over HTTP or gRPC | ✓ |
+| [`serve`](serve.md) | serves a packaged model over HTTP, gRPC, or MQTT | ✓ |
 | [`api`](#mallops-api) <!-- md:since 0.3.0 --> | HTTP control API for tools and dashboards | |
 | [`models`](models.md) <!-- md:since 0.2.0 --> | model registry: register, list, show, promote | |
 | [`runs`](#mallops-runs) <!-- md:since 0.2.0 --> | lists and compares past runs | |

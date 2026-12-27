@@ -210,6 +210,12 @@ impl Context {
     }
 }
 
+impl SecretProvider for Context {
+    fn get(&self, name: &str) -> Result<Secret, Error> {
+        self.secret(name)
+    }
+}
+
 impl fmt::Debug for Context {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Context")
@@ -376,6 +382,15 @@ mod tests {
         let secret = ctx.secret("TOKEN").expect("secret should resolve");
         assert_eq!(secret.expose(), "top-secret");
         assert_eq!(format!("{secret}"), "***");
+
+        let provider: &dyn SecretProvider = &ctx;
+        assert_eq!(
+            provider
+                .get("TOKEN")
+                .expect("SecretProvider impl should delegate")
+                .expose(),
+            "top-secret"
+        );
 
         let debug = format!("{ctx:?}");
         assert!(!debug.contains("top-secret"));

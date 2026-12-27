@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{ValidatedNode, ValidatedPipeline};
-use crate::config::PipelineConfig;
+use crate::config::{PipelineConfig, Transport};
 use crate::{
     ArtifactKind, Block, BlockRegistry, Error, Port, ResolvedPorts, Stage, ValidationError,
 };
@@ -293,6 +293,12 @@ impl PipelineConfig {
                     }
                 }
             }
+            if serve.transport == Transport::Mqtt && serve.mqtt.is_none() {
+                errs.push(ValidationError::new(
+                    "serve.mqtt",
+                    "`serve.transport: mqtt` requires a `serve.mqtt` section",
+                ));
+            }
         }
 
         // 5. register.
@@ -524,6 +530,7 @@ mod tests {
                 host: "h".into(),
                 port: 1,
                 transport: Default::default(),
+                mqtt: None,
             }),
             register: None,
             triggers: None,
@@ -890,6 +897,22 @@ mod tests {
         assert!(msg(&base("src.out"), "serve.package").contains("expected `package`"));
         assert!(msg(&base("nodot"), "serve.package").contains("<node>.<output>"));
         assert!(base("pkg.out").validate(&registry()).is_ok());
+    }
+
+    #[test]
+    fn validate_serve_mqtt_requires_mqtt_section() {
+        let mut p = pipe(vec![("pkg", node("t/pkg", &[]))], Some("pkg.out"));
+        p.serve.as_mut().unwrap().transport = Transport::Mqtt;
+        assert_eq!(paths(&p), ["serve.mqtt"]);
+        assert!(msg(&p, "serve.mqtt").contains("serve.mqtt"));
+
+        let mqtt = serde_json::from_value(serde_json::json!({
+            "connection": { "url": "mqtt://127.0.0.1", "client_id": "edge-01" },
+            "request_topic": "sensors/+",
+        }))
+        .unwrap();
+        p.serve.as_mut().unwrap().mqtt = Some(mqtt);
+        assert!(p.validate(&registry()).is_ok());
     }
 
     #[test]

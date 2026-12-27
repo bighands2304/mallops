@@ -92,7 +92,7 @@ Inside `with:`, `store.path` and lineage `with:` strings:
     `${env:…}` values become part of the configuration: they are saved with the run (`runs/<id>/config.json`),
     shown by `mallops runs`, and sent to MLflow. `${secret:…}` values are never stored or logged. See [Security](../security.md#secrets).
 
-Other `${...}` text (like `${HOME}`) is left as is. `use`, `in`, `serve`, `register` and `triggers` are never interpolated.
+Other `${...}` text (like `${HOME}`) is left as is. `use`, `in`, `register` and `triggers` are never interpolated; in `serve:`, only string fields of `serve.mqtt` interpolate `${env:…}`.
 
 ## `serve`
 
@@ -101,11 +101,13 @@ serve:
   package: package.package   # required: a `package` output
   host: 127.0.0.1            # default
   port: 8080                 # default; 0 = any free port
-  transport: http            # or grpc
+  transport: http            # http | grpc | mqtt
+  # mqtt: { ... }            # required when transport is mqtt
 ```
 
 `serve:` is not a block: `mallops run` builds the package, `mallops serve` serves the one from the last fully successful run.
-Command-line flags override these values. `transport` <!-- md:since 0.2.0 -->: see [gRPC endpoint](../reference/serve.md#grpc).
+Command-line flags override these values. `transport` <!-- md:since 0.2.0 -->: see [gRPC](../reference/serve.md#grpc) and
+[MQTT](../reference/serve.md#mqtt) <!-- md:since 0.3.0 -->.
 
 ## `register`
 

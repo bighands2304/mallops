@@ -125,6 +125,7 @@ impl PipelineBuilder {
             host: default_host(),
             port: default_port(),
             transport: Default::default(),
+            mqtt: None,
         });
         self
     }

@@ -24,7 +24,6 @@ blocks:
 serve: { package: package.package, port: 0 }
 "#;
 
-#[cfg(unix)] // only the Unix e2e test runs the pipeline
 fn csv() -> String {
     let mut s = String::from("x1,x2,y\n");
     for i in 0..40 {
@@ -445,4 +444,67 @@ fn serve_rejects_bad_on_drift() {
         "{}",
         stderr(&out)
     );
+}
+
+/// `mallops run` on a pipeline with `serve.transport: mqtt` never connects to the broker (issue #37).
+#[test]
+fn run_with_mqtt_serve_does_not_connect_to_broker() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let mqtt_serve = format!(
+        "serve:\n  package: package.package\n  transport: mqtt\n  mqtt:\n    \
+         connection: {{ url: \"mqtt://127.0.0.1:{port}\", client_id: edge-01 }}\n    \
+         request_topic: sensors/+/readings\n    response_topic: predictions/{{topic.1}}\n"
+    );
+    let yaml = PIPELINE.replace(
+        "serve: { package: package.package, port: 0 }\n",
+        &mqtt_serve,
+    );
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv());
+    wd.write("mallops.yaml", &yaml);
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let err = listener
+        .accept()
+        .expect_err("mallops run connected to the MQTT broker");
+    assert_eq!(err.kind(), std::io::ErrorKind::WouldBlock);
+}
+
+/// MQTT CLI flag errors are rejected before binding any port or connecting (issue #37).
+#[test]
+fn serve_mqtt_flag_errors() {
+    let wd = WorkDir::new();
+    let mqtt_serve = "serve:\n  package: package.package\n  transport: mqtt\n  mqtt:\n    \
+                      connection: { url: \"mqtt://127.0.0.1:1\", client_id: edge-01 }\n    \
+                      request_topic: sensors/+/readings\n    response_topic: predictions/{topic.1}\n";
+    let yaml = PIPELINE.replace("serve: { package: package.package, port: 0 }\n", mqtt_serve);
+    wd.write("mallops.yaml", &yaml);
+    std::fs::create_dir(wd.path().join(".mallops")).unwrap();
+    let id = "a".repeat(64);
+
+    let out = run_cli(wd.path(), &["serve", &id, "--port", "0"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("--port is not allowed with --transport mqtt"),
+        "{}",
+        stderr(&out)
+    );
+
+    let out = run_cli(
+        wd.path(),
+        &["serve", &id, "--auth-token-secret", "MQTT_METRICS_TOK"],
+    );
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("--auth-token-secret with --transport mqtt requires --metrics-port"),
+        "{}",
+        stderr(&out)
+    );
+
+    wd.write("mallops.yaml", PIPELINE);
+    let out = run_cli(wd.path(), &["serve", &id, "--transport", "mqtt"]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(stderr(&out).contains("serve.mqtt"), "{}", stderr(&out));
 }

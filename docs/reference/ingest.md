@@ -132,7 +132,7 @@ At least one of `max_messages`, `max_duration_secs`, or `idle_timeout_secs` is r
 
 ### `connection:`
 
-Shared by `std/ingest.mqtt` and [`std/storage.mqtt`](storage-mqtt.md).
+Shared by `std/ingest.mqtt`, [`std/storage.mqtt`](storage-mqtt.md), and [`mallops serve`](serve.md#mqtt) (`serve.mqtt`).
 
 | Field | Default | Description |
 |---|---|---|

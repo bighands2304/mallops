@@ -230,11 +230,7 @@ impl Block for PredictBatch {
 
             let b = batch.clone(); // cheap: columns are Arc-ed
             let json_rows = blocking(move || {
-                let target = model
-                    .metadata
-                    .get("target")
-                    .and_then(Value::as_str)
-                    .unwrap_or_default();
+                let target = crate::meta_target(&model).unwrap_or_default();
                 feature_rows(
                     &b,
                     &model,

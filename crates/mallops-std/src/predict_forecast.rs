@@ -449,11 +449,7 @@ impl Block for PredictForecast {
                 let json_rows = blocking(move || {
                     let b = concat_batches(&a.schema(), [&a, &n])
                         .map_err(|e| Error::Runtime(format!("forecast: {e}")))?;
-                    let target = m
-                        .metadata
-                        .get("target")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default();
+                    let target = crate::meta_target(&m).unwrap_or_default();
                     let mut r = feature_rows(&b, &m, target, Some(&t))?;
                     Ok(r.split_off(r.len() - n.num_rows()))
                 })

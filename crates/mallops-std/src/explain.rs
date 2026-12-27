@@ -25,7 +25,7 @@ use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use arrow_array::{RecordBatch, UInt32Array};
+use arrow_array::{RecordBatch, UInt64Array};
 use arrow_select::take::take;
 use mallops_core::{
     ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, Context, DraftPayload, Error, Inputs,
@@ -509,11 +509,10 @@ impl Features {
     /// The raw columns that can be shuffled: the transform's inputs, else the model's.
     fn columns(&self, batch: &RecordBatch) -> Result<Vec<String>, Error> {
         #[cfg(feature = "preprocess-tabular")]
-        let mut columns = match &self.transform {
-            Some(t) => t.input.iter().map(|c| c.name.clone()).collect(),
-            None => feature_names(&self.model, batch, &self.target)?,
-        };
-        #[cfg(not(feature = "preprocess-tabular"))]
+        if let Some(t) = &self.transform {
+            let inputs = t.input.iter().map(|c| c.name.clone());
+            return Ok(inputs.filter(|c| *c != self.target).collect());
+        }
         let mut columns = feature_names(&self.model, batch, &self.target)?;
         columns.retain(|c| *c != self.target);
         Ok(columns)
@@ -542,12 +541,7 @@ impl Features {
 /// `batch` with the rows of `columns` reordered together: row `i` takes the values of `perm[i]`.
 fn shuffled(batch: &RecordBatch, columns: &[String], perm: &[usize]) -> Result<RecordBatch, Error> {
     let err = |e: arrow_schema::ArrowError| Error::Runtime(format!("cannot shuffle: {e}"));
-    let indices = perm
-        .iter()
-        .map(|&i| u32::try_from(i))
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|_| Error::Runtime("too many rows to shuffle".into()))?;
-    let indices = UInt32Array::from(indices);
+    let indices = UInt64Array::from_iter_values(perm.iter().map(|&i| i as u64));
     let mut arrays = batch.columns().to_vec();
     for c in columns {
         let i = batch.schema().index_of(c).map_err(err)?;
@@ -1229,6 +1223,16 @@ mod tests {
             .with(DATA, put_parquet(store, data, dataset()).await)
     }
 
+    /// The values of an explanation artifact.
+    async fn values(store: &MemoryStore, explanation: &Artifact) -> BTreeMap<String, f64> {
+        let dir = tempfile::tempdir().unwrap();
+        let out = store
+            .fetch(&explanation.id(), &dir.path().join("o"))
+            .await
+            .unwrap();
+        serde_json::from_slice(&std::fs::read(out.join(EXPLANATION_FILE)).unwrap()).unwrap()
+    }
+
     async fn run_package(
         store: &Arc<MemoryStore>,
         inputs: Inputs,
@@ -1242,20 +1246,7 @@ mod tests {
         let a = exec(store, &block, inputs, config, cancel, &[EXPLANATION])
             .await?
             .remove(0);
-        let dir = tempfile::tempdir().unwrap();
-        let out = store.fetch(&a.id(), &dir.path().join("o")).await.unwrap();
-        let file = if out.is_dir() {
-            std::fs::read_dir(&out)
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path()
-        } else {
-            out
-        };
-        let values = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
-        Ok((a.manifest().clone(), values))
+        Ok((a.manifest().clone(), values(store, &a).await))
     }
 
     async fn explain_data(
@@ -1414,11 +1405,6 @@ mod tests {
             .fetch(&transform.id(), &dir.path().join("t"))
             .await
             .unwrap();
-        let t = if t.is_dir() {
-            t
-        } else {
-            dir.path().to_path_buf()
-        };
         let fitted = FittedTransform::from_dir(&t).unwrap();
         let features = put_parquet(
             &store,
@@ -1472,22 +1458,7 @@ mod tests {
         .await
         .unwrap()
         .remove(0);
-        let out = store
-            .fetch(&want.id(), &dir.path().join("w"))
-            .await
-            .unwrap();
-        let out = if out.is_dir() {
-            std::fs::read_dir(&out)
-                .unwrap()
-                .next()
-                .unwrap()
-                .unwrap()
-                .path()
-        } else {
-            out
-        };
-        let want: BTreeMap<String, f64> =
-            serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+        let want = values(&store, &want).await;
         assert_eq!(
             m.keys().collect::<Vec<_>>(),
             want.keys().collect::<Vec<_>>()

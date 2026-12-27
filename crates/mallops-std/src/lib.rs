@@ -242,7 +242,11 @@ pub(crate) fn has_secret_ref(value: &impl serde::Serialize) -> bool {
 }
 
 /// Non-empty `metadata.target` string of `manifest`, if present.
-#[cfg(any(feature = "train-smartcore", feature = "evaluate"))]
+#[cfg(any(
+    feature = "train-smartcore",
+    feature = "evaluate",
+    feature = "predict-batch"
+))]
 pub(crate) fn meta_target(manifest: &mallops_core::Manifest) -> Option<&str> {
     manifest
         .metadata

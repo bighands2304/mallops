@@ -1929,7 +1929,10 @@ dependencies = [
  "clap",
  "mallops-core",
  "mallops-std",
+ "rumqttc-v5-next",
+ "rumqttd",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing-subscriber",
 ]

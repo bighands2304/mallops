@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::Context as _;
-use mallops_core::config::{PipelineConfig, Transport};
+use mallops_core::config::{MqttConfig, PipelineConfig, Transport};
 use mallops_core::models;
 use mallops_core::{ArtifactId, ArtifactStore, EnvSecretProvider, RelPath, SecretProvider as _};
 use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
@@ -82,10 +82,18 @@ enum Source {
     Latest { pipeline: String, reference: String },
 }
 
+/// Resolved serving transport (with its MQTT settings when MQTT is selected).
+#[derive(Debug, PartialEq)]
+enum Mode {
+    Http,
+    Grpc,
+    Mqtt(Box<MqttConfig>),
+}
+
 /// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
-/// options (without the auth token), the transport and the package source; the id of a registry
-/// or latest-run source needs the store (see [`package_of`]).
-fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Transport, Source)> {
+/// options (without the auth token), the transport mode and the package source; the id of a
+/// registry or latest-run source needs the store (see [`package_of`]).
+fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Mode, Source)> {
     let mut o = ServeOptions::default();
     let from_yaml = cfg.serve.as_ref();
     let source = match &args.package_id {
@@ -151,18 +159,24 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, T
             "--metrics-port needs --transport grpc or mqtt (with http, GET /metrics and GET /monitor are served on the main port)"
         );
     }
-    if transport == Transport::Mqtt {
-        if args.port.is_some() {
-            anyhow::bail!("--port is not allowed with --transport mqtt");
+    let mode = match transport {
+        Transport::Http => Mode::Http,
+        Transport::Grpc => Mode::Grpc,
+        Transport::Mqtt => {
+            if args.port.is_some() {
+                anyhow::bail!("--port is not allowed with --transport mqtt");
+            }
+            if args.auth_token_secret.is_some() && args.metrics_port.is_none() {
+                anyhow::bail!("--auth-token-secret with --transport mqtt requires --metrics-port");
+            }
+            let mqtt = from_yaml
+                .and_then(|s| s.mqtt.clone())
+                .context("--transport mqtt requires a `serve.mqtt` section in the pipeline file")?;
+            Mode::Mqtt(Box::new(mqtt))
         }
-        if args.auth_token_secret.is_some() && args.metrics_port.is_none() {
-            anyhow::bail!("--auth-token-secret with --transport mqtt requires --metrics-port");
-        }
-        if from_yaml.and_then(|s| s.mqtt.as_ref()).is_none() {
-            anyhow::bail!("--transport mqtt requires a `serve.mqtt` section in the pipeline file");
-        }
-    }
-    Ok((o, transport, source))
+        other => anyhow::bail!("unsupported transport `{other:?}`"),
+    };
+    Ok((o, mode, source))
 }
 
 /// Package id of `source`, read from the store now (`SIGHUP` calls it again).
@@ -202,7 +216,7 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let mut hangup = Hangup::install().context("cannot install the SIGHUP handler")?;
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
-        let (mut opts, transport, source) = resolve(args, cfg)?;
+        let (mut opts, mode, source) = resolve(args, cfg)?;
         let id = package_of(&source, &*store).await?;
         opts.auth_token = args
             .auth_token_secret
@@ -233,18 +247,18 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
         let maddr = metrics.as_ref().map(|l| l.local_addr()).transpose()?;
         // `/ready` (gRPC health) says loading until the load ends; a failed load returns here
         // and ends the server.
-        let (mut task, endpoint) = match transport {
-            Transport::Http => {
+        let (mut task, banner) = match mode {
+            Mode::Http => {
                 let listener = tokio::net::TcpListener::bind((host.as_str(), port))
                     .await
                     .with_context(|| format!("cannot bind {host}:{port}"))?;
                 let addr = listener.local_addr()?;
                 (
                     tokio::spawn(server.run(listener, shutdown)),
-                    format!("http://{addr}"),
+                    format!("serving {id} on http://{addr}"),
                 )
             }
-            Transport::Grpc => {
+            Mode::Grpc => {
                 let listener = tokio::net::TcpListener::bind((host.as_str(), port))
                     .await
                     .with_context(|| format!("cannot bind {host}:{port}"))?;
@@ -253,21 +267,17 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
                     Some(m) => tokio::spawn(server.run_grpc_with_metrics(listener, m, shutdown)),
                     None => tokio::spawn(server.run_grpc(listener, shutdown)),
                 };
-                (task, format!("grpc://{addr}"))
+                (task, format!("serving {id} on grpc://{addr}"))
             }
-            Transport::Mqtt => {
-                let mqtt = cfg.serve.as_ref().and_then(|s| s.mqtt.clone()).context(
-                    "--transport mqtt requires a `serve.mqtt` section in the pipeline file",
-                )?;
+            Mode::Mqtt(mqtt) => {
                 let topic = mqtt.request_topic.clone();
                 let task = tokio::spawn(async move {
                     server
                         .run_mqtt(&mqtt, &EnvSecretProvider, metrics, shutdown)
                         .await
                 });
-                (task, format!("mqtt ({topic})"))
+                (task, format!("loaded {id}, connecting to MQTT ({topic})"))
             }
-            other => anyhow::bail!("unsupported transport `{other:?}`"),
         };
         tokio::select! {
             biased;
@@ -281,7 +291,7 @@ pub(crate) fn serve(file: &Path, args: &Args) -> anyhow::Result<()> {
             }
         }
         if !task.is_finished() {
-            println!("serving {id} on {endpoint}");
+            println!("{banner}");
             if let Some(m) = maddr {
                 println!("metrics on http://{m}/metrics");
             }
@@ -352,9 +362,9 @@ mod tests {
         let lj = latest("p");
 
         // serve: beats defaults; the package comes from latest.json.
-        let (o, transport, source) = resolve(&args(&[]), &yaml).unwrap();
+        let (o, mode, source) = resolve(&args(&[]), &yaml).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("0.0.0.0", 9000));
-        assert_eq!(transport, Transport::Grpc);
+        assert_eq!(mode, Mode::Grpc);
         assert_eq!(
             source,
             Source::Latest {
@@ -393,9 +403,9 @@ mod tests {
             "--transport",
             "http",
         ]);
-        let (o, transport, source) = resolve(&a, &yaml).unwrap();
+        let (o, mode, source) = resolve(&a, &yaml).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.2", 0));
-        assert_eq!(transport, Transport::Http);
+        assert_eq!(mode, Mode::Http);
         assert_eq!(source, Source::Explicit(ID_B.parse().unwrap()));
         assert_eq!(
             (o.max_body_bytes, o.timeout, o.max_concurrency),
@@ -422,11 +432,11 @@ mod tests {
         assert!(e.to_string().contains("model:<name>@"), "{e}");
 
         // an explicit id needs neither serve: nor latest.json; defaults apply.
-        let (o, transport, _) = resolve(&args(&[ID_B]), &cfg("")).unwrap();
+        let (o, mode, _) = resolve(&args(&[ID_B]), &cfg("")).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.1", 8080));
-        assert_eq!(transport, Transport::Http);
-        let (_, transport, _) = resolve(&args(&[ID_B, "--transport", "grpc"]), &cfg("")).unwrap();
-        assert_eq!(transport, Transport::Grpc);
+        assert_eq!(mode, Mode::Http);
+        let (_, mode, _) = resolve(&args(&[ID_B, "--transport", "grpc"]), &cfg("")).unwrap();
+        assert_eq!(mode, Mode::Grpc);
         let parse = |a: &[&str]| crate::Cli::try_parse_from(a.iter().copied());
         assert!(parse(&["mallops", "serve", "--transport", "tcp"]).is_err());
 
@@ -474,16 +484,16 @@ mod tests {
         let http_only = cfg("serve: { package: package.package }\n");
 
         // YAML transport: mqtt resolves cleanly (default serve.port is ignored).
-        let (o, transport, _) = resolve(&args(&[]), &mqtt_yaml).unwrap();
-        assert_eq!(transport, Transport::Mqtt);
+        let (o, mode, _) = resolve(&args(&[]), &mqtt_yaml).unwrap();
+        assert!(matches!(mode, Mode::Mqtt(ref m) if m.request_topic == "sensors/+/readings"));
         assert_eq!(o.host, "127.0.0.1");
 
         // CLI --transport mqtt overrides YAML default http when serve.mqtt is present.
-        let (_, transport, _) = resolve(&args(&["--transport", "mqtt"]), &http_with_mqtt).unwrap();
-        assert_eq!(transport, Transport::Mqtt);
+        let (_, mode, _) = resolve(&args(&["--transport", "mqtt"]), &http_with_mqtt).unwrap();
+        assert!(matches!(mode, Mode::Mqtt(_)));
 
         // --metrics-port and --auth-token-secret together are allowed with mqtt (--host applies).
-        let (o, transport, _) = resolve(
+        let (o, mode, _) = resolve(
             &args(&[
                 "--host",
                 "127.0.0.2",
@@ -495,7 +505,7 @@ mod tests {
             &mqtt_yaml,
         )
         .unwrap();
-        assert_eq!(transport, Transport::Mqtt);
+        assert!(matches!(mode, Mode::Mqtt(_)));
         assert_eq!(o.host, "127.0.0.2");
 
         // --metrics-port with http is rejected.

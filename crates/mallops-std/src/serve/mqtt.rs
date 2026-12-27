@@ -526,6 +526,7 @@ pub(super) async fn run(
     let mut acks_sent_unflushed: usize = 0;
     let mut in_flight_requests: usize = 0;
     let mut unmatched: u64 = 0;
+    let mut dropped_at_limit: u64 = 0;
     let mut consecutive_drops: usize = 0;
     let mut gen_cancel = CancelSource::new();
     let mut shutting_down = false;
@@ -587,6 +588,7 @@ pub(super) async fn run(
                                         )));
                                     }
                                 }
+                                tracing::info!(reconnected = generation > 0, "MQTT subscribed");
                                 #[cfg(test)]
                                 if let Some(tx) = &timing.hook_tx {
                                     let _ = tx.send(TestHookEvent::SubAck);
@@ -623,11 +625,15 @@ pub(super) async fn run(
                                 }
                                 let ack = client.prepare_ack(&publish);
                                 if ack.is_none() && in_flight_requests >= max_queued {
-                                    tracing::warn!(
-                                        in_flight = in_flight_requests,
-                                        max_queued,
-                                        "MQTT in-flight limit reached; dropping QoS 0 request"
-                                    );
+                                    dropped_at_limit += 1;
+                                    if dropped_at_limit.is_power_of_two() {
+                                        tracing::warn!(
+                                            dropped = dropped_at_limit,
+                                            in_flight = in_flight_requests,
+                                            max_queued,
+                                            "MQTT in-flight limit reached; dropped QoS 0 request"
+                                        );
+                                    }
                                     continue;
                                 }
                                 let req_id = next_req_id;
@@ -1477,7 +1483,7 @@ mod tests {
                     return Err(Error::Runtime("json only".into()));
                 };
                 if row.get("gate").and_then(Value::as_bool) == Some(true) {
-                    self.started.notify_waiters();
+                    self.started.notify_one();
                     self.release.notified().await;
                 }
                 let answer = std::fs::read_to_string(&self.file).unwrap();
@@ -1572,9 +1578,15 @@ mod tests {
             self.stream.flush().await.unwrap();
         }
 
-        async fn accept_connect(&mut self, session_present: bool, max_packet_size: Option<u32>) {
+        async fn accept_connect(
+            &mut self,
+            session_present: bool,
+            max_packet_size: Option<u32>,
+        ) -> rumqttc::mqttbytes::v5::Connect {
             let pkt = self.read_packet().await.expect("expected CONNECT");
-            assert!(matches!(pkt, Packet::Connect(_, _, _)), "got {pkt:?}");
+            let Packet::Connect(connect, _, _) = pkt else {
+                panic!("expected CONNECT, got {pkt:?}");
+            };
             let props = max_packet_size.map(|max| ConnAckProperties {
                 session_expiry_interval: None,
                 receive_max: None,
@@ -1600,6 +1612,7 @@ mod tests {
                 properties: props,
             }))
             .await;
+            connect
         }
 
         async fn accept_subscribe(&mut self, code: SubscribeReasonCode) -> rumqttc::Subscribe {
@@ -1905,9 +1918,13 @@ mod tests {
             .await;
         let loop_err = client.recv().await;
         assert_eq!(std::str::from_utf8(&loop_err.topic).unwrap(), "errors/dev3");
-        assert_eq!(
-            serde_json::from_slice::<Value>(&loop_err.payload).unwrap()["status"],
-            400
+        let loop_body: Value = serde_json::from_slice(&loop_err.payload).unwrap();
+        assert_eq!(loop_body["status"], 400);
+        assert!(
+            loop_body["error"]
+                .as_str()
+                .is_some_and(|m| m.contains("matches request_topic")),
+            "expected loop error message, got {loop_body}"
         );
 
         // 4. Requester response_topic with wildcard -> error_topic.
@@ -2729,7 +2746,11 @@ mod tests {
         });
 
         let (_stop, task, _) = start_server(srv, base_cfg(port, "t10a-srv"), None).await;
-        let err = task.await.unwrap().unwrap_err();
+        let err = tokio::time::timeout(WAIT, task)
+            .await
+            .expect("run_mqtt timed out on configured-topic rejection")
+            .unwrap()
+            .unwrap_err();
         assert!(matches!(err, Error::Runtime(_)), "{err:?}");
         broker.await.unwrap();
     }
@@ -3822,5 +3843,572 @@ mod tests {
         stop.send(()).unwrap();
         let _ = c.read_packet().await;
         task.await.unwrap().unwrap();
+    }
+
+    /// M2 (D2): with `max_concurrency: 1`, two concurrent requests both wait for a permit and
+    /// both receive 200 OK (never 503).
+    #[tokio::test]
+    async fn mqtt_m2_permit_wait_never_503() {
+        let port = test_broker::start();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "m2p").await;
+        let (gated, started, release, _) = gated_predictors();
+        let opts = ServeOptions {
+            max_concurrency: 1,
+            ..ServeOptions::default()
+        };
+        let srv = Server::load(store.as_ref(), &pkg, &gated, opts)
+            .await
+            .unwrap();
+
+        let mut client = TestClient::connect(port, "m2p-cli", &["predictions/#"]).await;
+        let (stop, task, mut hook_rx) = start_server(srv, base_cfg(port, "m2p-srv"), None).await;
+        wait_hook(&mut hook_rx, TestHookEvent::SubAck).await;
+
+        client
+            .publish("sensors/one/readings", br#"{"gate":true,"id":1}"#, None)
+            .await;
+        tokio::time::timeout(WAIT, started.notified())
+            .await
+            .unwrap();
+        // Second request arrives while the sole concurrency permit is held.
+        client
+            .publish("sensors/two/readings", br#"{"gate":false,"id":2}"#, None)
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(
+            client.rx.try_recv().is_err(),
+            "second request must wait for permit rather than fail fast"
+        );
+
+        release.notify_waiters();
+        let mut got = Vec::new();
+        for _ in 0..2 {
+            let r = client.recv().await;
+            let topic = std::str::from_utf8(&r.topic).unwrap().to_owned();
+            let v: Value = serde_json::from_slice(&r.payload).unwrap();
+            got.push((topic, v["id"].as_i64().unwrap()));
+        }
+        got.sort_by_key(|(_, id)| *id);
+        assert_eq!(
+            got,
+            vec![("predictions/one".into(), 1), ("predictions/two".into(), 2),]
+        );
+
+        stop.send(()).unwrap();
+        task.await.unwrap().unwrap();
+    }
+
+    /// M2 (D3): CONNECT advertises `receive_maximum = min(max_concurrency, 65535)` and
+    /// `max_packet_size = max_body_bytes + 64 KiB`.
+    #[tokio::test]
+    async fn mqtt_m2_connect_advertises_receive_maximum_and_max_packet_size() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "m2c").await;
+        let opts = ServeOptions {
+            max_concurrency: 7,
+            max_body_bytes: 1234,
+            ..ServeOptions::default()
+        };
+        let srv = Server::load(store.as_ref(), &pkg, &predictors(), opts)
+            .await
+            .unwrap();
+
+        let broker = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut c = FakeBrokerConn::new(s);
+            let connect = c.accept_connect(false, None).await;
+            let props = connect.properties.expect("expected CONNECT properties");
+            assert_eq!(props.receive_maximum, Some(7));
+            assert_eq!(
+                props.max_packet_size,
+                Some(1234 + PACKET_HEADER_HEADROOM as u32)
+            );
+            c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                .await;
+            c
+        });
+
+        let (stop, task, _) = start_server(srv, base_cfg(port, "m2c-srv"), None).await;
+        let mut c = broker.await.unwrap();
+        stop.send(()).unwrap();
+        let _ = c.read_packet().await;
+        task.await.unwrap().unwrap();
+    }
+
+    /// M2 (D3) + M5: QoS 0 messages beyond `max(max_concurrency, 128)` are dropped, and the
+    /// warning log is rate-limited with `is_power_of_two()`.
+    #[tokio::test]
+    async fn mqtt_m2_qos0_in_flight_limit_drops_excess_and_rate_limits_warn() {
+        struct LogBuf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for LogBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "m2lim").await;
+        let (gated, started, release, _) = gated_predictors();
+        let opts = ServeOptions {
+            max_concurrency: 1,
+            ..ServeOptions::default()
+        };
+        let srv = Server::load(store.as_ref(), &pkg, &gated, opts)
+            .await
+            .unwrap();
+
+        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::clone(&logs);
+        let sub = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || LogBuf(Arc::clone(&writer)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(sub);
+
+        let started_b = Arc::clone(&started);
+        let release_b = Arc::clone(&release);
+        let broker = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut c = FakeBrokerConn::new(s);
+            c.accept_connect(false, None).await;
+            c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                .await;
+
+            c.send_qos0_request("sensors/a/readings", br#"{"gate":true,"id":0}"#, None)
+                .await;
+            tokio::time::timeout(WAIT, started_b.notified())
+                .await
+                .unwrap();
+            for i in 1..128u32 {
+                let body = format!(r#"{{"gate":false,"id":{i}}}"#);
+                c.send_qos0_request("sensors/a/readings", body.as_bytes(), None)
+                    .await;
+            }
+            // 3 excess QoS 0 messages beyond the 128 cap must all be dropped.
+            for i in 0..3u32 {
+                let body = format!(r#"{{"gate":false,"id":{i}}}"#);
+                c.send_qos0_request("sensors/extra/readings", body.as_bytes(), None)
+                    .await;
+            }
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            release_b.notify_waiters();
+
+            let mut got_a = 0usize;
+            while got_a < 128 {
+                match c.read_packet().await.unwrap() {
+                    Packet::Publish(p) => {
+                        c.send_puback(p.pkid, PubAckReason::Success).await;
+                        let topic = std::str::from_utf8(&p.topic).unwrap();
+                        assert_ne!(
+                            topic, "predictions/extra",
+                            "excess QoS 0 request should have been dropped at limit"
+                        );
+                        if topic == "predictions/a" {
+                            got_a += 1;
+                        }
+                    }
+                    Packet::PingReq => c.write_packet(Packet::PingResp).await,
+                    _ => {}
+                }
+            }
+            c.send_request(1, "sensors/done/readings", br#"{"gate":false}"#, None)
+                .await;
+            let mut got_done = false;
+            let mut got_ack = false;
+            while !(got_done && got_ack) {
+                match c.read_packet().await.unwrap() {
+                    Packet::Publish(p) => {
+                        c.send_puback(p.pkid, PubAckReason::Success).await;
+                        let topic = std::str::from_utf8(&p.topic).unwrap();
+                        assert_ne!(topic, "predictions/extra");
+                        if topic == "predictions/done" {
+                            got_done = true;
+                        }
+                    }
+                    Packet::PubAck(ack) => {
+                        assert_eq!(ack.pkid, 1);
+                        got_ack = true;
+                    }
+                    Packet::PingReq => c.write_packet(Packet::PingResp).await,
+                    _ => {}
+                }
+            }
+            c
+        });
+
+        let (stop, task, _) = start_server(srv, base_cfg(port, "m2lim-srv"), None).await;
+        let mut c = broker.await.unwrap();
+        stop.send(()).unwrap();
+        let _ = c.read_packet().await;
+        task.await.unwrap().unwrap();
+        drop(_guard);
+
+        let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("dropped=1"), "expected dropped=1:\n{text}");
+        assert!(text.contains("dropped=2"), "expected dropped=2:\n{text}");
+        assert!(
+            !text.contains("dropped=3"),
+            "dropped=3 should be suppressed by power-of-two rate limit:\n{text}"
+        );
+    }
+
+    /// M2 (D7): incoming `PUBACK` on a response resets `consecutive_drops` even when no request
+    /// `PUBACK` has been flushed yet (blocked behind a gated earlier request).
+    #[tokio::test]
+    async fn mqtt_m2_incoming_puback_resets_drop_counter() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "m2rst").await;
+        let (gated, started, release, _) = gated_predictors();
+        let opts = ServeOptions {
+            max_concurrency: 2,
+            ..ServeOptions::default()
+        };
+        let srv = Server::load(store.as_ref(), &pkg, &gated, opts)
+            .await
+            .unwrap();
+
+        let started_b = Arc::clone(&started);
+        let release_b = Arc::clone(&release);
+        let broker = tokio::spawn(async move {
+            for round in 0..5u32 {
+                let (s, _) = tokio::time::timeout(WAIT, listener.accept())
+                    .await
+                    .expect("expected reconnect")
+                    .unwrap();
+                if round > 0 {
+                    release_b.notify_waiters();
+                }
+                let mut c = FakeBrokerConn::new(s);
+                c.accept_connect(round > 0, None).await;
+                loop {
+                    match c.read_packet().await.unwrap() {
+                        Packet::Subscribe(sub) => {
+                            c.write_packet(Packet::SubAck(SubAck {
+                                pkid: sub.pkid,
+                                return_codes: vec![SubscribeReasonCode::Success(QoS::AtLeastOnce)],
+                                properties: None,
+                            }))
+                            .await;
+                            break;
+                        }
+                        Packet::Publish(p) => {
+                            c.send_puback(p.pkid, PubAckReason::Success).await;
+                        }
+                        _ => {}
+                    }
+                }
+                // Req 1 holds the head of the FIFO ack queue so no Outgoing::PubAck can fire.
+                c.send_request(1, "sensors/slow/readings", br#"{"gate":true}"#, None)
+                    .await;
+                tokio::time::timeout(WAIT, started_b.notified())
+                    .await
+                    .unwrap();
+                // Req 2 finishes and receives Incoming(Packet::PubAck), resetting consecutive_drops.
+                let fast_topic = format!("sensors/fast{round}/readings");
+                let fast_resp = format!("predictions/fast{round}");
+                c.send_request(2, &fast_topic, br#"{"gate":false}"#, None)
+                    .await;
+                loop {
+                    match c.read_packet().await.unwrap() {
+                        Packet::Publish(p) => {
+                            c.send_puback(p.pkid, PubAckReason::Success).await;
+                            if std::str::from_utf8(&p.topic).unwrap() == fast_resp {
+                                break;
+                            }
+                        }
+                        Packet::PubAck(ack) => {
+                            panic!("unexpected Outgoing::PubAck({:?}) behind gated req 1", ack);
+                        }
+                        _ => {}
+                    }
+                }
+                // Let the server process Incoming(Packet::PubAck) before dropping TCP.
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                drop(c);
+            }
+
+            // 6th connection must succeed because each round's Incoming(PubAck) reset the counter.
+            let (s, _) = tokio::time::timeout(WAIT, listener.accept())
+                .await
+                .expect("expected 6th connection after 5 drops")
+                .unwrap();
+            release_b.notify_waiters();
+            let mut c = FakeBrokerConn::new(s);
+            c.accept_connect(true, None).await;
+            loop {
+                match c.read_packet().await.unwrap() {
+                    Packet::Subscribe(sub) => {
+                        c.write_packet(Packet::SubAck(SubAck {
+                            pkid: sub.pkid,
+                            return_codes: vec![SubscribeReasonCode::Success(QoS::AtLeastOnce)],
+                            properties: None,
+                        }))
+                        .await;
+                        break;
+                    }
+                    Packet::Publish(p) => {
+                        c.send_puback(p.pkid, PubAckReason::Success).await;
+                    }
+                    _ => {}
+                }
+            }
+            c.send_request(9, "sensors/final/readings", br#"{"gate":false}"#, None)
+                .await;
+            let mut got_resp = false;
+            let mut got_ack = false;
+            while !(got_resp && got_ack) {
+                match c.read_packet().await.unwrap() {
+                    Packet::Publish(p) => {
+                        c.send_puback(p.pkid, PubAckReason::Success).await;
+                        if std::str::from_utf8(&p.topic).unwrap() == "predictions/final" {
+                            got_resp = true;
+                        }
+                    }
+                    Packet::PubAck(ack) => {
+                        assert_eq!(ack.pkid, 9);
+                        got_ack = true;
+                    }
+                    _ => {}
+                }
+            }
+            c
+        });
+
+        let (stop, task, _) = start_server(srv, base_cfg(port, "m2rst-srv"), None).await;
+        let mut c = broker.await.unwrap();
+        stop.send(()).unwrap();
+        let _ = c.read_packet().await;
+        task.await.unwrap().unwrap();
+    }
+
+    /// M2 (D7): shutdown gives up after `drain_limit`, sends DISCONNECT, and returns `Ok(())`.
+    #[tokio::test]
+    async fn mqtt_m2_shutdown_gives_up_after_drain_limit() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "m2drain").await;
+        let (gated, started, _release, _) = gated_predictors();
+        let mut srv = Server::load(store.as_ref(), &pkg, &gated, ServeOptions::default())
+            .await
+            .unwrap();
+        srv.drain_limit = Duration::from_millis(80);
+
+        let started_b = Arc::clone(&started);
+        let broker = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut c = FakeBrokerConn::new(s);
+            c.accept_connect(false, None).await;
+            c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                .await;
+            c.send_request(1, "sensors/stuck/readings", br#"{"gate":true}"#, None)
+                .await;
+            tokio::time::timeout(WAIT, started_b.notified())
+                .await
+                .unwrap();
+            c
+        });
+
+        let (stop, task, _) = start_server(srv, base_cfg(port, "m2drain-srv"), None).await;
+        let mut c = broker.await.unwrap();
+        stop.send(()).unwrap();
+
+        let disc = c.read_packet().await;
+        assert!(matches!(disc, Some(Packet::Disconnect(_))), "{disc:?}");
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("run_mqtt did not stop after drain_limit")
+            .unwrap()
+            .unwrap();
+    }
+
+    /// M2 (D5): when correlation properties push an error over broker `max_packet_size`,
+    /// `publish_error` retries without properties and succeeds.
+    #[tokio::test]
+    async fn mqtt_m2_error_retried_without_properties_when_too_large() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "m2ep").await;
+        let srv = Server::load(store.as_ref(), &pkg, &predictors(), ServeOptions::default())
+            .await
+            .unwrap();
+
+        let broker = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut c = FakeBrokerConn::new(s);
+            c.accept_connect(false, Some(150)).await;
+            c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                .await;
+
+            // 180-byte correlation_data pushes the error packet over 150 bytes; without properties
+            // it fits well under 150 bytes.
+            c.send_request(
+                1,
+                "sensors/a/readings",
+                b"not json",
+                Some(PublishProperties {
+                    correlation_data: Some(axum::body::Bytes::from(vec![b'c'; 180])),
+                    ..Default::default()
+                }),
+            )
+            .await;
+
+            let Packet::Publish(err_pub) = c.read_packet().await.unwrap() else {
+                panic!("expected error PUBLISH retried without properties");
+            };
+            assert_eq!(
+                std::str::from_utf8(&err_pub.topic).unwrap(),
+                "predictions/a/error"
+            );
+            assert!(err_pub.size() <= 150);
+            assert!(
+                err_pub
+                    .properties
+                    .as_ref()
+                    .and_then(|p| p.correlation_data.as_ref())
+                    .is_none(),
+                "retried error should have no correlation_data"
+            );
+            assert_eq!(
+                serde_json::from_slice::<Value>(&err_pub.payload).unwrap()["status"],
+                400
+            );
+            c.send_puback(err_pub.pkid, PubAckReason::Success).await;
+
+            let Packet::PubAck(ack) = c.read_packet().await.unwrap() else {
+                panic!("expected PUBACK(1)");
+            };
+            assert_eq!(ack.pkid, 1);
+            c
+        });
+
+        let (stop, task, _) = start_server(srv, base_cfg(port, "m2ep-srv"), None).await;
+        let mut c = broker.await.unwrap();
+        stop.send(()).unwrap();
+        let _ = c.read_packet().await;
+        task.await.unwrap().unwrap();
+    }
+
+    /// M2 (D4): `eventloop.clean()` after `resume` discards any `ManualAck` enqueued before the
+    /// dispatcher processed `LoopEvent::Error`, so it never leaks as a stale `PUBACK` on reconnect.
+    #[tokio::test]
+    async fn mqtt_m2_poll_loop_clean_discards_late_manual_ack() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let mut opts = MqttOptions::new("m2clean-srv", ("127.0.0.1", port));
+        opts.set_clean_start(false);
+        opts.set_ack_mode(AckMode::Manual);
+        opts.set_session_store(SubscriberSessionStore(Some(3600)));
+
+        let (client, eventloop) = AsyncClient::builder(opts).capacity(32).build();
+        let (ev_tx, mut ev_rx) = mpsc::unbounded_channel();
+        let max_pkt = Arc::new(AtomicU32::new(0));
+        let (timing, _) = fast_timing();
+        let _poller = AbortOnDrop(tokio::spawn(poll_loop(eventloop, ev_tx, max_pkt, timing)));
+
+        // Connection 1: deliver QoS 1 publish pkid 7, then drop TCP.
+        let (s1, _) = listener.accept().await.unwrap();
+        let mut c1 = FakeBrokerConn::new(s1);
+        c1.accept_connect(false, None).await;
+        c1.send_request(7, "sensors/a/readings", br#"{"x":1}"#, None)
+            .await;
+
+        let ack = loop {
+            match tokio::time::timeout(WAIT, ev_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                LoopEvent::Event(ev) => {
+                    if let Event::Incoming(Packet::Publish(p)) = *ev {
+                        break client.prepare_ack(&p).expect("expected ManualAck");
+                    }
+                }
+                LoopEvent::Error { message, .. } => panic!("unexpected error: {message}"),
+            }
+        };
+        drop(c1);
+
+        // Wait until poll_loop hits the error and pauses on `resume`.
+        let resume = loop {
+            match tokio::time::timeout(WAIT, ev_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                LoopEvent::Error { resume, .. } => break resume,
+                LoopEvent::Event(_) => {}
+            }
+        };
+        // Enqueue the ManualAck right before resuming (simulating an ack raced with the drop).
+        client.try_manual_ack(ack).unwrap();
+        resume.send(()).unwrap();
+
+        // Connection 2: accept reconnect, then publish a sentinel; no stale PUBACK(7) and no
+        // Unsolicited(7) eventloop error may occur.
+        let (s2, _) = tokio::time::timeout(WAIT, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut c2 = FakeBrokerConn::new(s2);
+        c2.accept_connect(true, None).await;
+        client
+            .try_publish(
+                "sentinel/done",
+                b"ok".as_slice(),
+                PublishOptions::new(QoS::AtLeastOnce),
+            )
+            .unwrap();
+
+        let broker = tokio::spawn(async move {
+            loop {
+                match c2.read_packet().await.expect("connection 2 closed") {
+                    Packet::PubAck(ack) => {
+                        panic!("stale PUBACK({}) leaked across reconnect", ack.pkid);
+                    }
+                    Packet::Publish(p)
+                        if std::str::from_utf8(&p.topic).unwrap() == "sentinel/done" =>
+                    {
+                        c2.send_puback(p.pkid, PubAckReason::Success).await;
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            c2
+        });
+
+        loop {
+            match tokio::time::timeout(WAIT, ev_rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+            {
+                LoopEvent::Error { message, .. } => {
+                    panic!(
+                        "eventloop errored after reconnect (stale ManualAck not cleaned): {message}"
+                    );
+                }
+                LoopEvent::Event(ev) => {
+                    if matches!(*ev, Event::Incoming(Packet::PubAck(_))) {
+                        break;
+                    }
+                }
+            }
+        }
+        let _c2 = broker.await.unwrap();
     }
 }

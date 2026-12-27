@@ -288,6 +288,7 @@ fn wait_line(rx: &Receiver<String>, other: &Receiver<String>, needle: &str) -> S
 }
 
 struct Server {
+    #[cfg_attr(not(unix), allow(dead_code))] // read by the SIGHUP test; the drop kills it
     child: Kill,
     out: Receiver<String>,
     err: Receiver<String>,

@@ -509,10 +509,14 @@ fn serve_mqtt_flag_errors() {
     assert!(stderr(&out).contains("serve.mqtt"), "{}", stderr(&out));
 }
 
+#[cfg(unix)]
 const KEY_A: &str = include_str!("../../mallops-std/tests/fixtures/signing/a.pem");
+#[cfg(unix)]
 const PUB_A: &str = include_str!("../../mallops-std/tests/fixtures/signing/a.pub.pem");
+#[cfg(unix)]
 const PUB_B: &str = include_str!("../../mallops-std/tests/fixtures/signing/b.pub.pem");
 
+#[cfg(unix)]
 fn sign(wd: &WorkDir, key: Option<&str>, args: &[&str]) -> std::process::Output {
     let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_mallops"));
     c.current_dir(wd.path())

@@ -60,9 +60,10 @@ impl TrustedKeys {
         let mut keys = Vec::new();
         for section in <(SectionKind, Vec<u8>)>::pem_slice_iter(pem.as_bytes()) {
             // The parser's error is not repeated: it may quote the file.
-            let (_, der) = section.map_err(|_| bad("malformed PEM".into()))?;
+            let (kind, der) = section.map_err(|_| bad("malformed PEM".into()))?;
             let key = der
                 .strip_prefix(&SPKI_PREFIX)
+                .filter(|_| kind == SectionKind::PublicKey)
                 .and_then(|raw| <[u8; 32]>::try_from(raw).ok())
                 .ok_or_else(|| bad(format!("key {} is not an ed25519 key", keys.len() + 1)))?;
             keys.push(key);

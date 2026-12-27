@@ -830,6 +830,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#signed-packages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Signed packages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#http" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1801,6 +1812,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#signed-packages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Signed packages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#http" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1911,6 +1933,27 @@ matter then:</p>
 <div class="highlight"><pre><span></span><code>mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;
 mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>model:churn@production
 </code></pre></div>
+<h2 id="signed-packages">Signed packages<a class="headerlink" href="#signed-packages" title="Permanent link">&para;</a></h2>
+<p>To run only packages you <a href="../package/#signing">signed</a> on the build machine, copy the public key file to the device and
+pass it to <code>serve</code>:</p>
+<div class="highlight"><pre><span></span><code>mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>--require-signature<span class="w"> </span>signing.pub.pem
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--require-signature FILE</code></td>
+<td>load only packages signed by one of the public keys in <code>FILE</code></td>
+</tr>
+</tbody>
+</table>
+<p>The signatures must reach the device too. Copying the whole store directory is enough; if you copy only parts, include
+<code>signatures/&lt;id&gt;/</code> from the store metadata (<code>.mallops/meta/signatures/&lt;id&gt;/</code>).</p>
 <h2 id="http">HTTP<a class="headerlink" href="#http" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0<span class="w"> </span>--auth-token-secret<span class="w"> </span>API_TOKEN<span class="w">   </span><span class="c1"># token: MALLOPS_SECRET_API_TOKEN</span>
 curl<span class="w"> </span>-s<span class="w"> </span>http://&lt;device&gt;:8080/predict<span class="w"> </span>-H<span class="w"> </span><span class="s2">"Authorization: Bearer </span><span class="nv">$MALLOPS_SECRET_API_TOKEN</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>

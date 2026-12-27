@@ -1635,6 +1635,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#signed-packages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Signed packages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#secrets" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1789,6 +1800,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#signed-packages" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Signed packages
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#secrets" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1907,6 +1929,21 @@ so they are safe to use on a pipeline you are reviewing.</p>
 <p><code>smartcore-knn-*</code> models store every training row, and <code>smartcore-kmeans</code> the cluster of every row.
 Do not distribute them if the training data is sensitive.</p>
 </div>
+<h2 id="signed-packages">Signed packages<a class="headerlink" href="#signed-packages" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>With <a href="../reference/package/#signing"><code>--require-signature</code></a>, <code>mallops serve</code> and <code>mallops-edge serve</code> load only packages
+signed with a key you trust. Know the limits:</p>
+<ul>
+<li><strong>A signature vouches for a package, not for which package is served.</strong> Whoever can write to the store can make the
+  server load another package signed with the same key: an older one, or one of another model. Serve an explicit
+  package id, or use one key per model or environment.</li>
+<li><strong>Sign only what you trust</strong>: right after <code>mallops run</code>, before the store is copied or shared.</li>
+<li><strong>Revoking is removing the key</strong> from the public key file and restarting the server. Deleting a signature is not a
+  revocation.</li>
+<li>Only <code>serve</code> checks signatures. <code>mallops run</code> does not, and the <a href="../reference/deploy/">deploy blocks</a> start servers
+  without requiring them.</li>
+<li>A signature does not make a model safe to load: models that run code still need <code>--trust-unsafe-flavors</code>.</li>
+</ul>
 <h2 id="secrets">Secrets<a class="headerlink" href="#secrets" title="Permanent link">&para;</a></h2>
 <p>Use <code>${secret:NAME}</code> (value from <code>MALLOPS_SECRET_NAME</code>) for tokens and passwords: see
 <a href="../guides/pipeline-yaml/#environment-variables-and-secrets">Pipeline YAML</a>. Secrets are never written to the store,

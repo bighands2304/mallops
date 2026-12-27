@@ -1805,7 +1805,8 @@
 
 <h1 id="artifact-stores">Artifact stores<a class="headerlink" href="#artifact-stores" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
-<p>The artifact store holds everything a pipeline produces: artifacts, the cache, run records, the model registry.
+<p>The artifact store holds everything a pipeline produces: artifacts, the cache, run records, the model registry, and
+<a href="../package/#signing">package signatures</a> <span class="md-badge md-badge--new">New in v0.3.0</span>.
 Choose it with <code>store:</code> in <a href="../../guides/pipeline-yaml/"><code>mallops.yaml</code></a>.</p>
 <table>
 <thead>
@@ -1862,6 +1863,7 @@ deployment of this pipeline folder.</p>
   while <code>mallops api --triggers</code> is active.</li>
 <li>Recent artifacts (<code>--grace</code>, default 1 hour) are never deleted.</li>
 <li>Deleted runs still appear in <code>mallops runs</code>, without their artifacts.</li>
+<li>The signatures of deleted artifacts are removed too <span class="md-badge md-badge--new">New in v0.3.0</span>.</li>
 <li>On <code>local</code>, <code>--delete</code> also cleans up leftovers of interrupted writes. On <code>object</code>, such leftovers are not removed:
   use the bucket's lifecycle rules.</li>
 </ul>

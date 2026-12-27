@@ -1873,6 +1873,8 @@ mallops<span class="w"> </span>models<span class="w"> </span>promote<span class=
 <li><strong>Gate:</strong> <code>gate: { metric: f1, baseline: churn }</code> in <a href="../evaluate/#compare-with-production"><code>std/evaluate</code></a> blocks a model
   worse than the one in production.</li>
 <li><strong>Keep:</strong> every registered package is kept by <a href="../cli/#mallops-gc"><code>mallops gc</code></a>.</li>
+<li><strong>Sign:</strong> <code>mallops sign model:churn@production --key-secret NAME</code> signs the registered package
+  (<a href="../package/#signing">Signing</a>) <span class="md-badge md-badge--new">New in v0.3.0</span>.</li>
 </ul>
 <h2 id="show"><code>show</code><a class="headerlink" href="#show" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>model: churn

@@ -2244,6 +2244,12 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 <td>allow models that run code when loaded (pickle)</td>
 </tr>
 <tr>
+<td><code>--require-signature FILE</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td></td>
+<td>off</td>
+<td>load only packages signed by one of the public keys in <code>FILE</code> (see <a href="../package/#signing">Signing</a>)</td>
+</tr>
+<tr>
 <td><code>--max-body-bytes</code></td>
 <td></td>
 <td>10 MiB</td>
@@ -2688,6 +2694,8 @@ before the first one. It answers <code>404</code> if the package has no profile 
 <li><strong>MQTT response topics</strong>: when <code>serve.mqtt.response_topic</code> is omitted, each requester chooses the topic the server
   publishes to. Prefer a fixed <code>response_topic</code> (or template) unless broker ACLs restrict where clients can route replies.</li>
 <li><strong>Bind address</strong>: the default <code>127.0.0.1</code> is reachable only locally. If you bind <code>0.0.0.0</code>, enable authentication.</li>
+<li><strong>Signed packages</strong> <span class="md-badge md-badge--new">New in v0.3.0</span>: <code>--require-signature FILE</code> refuses a package without a valid signature, also on reload (the
+  server keeps the old one). See <a href="../../security/#signed-packages">Security</a> for the limits.</li>
 <li><strong>TLS</strong>: HTTP and gRPC have none; in production put them behind a reverse proxy (nginx, Caddy, Envoy) for TLS,
   connection limits and slow-client protection. MQTT supports TLS and mTLS via <code>mqtts://</code> and <code>connection.tls</code>
   (plaintext <code>mqtt://</code> to a non-loopback host logs a warning).</li>

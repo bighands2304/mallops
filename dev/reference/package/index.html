@@ -1374,6 +1374,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#signing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Signing
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Signing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#rotate-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rotate keys
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1748,6 +1776,34 @@
   
 </li>
       
+        <li class="md-nav__item">
+  <a href="#signing" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Signing
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Signing">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#rotate-keys" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Rotate keys
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
     </ul>
   
 </nav>
@@ -1828,7 +1884,64 @@ works even after the original artifacts are deleted:</p>
 <p><code>Package::load</code> checks the package's integrity (any modified file is detected) and its structure before returning.
 It does <strong>not</strong> decide whether a code-executing flavor may be loaded: that is the caller's choice, through
 <code>PredictorRegistry::get</code> (see <a href="../predictor/">predictors</a>).</p>
-<p>Not available yet: recording Python dependencies in the package, building an OCI image (planned for v0.5), signing (planned for v0.3).</p>
+<p>Not available yet: recording Python dependencies in the package, building an OCI image (planned for v0.5).</p>
+<p><code>Package::load</code> does not check signatures: <code>serve</code> does, when asked to (see <a href="#signing">Signing</a>).</p>
+<h2 id="signing">Signing<a class="headerlink" href="#signing" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>Sign a package, then tell the server to accept only signed ones:</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># once: create a key pair</span>
+openssl<span class="w"> </span>genpkey<span class="w"> </span>-algorithm<span class="w"> </span>ed25519<span class="w"> </span>-out<span class="w"> </span>signing.pem
+openssl<span class="w"> </span>pkey<span class="w"> </span>-in<span class="w"> </span>signing.pem<span class="w"> </span>-pubout<span class="w"> </span>-out<span class="w"> </span>signing.pub.pem
+
+<span class="c1"># after each training</span>
+mallops<span class="w"> </span>run
+<span class="nv">MALLOPS_SECRET_SIGNING_KEY</span><span class="o">=</span><span class="s2">"</span><span class="k">$(</span>cat<span class="w"> </span>signing.pem<span class="k">)</span><span class="s2">"</span><span class="w"> </span>mallops<span class="w"> </span>sign<span class="w"> </span>--key-secret<span class="w"> </span>SIGNING_KEY
+
+<span class="c1"># on the server</span>
+mallops<span class="w"> </span>serve<span class="w"> </span>--require-signature<span class="w"> </span>signing.pub.pem
+</code></pre></div>
+<div class="admonition note">
+<p class="admonition-title">macOS</p>
+<p><code>/usr/bin/openssl</code> is LibreSSL and may not support ed25519. Use OpenSSL, for example
+<code>$(brew --prefix openssl)/bin/openssl</code> from Homebrew.</p>
+</div>
+<p>Keep <code>signing.pem</code> secret; the server only needs <code>signing.pub.pem</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Command or flag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mallops sign [PACKAGE] --key-secret NAME</code></td>
+<td>sign a package with the private key (PEM, PKCS#8) in <code>MALLOPS_SECRET_NAME</code>. <code>PACKAGE</code> is chosen as for <a href="../serve/"><code>mallops serve</code></a>: nothing, <code>model:&lt;name&gt;@&lt;version\|stage&gt;</code> or an id</td>
+</tr>
+<tr>
+<td><code>--require-signature FILE</code></td>
+<td>on <a href="../serve/"><code>mallops serve</code></a> and <a href="../edge/"><code>mallops-edge serve</code></a>: load only packages signed by one of the public keys in <code>FILE</code></td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>mallops sign</code> checks that the package is intact and prints what it signs: the reference, the id, the flavor and the key id.
+  Only packages can be signed.</li>
+<li><strong>Sign right after <code>mallops run</code></strong>, before you copy or share the store: signing vouches for what is in the store
+  at that moment.</li>
+<li><code>FILE</code> holds one or more ed25519 public keys (<code>PUBLIC KEY</code> sections). An empty file, another kind of key or another
+  kind of section stops the server at startup.</li>
+<li>The signature is checked before the package is loaded, also on reload.</li>
+<li>Signatures are kept in the store, in <code>signatures/&lt;id&gt;/</code> of its metadata. Copy them with the package.</li>
+</ul>
+<h3 id="rotate-keys">Rotate keys<a class="headerlink" href="#rotate-keys" title="Permanent link">&para;</a></h3>
+<ol>
+<li>Create the new key pair and add the new public key to <code>FILE</code> (<code>cat new.pub.pem &gt;&gt; signing.pub.pem</code>). Restart the
+   server: a package signed by either key is accepted.</li>
+<li>Sign the packages you still serve with the new key.</li>
+<li>Remove the old public key from <code>FILE</code> and restart the server.</li>
+</ol>
+<p>What a signature does not protect against: see <a href="../../security/#signed-packages">Security</a>.</p>
 
 
 

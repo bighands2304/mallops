@@ -1977,6 +1977,7 @@ and, for Docker, <code>&lt;name&gt;.pipeline.yaml</code>. It belongs to this mac
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
 <li>HTTP only: the deploy blocks always start <code>--transport http</code>, even with <code>serve.transport: grpc</code> or <code>mqtt</code> (gRPC deploy in v0.3).</li>
+<li>The deploy blocks do not require <a href="../package/#signing">signed packages</a>: to require them, start <code>mallops serve</code> yourself.</li>
 <li><code>std/deploy.docker</code> mounts the local store read-only into the container, so it needs <code>store: { kind: local }</code>.</li>
 <li><a href="../cli/#mallops-gc"><code>mallops gc</code></a> keeps the packages deployed from this pipeline folder only. Packages deployed from
   other machines or folders on a shared store are not protected: register them in the <a href="../models/">model registry</a>.</li>

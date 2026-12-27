@@ -1,0 +1,33 @@
+[package]
+name = "mallops-edge"
+description = "Inference-only edge build of mallops: serve a packaged model"
+readme = "../../README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+keywords.workspace = true
+categories.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+default = ["profile-edge"]
+# Predictors and tabular transforms of ADR-0008 D2; no training code.
+profile-edge = ["mallops-std/profile-edge"]
+# gRPC transport of `serve`.
+serve-grpc = ["mallops-std/serve-grpc"]
+# `serve --on-drift` webhook.
+serve-on-drift = ["mallops-std/serve-on-drift"]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+mallops-core = { path = "../mallops-core", version = "0.2.0" }
+mallops-std = { path = "../mallops-std", version = "0.2.0", default-features = false, features = ["serve-mqtt"] }
+serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "time"] }
+tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std", "ansi"] }

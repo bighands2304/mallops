@@ -1895,6 +1895,7 @@ dependencies = [
  "getrandom 0.3.4",
  "insta",
  "mallops-core",
+ "mallops-edge",
  "mallops-std",
  "schemars",
  "serde",
@@ -1918,6 +1919,22 @@ dependencies = [
  "tracing",
  "ulid",
  "yaml_serde",
+]
+
+[[package]]
+name = "mallops-edge"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "mallops-core",
+ "mallops-std",
+ "rumqttc-v5-next",
+ "rumqttd",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing-subscriber",
 ]
 
 [[package]]

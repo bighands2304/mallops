@@ -1,0 +1,733 @@
+//! Inference-only edge build of mallops (ADR-0008 D2): the `serve` command shared by the
+//! `mallops-edge` binary and the `mallops` CLI.
+
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::Context as _;
+use mallops_core::config::{MqttConfig, PipelineConfig, Transport};
+use mallops_core::models;
+use mallops_core::{ArtifactId, ArtifactStore, EnvSecretProvider, RelPath, SecretProvider as _};
+use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
+use mallops_std::serve::{ServeOptions, Server};
+
+/// Store metadata key of the latest successful run pointer (SPEC §4.1, ARCHITECTURE §6.1).
+pub const LATEST_PATH: &str = "runs/latest.json";
+
+/// Error of [`latest_package`] when this pipeline has no successful run.
+pub const NO_RUN: &str = "no successful run: run `mallops run` first";
+
+/// Parses the content of `runs/latest.json`, if any.
+pub fn parse_latest(bytes: Option<&[u8]>) -> anyhow::Result<Option<serde_json::Value>> {
+    bytes
+        .map(serde_json::from_slice)
+        .transpose()
+        .context("cannot parse runs/latest.json")
+}
+
+/// Reads output `reference` of `latest` (parsed `runs/latest.json`) if it belongs to pipeline
+/// `name`.
+pub fn latest_package(
+    name: &str,
+    reference: &str,
+    latest: Option<&serde_json::Value>,
+) -> anyhow::Result<ArtifactId> {
+    let doc = latest.context(NO_RUN)?;
+    if doc["pipeline"] != name {
+        anyhow::bail!(NO_RUN);
+    }
+    let (block, port) = reference
+        .split_once('.')
+        .with_context(|| format!("invalid serve.package `{reference}`"))?;
+    let id = doc["outputs"][block][port]
+        .as_str()
+        .with_context(|| format!("runs/latest.json has no output `{reference}`"))?;
+    id.parse()
+        .with_context(|| format!("invalid artifact id `{id}` in runs/latest.json"))
+}
+
+/// Directory containing `file`, defaulting to `.` when `file` has no parent component.
+pub fn base_dir(file: &Path) -> &Path {
+    match file.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    }
+}
+
+/// `SIGHUP` stream; on non-Unix it never fires.
+pub struct Hangup(#[cfg(unix)] tokio::signal::unix::Signal);
+
+impl Hangup {
+    /// Installs the handler (on Unix, inside a tokio runtime).
+    pub fn install() -> std::io::Result<Self> {
+        #[cfg(unix)]
+        return tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup()).map(Self);
+        #[cfg(not(unix))]
+        Ok(Self())
+    }
+
+    /// Waits for the next `SIGHUP`.
+    pub async fn recv(&mut self) -> Option<()> {
+        #[cfg(unix)]
+        return self.0.recv().await;
+        #[cfg(not(unix))]
+        std::future::pending().await
+    }
+}
+
+/// Resolves on Ctrl-C or (Unix) SIGTERM. The SIGTERM handler is installed now (inside a tokio
+/// runtime), the Ctrl-C one only when the future is first polled.
+pub fn shutdown_signal() -> std::io::Result<impl Future<Output = ()> + Send + 'static> {
+    #[cfg(unix)]
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    Ok(async move {
+        #[cfg(unix)]
+        let term = term.recv();
+        #[cfg(not(unix))]
+        let term = std::future::pending::<Option<()>>();
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {}
+            _ = term => {}
+        }
+    })
+}
+
+/// Formats an `anyhow` error chain without repeating causes already present in the preceding message.
+pub fn format_error_chain(err: &anyhow::Error) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    for cause in err.chain() {
+        let text = cause.to_string();
+        if parts.last().is_some_and(|prev| prev.contains(&text)) {
+            continue;
+        }
+        parts.push(text);
+    }
+    parts.join(": ")
+}
+
+/// Prints `err` to stderr as `error: …`, one line per validation error.
+pub fn print_error(err: &anyhow::Error) {
+    if let Some(mallops_core::Error::Validation(errs)) = err.downcast_ref::<mallops_core::Error>() {
+        for ve in errs {
+            eprintln!("error: {ve}");
+        }
+        return;
+    }
+    eprintln!("error: {}", format_error_chain(err));
+}
+
+/// Flags of `mallops serve`.
+#[derive(clap::Args, Debug)]
+pub struct Args {
+    /// Package artifact id, or `model:<name>@<version|stage>` for a registry model (stage:
+    /// staging, production, archived; SIGHUP re-resolves it). Default: the `serve.package`
+    /// output of the latest successful run.
+    package_id: Option<String>,
+    /// Bind host (default: `serve.host`, then 127.0.0.1); with `--transport mqtt`, applies to
+    /// `--metrics-port`.
+    #[arg(long)]
+    host: Option<String>,
+    /// Bind port, 0 = OS-assigned (default: `serve.port`, then 8080); not allowed with
+    /// `--transport mqtt`.
+    #[arg(long)]
+    port: Option<u16>,
+    #[cfg_attr(
+        feature = "serve-grpc",
+        doc = " Wire protocol: `http` (`POST /predict`), `grpc` (`mallops.v1.Predictor` + health) or `mqtt`",
+        doc = " (MQTT 5, configured under `serve.mqtt`) (default: `serve.transport`, then http)."
+    )]
+    #[cfg_attr(
+        not(feature = "serve-grpc"),
+        doc = " Wire protocol: `http` (`POST /predict`) or `mqtt`",
+        doc = " (MQTT 5, configured under `serve.mqtt`) (default: `serve.transport`, then http)."
+    )]
+    #[cfg_attr(feature = "serve-grpc", arg(long, value_parser = ["http", "grpc", "mqtt"]))]
+    #[cfg_attr(not(feature = "serve-grpc"), arg(long, value_parser = ["http", "mqtt"]))]
+    transport: Option<String>,
+    /// Allow model flavors that execute code from the package (e.g. `sklearn-pickle`).
+    #[arg(long)]
+    trust_unsafe_flavors: bool,
+    /// Largest accepted request body in bytes (default 10485760).
+    #[arg(long)]
+    max_body_bytes: Option<usize>,
+    /// Per-request timeout in seconds (default 30).
+    #[arg(long, value_name = "SECS")]
+    timeout: Option<u64>,
+    /// Concurrent `/predict` requests (default 64).
+    #[arg(long)]
+    max_concurrency: Option<usize>,
+    /// Dynamic batching: most rows per predictor call, 1 = off (default 1).
+    #[arg(long)]
+    max_batch_size: Option<usize>,
+    /// Dynamic batching: longest wait for more rows, in milliseconds (default 5; ignored
+    /// without `--max-batch-size` above 1; must be below `--timeout`).
+    #[arg(long, value_name = "MS")]
+    max_batch_delay_ms: Option<u64>,
+    /// Require `Authorization: Bearer <token>`, token read from `MALLOPS_SECRET_<NAME>`
+    /// (with `--transport mqtt`, requires `--metrics-port` and protects `/metrics` and `/monitor`).
+    #[arg(long, value_name = "NAME")]
+    auth_token_secret: Option<String>,
+    /// POST to this URL when input columns start drifting (the package needs an input profile).
+    #[cfg(feature = "serve-on-drift")]
+    #[arg(long, value_name = "URL")]
+    on_drift: Option<String>,
+    /// Send `Authorization: Bearer <token>` with `--on-drift`, token read from
+    /// `MALLOPS_SECRET_<NAME>`.
+    #[cfg(feature = "serve-on-drift")]
+    #[arg(long, value_name = "NAME", requires = "on_drift")]
+    on_drift_token_secret: Option<String>,
+    #[cfg_attr(
+        feature = "serve-grpc",
+        doc = " With `--transport grpc` or `mqtt`: also serve `GET /metrics` (Prometheus) and",
+        doc = " `GET /monitor` (input drift), same token, over HTTP on this port, 0 = OS-assigned (same",
+        doc = " host)."
+    )]
+    #[cfg_attr(
+        not(feature = "serve-grpc"),
+        doc = " With `--transport mqtt`: also serve `GET /metrics` (Prometheus) and",
+        doc = " `GET /monitor` (input drift), same token, over HTTP on this port, 0 = OS-assigned (same",
+        doc = " host)."
+    )]
+    #[arg(long, value_name = "PORT")]
+    metrics_port: Option<u16>,
+    /// Replaces the [`NO_RUN`] error, for programs that cannot run pipelines.
+    #[arg(skip)]
+    pub no_run_hint: Option<&'static str>,
+}
+
+/// Which package to serve.
+#[derive(Debug, PartialEq)]
+enum Source {
+    /// Artifact id given on the command line: `SIGHUP` is ignored.
+    Explicit(ArtifactId),
+    /// Registry model `name` at `selector` (version number or stage), re-resolved on `SIGHUP`.
+    Registry { name: String, selector: String },
+    /// Output `reference` (`<block>.<port>`) of the latest run of this pipeline.
+    Latest { pipeline: String, reference: String },
+}
+
+/// Resolved serving transport (with its MQTT settings when MQTT is selected).
+#[derive(Debug, PartialEq)]
+enum Mode {
+    Http,
+    #[cfg(feature = "serve-grpc")]
+    Grpc,
+    Mqtt(Box<MqttConfig>),
+}
+
+/// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
+/// options (without the auth token), the transport mode and the package source; the id of a
+/// registry or latest-run source needs the store (see [`package_of`]).
+fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Mode, Source)> {
+    let mut o = ServeOptions::default();
+    let from_yaml = cfg.serve.as_ref();
+    let source = match &args.package_id {
+        Some(s) => match s.strip_prefix("model:") {
+            Some(r) => {
+                let (name, selector) = r.split_once('@').with_context(|| {
+                    format!("invalid model reference `{s}`: expected model:<name>@<version|stage>")
+                })?;
+                Source::Registry {
+                    name: name.to_owned(),
+                    selector: selector.to_owned(),
+                }
+            }
+            None => Source::Explicit(
+                s.parse()
+                    .with_context(|| format!("invalid artifact id `{s}`"))?,
+            ),
+        },
+        None => {
+            let serve = from_yaml.context(
+                "no `serve:` section in the pipeline file (add one or pass a PACKAGE_ID)",
+            )?;
+            Source::Latest {
+                pipeline: cfg.name.clone(),
+                reference: serve.package.clone(),
+            }
+        }
+    };
+    if let Some(host) = args
+        .host
+        .clone()
+        .or_else(|| from_yaml.map(|s| s.host.clone()))
+    {
+        o.host = host;
+    }
+    if let Some(port) = args.port.or(from_yaml.map(|s| s.port)) {
+        o.port = port;
+    }
+    if let Some(v) = args.max_body_bytes {
+        o.max_body_bytes = v;
+    }
+    if let Some(v) = args.timeout {
+        o.timeout = Duration::from_secs(v);
+    }
+    if let Some(v) = args.max_concurrency {
+        o.max_concurrency = v;
+    }
+    if let Some(v) = args.max_batch_size {
+        o.max_batch_size = v;
+    }
+    if let Some(v) = args.max_batch_delay_ms {
+        o.max_batch_delay = Duration::from_millis(v);
+    }
+    o.trust_unsafe_flavors = args.trust_unsafe_flavors;
+    let transport = match args.transport.as_deref() {
+        Some("grpc") => Transport::Grpc,
+        Some("mqtt") => Transport::Mqtt,
+        Some(_) => Transport::Http, // clap allows only http|grpc|mqtt
+        None => from_yaml.map(|s| s.transport).unwrap_or_default(),
+    };
+    if args.metrics_port.is_some() && !matches!(transport, Transport::Grpc | Transport::Mqtt) {
+        let allowed = if cfg!(feature = "serve-grpc") {
+            "grpc or mqtt"
+        } else {
+            "mqtt"
+        };
+        anyhow::bail!(
+            "--metrics-port needs --transport {allowed} (with http, GET /metrics and GET /monitor are served on the main port)"
+        );
+    }
+    let mode = match transport {
+        Transport::Http => Mode::Http,
+        #[cfg(feature = "serve-grpc")]
+        Transport::Grpc => Mode::Grpc,
+        #[cfg(not(feature = "serve-grpc"))]
+        Transport::Grpc => anyhow::bail!(
+            "transport `grpc` is not available: this build does not include gRPC (feature `serve-grpc`)"
+        ),
+        Transport::Mqtt => {
+            if args.port.is_some() {
+                anyhow::bail!("--port is not allowed with --transport mqtt");
+            }
+            if args.auth_token_secret.is_some() && args.metrics_port.is_none() {
+                anyhow::bail!("--auth-token-secret with --transport mqtt requires --metrics-port");
+            }
+            let mqtt = from_yaml
+                .and_then(|s| s.mqtt.clone())
+                .context("--transport mqtt requires a `serve.mqtt` section in the pipeline file")?;
+            Mode::Mqtt(Box::new(mqtt))
+        }
+        other => anyhow::bail!("unsupported transport `{other:?}`"),
+    };
+    Ok((o, mode, source))
+}
+
+/// Package id of `source`, read from the store now (`SIGHUP` calls it again).
+async fn package_of(source: &Source, store: &dyn ArtifactStore) -> anyhow::Result<ArtifactId> {
+    match source {
+        Source::Explicit(id) => Ok(*id),
+        Source::Latest {
+            pipeline,
+            reference,
+        } => {
+            let latest = store.get_meta(&RelPath::parse(LATEST_PATH)?).await?;
+            let latest = parse_latest(latest.as_deref())?;
+            latest_package(pipeline, reference, latest.as_ref())
+        }
+        Source::Registry { name, selector } => {
+            let model = models::load(store, name)
+                .await?
+                .with_context(|| format!("model `{name}` not found"))?;
+            let version = model
+                .resolve(selector)?
+                .with_context(|| format!("model `{name}` has no version or stage `{selector}`"))?;
+            Ok(version.package)
+        }
+    }
+}
+
+/// [`package_of`], with the [`NO_RUN`] error replaced by [`Args::no_run_hint`].
+async fn package_id(
+    args: &Args,
+    source: &Source,
+    store: &dyn ArtifactStore,
+) -> anyhow::Result<ArtifactId> {
+    package_of(source, store)
+        .await
+        .map_err(|e| match args.no_run_hint {
+            Some(hint) if e.to_string() == NO_RUN => anyhow::Error::msg(hint),
+            _ => e,
+        })
+}
+
+/// Runs the server until Ctrl-C / SIGTERM; `SIGHUP` (Unix) re-resolves `runs/latest.json` or
+/// `model:<name>@<selector>`.
+///
+/// The caller loads `cfg` and opens `store` (which must be persistent).
+///
+/// # Errors
+///
+/// Invalid flags or `serve:` section, package not found or not loadable, or server failure.
+pub fn serve(
+    cfg: &PipelineConfig,
+    store: Arc<dyn ArtifactStore>,
+    args: &Args,
+) -> anyhow::Result<()> {
+    let rt = tokio::runtime::Runtime::new().context("cannot start tokio runtime")?;
+    rt.block_on(async {
+        // Installed before the (slow) load: an early SIGHUP must not kill the process.
+        let mut hangup = Hangup::install().context("cannot install the SIGHUP handler")?;
+        let shutdown = shutdown_signal().context("cannot install signal handlers")?;
+
+        let (mut opts, mode, source) = resolve(args, cfg)?;
+        let id = package_id(args, &source, &*store).await?;
+        opts.auth_token = args
+            .auth_token_secret
+            .as_deref()
+            .map(|n| EnvSecretProvider.get(n))
+            .transpose()?;
+        #[cfg(feature = "serve-on-drift")]
+        {
+            opts.on_drift.clone_from(&args.on_drift);
+            opts.on_drift_token = args
+                .on_drift_token_secret
+                .as_deref()
+                .map(|n| EnvSecretProvider.get(n))
+                .transpose()?;
+        }
+        let (host, port) = (opts.host.clone(), opts.port);
+
+        let mut predictors = PredictorRegistry::new();
+        register_std_predictors(&mut predictors)?;
+        let server = Server::new(opts)?;
+        let handle = server.handle();
+        let metrics = match args.metrics_port {
+            Some(p) => {
+                let l = tokio::net::TcpListener::bind((host.as_str(), p))
+                    .await
+                    .with_context(|| format!("cannot bind {host}:{p}"))?;
+                Some(l)
+            }
+            None => None,
+        };
+        let maddr = metrics.as_ref().map(|l| l.local_addr()).transpose()?;
+        // `/ready` (gRPC health) says loading until the load ends; a failed load returns here
+        // and ends the server.
+        let (mut task, banner) = match mode {
+            Mode::Http => {
+                let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+                    .await
+                    .with_context(|| format!("cannot bind {host}:{port}"))?;
+                let addr = listener.local_addr()?;
+                (
+                    tokio::spawn(server.run(listener, shutdown)),
+                    format!("serving {id} on http://{addr}"),
+                )
+            }
+            #[cfg(feature = "serve-grpc")]
+            Mode::Grpc => {
+                let listener = tokio::net::TcpListener::bind((host.as_str(), port))
+                    .await
+                    .with_context(|| format!("cannot bind {host}:{port}"))?;
+                let addr = listener.local_addr()?;
+                let task = match metrics {
+                    Some(m) => tokio::spawn(server.run_grpc_with_metrics(listener, m, shutdown)),
+                    None => tokio::spawn(server.run_grpc(listener, shutdown)),
+                };
+                (task, format!("serving {id} on grpc://{addr}"))
+            }
+            Mode::Mqtt(mqtt) => {
+                let topic = mqtt.request_topic.clone();
+                let task = tokio::spawn(async move {
+                    server
+                        .run_mqtt(&mqtt, &EnvSecretProvider, metrics, shutdown)
+                        .await
+                });
+                (task, format!("loaded {id}, connecting to MQTT ({topic})"))
+            }
+        };
+        tokio::select! {
+            biased;
+            res = &mut task => {
+                drop(handle);
+                res.context("server task failed")??;
+                return Ok(());
+            }
+            swap = handle.swap(&*store, &id, &predictors) => {
+                swap?;
+            }
+        }
+        if !task.is_finished() {
+            println!("{banner}");
+            if let Some(m) = maddr {
+                println!("metrics on http://{m}/metrics");
+            }
+        }
+        let res = loop {
+            tokio::select! {
+                res = &mut task => break res,
+                Some(()) = hangup.recv() => {
+                    // The reload runs inside this branch, so it is never cut off mid-swap.
+                    if matches!(source, Source::Explicit(_)) {
+                        eprintln!("warning: SIGHUP ignored: package id given on the command line");
+                        continue;
+                    }
+                    let reloaded = async {
+                        let id = package_id(args, &source, &*store).await?;
+                        // `swap` logs its own failures.
+                        let _ = handle.swap(&*store, &id, &predictors).await;
+                        Ok::<_, anyhow::Error>(())
+                    };
+                    if let Err(e) = reloaded.await {
+                        eprintln!("warning: SIGHUP reload failed: {e:#}");
+                    }
+                }
+            }
+        };
+        drop(handle);
+        res.context("server task failed")??;
+        Ok(())
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::Parser as _;
+
+    const ID_A: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    const ID_B: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+
+    fn cfg(serve: &str) -> PipelineConfig {
+        let yaml = format!("version: 1\nname: p\nblocks: {{}}\n{serve}");
+        PipelineConfig::from_yaml_str(&yaml, "t.yaml", &|_| None).unwrap()
+    }
+
+    #[derive(clap::Parser, Debug)]
+    struct Cli {
+        #[command(flatten)]
+        args: Args,
+    }
+
+    fn args(extra: &[&str]) -> Args {
+        let v = std::iter::once(&"serve").chain(extra);
+        Cli::try_parse_from(v).unwrap().args
+    }
+
+    /// `grpc` when this build has it, else `http`.
+    const RPC: &str = if cfg!(feature = "serve-grpc") {
+        "grpc"
+    } else {
+        "http"
+    };
+
+    fn latest(pipeline: &str) -> Vec<u8> {
+        serde_json::to_vec(&serde_json::json!({
+            "v": 1, "pipeline": pipeline, "run": "r",
+            "outputs": { "package": { "package": ID_A } },
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn cli_serve_flags_and_config() {
+        let yaml = cfg(&format!(
+            "serve: {{ package: package.package, host: 0.0.0.0, port: 9000, transport: {RPC} }}\n"
+        ));
+        let lj = latest("p");
+
+        // serve: beats defaults; the package comes from latest.json.
+        let (o, mode, source) = resolve(&args(&[]), &yaml).unwrap();
+        assert_eq!((o.host.as_str(), o.port), ("0.0.0.0", 9000));
+        #[cfg(feature = "serve-grpc")]
+        assert_eq!(mode, Mode::Grpc);
+        #[cfg(not(feature = "serve-grpc"))]
+        assert_eq!(mode, Mode::Http);
+        assert_eq!(
+            source,
+            Source::Latest {
+                pipeline: "p".into(),
+                reference: "package.package".into()
+            }
+        );
+        let d = ServeOptions::default();
+        assert_eq!(o.max_body_bytes, d.max_body_bytes);
+        assert_eq!(o.timeout, d.timeout);
+        assert_eq!(o.max_concurrency, d.max_concurrency);
+        assert_eq!(
+            (o.max_batch_size, o.max_batch_delay),
+            (1, d.max_batch_delay)
+        );
+        assert!(!o.trust_unsafe_flavors);
+
+        // flags beat serve:; an explicit id beats latest.json and is not reloadable.
+        let a = args(&[
+            ID_B,
+            "--host",
+            "127.0.0.2",
+            "--port",
+            "0",
+            "--trust-unsafe-flavors",
+            "--max-body-bytes",
+            "5",
+            "--timeout",
+            "7",
+            "--max-concurrency",
+            "2",
+            "--max-batch-size",
+            "16",
+            "--max-batch-delay-ms",
+            "20",
+            "--transport",
+            "http",
+        ]);
+        let (o, mode, source) = resolve(&a, &yaml).unwrap();
+        assert_eq!((o.host.as_str(), o.port), ("127.0.0.2", 0));
+        assert_eq!(mode, Mode::Http);
+        assert_eq!(source, Source::Explicit(ID_B.parse().unwrap()));
+        assert_eq!(
+            (o.max_body_bytes, o.timeout, o.max_concurrency),
+            (5, Duration::from_secs(7), 2)
+        );
+        assert!(o.trust_unsafe_flavors);
+        assert_eq!(
+            (o.max_batch_size, o.max_batch_delay),
+            (16, Duration::from_millis(20))
+        );
+
+        // registry references: the id is resolved later, against the store.
+        for (r, sel) in [("model:x@production", "production"), ("model:x@2", "2")] {
+            let (_, _, source) = resolve(&args(&[r]), &cfg("")).unwrap();
+            assert_eq!(
+                source,
+                Source::Registry {
+                    name: "x".into(),
+                    selector: sel.into()
+                }
+            );
+        }
+        let e = resolve(&args(&["model:x"]), &cfg("")).unwrap_err();
+        assert!(e.to_string().contains("model:<name>@"), "{e}");
+
+        // an explicit id needs neither serve: nor latest.json; defaults apply.
+        let (o, mode, _) = resolve(&args(&[ID_B]), &cfg("")).unwrap();
+        assert_eq!((o.host.as_str(), o.port), ("127.0.0.1", 8080));
+        assert_eq!(mode, Mode::Http);
+        #[cfg(feature = "serve-grpc")]
+        {
+            let (_, mode, _) = resolve(&args(&[ID_B, "--transport", "grpc"]), &cfg("")).unwrap();
+            assert_eq!(mode, Mode::Grpc);
+        }
+        assert!(Cli::try_parse_from(["serve", "--transport", "tcp"]).is_err());
+
+        // failures
+        let pkg = |name, reference, l: Option<&[u8]>| {
+            latest_package(name, reference, parse_latest(l).unwrap().as_ref())
+        };
+        assert_eq!(
+            pkg("p", "package.package", Some(&lj)).unwrap().to_string(),
+            ID_A
+        );
+        let e = pkg("p", "package.package", None).unwrap_err();
+        assert_eq!(format!("{e:#}"), NO_RUN);
+        let other = latest("other");
+        let e = pkg("p", "package.package", Some(&other)).unwrap_err();
+        assert_eq!(format!("{e:#}"), NO_RUN);
+        let e = resolve(&args(&[]), &cfg("")).unwrap_err();
+        assert!(e.to_string().contains("serve:"), "{e}");
+        let e = pkg("p", "x.y", Some(&lj)).unwrap_err();
+        assert!(e.to_string().contains("`x.y`"), "{e}");
+        assert!(resolve(&args(&["nothex"]), &yaml).is_err());
+    }
+
+    #[test]
+    fn cli_serve_mqtt_resolve_and_errors() {
+        let mqtt_yaml = cfg(
+            "serve:\n  package: package.package\n  transport: mqtt\n  mqtt:\n    \
+             connection: { url: mqtt://broker.local, client_id: edge-01 }\n    \
+             request_topic: sensors/+/readings\n    response_topic: predictions/{topic.1}\n",
+        );
+        let http_with_mqtt = cfg("serve:\n  package: package.package\n  mqtt:\n    \
+             connection: { url: mqtt://broker.local, client_id: edge-01 }\n    \
+             request_topic: sensors/+/readings\n    response_topic: predictions/{topic.1}\n");
+        let http_only = cfg("serve: { package: package.package }\n");
+
+        // YAML transport: mqtt resolves cleanly (default serve.port is ignored).
+        let (o, mode, _) = resolve(&args(&[]), &mqtt_yaml).unwrap();
+        assert!(matches!(mode, Mode::Mqtt(ref m) if m.request_topic == "sensors/+/readings"));
+        assert_eq!(o.host, "127.0.0.1");
+
+        // CLI --transport mqtt overrides YAML default http when serve.mqtt is present.
+        let (_, mode, _) = resolve(&args(&["--transport", "mqtt"]), &http_with_mqtt).unwrap();
+        assert!(matches!(mode, Mode::Mqtt(_)));
+
+        // --metrics-port and --auth-token-secret together are allowed with mqtt (--host applies).
+        let (o, mode, _) = resolve(
+            &args(&[
+                "--host",
+                "127.0.0.2",
+                "--metrics-port",
+                "9100",
+                "--auth-token-secret",
+                "TOK",
+            ]),
+            &mqtt_yaml,
+        )
+        .unwrap();
+        assert!(matches!(mode, Mode::Mqtt(_)));
+        assert_eq!(o.host, "127.0.0.2");
+
+        // --metrics-port with http is rejected.
+        let e = resolve(&args(&["--metrics-port", "9100"]), &http_only).unwrap_err();
+        assert!(e.to_string().contains("--metrics-port"), "{e}");
+        #[cfg(feature = "serve-grpc")]
+        assert!(e.to_string().contains("--transport grpc or mqtt ("), "{e}");
+        #[cfg(not(feature = "serve-grpc"))]
+        assert!(e.to_string().contains("--transport mqtt ("), "{e}");
+
+        // --port with mqtt is rejected (both from YAML transport and --transport mqtt).
+        for (a, c) in [
+            (args(&["--port", "8080"]), &mqtt_yaml),
+            (
+                args(&["--transport", "mqtt", "--port", "0"]),
+                &http_with_mqtt,
+            ),
+        ] {
+            let e = resolve(&a, c).unwrap_err();
+            assert!(e.to_string().contains("--port"), "{e}");
+        }
+
+        // --auth-token-secret with mqtt requires --metrics-port.
+        let e = resolve(&args(&["--auth-token-secret", "TOK"]), &mqtt_yaml).unwrap_err();
+        assert!(e.to_string().contains("--metrics-port"), "{e}");
+
+        // --transport mqtt without serve.mqtt is rejected (with or without serve:).
+        for (a, c) in [
+            (args(&["--transport", "mqtt"]), &http_only),
+            (args(&[ID_B, "--transport", "mqtt"]), &cfg("")),
+        ] {
+            let e = resolve(&a, c).unwrap_err();
+            assert!(e.to_string().contains("serve.mqtt"), "{e}");
+        }
+    }
+
+    #[cfg(not(feature = "serve-grpc"))]
+    #[test]
+    fn grpc_transport_is_refused_without_the_feature() {
+        let yaml = cfg("serve: { package: package.package, transport: grpc }\n");
+        let e = resolve(&args(&[]), &yaml).unwrap_err();
+        assert!(e.to_string().contains("does not include gRPC"), "{e}");
+        assert!(Cli::try_parse_from(["serve", "--transport", "grpc"]).is_err());
+    }
+
+    #[test]
+    fn no_run_hint_replaces_the_no_run_error() {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let store = mallops_core::MemoryStore::new();
+        let source = Source::Latest {
+            pipeline: "p".into(),
+            reference: "package.package".into(),
+        };
+        let mut a = args(&[]);
+        let e = rt.block_on(package_id(&a, &source, &store)).unwrap_err();
+        assert_eq!(e.to_string(), NO_RUN);
+        a.no_run_hint = Some("copy the store");
+        let e = rt.block_on(package_id(&a, &source, &store)).unwrap_err();
+        assert_eq!(e.to_string(), "copy the store");
+    }
+}

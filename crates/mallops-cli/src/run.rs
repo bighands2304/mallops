@@ -18,44 +18,11 @@ use mallops_core::{
     ValidatedPipeline,
 };
 use mallops_core::{EnvSecretProvider, SecretProvider};
+pub(crate) use mallops_edge::{LATEST_PATH, base_dir, latest_package, parse_latest};
 use mallops_std::{MlflowSink, OpenLineageSink, SqliteSink};
-
-/// Store metadata key of the latest successful run pointer (SPEC §4.1, ARCHITECTURE §6.1).
-pub(crate) const LATEST_PATH: &str = "runs/latest.json";
 
 /// Schema version of `runs/latest.json`.
 const LATEST_DOC_VERSION: u32 = 1;
-
-pub(crate) const NO_RUN: &str = "no successful run: run `mallops run` first";
-
-/// Parses the content of `runs/latest.json`, if any.
-pub(crate) fn parse_latest(bytes: Option<&[u8]>) -> anyhow::Result<Option<serde_json::Value>> {
-    bytes
-        .map(serde_json::from_slice)
-        .transpose()
-        .context("cannot parse runs/latest.json")
-}
-
-/// Reads output `reference` of `latest` (parsed `runs/latest.json`) if it belongs to pipeline
-/// `name`.
-pub(crate) fn latest_package(
-    name: &str,
-    reference: &str,
-    latest: Option<&serde_json::Value>,
-) -> anyhow::Result<ArtifactId> {
-    let doc = latest.context(NO_RUN)?;
-    if doc["pipeline"] != name {
-        anyhow::bail!(NO_RUN);
-    }
-    let (block, port) = reference
-        .split_once('.')
-        .with_context(|| format!("invalid serve.package `{reference}`"))?;
-    let id = doc["outputs"][block][port]
-        .as_str()
-        .with_context(|| format!("runs/latest.json has no output `{reference}`"))?;
-    id.parse()
-        .with_context(|| format!("invalid artifact id `{id}` in runs/latest.json"))
-}
 
 pub(crate) enum StoreKind {
     Local,
@@ -422,14 +389,6 @@ pub(crate) fn require_persistent(cfg: &PipelineConfig, what: &str) -> anyhow::Re
         anyhow::bail!("{what} needs a persistent store");
     }
     Ok(())
-}
-
-/// Directory containing `file`, defaulting to `.` when `file` has no parent component.
-pub(crate) fn base_dir(file: &Path) -> &Path {
-    match file.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    }
 }
 
 pub(crate) fn open_store(

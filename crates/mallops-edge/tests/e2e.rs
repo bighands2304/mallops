@@ -270,8 +270,9 @@ fn lines(r: impl Read + Send + 'static) -> Receiver<String> {
     rx
 }
 
-/// The first line containing `needle`, within [`WAIT`].
-fn wait_line(rx: &Receiver<String>, needle: &str) -> String {
+/// The first line of `rx` containing `needle`, within [`WAIT`]; `other` is the process's other
+/// stream, shown on failure.
+fn wait_line(rx: &Receiver<String>, other: &Receiver<String>, needle: &str) -> String {
     let deadline = Instant::now() + WAIT;
     let mut seen = Vec::new();
     while let Ok(line) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
@@ -280,7 +281,10 @@ fn wait_line(rx: &Receiver<String>, needle: &str) -> String {
         }
         seen.push(line);
     }
-    panic!("no line containing {needle:?}; seen: {seen:#?}");
+    let other: Vec<_> = std::iter::from_fn(|| other.recv_timeout(Duration::from_millis(200)).ok())
+        .take(100)
+        .collect();
+    panic!("no line containing {needle:?}; seen: {seen:#?}; other stream: {other:#?}");
 }
 
 struct Server {
@@ -330,7 +334,7 @@ fn http(addr: &str, method: &str, path: &str, body: &str) -> (u16, Value) {
 /// Serves over HTTP, checks `/health` reports `id` and returns the answer to `request`.
 fn predict_http(d: &Device, args: &[&str], id: ArtifactId, request: &Value) -> Value {
     let server = spawn(d, args);
-    let banner = wait_line(&server.out, "serving ");
+    let banner = wait_line(&server.out, &server.err, "serving ");
     let (served, addr) = banner
         .strip_prefix("serving ")
         .and_then(|r| r.split_once(" on http://"))
@@ -348,6 +352,14 @@ fn predict_http(d: &Device, args: &[&str], id: ArtifactId, request: &Value) -> V
 
 /// An in-process MQTT 5 broker on a free loopback port, running until the test process exits.
 fn broker() -> u16 {
+    // The port is free only until another socket takes it: if the broker cannot bind, retry.
+    (0..5)
+        .find_map(|_| try_broker())
+        .expect("broker not listening")
+}
+
+/// `None` if the broker stopped, i.e. it could not serve on its port.
+fn try_broker() -> Option<u16> {
     let addr: SocketAddr = TcpListener::bind("127.0.0.1:0")
         .unwrap()
         .local_addr()
@@ -378,15 +390,24 @@ fn broker() -> u16 {
         v5: Some(HashMap::from([("v5.1".to_owned(), server)])),
         ..Default::default()
     });
+    // `start` returns only when the server thread has ended (a bind error is just logged).
+    let (stopped_tx, stopped) = channel();
     std::thread::spawn(move || {
-        let _ = broker.start();
+        let _ = stopped_tx.send(broker.start().map_err(|e| e.to_string()));
     });
     let deadline = Instant::now() + WAIT;
     while TcpStream::connect_timeout(&addr, Duration::from_millis(50)).is_err() {
         assert!(Instant::now() < deadline, "broker not listening on {addr}");
         std::thread::sleep(Duration::from_millis(10));
     }
-    addr.port()
+    // Whoever answered may not be this broker: give a failed bind the time to show up.
+    match stopped.recv_timeout(Duration::from_millis(200)) {
+        Err(_) => Some(addr.port()),
+        Ok(res) => {
+            eprintln!("broker on {addr} stopped: {res:?}");
+            None
+        }
+    }
 }
 
 /// Serves over MQTT and returns the response published for `request`.
@@ -398,8 +419,9 @@ fn predict_mqtt(d: &Device, args: &[&str], id: ArtifactId, request: &Value) -> V
          request_topic: sensors/+/readings\n    response_topic: predictions/{{topic.1}}\n"
     ));
     let server = spawn(d, args);
-    wait_line(&server.out, &format!("loaded {id}, connecting to MQTT"));
-    wait_line(&server.err, "MQTT subscribed");
+    let loaded = format!("loaded {id}, connecting to MQTT");
+    wait_line(&server.out, &server.err, &loaded);
+    wait_line(&server.err, &server.out, "MQTT subscribed");
 
     d.rt.block_on(async {
         let mut opts = MqttOptions::new("test-client", ("127.0.0.1", port));

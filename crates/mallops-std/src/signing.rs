@@ -11,9 +11,7 @@
 //! A signature authenticates the package, not the reference that led to it: whoever can write to
 //! the store can point a name to another package signed with the same key.
 
-use mallops_core::{
-    ArtifactId, ArtifactKind, ArtifactStore, Digest, Error, RelPath, Secret, StoreError,
-};
+use mallops_core::{ArtifactId, ArtifactKind, ArtifactStore, Digest, Error, RelPath, Secret};
 use ring::signature::{ED25519, Ed25519KeyPair, KeyPair, UnparsedPublicKey};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::pki_types::pem::{PemObject, SectionKind};
@@ -37,7 +35,7 @@ struct StoredSignature {
 }
 
 /// The ed25519 public keys whose signatures are accepted. Never empty.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub struct TrustedKeys(Vec<[u8; 32]>);
 
 impl TrustedKeys {
@@ -101,17 +99,17 @@ pub async fn sign(
             )
         })?;
 
-    match store.verify(id).await {
-        Err(Error::Store(StoreError::NotFound(_))) => return Err(not_found(id)),
-        r => r?,
-    }
-    let artifact = store.get(id).await?.ok_or_else(|| not_found(id))?;
+    let artifact = store
+        .get(id)
+        .await?
+        .ok_or_else(|| Error::Config(format!("artifact {id} not found")))?;
     let kind = &artifact.manifest().kind;
     if *kind != ArtifactKind::Package {
         return Err(Error::Config(format!(
             "artifact {id} is not a package (kind {kind}): only packages are signed"
         )));
     }
+    store.verify(id).await?;
 
     let key_id = key_id(pair.public_key().as_ref());
     let signature = pair.sign(&message(id));
@@ -162,10 +160,6 @@ pub async fn verify(
     )))
 }
 
-fn not_found(id: &ArtifactId) -> Error {
-    Error::Config(format!("artifact {id} not found"))
-}
-
 fn message(id: &ArtifactId) -> Vec<u8> {
     format!("mallops.artifact-signature.v1\n{id}").into_bytes()
 }
@@ -200,7 +194,7 @@ fn decode_signature(hex: &str) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use mallops_core::{LocalStore, Manifest, MemoryStore, PayloadSource};
+    use mallops_core::{LocalStore, Manifest, MemoryStore, PayloadSource, StoreError};
 
     use super::*;
 

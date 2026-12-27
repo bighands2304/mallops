@@ -23,7 +23,7 @@ Inputs: `model` (any flavor, see [predictors](predictor.md)) and `test` (feature
 [`std/preprocess.tabular`](preprocess.md)). Output: `metrics`, a `metrics.json` like
 `{"accuracy": 0.92, "f1": 0.89, "precision": 0.91, "recall": 0.87, "roc_auc": 0.95}`.
 
-To see which features matter, use [`std/explain.permutation`](explain.md) on the same inputs.
+To see which features matter, use [`std/explain`](explain.md).
 
 ## `with:`
 

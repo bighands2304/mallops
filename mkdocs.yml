@@ -106,7 +106,7 @@ nav:
           - std/train.smartcore: reference/train-smartcore.md
           - std/external: reference/external.md
           - std/evaluate: reference/evaluate.md
-          - std/explain.permutation: reference/explain.md
+          - std/explain: reference/explain.md
           - std/monitor.drift: reference/drift.md
           - std/monitor.profile: reference/profile.md
           - std/package: reference/package.md

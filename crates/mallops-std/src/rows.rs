@@ -1,8 +1,14 @@
-//! Arrow `RecordBatch` → JSON feature rows for predictors (shared by `evaluate`, `predict.batch` and `serve`).
+//! Arrow `RecordBatch` → JSON feature rows for predictors (shared by `evaluate`, `explain`, `predict.batch`, `predict.forecast` and `serve`).
 
 use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray};
 use mallops_core::{Error, Manifest};
 use serde_json::Value;
+
+#[cfg(all(
+    any(feature = "explain", feature = "predict-batch"),
+    feature = "preprocess-tabular"
+))]
+use crate::preprocess::transform::FittedTransform;
 
 /// A typed view over one Arrow column.
 pub(crate) enum Col<'a> {
@@ -66,6 +72,26 @@ pub(crate) fn feature_names(
             .filter(|n| n != target)
             .collect()),
     }
+}
+
+/// JSON rows for the predictor: through the transform when there is one, else the raw columns
+/// minus `target`, which is not a feature.
+#[cfg(any(feature = "explain", feature = "predict-batch"))]
+pub(crate) fn feature_rows(
+    batch: &RecordBatch,
+    model: &Manifest,
+    target: &str,
+    #[cfg(feature = "preprocess-tabular")] transform: Option<&FittedTransform>,
+) -> Result<Vec<Value>, Error> {
+    #[cfg(feature = "preprocess-tabular")]
+    if let Some(t) = transform {
+        let transformed = t.apply_batch(batch)?;
+        return rows(
+            &transformed,
+            &feature_names(model, &transformed, t.target())?,
+        );
+    }
+    rows(batch, &feature_names(model, batch, target)?)
 }
 
 /// One JSON object per row of `batch`, keyed by `names`.

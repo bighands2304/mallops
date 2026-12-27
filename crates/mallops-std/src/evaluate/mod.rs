@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 
+use arrow_array::RecordBatch;
 use mallops_core::{
     ArtifactId, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context,
     Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage, models,
@@ -477,15 +478,20 @@ pub(crate) fn load_test_set(
     if batch.num_rows() == 0 {
         return Err(Error::Runtime("the test set has no rows".into()));
     }
-    let truth_col = Col::new(&batch, truth_col_name)?;
-    let truth = match task {
-        Task::Classification => Truth::Classification(truth_col.labels(task, truth_col_name)?),
-        Task::Regression => Truth::Regression(truth_col.numbers(truth_col_name)?),
-        Task::Clustering => Truth::Clustering(truth_col.labels(task, truth_col_name)?),
-    };
+    let truth = load_truth(task, &batch, truth_col_name)?;
     let names = feature_names(model, &batch, truth_col_name)?;
     let rows = rows(&batch, &names)?;
     Ok(TestSet { rows, truth })
+}
+
+/// The true values of `batch`'s column `name`, typed for `task`.
+pub(crate) fn load_truth(task: Task, batch: &RecordBatch, name: &str) -> Result<Truth, Error> {
+    let col = Col::new(batch, name)?;
+    Ok(match task {
+        Task::Classification => Truth::Classification(col.labels(task, name)?),
+        Task::Regression => Truth::Regression(col.numbers(name)?),
+        Task::Clustering => Truth::Clustering(col.labels(task, name)?),
+    })
 }
 
 pub(crate) fn score(

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use mallops_core::{
     Artifact, ArtifactId, ArtifactKind, ArtifactStore as _, BlockOutcome, BlockRef, BlockRegistry,
     CancelSource, Context, Inputs, LocalStore, Manifest, MemorySecretProvider, PayloadSource,
-    RelPath, RunId,
+    RelPath, RunId, Secret,
 };
 use rumqttc::mqttbytes::QoS;
 use rumqttc::mqttbytes::v5::Packet;
@@ -288,7 +288,7 @@ fn wait_line(rx: &Receiver<String>, other: &Receiver<String>, needle: &str) -> S
 }
 
 struct Server {
-    _child: Kill,
+    child: Kill,
     out: Receiver<String>,
     err: Receiver<String>,
 }
@@ -303,11 +303,7 @@ fn spawn(d: &Device, args: &[&str]) -> Server {
     );
     let out = lines(child.0.stdout.take().unwrap());
     let err = lines(child.0.stderr.take().unwrap());
-    Server {
-        _child: child,
-        out,
-        err,
-    }
+    Server { child, out, err }
 }
 
 // ---- HTTP ----
@@ -557,4 +553,56 @@ fn grpc_transport_is_refused() {
         err.contains("error: transport `grpc` is not available"),
         "{err}"
     );
+}
+
+const KEY: &str = include_str!("../../mallops-std/tests/fixtures/signing/a.pem");
+const PUBLIC_KEY: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../mallops-std/tests/fixtures/signing/a.pub.pem"
+);
+
+fn sign(d: &Device, id: ArtifactId) {
+    d.rt.block_on(mallops_std::signing::sign(
+        &*d.store,
+        &id,
+        &Secret::new(KEY),
+    ))
+    .unwrap();
+}
+
+#[test]
+fn require_signature_serves_only_signed_packages() {
+    let d = Device::new();
+    let id = smartcore_package(&d);
+    d.set_latest(id);
+    let args = ["--require-signature", PUBLIC_KEY];
+    let err = failure(&d, &args);
+    assert!(err.contains("is not signed by a trusted key"), "{err}");
+
+    sign(&d, id);
+    check_smartcore(&predict_http(&d, &args, id, &smartcore_request()));
+}
+
+#[cfg(unix)]
+#[test]
+fn sighup_keeps_the_old_package_when_the_new_one_is_unsigned() {
+    let d = Device::new();
+    let id = smartcore_package(&d);
+    sign(&d, id);
+    d.set_latest(id);
+    let server = spawn(&d, &["--require-signature", PUBLIC_KEY]);
+    let banner = wait_line(&server.out, &server.err, "serving ");
+    let addr = banner.split_once(" on http://").unwrap().1;
+
+    let (unsigned, _, _) = onnx_package(&d);
+    d.set_latest(unsigned);
+    let status = Command::new("kill")
+        .args(["-HUP", &server.child.0.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(status.success());
+    wait_line(&server.err, &server.out, "swap failed, still serving");
+    let (status, health) = http(addr, "GET", "/health", "");
+    assert_eq!(status, 200, "{health}");
+    assert_eq!(health["package"], json!(id));
 }

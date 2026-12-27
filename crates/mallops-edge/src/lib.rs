@@ -1,7 +1,7 @@
 //! Inference-only edge build of mallops (ADR-0008 D2): the `serve` command shared by the
 //! `mallops-edge` binary and the `mallops` CLI.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,6 +11,7 @@ use mallops_core::models;
 use mallops_core::{ArtifactId, ArtifactStore, EnvSecretProvider, RelPath, SecretProvider as _};
 use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
 use mallops_std::serve::{ServeOptions, Server};
+use mallops_std::signing::TrustedKeys;
 
 /// Store metadata key of the latest successful run pointer (SPEC §4.1, ARCHITECTURE §6.1).
 pub const LATEST_PATH: &str = "runs/latest.json";
@@ -168,6 +169,10 @@ pub struct Args {
     /// (with `--transport mqtt`, requires `--metrics-port` and protects `/metrics` and `/monitor`).
     #[arg(long, value_name = "NAME")]
     auth_token_secret: Option<String>,
+    /// Serve only packages signed by one of the ed25519 public keys in this PEM file (checked
+    /// at startup and at every reload; see `mallops sign`).
+    #[arg(long, value_name = "FILE")]
+    require_signature: Option<PathBuf>,
     /// POST to this URL when input columns start drifting (the package needs an input profile).
     #[cfg(feature = "serve-on-drift")]
     #[arg(long, value_name = "URL")]
@@ -216,13 +221,10 @@ enum Mode {
     Mqtt(Box<MqttConfig>),
 }
 
-/// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
-/// options (without the auth token), the transport mode and the package source; the id of a
-/// registry or latest-run source needs the store (see [`package_of`]).
-fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Mode, Source)> {
-    let mut o = ServeOptions::default();
-    let from_yaml = cfg.serve.as_ref();
-    let source = match &args.package_id {
+/// The package source named by `package` (an id or `model:<name>@<selector>`), defaulting to
+/// `serve.package` of the latest run.
+fn source_of(package: Option<&str>, cfg: &PipelineConfig) -> anyhow::Result<Source> {
+    Ok(match package {
         Some(s) => match s.strip_prefix("model:") {
             Some(r) => {
                 let (name, selector) = r.split_once('@').with_context(|| {
@@ -239,7 +241,7 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, M
             ),
         },
         None => {
-            let serve = from_yaml.context(
+            let serve = cfg.serve.as_ref().context(
                 "no `serve:` section in the pipeline file (add one or pass a PACKAGE_ID)",
             )?;
             Source::Latest {
@@ -247,7 +249,16 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, M
                 reference: serve.package.clone(),
             }
         }
-    };
+    })
+}
+
+/// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
+/// options (without the auth token), the transport mode and the package source; the id of a
+/// registry or latest-run source needs the store (see [`package_of`]).
+fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Mode, Source)> {
+    let mut o = ServeOptions::default();
+    let from_yaml = cfg.serve.as_ref();
+    let source = source_of(args.package_id.as_deref(), cfg)?;
     if let Some(host) = args
         .host
         .clone()
@@ -339,6 +350,28 @@ async fn package_of(source: &Source, store: &dyn ArtifactStore) -> anyhow::Resul
     }
 }
 
+/// Resolves `package` (same forms and default as `serve`) against `store`, returning the
+/// resolved reference, for display, and the package id.
+///
+/// # Errors
+///
+/// Invalid reference, no `serve:` section or no successful run when `package` is `None`, or an
+/// unknown registry model.
+pub async fn resolve_package(
+    cfg: &PipelineConfig,
+    store: &dyn ArtifactStore,
+    package: Option<&str>,
+) -> anyhow::Result<(String, ArtifactId)> {
+    let source = source_of(package, cfg)?;
+    let id = package_of(&source, store).await?;
+    let reference = match source {
+        Source::Explicit(id) => id.to_string(),
+        Source::Registry { name, selector } => format!("model:{name}@{selector}"),
+        Source::Latest { reference, .. } => format!("{reference} of the latest run"),
+    };
+    Ok((reference, id))
+}
+
 /// [`package_of`], with the [`NO_RUN`] error replaced by [`Args::no_run_hint`].
 async fn package_id(
     args: &Args,
@@ -373,6 +406,14 @@ pub fn serve(
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
         let (mut opts, mode, source) = resolve(args, cfg)?;
+        // A file that cannot be used is an error, never "no policy".
+        if let Some(path) = &args.require_signature {
+            let keys = std::fs::read_to_string(path)
+                .map_err(anyhow::Error::from)
+                .and_then(|pem| Ok(TrustedKeys::from_pem(&pem)?))
+                .with_context(|| format!("--require-signature {}", path.display()))?;
+            opts.require_signature = Some(keys);
+        }
         let id = package_id(args, &source, &*store).await?;
         opts.auth_token = args
             .auth_token_secret

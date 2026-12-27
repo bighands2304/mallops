@@ -91,7 +91,8 @@ mod tests {
 
     #[test]
     fn only_an_existing_local_store_is_opened() {
-        let dir = tempfile_dir();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
         let file = dir.join("mallops.yaml");
         let cfg = |store: &str| {
             let yaml = format!("version: 1\nname: p\nblocks: {{}}\nstore: {store}\n");
@@ -102,13 +103,5 @@ mod tests {
         assert!(err("{ path: missing }").contains("store not found"));
         assert!(!dir.join("missing").exists());
         assert!(open_store(&file, &cfg("{ path: . }")).is_ok());
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    /// A fresh directory, without a `tempfile` dependency.
-    fn tempfile_dir() -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("mallops-edge-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 }

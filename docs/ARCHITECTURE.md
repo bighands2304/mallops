@@ -566,8 +566,8 @@ flowchart TB
 | Concern | Choice |
 |---|---|
 | Errors | `thiserror` in libraries (`mallops_core::Error`), `anyhow` only in the CLI and in `mallops-edge` ([ADR-0019](adr/0019-shared-serve-command-in-mallops-edge.md)) |
-| Logging/tracing | `tracing` (`tracing-subscriber` fmt on stderr in `mallops-cli`: `WARN` default, `DEBUG` with `-v`/`--verbose`); OpenTelemetry exporter behind a feature |
+| Logging/tracing | `tracing` (`tracing-subscriber` fmt on stderr in `mallops-cli`: `WARN` default, `DEBUG` with `-v`/`--verbose`; in `mallops-edge`: `INFO` default, `DEBUG` with `-v`); OpenTelemetry exporter behind a feature |
 | Config | `serde` + `serde_json` + `yaml_serde` (`yaml` feature, enabled by default) + optional `schemars` (`schema` feature); `${env:NAME}` interpolated at load time in `with`/`store.path` only, `${secret:NAME}` stays symbolic |
-| Async | `tokio` (`rt-multi-thread` and `signal` in `mallops-cli`) |
+| Async | `tokio` (`rt-multi-thread` and `signal` in `mallops-cli` and `mallops-edge`) |
 | CLI | `clap` derive (exit codes: `0` success, `1` error, `2` usage error) |
 | Testing | unit tests per crate, integration tests running example pipelines, `insta` snapshots for CLI output |

@@ -1959,6 +1959,7 @@ dependencies = [
  "prost",
  "protox",
  "reqwest",
+ "ring",
  "rumqttc-v5-next",
  "rumqttd",
  "rusqlite",

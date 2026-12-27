@@ -11,7 +11,7 @@ use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Component, Path, PathBuf};
 
-use crate::{Error, Manifest, PayloadSource, RelPath, StoreError};
+use crate::{Digest, Error, Manifest, PayloadSource, RelPath, StoreError};
 
 /// A single validated payload entry ready for ingestion into a store.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -131,6 +131,16 @@ fn read_file(mut file: fs::File) -> Result<Vec<u8>, Error> {
     let mut buf = Vec::new();
     file.read_to_end(&mut buf).map_err(StoreError::from)?;
     Ok(buf)
+}
+
+/// Length and BLAKE3 digest of `file`, read in streaming.
+pub(crate) fn hash_file(file: fs::File) -> io::Result<(u64, Digest)> {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update_reader(file)?;
+    Ok((
+        hasher.count(),
+        Digest::from_bytes(*hasher.finalize().as_bytes()),
+    ))
 }
 
 /// Rejects a manifest whose `schema_version` is not supported; every store's `put` calls it first.

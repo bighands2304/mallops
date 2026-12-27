@@ -508,3 +508,115 @@ fn serve_mqtt_flag_errors() {
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("serve.mqtt"), "{}", stderr(&out));
 }
+
+#[cfg(unix)]
+const KEY_A: &str = include_str!("../../mallops-std/tests/fixtures/signing/a.pem");
+#[cfg(unix)]
+const PUB_A: &str = include_str!("../../mallops-std/tests/fixtures/signing/a.pub.pem");
+#[cfg(unix)]
+const PUB_B: &str = include_str!("../../mallops-std/tests/fixtures/signing/b.pub.pem");
+
+#[cfg(unix)]
+fn sign(wd: &WorkDir, key: Option<&str>, args: &[&str]) -> std::process::Output {
+    let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_mallops"));
+    c.current_dir(wd.path())
+        .env_remove("MALLOPS_SECRET_SIGNING_KEY")
+        .args(["sign", "--key-secret", "SIGNING_KEY"])
+        .args(args);
+    if let Some(key) = key {
+        c.env("MALLOPS_SECRET_SIGNING_KEY", key);
+    }
+    c.output().unwrap()
+}
+
+/// `mallops sign` then `serve --require-signature` (issue #210).
+#[cfg(unix)]
+#[test]
+fn sign_and_require_signature() {
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv());
+    wd.write("mallops.yaml", PIPELINE);
+    wd.write("a.pub.pem", PUB_A);
+    wd.write("b.pub.pem", PUB_B);
+    wd.write("empty.pem", "");
+    let run = run_cli(wd.path(), &["run"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let refused = |key_file: &str, want: &str| {
+        let out = run_cli(
+            wd.path(),
+            &["serve", "--port", "0", "--require-signature", key_file],
+        );
+        assert_eq!(out.status.code(), Some(1), "{key_file}: {}", stderr(&out));
+        assert!(stderr(&out).contains(want), "{key_file}: {}", stderr(&out));
+    };
+
+    // Without the flag an unsigned package is served; with it, it is not.
+    drop(common::spawn_serve(wd.path(), &[]));
+    refused("a.pub.pem", "is not signed by a trusted key");
+    refused("empty.pem", "--require-signature empty.pem");
+    refused("absent.pem", "--require-signature absent.pem");
+
+    // A missing or unusable secret signs nothing and is never echoed.
+    let bad = "not-a-key-SENTINEL";
+    for (key, want) in [
+        (None, "MALLOPS_SECRET_SIGNING_KEY"),
+        (Some(bad), "not an unencrypted ed25519 private key"),
+    ] {
+        let out = sign(&wd, key, &[]);
+        assert_eq!(out.status.code(), Some(1));
+        assert!(stderr(&out).contains(want), "{}", stderr(&out));
+        assert!(!stderr(&out).contains("SENTINEL"), "{}", stderr(&out));
+    }
+    assert!(!wd.path().join(".mallops/meta/signatures").exists());
+
+    let out = sign(&wd, Some(KEY_A), &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let printed = common::stdout(&out);
+    assert!(
+        printed.starts_with("signed package.package of the latest run\nid: "),
+        "{printed}"
+    );
+    assert!(
+        printed.contains("\nflavor: smartcore-") && printed.contains("\nkey: "),
+        "{printed}"
+    );
+
+    let (child, id, addr) = common::spawn_serve(wd.path(), &["--require-signature", "a.pub.pem"]);
+    assert!(printed.contains(&id), "{printed}");
+    let health = common::http(
+        &addr,
+        "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
+    assert!(health.starts_with("HTTP/1.1 200"), "GET /health is not 200");
+    drop(child);
+    refused("b.pub.pem", "is not signed by a trusted key");
+
+    // The same package by registry reference.
+    let out = run_cli(
+        wd.path(),
+        &["models", "register", "churn", "--package", &id],
+    );
+    assert!(out.status.success(), "{}", stderr(&out));
+    let out = sign(&wd, Some(KEY_A), &["model:churn@1"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(
+        common::stdout(&out).starts_with(&format!("signed model:churn@1\nid: {id}\n")),
+        "{}",
+        common::stdout(&out)
+    );
+
+    // A payload altered after signing: the signature holds, the content check does not.
+    let artifact = wd.path().join(format!(".mallops/artifacts/{id}/payload"));
+    common::make_tree_writable(&artifact);
+    let mut dir = artifact;
+    while dir.is_dir() {
+        dir = std::fs::read_dir(&dir)
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+    }
+    std::fs::write(&dir, "tampered").unwrap();
+    refused("a.pub.pem", "corrupted");
+}

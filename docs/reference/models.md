@@ -36,6 +36,8 @@ mallops models promote churn 1 production     # rollback
 - **Gate:** `gate: { metric: f1, baseline: churn }` in [`std/evaluate`](evaluate.md#compare-with-production) blocks a model
   worse than the one in production.
 - **Keep:** every registered package is kept by [`mallops gc`](cli.md#mallops-gc).
+- **Sign:** `mallops sign model:churn@production --key-secret NAME` signs the registered package
+  ([Signing](package.md#signing)) <!-- md:since 0.3.0 -->.
 
 ## `show`
 

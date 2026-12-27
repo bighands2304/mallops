@@ -55,6 +55,9 @@
 //! `{"source":"mallops-serve","status":"firing","package":ID,"columns":[…]}`, without waiting for it:
 //! 5 s timeout, no retry, no redirects; recovery sends nothing.
 //!
+//! Signatures (feature `signing`, `ServeOptions::require_signature`): a package without a valid
+//! signature by a trusted key is refused, at startup and at every swap.
+//!
 //! Hot swap: [`ServeHandle::swap`] builds the new state completely, then swaps it atomically;
 //! requests in flight finish on the old state, which is freed with its last reference.
 
@@ -128,6 +131,10 @@ pub struct ServeOptions {
     /// Bearer token of that POST; needs `on_drift` with `https` or a loopback host.
     #[cfg(feature = "serve-on-drift")]
     pub on_drift_token: Option<Secret>,
+    /// Serve only packages with a valid signature by one of these keys, checked before the package
+    /// is downloaded, at the first load and at every swap; `None` (default) checks nothing.
+    #[cfg(feature = "signing")]
+    pub require_signature: Option<crate::signing::TrustedKeys>,
 }
 
 impl Default for ServeOptions {
@@ -146,6 +153,8 @@ impl Default for ServeOptions {
             on_drift: None,
             #[cfg(feature = "serve-on-drift")]
             on_drift_token: None,
+            #[cfg(feature = "signing")]
+            require_signature: None,
         }
     }
 }
@@ -171,12 +180,17 @@ impl LoadedState {
         store: &dyn ArtifactStore,
         id: &ArtifactId,
         predictors: &PredictorRegistry,
-        trust: bool,
+        shared: &Shared,
     ) -> Result<Self, Error> {
+        // Before the fetch: nothing of an unsigned package is downloaded or parsed.
+        #[cfg(feature = "signing")]
+        if let Some(keys) = &shared.require_signature {
+            crate::signing::verify(store, id, keys).await?;
+        }
         let dir = tempfile::tempdir()
             .map_err(|e| Error::Runtime(format!("cannot create a temporary directory: {e}")))?;
         let pkg = Package::load(store, id, &dir.path().join("package")).await?;
-        let predictor = predictors.get(pkg.flavor(), trust)?;
+        let predictor = predictors.get(pkg.flavor(), shared.trust)?;
         #[cfg(feature = "preprocess-tabular")]
         let transform = pkg
             .transform()
@@ -241,6 +255,8 @@ struct Shared {
     /// Serializes swaps (and the id comparison).
     swapping: Mutex<()>,
     trust: bool,
+    #[cfg(feature = "signing")]
+    require_signature: Option<crate::signing::TrustedKeys>,
     /// Queue of the batching task; `None` when batching is off.
     queue: Option<mpsc::Sender<Entry>>,
     /// Becomes `true` at the first successful swap (gRPC health).
@@ -266,7 +282,7 @@ impl ServeHandle {
             .clone()
     }
 
-    /// Loads package `id` with the server's trust policy and swaps it in atomically; requests in
+    /// Loads package `id` with the server's trust and signature policy and swaps it in atomically; requests in
     /// flight finish on the old package. Returns `false` (and does nothing) if `id` is already
     /// served. Swaps are serialized. On a server created with [`Server::new`] the first swap is
     /// the initial load.
@@ -286,7 +302,7 @@ impl ServeHandle {
         if old.as_ref().is_some_and(|o| o.id == *id) {
             return Ok(false);
         }
-        let new = match LoadedState::load(store, id, predictors, self.0.trust).await {
+        let new = match LoadedState::load(store, id, predictors, &self.0).await {
             Ok(s) => s,
             Err(e) => {
                 self.0.metrics.swap(false);
@@ -356,7 +372,7 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// [`Error::Config`] if `id` is not a package, the flavor has no predictor or needs trust,
+    /// [`Error::Config`] if `id` is not a package, has no signature by a required key, the flavor has no predictor or needs trust,
     /// the package has a transform without the `preprocess-tabular` feature, or the options are
     /// invalid (see [`Server::new`]); any other [`Error`] of the load.
     pub async fn load(
@@ -420,6 +436,8 @@ impl Server {
                 current: RwLock::new(None),
                 swapping: Mutex::new(()),
                 trust: opts.trust_unsafe_flavors,
+                #[cfg(feature = "signing")]
+                require_signature: opts.require_signature,
                 queue,
                 loaded: watch::Sender::new(false),
                 metrics: Arc::clone(&metrics),
@@ -1812,6 +1830,44 @@ mod tests {
         assert_eq!(answer(s.addr, "{}").await, "A");
     }
 
+    #[cfg(feature = "signing")]
+    #[tokio::test]
+    async fn serve_http_require_signature() {
+        use crate::signing::{TrustedKeys, sign};
+
+        let key = Secret::new(include_str!("../tests/fixtures/signing/a.pem"));
+        let trusted = include_str!("../tests/fixtures/signing/a.pub.pem");
+        let opts = ServeOptions {
+            require_signature: Some(TrustedKeys::from_pem(trusted).unwrap()),
+            ..ServeOptions::default()
+        };
+        let store = new_store();
+        let a = mock_package(&store, MOCK, "A").await;
+        let b = mock_package(&store, MOCK, "B").await;
+        let reg = predictors();
+        let unsigned = |r: Result<(), Error>| {
+            assert!(
+                matches!(&r, Err(Error::Config(m)) if m.contains("not signed by a trusted key")),
+                "{r:?}"
+            );
+        };
+
+        let r = Server::load(store.as_ref(), &a, &reg, opts.clone()).await;
+        unsigned(r.map(drop));
+        sign(store.as_ref(), &a, &key).await.unwrap();
+        let s = serve(&store, &a, opts).await;
+
+        // an unsigned package is refused and the old one stays in service
+        let r = s.handle.swap(store.as_ref(), &b, &reg).await;
+        unsigned(r.map(drop));
+        assert_eq!(health(s.addr).await["package"], json!(a));
+        assert_eq!(answer(s.addr, "{}").await, "A");
+
+        sign(store.as_ref(), &b, &key).await.unwrap();
+        assert!(s.handle.swap(store.as_ref(), &b, &reg).await.unwrap());
+        assert_eq!(answer(s.addr, "{}").await, "B");
+    }
+
     /// A predictor whose `load` waits for `gate`.
     struct Gated(Arc<tokio::sync::Notify>);
 
@@ -2023,8 +2079,9 @@ mod tests {
         let store = new_store();
         let id = mock_package(&store, MOCK, "A").await;
         let (reg, calls) = counting();
+        let shared = Server::new(ServeOptions::default()).unwrap().handle();
         let state = Arc::new(
-            LoadedState::load(store.as_ref(), &id, &reg, false)
+            LoadedState::load(store.as_ref(), &id, &reg, &shared.0)
                 .await
                 .unwrap(),
         );

@@ -27,6 +27,7 @@ Command-line flags override the `serve:` section of `mallops.yaml`, which overri
 | | `mqtt` <!-- md:since 0.3.0 --> | none | MQTT 5 broker and topic settings (required with `transport: mqtt`, see [MQTT](#mqtt)) |
 | `--auth-token-secret NAME` | | none | require `Authorization: Bearer <token>`; the token is read from `MALLOPS_SECRET_NAME` (with `mqtt`, requires `--metrics-port` and protects `/metrics` and `/monitor`) |
 | `--trust-unsafe-flavors` | | off | allow models that run code when loaded (pickle) |
+| `--require-signature FILE` <!-- md:since 0.3.0 --> | | off | load only packages signed by one of the public keys in `FILE` (see [Signing](package.md#signing)) |
 | `--max-body-bytes` | | 10 MiB | largest request |
 | `--timeout` | | 30 s | per-request timeout |
 | `--max-concurrency` | | 64 | requests processed at once |
@@ -362,6 +363,8 @@ On shutdown, requests in progress are completed (waiting at most 30 s) before ex
 - **MQTT response topics**: when `serve.mqtt.response_topic` is omitted, each requester chooses the topic the server
   publishes to. Prefer a fixed `response_topic` (or template) unless broker ACLs restrict where clients can route replies.
 - **Bind address**: the default `127.0.0.1` is reachable only locally. If you bind `0.0.0.0`, enable authentication.
+- **Signed packages** <!-- md:since 0.3.0 -->: `--require-signature FILE` refuses a package without a valid signature, also on reload (the
+  server keeps the old one). See [Security](../security.md#signed-packages) for the limits.
 - **TLS**: HTTP and gRPC have none; in production put them behind a reverse proxy (nginx, Caddy, Envoy) for TLS,
   connection limits and slow-client protection. MQTT supports TLS and mTLS via `mqtts://` and `connection.tls`
   (plaintext `mqtt://` to a non-loopback host logs a warning).

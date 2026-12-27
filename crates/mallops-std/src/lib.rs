@@ -64,6 +64,8 @@ mod rng;
 mod rows;
 #[cfg(feature = "serve-http")]
 pub mod serve;
+#[cfg(feature = "signing")]
+pub mod signing;
 #[cfg(any(feature = "train-smartcore", feature = "predict-smartcore"))]
 mod smartcore_model;
 #[cfg(feature = "storage-mqtt")]

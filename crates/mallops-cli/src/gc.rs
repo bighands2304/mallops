@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use anyhow::Context as _;
 use clap::Args as ClapArgs;
 use mallops_core::config::PipelineConfig;
-use mallops_core::{ArtifactId, ArtifactStore, LocalStore, RelPath, Timestamp, models};
+use mallops_core::{ArtifactId, ArtifactStore, Digest, LocalStore, RelPath, Timestamp, models};
 use serde_json::Value;
 
 use crate::deploy::state_dir;
@@ -132,6 +132,13 @@ fn deploy_package(path: &Path) -> anyhow::Result<String> {
         .as_str()
         .map(str::to_owned)
         .context("no `package`")
+}
+
+/// The artifact id of the signature stored at `key`, if `key` is one.
+fn signed_id(key: &str) -> Option<ArtifactId> {
+    let (id, file) = key.strip_prefix("signatures/")?.split_once('/')?;
+    file.strip_suffix(".json")?.parse::<Digest>().ok()?;
+    id.parse().ok()
 }
 
 async fn sweep(
@@ -298,8 +305,23 @@ async fn sweep(
         }
     }
 
+    // Signatures of a missing (or just deleted) artifact, `signatures/<id>/<key-id>.json`.
+    let mut unsigned = 0;
+    for key in store.list_meta(&RelPath::parse("signatures")?).await? {
+        // Anything else under the prefix is not ours: leave it.
+        let Some(id) = signed_id(key.as_str()) else {
+            continue;
+        };
+        if victim_set.contains(&id) || !store.exists(&id).await? {
+            unsigned += 1;
+            if args.delete {
+                store.delete_meta(&key).await?;
+            }
+        }
+    }
+
     println!(
-        "{verb} {} artifact(s); kept {} root(s), {kept_runs} run(s), {graced} within the grace period; {removed} {dangling} cache entr(ies)",
+        "{verb} {} artifact(s); kept {} root(s), {kept_runs} run(s), {graced} within the grace period; {removed} {dangling} cache entr(ies) and {unsigned} signature(s)",
         victims.len(),
         roots.len(),
     );

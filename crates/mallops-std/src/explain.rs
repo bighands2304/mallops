@@ -1,16 +1,19 @@
 //! `std/explain.permutation`: permutation feature importance of a model on a held-out `features`
 //! artifact (FR-EVL-4).
 //!
-//! Baseline = one `predict_batch` on the test set. For every feature and repeat the feature's
-//! column is shuffled (Fisher-Yates on a SplitMix64 stream seeded from `seed` and the feature
-//! name, so results do not depend on the feature order), the model is scored again and the
-//! importance is the degradation of `metric` against the baseline. The output is a flat
-//! `metrics` artifact: `baseline`, `<feature>.importance_mean`, `<feature>.importance_std`.
+//! The unit of importance is a group of `with.groups` or an input column outside every group.
+//! Baseline = one `predict_batch` on the test set. For every unit and repeat the rows of its
+//! columns are shuffled together (one Fisher-Yates permutation, on a SplitMix64 stream seeded from
+//! `seed` and the unit name, so results do not depend on the unit order), the model is scored
+//! again and the importance is the degradation of `metric` against the baseline. The output is a
+//! flat `metrics` artifact: `baseline`, `<unit>.importance_mean`, `<unit>.importance_std`.
 //!
-//! Cost: `(1 + F * R)` `predict_batch` calls (`F` features, `R` repeats). Importance is per model
-//! input column: a one-hot encoded feature is split across its columns (known limit, v0.2).
+//! Cost: `(1 + U * R)` `predict_batch` calls (`U` units, `R` repeats). Columns are the model's
+//! inputs: without a group, a one-hot encoded feature is split across its columns.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::future::Future;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use mallops_core::{
@@ -20,7 +23,7 @@ use mallops_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::evaluate::{Task, TestSet, load_test_set, resolve_target, score};
+use crate::evaluate::{Task, Truth, load_test_set, resolve_target, score};
 use crate::has_secret_ref;
 use crate::ingest::{DATA_FILE, blocking, parse_config};
 use crate::metrics::{CLASSIFICATION_METRICS, LOWER_IS_BETTER, Label, REGRESSION_METRICS};
@@ -54,14 +57,17 @@ struct RawConfig {
         schemars(extend("type" = ["integer", "boolean", "string", "null"]))
     )]
     positive: Option<Value>,
-    /// Shuffles per feature (`1` to `100`, default `5`).
+    /// Shuffles per unit (`1` to `100`, default `5`).
     #[serde(default = "default_repeats")]
     n_repeats: usize,
     /// Seed of the shuffles (default `0`).
     #[serde(default)]
     seed: u64,
-    /// Features to explain, without duplicates; defaults to all.
+    /// Units to explain (group names or ungrouped columns), without duplicates; defaults to all.
     features: Option<Vec<String>>,
+    /// Named groups of input columns, shuffled together and scored as one unit. A column belongs
+    /// to at most one group.
+    groups: Option<BTreeMap<String, Vec<String>>>,
 }
 
 fn default_repeats() -> usize {
@@ -77,11 +83,12 @@ struct Config {
 }
 
 impl Config {
-    fn parse(config: &Value) -> Result<Self, Error> {
+    /// Parses the `with:` of the block `block`.
+    fn parse(block: &str, config: &Value) -> Result<Self, Error> {
         if has_secret_ref(config) {
-            return Err(Error::Config(
-                "`${secret:...}` is not supported in `std/explain.permutation` config".into(),
-            ));
+            return Err(Error::Config(format!(
+                "`${{secret:...}}` is not supported in `{block}` config"
+            )));
         }
         let raw: RawConfig = parse_config(config)?;
         let task = if CLASSIFICATION_METRICS.contains(&raw.metric.as_str()) {
@@ -123,6 +130,19 @@ impl Config {
                 return Err(Error::Config("`features` has duplicates".into()));
             }
         }
+        let mut grouped = BTreeSet::new();
+        for (name, columns) in raw.groups.iter().flatten() {
+            if name.is_empty() || columns.is_empty() || columns.iter().any(String::is_empty) {
+                return Err(Error::Config(format!(
+                    "`groups`: group `{name}` needs a name and non-empty column names"
+                )));
+            }
+            if let Some(c) = columns.iter().find(|c| !grouped.insert(c.as_str())) {
+                return Err(Error::Config(format!(
+                    "`groups`: column `{c}` is listed more than once"
+                )));
+            }
+        }
         Ok(Self {
             raw,
             task,
@@ -142,7 +162,7 @@ impl ExplainPermutation {
     ///
     /// Note: bump `BlockSpec.version` when the shuffling or the importance definition changes.
     pub(crate) fn new(predictors: Arc<PredictorRegistry>) -> Self {
-        let spec = BlockSpec::new("std/explain.permutation", "0.1.0", Stage::Evaluate)
+        let spec = BlockSpec::new("std/explain.permutation", "0.2.0", Stage::Evaluate)
             .with_input(Port::new(MODEL, ArtifactKind::Model))
             .with_input(Port::new(TEST, ArtifactKind::Features).with_format("parquet"))
             .with_output(Port::new(EXPLANATION, ArtifactKind::Metrics).with_format("json"));
@@ -152,13 +172,62 @@ impl ExplainPermutation {
     }
 }
 
-/// Per-feature stream seed: first 8 bytes of blake3(`seed` LE ‖ feature name).
+/// The units to score, by name, with their columns: every group of `with.groups` and every other
+/// column of `columns`, restricted to `with.features`.
+fn units(
+    cfg: &RawConfig,
+    columns: &[String],
+    target: &str,
+) -> Result<BTreeMap<String, Vec<String>>, Error> {
+    let mut units = cfg.groups.clone().unwrap_or_default();
+    let mut grouped = BTreeSet::new();
+    for c in units.values().flatten() {
+        if c == target {
+            return Err(Error::Config(format!(
+                "`groups` names the target `{target}`"
+            )));
+        }
+        if !columns.contains(c) {
+            return Err(Error::Config(format!(
+                "`groups` names `{c}`, which is not an input column of the model"
+            )));
+        }
+        grouped.insert(c.clone());
+    }
+    for c in columns.iter().filter(|c| !grouped.contains(*c)) {
+        if units.insert(c.clone(), vec![c.clone()]).is_some() {
+            return Err(Error::Config(format!(
+                "`groups`: group `{c}` has the name of a column outside every group"
+            )));
+        }
+    }
+    if let Some(wanted) = &cfg.features {
+        if let Some(bad) = wanted.iter().find(|f| !units.contains_key(*f)) {
+            return Err(Error::Config(if bad == target {
+                format!("`features` names the target `{target}`")
+            } else {
+                format!(
+                    "`features` names `{bad}`, which is neither a group nor an ungrouped input column of the model"
+                )
+            }));
+        }
+        units.retain(|name, _| wanted.contains(name));
+    }
+    if units.is_empty() {
+        return Err(Error::Config(
+            "nothing to explain: the model has no input column".into(),
+        ));
+    }
+    Ok(units)
+}
+
+/// Per-unit stream seed: first 8 bytes of blake3(`seed` LE ‖ unit name).
 fn feature_seed(seed: u64, feature: &str) -> u64 {
     let h = blake3::hash(&[&seed.to_le_bytes()[..], feature.as_bytes()].concat());
     u64::from_le_bytes(h.as_bytes()[..8].try_into().unwrap_or_default())
 }
 
-/// Features by `importance_mean` descending; ties keep the (lexicographic) key order.
+/// Units by `importance_mean` descending; ties keep the (lexicographic) key order.
 fn rank<'a>(means: &BTreeMap<&'a str, f64>) -> Vec<&'a str> {
     let mut names: Vec<&str> = means.keys().copied().collect();
     names.sort_by(|a, b| means[b].total_cmp(&means[a]));
@@ -176,7 +245,7 @@ fn mean_std(v: &[f64]) -> (f64, f64) {
 /// Scores `inputs` with the loaded model; `positive` fixes the positive class of a binary task.
 async fn score_rows(
     model: &dyn LoadedPredictor,
-    set: &TestSet,
+    truth: &Truth,
     inputs: Vec<PredictInput>,
     metric: &str,
     positive: Option<&Label>,
@@ -184,7 +253,7 @@ async fn score_rows(
     let n = inputs.len();
     let outputs = model.predict_batch(inputs).await?;
     let pred = parse_outputs(outputs, n)?;
-    let scored = score(&set.truth, positive, &pred)?;
+    let scored = score(truth, positive, &pred)?;
     // Error::Config (not Runtime): the configured metric cannot be computed for this model/test
     // contract (same convention as `with.features` / `keep_columns`).
     let value = scored.values.get(metric).copied().ok_or_else(|| {
@@ -195,13 +264,103 @@ async fn score_rows(
     Ok((value, scored.positive))
 }
 
+/// Scores `baseline`, then every unit `n_repeats` times on the inputs that `permuted` builds from
+/// the unit's columns and a row permutation; writes the explanation in the work directory and
+/// returns its manifest and path.
+#[expect(clippy::too_many_arguments)] // a params struct would only rename them
+async fn explain<F, Fut>(
+    ctx: &Context,
+    cfg: &Config,
+    model: &dyn LoadedPredictor,
+    truth: &Truth,
+    target: &str,
+    baseline: Vec<PredictInput>,
+    units: &BTreeMap<String, Vec<String>>,
+    permuted: F,
+) -> Result<(Manifest, PathBuf), Error>
+where
+    F: Fn(&[String], &[usize]) -> Fut + Send,
+    Fut: Future<Output = Result<Vec<PredictInput>, Error>> + Send,
+{
+    if ctx.cancel().is_cancelled() {
+        return Err(Error::Cancelled);
+    }
+    let rows = baseline.len();
+    let (baseline, positive) = score_rows(
+        model,
+        truth,
+        baseline,
+        &cfg.raw.metric,
+        cfg.positive.as_ref(),
+    )
+    .await?;
+
+    let lower_is_better = LOWER_IS_BETTER.contains(&cfg.raw.metric.as_str());
+    let mut values = BTreeMap::from([("baseline".to_owned(), baseline)]);
+    let mut means: BTreeMap<&str, f64> = BTreeMap::new();
+    for (unit, columns) in units {
+        let mut perm: Vec<usize> = (0..rows).collect();
+        let mut rng = SplitMix64::new(feature_seed(cfg.raw.seed, unit));
+        let mut drops = Vec::with_capacity(cfg.raw.n_repeats);
+        for _ in 0..cfg.raw.n_repeats {
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            for i in (1..rows).rev() {
+                perm.swap(i, rng.gen_range(i + 1));
+            }
+            let inputs = permuted(columns, &perm).await?;
+            let (score, _) = score_rows(model, truth, inputs, &cfg.raw.metric, positive.as_ref())
+                .await
+                .map_err(|e| match e {
+                    Error::Runtime(m) => Error::Runtime(format!("feature `{unit}`: {m}")),
+                    e => e,
+                })?;
+            drops.push(if lower_is_better {
+                score - baseline
+            } else {
+                baseline - score
+            });
+        }
+        let (mean, std) = mean_std(&drops);
+        if !mean.is_finite() || !std.is_finite() {
+            return Err(Error::Runtime(format!(
+                "feature `{unit}`: importance is not finite"
+            )));
+        }
+        values.insert(format!("{unit}.importance_mean"), mean);
+        values.insert(format!("{unit}.importance_std"), std);
+        means.insert(unit, mean);
+    }
+    let ranking = rank(&means);
+
+    let payload = serde_json::to_vec(&values)
+        .map_err(|e| Error::Runtime(format!("failed to serialize explanation: {e}")))?;
+    let path = ctx.workdir().join(EXPLANATION_FILE);
+    std::fs::write(&path, payload)
+        .map_err(|e| Error::Runtime(format!("{}: {e}", path.display())))?;
+    let mut manifest = Manifest::new(ArtifactKind::Metrics, "json")
+        .with_metadata_entry("role", json!("explanation"))
+        .with_metadata_entry("method", json!("permutation"))
+        .with_metadata_entry("metric", json!(cfg.raw.metric))
+        .with_metadata_entry("n_repeats", json!(cfg.raw.n_repeats))
+        .with_metadata_entry("seed", json!(cfg.raw.seed))
+        .with_metadata_entry("target", json!(target))
+        .with_metadata_entry("rows", json!(rows))
+        .with_metadata_entry("ranking", json!(ranking));
+    if let Some(p) = &positive {
+        manifest = manifest.with_metadata_entry("positive", p.to_json());
+    }
+    Ok((manifest, path))
+}
+
 impl Block for ExplainPermutation {
     fn spec(&self) -> &BlockSpec {
         &self.spec
     }
 
     fn validate_config(&self, config: &Value) -> Result<(), Error> {
-        Config::parse(config).map(|_| ())
+        Config::parse(&self.spec.id, config).map(|_| ())
     }
 
     fn run<'a>(
@@ -213,7 +372,7 @@ impl Block for ExplainPermutation {
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            let cfg = Config::parse(ctx.config())?;
+            let cfg = Config::parse(&self.spec.id, ctx.config())?;
             let model = inputs.get(MODEL)?;
             let test = inputs.get(TEST)?;
             let model_manifest = model.manifest().clone();
@@ -237,110 +396,41 @@ impl Block for ExplainPermutation {
             let (file, col) = (test_dir.join(DATA_FILE), target.clone());
             let set = blocking(move || load_test_set(task, &file, &model_manifest, &col, &cancel))
                 .await?;
-            let rows = set.rows.len();
             // Row objects are keyed by the model's input columns (sorted by name).
             let columns: Vec<String> = set.rows[0]
                 .as_object()
                 .map(|o| o.keys().cloned().collect())
                 .unwrap_or_default();
-            let features = match &cfg.raw.features {
-                None => columns,
-                Some(wanted) => {
-                    if let Some(bad) = wanted.iter().find(|f| !columns.contains(f)) {
-                        return Err(Error::Config(format!(
-                            "`features` names `{bad}`, which is not an input column of the model"
-                        )));
-                    }
-                    columns.into_iter().filter(|c| wanted.contains(c)).collect()
-                }
-            };
+            let units = units(&cfg.raw, &columns, &target)?;
 
-            if ctx.cancel().is_cancelled() {
-                return Err(Error::Cancelled);
-            }
-            let (baseline, positive) = score_rows(
-                loaded.as_ref(),
-                &set,
-                set.rows.iter().cloned().map(PredictInput::Json).collect(),
-                &cfg.raw.metric,
-                cfg.positive.as_ref(),
-            )
-            .await?;
-
-            let lower_is_better = LOWER_IS_BETTER.contains(&cfg.raw.metric.as_str());
-            let mut values = BTreeMap::from([("baseline".to_owned(), baseline)]);
-            let mut means: BTreeMap<&str, f64> = BTreeMap::new();
             // ponytail: `LoadedPredictor::predict_batch` takes owned JSON rows, so each repeat
-            // clones `set.rows` with one column overwritten; a typed/borrowed predictor path would
-            // avoid the per-repeat deep copy.
-            for feature in &features {
-                let mut perm: Vec<usize> = (0..rows).collect();
-                let mut rng = SplitMix64::new(feature_seed(cfg.raw.seed, feature));
-                let mut drops = Vec::with_capacity(cfg.raw.n_repeats);
-                for _ in 0..cfg.raw.n_repeats {
-                    if ctx.cancel().is_cancelled() {
-                        return Err(Error::Cancelled);
-                    }
-                    for i in (1..rows).rev() {
-                        perm.swap(i, rng.gen_range(i + 1));
-                    }
+            // clones `set.rows` with the unit's columns overwritten; a typed/borrowed predictor
+            // path would avoid the per-repeat deep copy.
+            let (manifest, path) = explain(
+                ctx,
+                &cfg,
+                loaded.as_ref(),
+                &set.truth,
+                &target,
+                set.rows.iter().cloned().map(PredictInput::Json).collect(),
+                &units,
+                |columns: &[String], perm: &[usize]| {
                     let inputs = set
                         .rows
                         .iter()
-                        .zip(&perm)
+                        .zip(perm)
                         .map(|(row, &src)| {
                             let mut r = row.clone();
-                            r[feature] = set.rows[src][feature].clone();
+                            for c in columns {
+                                r[c] = set.rows[src][c].clone();
+                            }
                             PredictInput::Json(r)
                         })
                         .collect();
-                    let (permuted, _) = score_rows(
-                        loaded.as_ref(),
-                        &set,
-                        inputs,
-                        &cfg.raw.metric,
-                        positive.as_ref(),
-                    )
-                    .await
-                    .map_err(|e| match e {
-                        Error::Runtime(m) => Error::Runtime(format!("feature `{feature}`: {m}")),
-                        e => e,
-                    })?;
-                    drops.push(if lower_is_better {
-                        permuted - baseline
-                    } else {
-                        baseline - permuted
-                    });
-                }
-                let (mean, std) = mean_std(&drops);
-                if !mean.is_finite() || !std.is_finite() {
-                    return Err(Error::Runtime(format!(
-                        "feature `{feature}`: importance is not finite"
-                    )));
-                }
-                values.insert(format!("{feature}.importance_mean"), mean);
-                values.insert(format!("{feature}.importance_std"), std);
-                means.insert(feature, mean);
-            }
-            let ranking = rank(&means);
-
-            let payload = serde_json::to_vec(&values)
-                .map_err(|e| Error::Runtime(format!("failed to serialize explanation: {e}")))?;
-            let path = ctx.workdir().join(EXPLANATION_FILE);
-            std::fs::write(&path, payload)
-                .map_err(|e| Error::Runtime(format!("{}: {e}", path.display())))?;
-            let mut manifest = Manifest::new(ArtifactKind::Metrics, "json")
-                .with_metadata_entry("role", json!("explanation"))
-                .with_metadata_entry("method", json!("permutation"))
-                .with_metadata_entry("metric", json!(cfg.raw.metric))
-                .with_metadata_entry("n_repeats", json!(cfg.raw.n_repeats))
-                .with_metadata_entry("seed", json!(cfg.raw.seed))
-                .with_metadata_entry("target", json!(target))
-                .with_metadata_entry("rows", json!(rows))
-                .with_metadata_entry("ranking", json!(ranking));
-            if let Some(p) = &positive {
-                manifest = manifest.with_metadata_entry("positive", p.to_json());
-            }
+                    std::future::ready(Ok(inputs))
+                },
+            )
+            .await?;
             Ok(BlockOutcome::Produced(OutputDrafts::new().with(
                 EXPLANATION,
                 OutputDraft::new(manifest, DraftPayload::File(path)),
@@ -404,7 +494,9 @@ mod tests {
                     return Err(Error::Runtime("json only".into()));
                 };
                 let a = &row["a"];
-                let p = if a.is_i64() {
+                let p = if let Some(g) = row["color_g"].as_i64() {
+                    json!((10 * g + 20 * row["color_b"].as_i64().unwrap_or(0)) as f64)
+                } else if a.is_i64() {
                     json!(a.as_i64().unwrap_or(0) + row["c"].as_i64().unwrap_or(0))
                 } else {
                     json!(3.0 * a.as_f64().unwrap_or(0.0))
@@ -663,6 +755,81 @@ mod tests {
         assert!(matches!(e, Error::Config(_)), "{e:?}");
     }
 
+    /// One-hot `color` drives `y = 0 / 10 / 20`; `noise` is unused.
+    fn one_hot_batch() -> RecordBatch {
+        let hot = |k: i64| -> ArrayRef {
+            Arc::new(Int64Array::from_iter_values(
+                (0..24).map(|i| i64::from(i % 3 == k)),
+            ))
+        };
+        let y = Float64Array::from_iter_values((0..24).map(|i| f64::from(i % 3) * 10.0));
+        RecordBatch::try_from_iter([
+            ("color_r", hot(0)),
+            ("color_g", hot(1)),
+            ("color_b", hot(2)),
+            (
+                "noise",
+                Arc::new(Int64Array::from_iter_values(0..24)) as ArrayRef,
+            ),
+            ("y", Arc::new(y) as _),
+        ])
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn group_of_one_hot_columns_ranks_first() {
+        let cfg = json!({"metric": "rmse"});
+        let (_, plain, _) = run(&one_hot_batch(), cfg).await.unwrap();
+        let cfg = json!({"metric": "rmse",
+            "groups": {"color": ["color_r", "color_g", "color_b"]}});
+        let (man, m, _) = run(&one_hot_batch(), cfg).await.unwrap();
+        assert_eq!(man.metadata["ranking"], json!(["color", "noise"]));
+        assert!(m["color.importance_mean"] > 1.0, "{m:?}");
+        assert!(!m.contains_key("color_g.importance_mean"), "{m:?}");
+        assert_eq!(m["noise.importance_mean"], plain["noise.importance_mean"]);
+    }
+
+    #[tokio::test]
+    async fn group_seed_comes_from_the_group_name() {
+        let base = json!({"metric": "mae", "seed": 7, "n_repeats": 3});
+        let (_, plain, _) = run(&reg_batch(), base.clone()).await.unwrap();
+        let with = |groups: Value| {
+            let mut c = base.clone();
+            c["groups"] = groups;
+            c
+        };
+        let (_, same, _) = run(&reg_batch(), with(json!({"a": ["a"]}))).await.unwrap();
+        assert_eq!(same, plain);
+        let (_, renamed, _) = run(&reg_batch(), with(json!({"z": ["a"]}))).await.unwrap();
+        assert_ne!(renamed["z.importance_mean"], plain["a.importance_mean"]);
+        // A group may take the name of one of its own columns, and `features` selects it.
+        let mut c = with(json!({"a": ["a", "b"]}));
+        c["features"] = json!(["a"]);
+        let (man, _, _) = run(&reg_batch(), c).await.unwrap();
+        assert_eq!(man.metadata["ranking"], json!(["a"]));
+    }
+
+    #[tokio::test]
+    async fn group_errors() {
+        for bad in [
+            json!({"groups": {"g": ["zzz"]}}),
+            json!({"groups": {"g": ["y"]}}),
+            json!({"features": ["y"]}),
+            json!({"groups": {"b": ["a"]}}),
+            json!({"groups": {"g": ["a"]}, "features": ["a"]}),
+        ] {
+            let mut c = bad.clone();
+            c["metric"] = json!("rmse");
+            let e = run(&reg_batch(), c).await.unwrap_err();
+            assert!(matches!(e, Error::Config(_)), "{bad}: {e:?}");
+        }
+        let only_target = reg_batch().project(&[2]).unwrap();
+        let e = run(&only_target, json!({"metric": "rmse"}))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Config(_)), "{e:?}");
+    }
+
     #[test]
     fn config_validation() {
         let b = block();
@@ -675,6 +842,11 @@ mod tests {
             json!({"metric": "rmse", "n_repeats": 101}),
             json!({"metric": "rmse", "features": []}),
             json!({"metric": "rmse", "features": ["a", "a"]}),
+            json!({"metric": "rmse", "groups": {"": ["a"]}}),
+            json!({"metric": "rmse", "groups": {"g": []}}),
+            json!({"metric": "rmse", "groups": {"g": [""]}}),
+            json!({"metric": "rmse", "groups": {"g": ["a", "a"]}}),
+            json!({"metric": "rmse", "groups": {"g": ["a"], "h": ["a"]}}),
             json!({"metric": "rmse", "positive": 1}),
             json!({"metric": "rmse", "target": ""}),
             json!({"metric": "rmse", "extra": 1}),

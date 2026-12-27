@@ -36,7 +36,7 @@ use crate::predictor::{
 };
 #[cfg(feature = "preprocess-tabular")]
 use crate::preprocess::transform::FittedTransform;
-use crate::rows::{feature_names, rows};
+use crate::rows::feature_rows;
 
 const PACKAGE: &str = "package";
 const DATA: &str = "data";
@@ -100,29 +100,6 @@ impl PredictBatch {
         let spec = spec.with_config_schema(crate::schema_of::<Config>());
         Self { spec, predictors }
     }
-}
-
-/// JSON rows for the predictor: through the transform when there is one, else the raw columns
-/// (minus the model's recorded `target`, which is not a feature).
-pub(crate) fn feature_rows(
-    batch: &RecordBatch,
-    model: &Manifest,
-    #[cfg(feature = "preprocess-tabular")] transform: Option<&FittedTransform>,
-) -> Result<Vec<Value>, Error> {
-    #[cfg(feature = "preprocess-tabular")]
-    if let Some(t) = transform {
-        let transformed = t.apply_batch(batch)?;
-        return rows(
-            &transformed,
-            &feature_names(model, &transformed, t.target())?,
-        );
-    }
-    let target = model
-        .metadata
-        .get("target")
-        .and_then(Value::as_str)
-        .unwrap_or_default();
-    rows(batch, &feature_names(model, batch, target)?)
 }
 
 /// Arrow column for the `prediction` JSON values: int64, float64, utf8 or bool; no mixing.
@@ -253,9 +230,15 @@ impl Block for PredictBatch {
 
             let b = batch.clone(); // cheap: columns are Arc-ed
             let json_rows = blocking(move || {
+                let target = model
+                    .metadata
+                    .get("target")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default();
                 feature_rows(
                     &b,
                     &model,
+                    target,
                     #[cfg(feature = "preprocess-tabular")]
                     transform.as_ref(),
                 )
@@ -300,6 +283,12 @@ mod tests {
     use super::*;
     use crate::package::PackageBlock;
     use crate::predictor::{LoadedPredictor, Predictor};
+    #[cfg(all(
+        feature = "train-smartcore",
+        feature = "predict-smartcore",
+        feature = "preprocess-tabular"
+    ))]
+    use crate::rows::{feature_names, rows};
 
     const FLAVOR: &str = "mock";
 

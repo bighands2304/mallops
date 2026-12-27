@@ -504,7 +504,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
   },
   {
     "id": "std/explain.permutation",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "stage": "evaluate",
     "inputs": [
       {
@@ -530,12 +530,25 @@ expression: "String::from_utf8(out.stdout).unwrap()"
       "additionalProperties": false,
       "properties": {
         "features": {
-          "description": "Features to explain, without duplicates; defaults to all.",
+          "description": "Units to explain (group names or ungrouped columns), without duplicates; defaults to all.",
           "items": {
             "type": "string"
           },
           "type": [
             "array",
+            "null"
+          ]
+        },
+        "groups": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Named groups of input columns, shuffled together and scored as one unit. A column belongs\nto at most one group.",
+          "type": [
+            "object",
             "null"
           ]
         },
@@ -555,7 +568,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         },
         "n_repeats": {
           "default": 5,
-          "description": "Shuffles per feature (`1` to `100`, default `5`).",
+          "description": "Shuffles per unit (`1` to `100`, default `5`).",
           "format": "uint",
           "minimum": 0,
           "type": "integer"

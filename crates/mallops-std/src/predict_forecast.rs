@@ -47,9 +47,9 @@ use crate::ingest::{
     ColumnType, DATA_FILE, blocking, parse_config, read_parquet_batch, write_parquet,
 };
 use crate::package::Package;
-use crate::predict_batch::feature_rows;
 use crate::predictor::{PredictInput, PredictorRegistry, parse_outputs, resolve_for_block};
 use crate::preprocess::transform::FittedTransform;
+use crate::rows::feature_rows;
 
 const PACKAGE: &str = "package";
 const HISTORY: &str = "history";
@@ -449,7 +449,12 @@ impl Block for PredictForecast {
                 let json_rows = blocking(move || {
                     let b = concat_batches(&a.schema(), [&a, &n])
                         .map_err(|e| Error::Runtime(format!("forecast: {e}")))?;
-                    let mut r = feature_rows(&b, &m, Some(&t))?;
+                    let target = m
+                        .metadata
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    let mut r = feature_rows(&b, &m, target, Some(&t))?;
                     Ok(r.split_off(r.len() - n.num_rows()))
                 })
                 .await?;

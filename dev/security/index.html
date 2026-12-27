@@ -1904,8 +1904,8 @@ handles TLS, limits and authentication. If it listens on any other address, also
 <span class="p">}</span>
 </code></pre></div>
 <p><code>/health</code>, <code>/ready</code> and the gRPC health service do not require the token, so probes keep working. <code>GET /metrics</code>
-(Prometheus) and <code>GET /monitor</code> (column names and drift shares) follow the token like <code>/predict</code>. With gRPC, <code>--metrics-port</code> opens a second, plain HTTP port that serves
-only <code>/metrics</code> and <code>/monitor</code>: do not expose it either, and give your scraper the token.
+(Prometheus) and <code>GET /monitor</code> (column names and drift shares) follow the token like <code>/predict</code>. With gRPC or MQTT, <code>--metrics-port</code> opens a second, plain HTTP port that serves
+only <code>/metrics</code> and <code>/monitor</code>: do not expose it either, and give your scraper the token. Over MQTT, inference clients are authenticated and authorized by the broker (<code>mqtts://</code> and broker ACLs; see <a href="../reference/serve/#security"><code>mallops serve</code> security</a>).
 Request and response bodies are never logged.</p>
 <h2 id="retrain-alerts">Retrain alerts<a class="headerlink" href="#retrain-alerts" title="Permanent link">&para;</a></h2>
 <p><code>POST /v1/triggers/alert</code> of <code>mallops api</code> starts a run, so it runs the code of your pipeline.</p>

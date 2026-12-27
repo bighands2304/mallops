@@ -836,6 +836,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mqtt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MQTT
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MQTT">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#servemqtt-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        serve.mqtt options
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#topics-payloads-and-correlation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Topics, payloads, and correlation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-reconnection-and-shutdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery, reconnection, and shutdown
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mqtt-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MQTT limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#metrics" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1907,6 +1968,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#mqtt" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MQTT
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="MQTT">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#servemqtt-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        serve.mqtt options
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#topics-payloads-and-correlation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Topics, payloads, and correlation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#delivery-reconnection-and-shutdown" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Delivery, reconnection, and shutdown
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mqtt-limits" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        MQTT limits
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#metrics" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2028,8 +2150,9 @@
 <h1 id="mallops-serve"><code>mallops serve</code><a class="headerlink" href="#mallops-serve" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-http</code></span>
 <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-grpc</code></span>
+<span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-mqtt</code></span>
 <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-on-drift</code></span></p>
-<p>Serves a <code>package</code> built by <code>mallops run</code> (<a href="../package/"><code>std/package</code></a>) over HTTP/JSON or gRPC <span class="md-badge md-badge--new">New in v0.2.0</span>.
+<p>Serves a <code>package</code> built by <code>mallops run</code> (<a href="../package/"><code>std/package</code></a>) over HTTP/JSON, gRPC <span class="md-badge md-badge--new">New in v0.2.0</span>, or MQTT 5 <span class="md-badge md-badge--new">New in v0.3.0</span>.
 It is a long-running process, not a pipeline block. To start it as the last step of a pipeline, use the
 <a href="../deploy/"><code>std/deploy.local</code> and <code>std/deploy.docker</code></a> blocks.</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w">                          </span><span class="c1"># package from the last successful run (needs `serve:` in mallops.yaml)</span>
@@ -2049,28 +2172,34 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 </thead>
 <tbody>
 <tr>
-<td><code>--transport http\|grpc</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
+<td><code>--transport http\|grpc\|mqtt</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
 <td><code>transport</code></td>
 <td><code>http</code></td>
-<td>protocol (one per process)</td>
+<td>protocol (one per process; <code>mqtt</code> <span class="md-badge md-badge--new">New in v0.3.0</span>)</td>
 </tr>
 <tr>
 <td><code>--host</code></td>
 <td><code>host</code></td>
 <td><code>127.0.0.1</code></td>
-<td>bind address</td>
+<td>bind address (with <code>mqtt</code>, applies only to <code>--metrics-port</code>)</td>
 </tr>
 <tr>
 <td><code>--port</code></td>
 <td><code>port</code></td>
 <td><code>8080</code></td>
-<td>bind port (<code>0</code> = any free port)</td>
+<td>bind port (<code>0</code> = any free port); an error with <code>mqtt</code></td>
+</tr>
+<tr>
+<td></td>
+<td><code>mqtt</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>none</td>
+<td>MQTT 5 broker and topic settings (required with <code>transport: mqtt</code>, see <a href="#mqtt">MQTT</a>)</td>
 </tr>
 <tr>
 <td><code>--auth-token-secret NAME</code></td>
 <td></td>
 <td>none</td>
-<td>require <code>Authorization: Bearer &lt;token&gt;</code>; the token is read from <code>MALLOPS_SECRET_NAME</code></td>
+<td>require <code>Authorization: Bearer &lt;token&gt;</code>; the token is read from <code>MALLOPS_SECRET_NAME</code> (with <code>mqtt</code>, requires <code>--metrics-port</code> and protects <code>/metrics</code> and <code>/monitor</code>)</td>
 </tr>
 <tr>
 <td><code>--trust-unsafe-flavors</code></td>
@@ -2112,7 +2241,7 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 <td><code>--metrics-port PORT</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td></td>
 <td>none</td>
-<td>with <code>--transport grpc</code>: serve <code>GET /metrics</code> and <code>GET /monitor</code> over HTTP on this port (<code>0</code> = any free port); an error with <code>http</code></td>
+<td>with <code>--transport grpc</code> or <code>mqtt</code>: serve <code>GET /metrics</code> and <code>GET /monitor</code> over HTTP on this port (<code>0</code> = any free port); an error with <code>http</code></td>
 </tr>
 <tr>
 <td><code>--on-drift URL</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
@@ -2253,18 +2382,128 @@ grpcurl<span class="w"> </span>-plaintext<span class="w"> </span>-import-path<sp
 grpc_health_probe<span class="w"> </span>-addr<span class="o">=</span><span class="m">127</span>.0.0.1:8080
 </code></pre></div>
 <p>gRPC clients usually refuse responses over 4 MiB: raise the client limit for large batches (<code>grpcurl -max-msg-sz</code>).</p>
+<h2 id="mqtt">MQTT<a class="headerlink" href="#mqtt" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span>
+<span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-mqtt</code></span></p>
+<p><code>--transport mqtt</code> (or <code>serve.transport: mqtt</code>) subscribes to an MQTT 5 topic for inference requests, runs the same
+predictions and hot swap as HTTP, and publishes answers back to the broker. No HTTP serving port is opened; configure
+MQTT in <code>mallops.yaml</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">package</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">pkg.package</span>
+<span class="w">  </span><span class="nt">transport</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mqtt</span>
+<span class="w">  </span><span class="nt">mqtt</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">connection</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">url</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mqtts://broker.local:8883</span>
+<span class="w">      </span><span class="nt">client_id</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">edge-01</span>
+<span class="w">      </span><span class="nt">username</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">edge</span>
+<span class="w">      </span><span class="nt">password_secret</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">MQTT_PASSWORD</span><span class="w">          </span><span class="c1"># MALLOPS_SECRET_MQTT_PASSWORD="…"</span>
+<span class="w">    </span><span class="nt">request_topic</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">sensors/+/readings</span>
+<span class="w">    </span><span class="nt">response_topic</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">predictions/{topic.1}</span><span class="w">     </span><span class="c1"># omit to use the request's MQTT 5 response topic</span>
+<span class="w">    </span><span class="nt">error_topic</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">predictions/{topic.1}/error</span><span class="w">  </span><span class="c1"># default: {response_topic}/error</span>
+<span class="w">    </span><span class="nt">drift_topic</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">monitoring/drift</span><span class="w">             </span><span class="c1"># optional</span>
+<span class="w">    </span><span class="nt">qos</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span><span class="w">                                    </span><span class="c1"># 0 or 1 (outbound only; requests are always QoS 1)</span>
+</code></pre></div>
+<p><code>${env:…}</code> is interpolated in <code>serve.mqtt</code> strings; secrets are referenced by name in <code>password_secret</code> and
+<code>connection.tls.key_secret</code>.</p>
+<h3 id="servemqtt-options"><code>serve.mqtt</code> options<a class="headerlink" href="#servemqtt-options" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>connection</code></td>
+<td>required</td>
+<td>broker connection settings — same fields as <a href="../ingest/#connection"><code>std/ingest.mqtt</code></a> (<code>url</code>, <code>client_id</code>, <code>keep_alive_secs</code>, <code>session_expiry_secs</code>, <code>username</code>, <code>password_secret</code>, <code>tls</code>)</td>
+</tr>
+<tr>
+<td><code>request_topic</code></td>
+<td>required</td>
+<td>MQTT topic filter subscribed for requests (supports <code>+</code>, <code>#</code>, and <code>$share/&lt;group&gt;/…</code>)</td>
+</tr>
+<tr>
+<td><code>response_topic</code></td>
+<td>none</td>
+<td>response topic or template; when omitted, each request must carry an MQTT 5 response topic</td>
+</tr>
+<tr>
+<td><code>error_topic</code></td>
+<td><code>{response_topic}/error</code></td>
+<td>topic or template for failed requests; required when <code>response_topic</code> is omitted</td>
+</tr>
+<tr>
+<td><code>drift_topic</code></td>
+<td>none</td>
+<td>optional topic for online input drift events (no placeholders)</td>
+</tr>
+<tr>
+<td><code>qos</code></td>
+<td><code>1</code></td>
+<td>outbound QoS for predictions and errors: <code>0</code> or <code>1</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="topics-payloads-and-correlation">Topics, payloads, and correlation<a class="headerlink" href="#topics-payloads-and-correlation" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>Topic templates:</strong> <code>{topic.N}</code> expands to the 0-based level of the request topic (for <code>$share/&lt;group&gt;/…</code> filters,
+  levels are counted on the underlying filter). Only levels guaranteed by <code>request_topic</code> are allowed; no other
+  placeholder syntax is accepted. <code>response_topic</code>, <code>error_topic</code>, and <code>drift_topic</code> must not match <code>request_topic</code>.</li>
+<li><strong>Payloads and errors:</strong> request and response bodies use the same JSON as <code>POST /predict</code>. Errors are published to
+  <code>error_topic</code> as <code>{"error": "...", "status": &lt;code&gt;}</code> with status <code>400</code> (bad input), <code>413</code> (over <code>--max-body-bytes</code>),
+  <code>500</code> (prediction failed or response larger than the broker's maximum packet size), or <code>504</code> (<code>--timeout</code> exceeded).
+  A requester-chosen response topic that is missing, invalid (empty, wildcards, NUL, or over 65 535 bytes), rejected by
+  the broker, or matches <code>request_topic</code> also routes to <code>error_topic</code>. If the rendered <code>error_topic</code> is itself invalid
+  or the error still exceeds the broker's maximum packet size without properties, the server logs a warning without the
+  topic, counts the error in metrics, acknowledges the request, and continues.</li>
+<li><strong>Topics rejected by the broker</strong> (for example by its ACL): if a configured topic without placeholders is rejected,
+  the server exits with an error and leaves the request unacknowledged. With <code>{topic.N}</code> the publisher chooses part of
+  the topic, so the server reports status <code>400</code> on <code>error_topic</code> (or only logs a warning if that topic has placeholders
+  and is rejected too), acknowledges the request, and continues: that prediction is lost.</li>
+<li><strong>Correlation:</strong> if the request carries MQTT 5 <code>correlation_data</code>, it is copied to the response or error. Otherwise,
+  user properties <code>request_topic</code> and <code>request_packet_id</code> are attached. <code>request_packet_id</code> is not a deduplication key;
+  send <code>correlation_data</code> if you need to dedupe.</li>
+<li><strong>Drift events:</strong> when <code>drift_topic</code> is set, each drift transition publishes
+  <code>{"source":"mallops-serve","status":"firing"|"resolved","package":"&lt;id&gt;","column":"&lt;col&gt;","out":&lt;float&gt;,"consecutive":&lt;int&gt;}</code>
+  (never request values). Publishing is best-effort and never delays predictions.</li>
+</ul>
+<h3 id="delivery-reconnection-and-shutdown">Delivery, reconnection, and shutdown<a class="headerlink" href="#delivery-reconnection-and-shutdown" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>At-least-once delivery:</strong> the server subscribes at QoS 1 with a persistent session once the package is loaded, and
+  acknowledges a request only after its response or error is published (<code>PUBACK</code> at QoS 1, or flush at QoS 0).
+  Duplicates are possible after disconnects or restarts — dedupe with <code>correlation_data</code>.</li>
+<li><strong>Reconnection:</strong> failing the initial connection exits with an error. Later drops reconnect with backoff up to 30 s
+  and re-subscribe; five consecutive drops with work in flight and no progress in between (a broker <code>PUBACK</code> or a
+  completed request) exit with an error.</li>
+<li><strong>Shutdown:</strong> on <code>Ctrl-C</code> or <code>SIGTERM</code>, the server stops accepting new requests (leaving them unacknowledged on the
+  broker), finishes running ones (up to 30 s), publishes and acknowledges them, and disconnects.</li>
+</ul>
+<h3 id="mqtt-limits">MQTT limits<a class="headerlink" href="#mqtt-limits" title="Permanent link">&para;</a></h3>
+<ul>
+<li><strong>One <code>client_id</code> per server:</strong> do not share <code>client_id</code> with another server or MQTT block.</li>
+<li><strong>MQTT 5 required:</strong> the broker must support MQTT 5.</li>
+<li><strong>Packet size limits:</strong> messages larger than the advertised limit (<code>--max-body-bytes</code> + 64 KiB) are dropped by the
+  broker before delivery. Responses larger than the broker's maximum packet size produce a <code>500</code> on <code>error_topic</code> (or are
+  logged without the topic, counted as errors, and acknowledged if the error itself cannot be delivered).</li>
+<li><strong>In-flight QoS 0 cap:</strong> when <code>max(--max-concurrency, 128)</code> requests are already in flight, additional incoming QoS 0
+  requests are dropped (QoS 1 requests remain bounded by <code>receive_maximum</code>).</li>
+<li><strong>No ordering guarantee:</strong> responses may arrive in a different order than requests.</li>
+</ul>
 <h2 id="metrics">Metrics<a class="headerlink" href="#metrics" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
 <p><code>GET /metrics</code> returns the <a href="https://prometheus.io/docs/instrumenting/exposition_formats/">Prometheus text format</a>
 (0.0.4, <code>text/plain; version=0.0.4</code>). It needs the same <code>Authorization: Bearer</code> token as <code>/predict</code> when
 <code>--auth-token-secret</code> is set (<code>401</code> with <code>WWW-Authenticate: Bearer</code> otherwise); <code>/health</code> and <code>/ready</code> stay open. A scrape
-is not counted as a <code>/predict</code> request and takes no concurrency slot. Over gRPC there is no HTTP port, so pass
+is not counted as a <code>/predict</code> request and takes no concurrency slot. Over gRPC or MQTT there is no HTTP serving port, so pass
 <code>--metrics-port PORT</code>: a second listener (same host, same token, same shutdown) serves only <code>/metrics</code> and <code>/monitor</code>, and the
 startup prints <code>metrics on http://&lt;addr&gt;/metrics</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">scrape_configs</span><span class="p">:</span>
 <span class="w">  </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">job_name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">mallops</span>
 <span class="w">    </span><span class="nt">static_configs</span><span class="p">:</span>
-<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">targets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"127.0.0.1:8080"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># with gRPC: the --metrics-port address</span>
+<span class="w">      </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">targets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"127.0.0.1:8080"</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># with gRPC or MQTT: the --metrics-port address</span>
 <span class="w">    </span><span class="nt">authorization</span><span class="p">:</span><span class="w">                    </span><span class="c1"># only with --auth-token-secret</span>
 <span class="w">      </span><span class="nt">type</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">Bearer</span>
 <span class="w">      </span><span class="nt">credentials_file</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/etc/prometheus/mallops-token</span>
@@ -2283,7 +2522,7 @@ startup prints <code>metrics on http://&lt;addr&gt;/metrics</code>.</p>
 <td><code>mallops_serve_requests_total</code></td>
 <td>counter</td>
 <td><code>route</code>, <code>status</code></td>
-<td>requests by route (<code>/predict</code> on HTTP, <code>Predict</code> on gRPC) and status (HTTP code, or gRPC code name such as <code>Ok</code>, <code>InvalidArgument</code>)</td>
+<td>requests by route (<code>/predict</code> on HTTP, <code>Predict</code> on gRPC, <code>mqtt</code> on MQTT) and status (HTTP code, gRPC code name such as <code>Ok</code> / <code>InvalidArgument</code>, or MQTT status <code>200</code>/<code>400</code>/<code>413</code>/<code>500</code>/<code>504</code>)</td>
 </tr>
 <tr>
 <td><code>mallops_serve_request_duration_seconds</code></td>
@@ -2371,7 +2610,8 @@ before the first one. It answers <code>404</code> if the package has no profile 
 <li>It never delays <code>/predict</code>: 5 s timeout, no retry, redirects not followed. A failure only logs a warning.</li>
 <li>A URL with a token must be <code>https</code>, or <code>http</code> on a loopback host. It cannot contain a user, a query or a fragment.
   An invalid one stops the startup.</li>
-<li>It works with <code>--transport grpc</code> too.</li>
+<li>It works with <code>--transport grpc</code> and <code>--transport mqtt</code> too. On MQTT, you can also set <code>serve.mqtt.drift_topic</code> to
+  publish both <code>firing</code> and <code>resolved</code> events to the broker.</li>
 <li>The <a href="../deploy/">deploy blocks</a> do not set it: start <code>mallops serve</code> yourself to use it.</li>
 </ul>
 <h3 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h3>
@@ -2405,14 +2645,19 @@ before the first one. It answers <code>404</code> if the package has no profile 
 <p>On shutdown, requests in progress are completed (waiting at most 30 s) before exit.</p>
 <h2 id="security">Security<a class="headerlink" href="#security" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Authentication</strong>: with <code>--auth-token-secret NAME</code> every prediction needs <code>Authorization: Bearer &lt;token&gt;</code>
-  (gRPC: <code>authorization</code> metadata). Health endpoints stay open for probes.</li>
+<li><strong>Authentication</strong>: with <code>--auth-token-secret NAME</code> every HTTP or gRPC prediction needs <code>Authorization: Bearer &lt;token&gt;</code>
+  (gRPC: <code>authorization</code> metadata). Health endpoints stay open for probes. Over MQTT, clients are authenticated and
+  authorized by the broker (ACLs decide who may publish to <code>request_topic</code> or subscribe to responses); <code>--auth-token-secret</code>
+  requires <code>--metrics-port</code> and protects <code>/metrics</code> and <code>/monitor</code>.</li>
+<li><strong>MQTT response topics</strong>: when <code>serve.mqtt.response_topic</code> is omitted, each requester chooses the topic the server
+  publishes to. Prefer a fixed <code>response_topic</code> (or template) unless broker ACLs restrict where clients can route replies.</li>
 <li><strong>Bind address</strong>: the default <code>127.0.0.1</code> is reachable only locally. If you bind <code>0.0.0.0</code>, enable authentication.</li>
-<li><strong>TLS</strong>: <code>mallops serve</code> has none. In production put it behind a reverse proxy (nginx, Caddy, Envoy) for TLS,
-  connection limits and slow-client protection.</li>
+<li><strong>TLS</strong>: HTTP and gRPC have none; in production put them behind a reverse proxy (nginx, Caddy, Envoy) for TLS,
+  connection limits and slow-client protection. MQTT supports TLS and mTLS via <code>mqtts://</code> and <code>connection.tls</code>
+  (plaintext <code>mqtt://</code> to a non-loopback host logs a warning).</li>
 <li><strong>Pickle models</strong> run code when loaded: they are refused unless you pass <code>--trust-unsafe-flavors</code>, also on reload.
   See <a href="../../security/#models-that-execute-code">Security</a>.</li>
-<li><strong>Logs</strong> contain one line per request with method, path, status, latency and sizes: never bodies or input values.</li>
+<li><strong>Logs</strong> contain one line per request with route/method, status, latency and sizes: never topics, bodies or input values.</li>
 </ul>
 <h2 id="limitations">Limitations<a class="headerlink" href="#limitations" title="Permanent link">&para;</a></h2>
 <ul>
@@ -2422,13 +2667,13 @@ before the first one. It answers <code>404</code> if the package has no profile 
 <li>Python models (<code>sklearn-pickle</code>) run in one worker process that answers one request at a time.</li>
 </ul>
 <h2 id="rust-api">Rust API<a class="headerlink" href="#rust-api" title="Permanent link">&para;</a></h2>
-<p>The server is <code>mallops_std::serve</code> (features <code>serve-http</code> and <code>serve-grpc</code>):</p>
+<p>The server is <code>mallops_std::serve</code> (features <code>serve-http</code>, <code>serve-grpc</code>, and <code>serve-mqtt</code>):</p>
 <div class="highlight"><pre><span></span><code><span class="k">use</span><span class="w"> </span><span class="n">mallops_std</span><span class="p">::</span><span class="n">serve</span><span class="p">::{</span><span class="n">ServeOptions</span><span class="p">,</span><span class="w"> </span><span class="n">Server</span><span class="p">};</span>
 
 <span class="kd">let</span><span class="w"> </span><span class="n">server</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">Server</span><span class="p">::</span><span class="n">load</span><span class="p">(</span><span class="n">store</span><span class="p">.</span><span class="n">as_ref</span><span class="p">(),</span><span class="w"> </span><span class="o">&amp;</span><span class="n">package_id</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">predictors</span><span class="p">,</span><span class="w"> </span><span class="n">ServeOptions</span><span class="p">::</span><span class="n">default</span><span class="p">()).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
 <span class="kd">let</span><span class="w"> </span><span class="n">handle</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">server</span><span class="p">.</span><span class="n">handle</span><span class="p">();</span><span class="w">           </span><span class="c1">// handle.swap(store, id, predictors) hot-swaps</span>
 <span class="kd">let</span><span class="w"> </span><span class="n">listener</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">tokio</span><span class="p">::</span><span class="n">net</span><span class="p">::</span><span class="n">TcpListener</span><span class="p">::</span><span class="n">bind</span><span class="p">(</span><span class="s">"127.0.0.1:8080"</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
-<span class="n">server</span><span class="p">.</span><span class="n">run</span><span class="p">(</span><span class="n">listener</span><span class="p">,</span><span class="w"> </span><span class="n">shutdown_signal</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span><span class="w">   </span><span class="c1">// or run_grpc(...)</span>
+<span class="n">server</span><span class="p">.</span><span class="n">run</span><span class="p">(</span><span class="n">listener</span><span class="p">,</span><span class="w"> </span><span class="n">shutdown_signal</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span><span class="w">   </span><span class="c1">// or run_grpc(...) / run_mqtt(&amp;mqtt_cfg, &amp;secrets, metrics, shutdown)</span>
 </code></pre></div>
 <p><code>Server::new(opts)</code> <span class="md-badge md-badge--new">New in v0.2.0</span> creates a server with no package, so you can start listening first and load
 with <code>handle.swap(..)</code>. Full API: <a href="https://docs.rs/mallops-std/latest/mallops_std/serve/">docs.rs</a>.</p>

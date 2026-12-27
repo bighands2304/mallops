@@ -2168,16 +2168,18 @@ Every block that needs its output is then skipped too.</p>
 <p><code>${env:…}</code> values become part of the configuration: they are saved with the run (<code>runs/&lt;id&gt;/config.json</code>),
 shown by <code>mallops runs</code>, and sent to MLflow. <code>${secret:…}</code> values are never stored or logged. See <a href="../../security/#secrets">Security</a>.</p>
 </div>
-<p>Other <code>${...}</code> text (like <code>${HOME}</code>) is left as is. <code>use</code>, <code>in</code>, <code>serve</code>, <code>register</code> and <code>triggers</code> are never interpolated.</p>
+<p>Other <code>${...}</code> text (like <code>${HOME}</code>) is left as is. <code>use</code>, <code>in</code>, <code>register</code> and <code>triggers</code> are never interpolated; in <code>serve:</code>, only string fields of <code>serve.mqtt</code> interpolate <code>${env:…}</code>.</p>
 <h2 id="serve"><code>serve</code><a class="headerlink" href="#serve" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">package</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">package.package</span><span class="w">   </span><span class="c1"># required: a `package` output</span>
 <span class="w">  </span><span class="nt">host</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">127.0.0.1</span><span class="w">            </span><span class="c1"># default</span>
 <span class="w">  </span><span class="nt">port</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">8080</span><span class="w">                 </span><span class="c1"># default; 0 = any free port</span>
-<span class="w">  </span><span class="nt">transport</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http</span><span class="w">            </span><span class="c1"># or grpc</span>
+<span class="w">  </span><span class="nt">transport</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">http</span><span class="w">            </span><span class="c1"># http | grpc | mqtt</span>
+<span class="w">  </span><span class="c1"># mqtt: { ... }            # required when transport is mqtt</span>
 </code></pre></div>
 <p><code>serve:</code> is not a block: <code>mallops run</code> builds the package, <code>mallops serve</code> serves the one from the last fully successful run.
-Command-line flags override these values. <code>transport</code> <span class="md-badge md-badge--new">New in v0.2.0</span>: see <a href="../../reference/serve/#grpc">gRPC endpoint</a>.</p>
+Command-line flags override these values. <code>transport</code> <span class="md-badge md-badge--new">New in v0.2.0</span>: see <a href="../../reference/serve/#grpc">gRPC</a> and
+<a href="../../reference/serve/#mqtt">MQTT</a> <span class="md-badge md-badge--new">New in v0.3.0</span>.</p>
 <h2 id="register"><code>register</code><a class="headerlink" href="#register" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <div class="highlight"><pre><span></span><code><span class="nt">register</span><span class="p">:</span>

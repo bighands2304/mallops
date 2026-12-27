@@ -1753,7 +1753,7 @@ Wire blocks together in a <code>mallops.yaml</code> and run them with the <code>
 <li><strong>Composable blocks.</strong> Add, remove or replace any step. Write your own in Rust, or in any language as an external process.</li>
 <li><strong>Any model format.</strong> Native Rust models (smartcore), ONNX, scikit-learn, or your own <code>flavor</code>.</li>
 <li><strong>Reproducible runs.</strong> Every output is a content-addressed artifact; unchanged steps come from the cache; every run records its lineage.</li>
-<li><strong>From run to endpoint.</strong> <code>mallops serve</code> exposes the packaged model over HTTP or gRPC; deploy blocks start it as a local process or a Docker container.</li>
+<li><strong>From run to endpoint.</strong> <code>mallops serve</code> exposes the packaged model over HTTP, gRPC, or MQTT; deploy blocks start it as a local process or a Docker container.</li>
 </ul>
 <pre class="mermaid"><code>flowchart LR
     I[Ingest] --&gt; V[Validate] --&gt; P[Preprocess] --&gt; T[Train] --&gt; E[Evaluate]

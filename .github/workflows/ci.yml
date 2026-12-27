@@ -79,8 +79,8 @@ jobs:
         run: |
           set -euo pipefail
           out=$(cargo tree --locked -p mallops-edge -e normal,features --target all -i mallops-std)
-          grep -q 'feature "profile-edge"' <<<"$out"
-          if grep -E 'feature "(train-[^"]*|external|predict-external|evaluate)"' <<<"$out"; then
+          grep -q 'mallops-std feature "profile-edge"' <<<"$out"
+          if grep -E 'mallops-std feature "(train-[^"]*|external|predict-external|evaluate)"' <<<"$out"; then
             echo "::error::mallops-edge enables training code from mallops-std"
             exit 1
           fi

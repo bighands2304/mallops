@@ -1,7 +1,7 @@
 # Model flavors and predictors
 
 A model artifact has a **flavor** (`smartcore-logistic`, `onnx`, `sklearn-pickle`, …) that says how to load it.
-Every block that makes predictions (`std/evaluate.*`, `std/explain.permutation`, `std/predict.*`) and `mallops serve`
+Every block that makes predictions (`std/evaluate.*`, `std/explain.*`, `std/predict.*`) and `mallops serve`
 pick the **predictor** for that flavor. The same predictor is used everywhere, so a model evaluates and serves the same way.
 
 | Predictor | Flavors | Runs | Runs code from the file? | Cargo feature |

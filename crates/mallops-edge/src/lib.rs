@@ -281,8 +281,13 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, M
         None => from_yaml.map(|s| s.transport).unwrap_or_default(),
     };
     if args.metrics_port.is_some() && !matches!(transport, Transport::Grpc | Transport::Mqtt) {
+        let allowed = if cfg!(feature = "serve-grpc") {
+            "grpc or mqtt"
+        } else {
+            "mqtt"
+        };
         anyhow::bail!(
-            "--metrics-port needs --transport grpc or mqtt (with http, GET /metrics and GET /monitor are served on the main port)"
+            "--metrics-port needs --transport {allowed} (with http, GET /metrics and GET /monitor are served on the main port)"
         );
     }
     let mode = match transport {
@@ -668,6 +673,10 @@ mod tests {
         // --metrics-port with http is rejected.
         let e = resolve(&args(&["--metrics-port", "9100"]), &http_only).unwrap_err();
         assert!(e.to_string().contains("--metrics-port"), "{e}");
+        #[cfg(feature = "serve-grpc")]
+        assert!(e.to_string().contains("--transport grpc or mqtt ("), "{e}");
+        #[cfg(not(feature = "serve-grpc"))]
+        assert!(e.to_string().contains("--transport mqtt ("), "{e}");
 
         // --port with mqtt is rejected (both from YAML transport and --transport mqtt).
         for (a, c) in [

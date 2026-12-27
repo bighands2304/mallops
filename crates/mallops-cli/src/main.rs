@@ -13,6 +13,7 @@ mod probe;
 mod run;
 mod runs;
 mod serve;
+mod sign;
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -74,6 +75,8 @@ enum Cmd {
     },
     /// Serve a packaged model over HTTP (Ctrl-C or SIGTERM stops; SIGHUP reloads on Unix).
     Serve(serve::Args),
+    /// Sign a package with an ed25519 key, for `serve --require-signature`.
+    Sign(sign::Args),
     /// HTTP control API for the pipeline (token always required; Ctrl-C or SIGTERM stops).
     Api(api::Args),
     /// Print the validated DAG without executing anything.
@@ -213,6 +216,7 @@ fn main() -> ExitCode {
             wait_lock,
         ),
         Cmd::Serve(args) => serve::serve(&cli.file, &args),
+        Cmd::Sign(args) => sign::sign(&cli.file, &args),
         Cmd::Api(args) => api::api(&cli.file, &args),
         Cmd::Graph { format } => inspect::graph(&cli.file, format),
         Cmd::Blocks {

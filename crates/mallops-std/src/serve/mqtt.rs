@@ -131,7 +131,7 @@ impl TopicTemplate {
             }
             levels.push(segs);
         }
-        if !has_placeholder && !rumqttc::valid_topic(raw) {
+        if !has_placeholder && !valid_publish_topic(raw) {
             return Err(bad("not a valid MQTT publish topic"));
         }
         Ok(Self { levels })
@@ -196,6 +196,10 @@ fn level_literal(segs: &[Segment]) -> &str {
         [Segment::Literal(s)] => s.as_str(),
         _ => "",
     }
+}
+
+fn valid_publish_topic(topic: &str) -> bool {
+    !topic.is_empty() && topic.len() <= usize::from(u16::MAX) && rumqttc::valid_topic(topic)
 }
 
 fn check_literal(lit: &str, field: &str) -> Result<(), Error> {
@@ -329,7 +333,7 @@ pub(super) fn prepare(
                     "invalid `drift_topic`: placeholders are not allowed".into(),
                 ));
             }
-            if !rumqttc::valid_topic(raw) {
+            if !valid_publish_topic(raw) {
                 return Err(Error::Config(
                     "invalid `drift_topic`: not a valid MQTT publish topic".into(),
                 ));
@@ -523,7 +527,6 @@ pub(super) async fn run(
     let mut in_flight_requests: usize = 0;
     let mut unmatched: u64 = 0;
     let mut consecutive_drops: usize = 0;
-    let mut drop_rest_of_gen: Option<u64> = None;
     let mut gen_cancel = CancelSource::new();
     let mut shutting_down = false;
     let mut disconnect_sent = false;
@@ -595,6 +598,7 @@ pub(super) async fn run(
                                 }
                             }
                             Event::Outgoing(Outgoing::PubAck(pkid)) => {
+                                consecutive_drops = 0;
                                 acks_sent_unflushed = acks_sent_unflushed.saturating_sub(1);
                                 #[cfg(test)]
                                 if let Some(tx) = &timing.hook_tx {
@@ -618,16 +622,11 @@ pub(super) async fn run(
                                     continue;
                                 }
                                 let ack = client.prepare_ack(&publish);
-                                if drop_rest_of_gen == Some(generation)
-                                    || in_flight_requests >= max_queued
-                                {
-                                    if ack.is_some() {
-                                        drop_rest_of_gen = Some(generation);
-                                    }
+                                if ack.is_none() && in_flight_requests >= max_queued {
                                     tracing::warn!(
                                         in_flight = in_flight_requests,
                                         max_queued,
-                                        "MQTT in-flight limit reached; leaving request unacknowledged"
+                                        "MQTT in-flight limit reached; dropping QoS 0 request"
                                     );
                                     continue;
                                 }
@@ -966,8 +965,9 @@ async fn publish_with_retry(
 }
 
 /// Publishes an error payload to the configured `error_topic` (always a configured topic: a broker
-/// rejection is fatal per D5). If `props` push the error over `broker_max_packet_size`, retries
-/// without properties so the error still fits.
+/// rejection is fatal per D5). If `error_topic` is invalid or the error still exceeds
+/// `broker_max_packet_size` even without properties, logs a warning without the topic and acks the
+/// request so one bad message cannot stall or crash-loop the server.
 async fn publish_error(
     client: &AsyncClient,
     broker_max_packet_size: &AtomicU32,
@@ -977,6 +977,13 @@ async fn publish_error(
     msg: &str,
     props: PublishProperties,
 ) -> (usize, TaskOutcome) {
+    if !valid_publish_topic(error_topic) {
+        tracing::warn!(
+            status,
+            "MQTT error response dropped: rendered error_topic is invalid"
+        );
+        return (0, TaskOutcome::Done);
+    }
     let body = error_body(status, msg);
     let len = body.len();
     let res = match publish_with_retry(
@@ -995,18 +1002,24 @@ async fn publish_error(
         }
         other => other,
     };
-    let outcome = match res {
-        PublishOutcome::Ok => TaskOutcome::Done,
-        PublishOutcome::Disconnected => TaskOutcome::Disconnected,
-        PublishOutcome::Rejected(reason) => TaskOutcome::Fatal(Error::Runtime(format!(
-            "MQTT broker rejected publish on configured error topic: {reason:?}"
-        ))),
-        PublishOutcome::TooLarge => TaskOutcome::Fatal(Error::Runtime(
-            "MQTT error response exceeds broker max_packet_size".into(),
-        )),
-        PublishOutcome::Fatal(e) => TaskOutcome::Fatal(e),
-    };
-    (len, outcome)
+    match res {
+        PublishOutcome::Ok => (len, TaskOutcome::Done),
+        PublishOutcome::Disconnected => (0, TaskOutcome::Disconnected),
+        PublishOutcome::Rejected(reason) => (
+            0,
+            TaskOutcome::Fatal(Error::Runtime(format!(
+                "MQTT broker rejected publish on configured error topic: {reason:?}"
+            ))),
+        ),
+        PublishOutcome::TooLarge => {
+            tracing::warn!(
+                status,
+                "MQTT error response dropped: exceeds broker max_packet_size"
+            );
+            (0, TaskOutcome::Done)
+        }
+        PublishOutcome::Fatal(e) => (0, TaskOutcome::Fatal(e)),
+    }
 }
 
 async fn handle_request(task: RequestTask) {
@@ -1044,22 +1057,11 @@ async fn handle_request(task: RequestTask) {
     let props = reply_properties(&task.publish, req_topic);
     let error_topic = task.config.error_topic.render(&req_levels);
 
-    if !rumqttc::valid_topic(&error_topic) {
-        let _ = task.done_tx.send(TaskDone {
-            req_id: task.req_id,
-            generation: task.generation,
-            outcome: TaskOutcome::Fatal(Error::Runtime(
-                "rendered `error_topic` is not a valid MQTT topic".into(),
-            )),
-        });
-        return;
-    }
-
     // Resolve response target (configured template vs requester MQTT 5 response_topic).
     let target: Result<(String, bool), (u16, String)> = match &task.config.response_topic {
         Some(tmpl) => {
             let rendered = tmpl.render(&req_levels);
-            if rumqttc::valid_topic(&rendered) {
+            if valid_publish_topic(&rendered) {
                 Ok((rendered, true))
             } else {
                 Err((
@@ -1078,7 +1080,7 @@ async fn handle_request(task: RequestTask) {
                 StatusCode::BAD_REQUEST.as_u16(),
                 "missing MQTT 5 response topic".into(),
             )),
-            Some(t) if !rumqttc::valid_topic(t) => Err((
+            Some(t) if !valid_publish_topic(t) => Err((
                 StatusCode::BAD_REQUEST.as_u16(),
                 "invalid MQTT 5 response topic".into(),
             )),
@@ -1623,6 +1625,16 @@ mod tests {
         ) {
             let mut p = Publish::new(topic, QoS::AtLeastOnce, payload.to_vec(), props);
             p.pkid = pkid;
+            self.write_packet(Packet::Publish(p)).await;
+        }
+
+        async fn send_qos0_request(
+            &mut self,
+            topic: &str,
+            payload: &[u8],
+            props: Option<PublishProperties>,
+        ) {
+            let p = Publish::new(topic, QoS::AtMostOnce, payload.to_vec(), props);
             self.write_packet(Packet::Publish(p)).await;
         }
 
@@ -3186,5 +3198,629 @@ mod tests {
             !text.contains("old/secret-device/readings") && !text.contains("secret_payload"),
             "topic or payload leaked in unmatched warning:\n{text}"
         );
+    }
+
+    /// B1: a flood of 128 QoS 0 requests plus a QoS 1 request must not stall the server.
+    #[tokio::test]
+    async fn mqtt_b1_qos0_flood_plus_qos1_does_not_stall_server() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "b1").await;
+        let (gated, started, release, _) = gated_predictors();
+
+        let opts = ServeOptions {
+            max_concurrency: 1,
+            ..ServeOptions::default()
+        };
+        let srv = Server::load(store.as_ref(), &pkg, &gated, opts)
+            .await
+            .unwrap();
+
+        let started_b = Arc::clone(&started);
+        let release_b = Arc::clone(&release);
+        let broker = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut c = FakeBrokerConn::new(s);
+            c.accept_connect(false, None).await;
+            c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                .await;
+
+            // Fill all 128 in-flight slots with QoS 0 (first holds the single permit).
+            {
+                let mut n = pin!(started_b.notified());
+                n.as_mut().enable();
+                c.send_qos0_request("sensors/a/readings", br#"{"gate":true,"id":0}"#, None)
+                    .await;
+                tokio::time::timeout(WAIT, n).await.unwrap();
+            }
+            for i in 1..128u32 {
+                let body = format!(r#"{{"gate":false,"id":{i}}}"#);
+                c.send_qos0_request("sensors/a/readings", body.as_bytes(), None)
+                    .await;
+            }
+            // Send a QoS 1 request while in_flight_requests == 128.
+            c.send_request(
+                1,
+                "sensors/q1/readings",
+                br#"{"gate":false,"id":128}"#,
+                None,
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(80)).await;
+            release_b.notify_waiters();
+
+            let mut qos0_resps = 0usize;
+            let mut got_q1_resp = false;
+            let mut got_q1_ack = false;
+            while qos0_resps < 128 {
+                match c.read_packet().await.expect("broker read closed") {
+                    Packet::Publish(p) => {
+                        c.send_puback(p.pkid, PubAckReason::Success).await;
+                        match std::str::from_utf8(&p.topic).unwrap() {
+                            "predictions/a" => qos0_resps += 1,
+                            "predictions/q1" => got_q1_resp = true,
+                            other => panic!("unexpected topic {other}"),
+                        }
+                    }
+                    Packet::PubAck(ack) => {
+                        assert_eq!(ack.pkid, 1);
+                        got_q1_ack = true;
+                    }
+                    Packet::PingReq => c.write_packet(Packet::PingResp).await,
+                    _ => {}
+                }
+            }
+
+            // Now send a brand-new QoS 1 request: server must still answer and ack it.
+            c.send_request(
+                2,
+                "sensors/after/readings",
+                br#"{"gate":false,"id":999}"#,
+                None,
+            )
+            .await;
+            let mut got_after_resp = false;
+            let mut got_after_ack = false;
+            while !(got_q1_resp && got_q1_ack && got_after_resp && got_after_ack) {
+                match c.read_packet().await.expect("broker read closed") {
+                    Packet::Publish(p) => {
+                        c.send_puback(p.pkid, PubAckReason::Success).await;
+                        match std::str::from_utf8(&p.topic).unwrap() {
+                            "predictions/q1" => got_q1_resp = true,
+                            "predictions/after" => {
+                                assert_eq!(
+                                    serde_json::from_slice::<Value>(&p.payload).unwrap()["id"],
+                                    999
+                                );
+                                got_after_resp = true;
+                            }
+                            other => panic!("unexpected topic {other}"),
+                        }
+                    }
+                    Packet::PubAck(ack) => match ack.pkid {
+                        1 => got_q1_ack = true,
+                        2 => got_after_ack = true,
+                        other => panic!("unexpected puback {other}"),
+                    },
+                    Packet::PingReq => c.write_packet(Packet::PingResp).await,
+                    _ => {}
+                }
+            }
+            c
+        });
+
+        let (stop, task, _) = start_server(srv, base_cfg(port, "b1-srv"), None).await;
+        let mut c = broker.await.unwrap();
+        stop.send(()).unwrap();
+        let _ = c.read_packet().await;
+        task.await.unwrap().unwrap();
+    }
+
+    /// B2a: empty requester MQTT 5 response_topic goes to `error_topic` and a second server with
+    /// the same `client_id` survives cleanly on rumqttd.
+    #[tokio::test]
+    async fn mqtt_b2_empty_requester_topic_routes_to_error_and_second_server_survives() {
+        let port = test_broker::start();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "b2a").await;
+        let cfg = cfg_json(json!({
+            "connection": { "url": format!("mqtt://127.0.0.1:{port}"), "client_id": "b2a-srv" },
+            "request_topic": "sensors/+/readings",
+            "error_topic": "errors/{topic.1}",
+        }));
+
+        let mut client = TestClient::connect(port, "b2a-cli", &["custom/#", "errors/#"]).await;
+        let srv1 = Server::load(store.as_ref(), &pkg, &predictors(), ServeOptions::default())
+            .await
+            .unwrap();
+        let (stop1, task1, mut hook1) = start_server(srv1, cfg.clone(), None).await;
+        wait_hook(&mut hook1, TestHookEvent::SubAck).await;
+
+        client
+            .publish(
+                "sensors/dev1/readings",
+                br#"{"id":1}"#,
+                Some(PublishProperties {
+                    response_topic: Some(String::new()),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        let err_msg = client.recv().await;
+        assert_eq!(std::str::from_utf8(&err_msg.topic).unwrap(), "errors/dev1");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&err_msg.payload).unwrap()["status"],
+            400
+        );
+        wait_hook(&mut hook1, TestHookEvent::PubAckFlushed(1)).await;
+
+        stop1.send(()).unwrap();
+        task1.await.unwrap().unwrap();
+
+        // Second server with the same client_id starts cleanly and serves new requests.
+        let srv2 = Server::load(store.as_ref(), &pkg, &predictors(), ServeOptions::default())
+            .await
+            .unwrap();
+        let (stop2, task2, mut hook2) = start_server(srv2, cfg, None).await;
+        wait_hook(&mut hook2, TestHookEvent::SubAck).await;
+
+        client
+            .publish(
+                "sensors/dev2/readings",
+                br#"{"id":2}"#,
+                Some(PublishProperties {
+                    response_topic: Some("custom/reply".into()),
+                    ..Default::default()
+                }),
+            )
+            .await;
+        let resp = client.recv().await;
+        assert_eq!(std::str::from_utf8(&resp.topic).unwrap(), "custom/reply");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&resp.payload).unwrap()["id"],
+            2
+        );
+
+        stop2.send(()).unwrap();
+        task2.await.unwrap().unwrap();
+    }
+
+    /// B2b: empty rendered `response_topic`, empty rendered `error_topic`, and over-long (>65535)
+    /// rendered `error_topic` warn without topic, ack, count as errors in metrics, and keep going.
+    #[tokio::test]
+    async fn mqtt_b2_empty_level_and_overlong_topic_do_not_crash() {
+        struct LogBuf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for LogBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "b2b").await;
+
+        // 1. response_topic: "{topic.1}" with sensors//readings -> error_topic ("/error") + ack.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let cfg = cfg_json(json!({
+                "connection": { "url": format!("mqtt://127.0.0.1:{port}"), "client_id": "b2b-1" },
+                "request_topic": "sensors/+/readings",
+                "response_topic": "{topic.1}",
+                "error_topic": "errors/out",
+            }));
+            let srv = Server::load(store.as_ref(), &pkg, &predictors(), ServeOptions::default())
+                .await
+                .unwrap();
+            let broker = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut c = FakeBrokerConn::new(s);
+                c.accept_connect(false, None).await;
+                c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                    .await;
+                c.send_request(1, "sensors//readings", br#"{"id":1}"#, None)
+                    .await;
+
+                let Packet::Publish(err_pub) = c.read_packet().await.unwrap() else {
+                    panic!("expected error PUBLISH");
+                };
+                assert_eq!(std::str::from_utf8(&err_pub.topic).unwrap(), "errors/out");
+                assert_eq!(
+                    serde_json::from_slice::<Value>(&err_pub.payload).unwrap()["status"],
+                    400
+                );
+                c.send_puback(err_pub.pkid, PubAckReason::Success).await;
+                let Packet::PubAck(ack) = c.read_packet().await.unwrap() else {
+                    panic!("expected PUBACK(1)");
+                };
+                assert_eq!(ack.pkid, 1);
+                c
+            });
+            let (stop, task, _) = start_server(srv, cfg, None).await;
+            let mut c = broker.await.unwrap();
+            stop.send(()).unwrap();
+            let _ = c.read_packet().await;
+            task.await.unwrap().unwrap();
+        }
+
+        // 2. error_topic: "{topic.1}" with sensors//readings + bad payload -> warn without topic,
+        //    ack, counted as error in metrics, follow-up request succeeds.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let metrics_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let metrics_addr = metrics_listener.local_addr().unwrap();
+            let cfg = cfg_json(json!({
+                "connection": { "url": format!("mqtt://127.0.0.1:{port}"), "client_id": "b2b-2" },
+                "request_topic": "sensors/+/readings",
+                "response_topic": "predictions/ok",
+                "error_topic": "{topic.1}",
+            }));
+            let srv = Server::load(store.as_ref(), &pkg, &predictors(), ServeOptions::default())
+                .await
+                .unwrap();
+
+            let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+            let writer = Arc::clone(&logs);
+            let sub = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(move || LogBuf(Arc::clone(&writer)))
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+
+            let broker = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut c = FakeBrokerConn::new(s);
+                c.accept_connect(false, None).await;
+                c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                    .await;
+                c.send_request(1, "sensors//readings", b"not json", None)
+                    .await;
+                let Packet::PubAck(ack1) = c.read_packet().await.unwrap() else {
+                    panic!("expected PUBACK(1) with no error publish");
+                };
+                assert_eq!(ack1.pkid, 1);
+
+                c.send_request(2, "sensors/ok/readings", br#"{"id":2}"#, None)
+                    .await;
+                let Packet::Publish(resp) = c.read_packet().await.unwrap() else {
+                    panic!("expected response PUBLISH");
+                };
+                assert_eq!(std::str::from_utf8(&resp.topic).unwrap(), "predictions/ok");
+                c.send_puback(resp.pkid, PubAckReason::Success).await;
+                let Packet::PubAck(ack2) = c.read_packet().await.unwrap() else {
+                    panic!("expected PUBACK(2)");
+                };
+                assert_eq!(ack2.pkid, 2);
+                c
+            });
+            let (stop, task, _) = start_server(srv, cfg, Some(metrics_listener)).await;
+            let mut c = broker.await.unwrap();
+
+            let (st, _, body) = call(metrics_addr, "GET", "/metrics", &[], "").await;
+            assert_eq!(st, 200);
+            assert!(
+                body.contains("mallops_serve_requests_total{route=\"mqtt\",status=\"400\"} 1\n"),
+                "{body}"
+            );
+            assert!(
+                body.contains("mallops_serve_requests_total{route=\"mqtt\",status=\"200\"} 1\n"),
+                "{body}"
+            );
+
+            stop.send(()).unwrap();
+            let _ = c.read_packet().await;
+            task.await.unwrap().unwrap();
+            drop(_guard);
+
+            let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+            assert!(text.contains("WARN"), "expected WARN log, got:\n{text}");
+            assert!(!text.contains("sensors//readings"), "topic leaked:\n{text}");
+        }
+
+        // 3. Default config + 65535-byte request topic + bad payload -> predictions/.../error > 65535
+        //    -> warn without topic, ack, counted as error, server keeps going.
+        {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let metrics_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let metrics_addr = metrics_listener.local_addr().unwrap();
+            let srv = Server::load(store.as_ref(), &pkg, &predictors(), ServeOptions::default())
+                .await
+                .unwrap();
+
+            let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+            let writer = Arc::clone(&logs);
+            let sub = tracing_subscriber::fmt()
+                .with_ansi(false)
+                .with_max_level(tracing::Level::WARN)
+                .with_writer(move || LogBuf(Arc::clone(&writer)))
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+
+            let long_seg = "a".repeat(65535 - "sensors/".len() - "/readings".len());
+            let long_topic = format!("sensors/{long_seg}/readings");
+            assert_eq!(long_topic.len(), 65535);
+
+            let broker = tokio::spawn(async move {
+                let (s, _) = listener.accept().await.unwrap();
+                let mut c = FakeBrokerConn::new(s);
+                c.accept_connect(false, None).await;
+                c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                    .await;
+                c.send_request(1, &long_topic, b"not json", None).await;
+
+                let Packet::PubAck(ack1) = c.read_packet().await.unwrap() else {
+                    panic!("expected PUBACK(1) with no overlong error publish");
+                };
+                assert_eq!(ack1.pkid, 1);
+
+                c.send_request(2, "sensors/a/readings", br#"{"id":2}"#, None)
+                    .await;
+                let Packet::Publish(resp) = c.read_packet().await.unwrap() else {
+                    panic!("expected response PUBLISH");
+                };
+                assert_eq!(std::str::from_utf8(&resp.topic).unwrap(), "predictions/a");
+                c.send_puback(resp.pkid, PubAckReason::Success).await;
+                let Packet::PubAck(ack2) = c.read_packet().await.unwrap() else {
+                    panic!("expected PUBACK(2)");
+                };
+                assert_eq!(ack2.pkid, 2);
+                c
+            });
+            let (stop, task, _) =
+                start_server(srv, base_cfg(port, "b2b-3"), Some(metrics_listener)).await;
+            let mut c = broker.await.unwrap();
+
+            let (st, _, body) = call(metrics_addr, "GET", "/metrics", &[], "").await;
+            assert_eq!(st, 200);
+            assert!(
+                body.contains("mallops_serve_requests_total{route=\"mqtt\",status=\"400\"} 1\n"),
+                "{body}"
+            );
+
+            stop.send(()).unwrap();
+            let _ = c.read_packet().await;
+            task.await.unwrap().unwrap();
+            drop(_guard);
+
+            let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+            assert!(text.contains("WARN"), "expected WARN log, got:\n{text}");
+            assert!(!text.contains("aaaaaaaa"), "topic leaked:\n{text}");
+        }
+    }
+
+    /// B3: an error response that still exceeds broker `max_packet_size` even without properties
+    /// warns without topic, acks, counts as error in metrics, and keeps the server alive.
+    #[tokio::test]
+    async fn mqtt_b3_oversized_error_response_warns_acks_and_continues() {
+        struct LogBuf(Arc<Mutex<Vec<u8>>>);
+        impl std::io::Write for LogBuf {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(buf);
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let metrics_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let metrics_addr = metrics_listener.local_addr().unwrap();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "b3").await;
+        let srv = Server::load(store.as_ref(), &pkg, &predictors(), ServeOptions::default())
+            .await
+            .unwrap();
+
+        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::clone(&logs);
+        let sub = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(tracing::Level::WARN)
+            .with_writer(move || LogBuf(Arc::clone(&writer)))
+            .finish();
+        let _guard = tracing::subscriber::set_default(sub);
+
+        let broker = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut c = FakeBrokerConn::new(s);
+            c.accept_connect(false, Some(160)).await;
+            c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                .await;
+
+            // 100-byte segment makes `predictions/<100 z>/error` + JSON error exceed 160 bytes.
+            let big_topic = format!("sensors/{}/readings", "z".repeat(100));
+            c.send_request(1, &big_topic, b"not json", None).await;
+
+            let Packet::PubAck(ack1) = c.read_packet().await.unwrap() else {
+                panic!("expected PUBACK(1) with no oversized error publish");
+            };
+            assert_eq!(ack1.pkid, 1);
+
+            c.send_request(2, "sensors/a/readings", br#"{"id":2}"#, None)
+                .await;
+            let Packet::Publish(resp) = c.read_packet().await.unwrap() else {
+                panic!("expected response PUBLISH");
+            };
+            assert_eq!(std::str::from_utf8(&resp.topic).unwrap(), "predictions/a");
+            c.send_puback(resp.pkid, PubAckReason::Success).await;
+            let Packet::PubAck(ack2) = c.read_packet().await.unwrap() else {
+                panic!("expected PUBACK(2)");
+            };
+            assert_eq!(ack2.pkid, 2);
+            c
+        });
+
+        let (stop, task, _) =
+            start_server(srv, base_cfg(port, "b3-srv"), Some(metrics_listener)).await;
+        let mut c = broker.await.unwrap();
+
+        let (st, _, body) = call(metrics_addr, "GET", "/metrics", &[], "").await;
+        assert_eq!(st, 200);
+        assert!(
+            body.contains("mallops_serve_requests_total{route=\"mqtt\",status=\"400\"} 1\n"),
+            "{body}"
+        );
+        assert!(
+            body.contains("mallops_serve_requests_total{route=\"mqtt\",status=\"200\"} 1\n"),
+            "{body}"
+        );
+
+        stop.send(()).unwrap();
+        let _ = c.read_packet().await;
+        task.await.unwrap().unwrap();
+        drop(_guard);
+
+        let text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
+        assert!(text.contains("WARN"), "expected WARN log, got:\n{text}");
+        assert!(!text.contains("zzzzzzzz"), "topic leaked:\n{text}");
+    }
+
+    /// B4: with `qos: 0`, completing a request resets `consecutive_drops`, so 5 drops with a
+    /// completed request in each connection do not kill the server.
+    #[tokio::test]
+    async fn mqtt_b4_qos0_five_drops_with_completed_request_each_survives() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "b4").await;
+        let (gated, started, release, _) = gated_predictors();
+
+        let opts = ServeOptions {
+            max_concurrency: 2,
+            ..ServeOptions::default()
+        };
+        let srv = Server::load(store.as_ref(), &pkg, &gated, opts)
+            .await
+            .unwrap();
+        let mut cfg = base_cfg(port, "b4-srv");
+        cfg.qos = 0;
+
+        let started_b = Arc::clone(&started);
+        let release_b = Arc::clone(&release);
+        let broker = tokio::spawn(async move {
+            for round in 0..5u32 {
+                let (s, _) = tokio::time::timeout(WAIT, listener.accept())
+                    .await
+                    .expect("expected reconnect from server")
+                    .unwrap();
+                if round > 0 {
+                    // Release the previous round's gated task only after the server processed the
+                    // drop and reconnected.
+                    release_b.notify_waiters();
+                }
+                let mut c = FakeBrokerConn::new(s);
+                c.accept_connect(round > 0, None).await;
+                // Wait for SUBSCRIBE (skipping any retried QoS 0 publish from a prior round).
+                loop {
+                    match c.read_packet().await.unwrap() {
+                        Packet::Subscribe(sub) => {
+                            c.write_packet(Packet::SubAck(SubAck {
+                                pkid: sub.pkid,
+                                return_codes: vec![SubscribeReasonCode::Success(QoS::AtLeastOnce)],
+                                properties: None,
+                            }))
+                            .await;
+                            break;
+                        }
+                        Packet::Publish(_) => {}
+                        other => panic!("round {round}: unexpected {other:?}"),
+                    }
+                }
+                // 1. Completed request (must reset consecutive_drops).
+                let ok_topic = format!("sensors/ok{round}/readings");
+                let ok_resp = format!("predictions/ok{round}");
+                c.send_request(1, &ok_topic, br#"{"gate":false}"#, None)
+                    .await;
+                let mut got_resp = false;
+                let mut got_ack = false;
+                while !(got_resp && got_ack) {
+                    match c.read_packet().await.unwrap() {
+                        Packet::Publish(p) if std::str::from_utf8(&p.topic).unwrap() == ok_resp => {
+                            got_resp = true;
+                        }
+                        Packet::Publish(_) => {}
+                        Packet::PubAck(ack) => {
+                            assert_eq!(ack.pkid, 1);
+                            got_ack = true;
+                        }
+                        other => panic!("round {round}: unexpected {other:?}"),
+                    }
+                }
+                // 2. Start a gated request so work is in flight, then drop TCP.
+                {
+                    let mut n = pin!(started_b.notified());
+                    n.as_mut().enable();
+                    c.send_request(2, "sensors/drop/readings", br#"{"gate":true}"#, None)
+                        .await;
+                    tokio::time::timeout(WAIT, n).await.unwrap();
+                }
+                drop(c);
+            }
+
+            // 6th connection: server must still be alive and serve a new request.
+            let (s, _) = tokio::time::timeout(WAIT, listener.accept())
+                .await
+                .expect("expected 6th connection after 5 drops")
+                .unwrap();
+            release_b.notify_waiters();
+            let mut c = FakeBrokerConn::new(s);
+            c.accept_connect(true, None).await;
+            loop {
+                match c.read_packet().await.unwrap() {
+                    Packet::Subscribe(sub) => {
+                        c.write_packet(Packet::SubAck(SubAck {
+                            pkid: sub.pkid,
+                            return_codes: vec![SubscribeReasonCode::Success(QoS::AtLeastOnce)],
+                            properties: None,
+                        }))
+                        .await;
+                        break;
+                    }
+                    Packet::Publish(_) => {}
+                    other => panic!("final round: unexpected {other:?}"),
+                }
+            }
+            c.send_request(
+                9,
+                "sensors/final/readings",
+                br#"{"gate":false,"id":9}"#,
+                None,
+            )
+            .await;
+            let mut got_resp = false;
+            let mut got_ack = false;
+            while !(got_resp && got_ack) {
+                match c.read_packet().await.unwrap() {
+                    Packet::Publish(p)
+                        if std::str::from_utf8(&p.topic).unwrap() == "predictions/final" =>
+                    {
+                        got_resp = true;
+                    }
+                    Packet::Publish(_) => {}
+                    Packet::PubAck(ack) => {
+                        assert_eq!(ack.pkid, 9);
+                        got_ack = true;
+                    }
+                    other => panic!("final round: unexpected {other:?}"),
+                }
+            }
+            c
+        });
+
+        let (stop, task, _) = start_server(srv, cfg, None).await;
+        let mut c = broker.await.unwrap();
+        stop.send(()).unwrap();
+        let _ = c.read_packet().await;
+        task.await.unwrap().unwrap();
     }
 }

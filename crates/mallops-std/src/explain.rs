@@ -66,7 +66,7 @@ struct RawConfig {
         schemars(extend("enum" = [CLASSIFICATION_METRICS, REGRESSION_METRICS].concat()))
     )]
     metric: String,
-    /// Column with the true values; defaults to the target declared by the test set.
+    /// Column with the true values; defaults to the target declared by the test set, the transform or the model.
     target: Option<String>,
     /// Positive class of a binary classification; defaults to the greater class.
     #[cfg_attr(
@@ -1067,23 +1067,44 @@ mod tests {
 
     #[tokio::test]
     async fn group_errors() {
-        for bad in [
-            json!({"groups": {"g": ["zzz"]}}),
-            json!({"groups": {"g": ["y"]}}),
-            json!({"features": ["y"]}),
-            json!({"groups": {"b": ["a"]}}),
-            json!({"groups": {"g": ["a"]}, "features": ["a"]}),
+        let only_target = reg_batch().project(&[2]).unwrap();
+        // Each case: the batch, the config and what the error must name.
+        for (batch, bad, named) in [
+            (reg_batch(), json!({"groups": {"g": ["zzz"]}}), "`zzz`"),
+            (reg_batch(), json!({"groups": {"g": ["y"]}}), "`y`"),
+            (reg_batch(), json!({"features": ["y"]}), "`y`"),
+            (reg_batch(), json!({"groups": {"b": ["a"]}}), "`b`"),
+            (
+                reg_batch(),
+                json!({"groups": {"g": ["a"]}, "features": ["a"]}),
+                "`a`",
+            ),
+            // One valid entry does not hide a bad one.
+            (reg_batch(), json!({"features": ["a", "zzz"]}), "`zzz`"),
+            (reg_batch(), json!({"features": ["a", "y"]}), "target `y`"),
+            (
+                reg_batch(),
+                json!({"groups": {"g": ["a"]}, "features": ["b", "a"]}),
+                "`a`",
+            ),
+            (only_target, json!({}), "nothing to explain"),
         ] {
             let mut c = bad.clone();
             c["metric"] = json!("rmse");
-            let e = run(&reg_batch(), c).await.unwrap_err();
-            assert!(matches!(e, Error::Config(_)), "{bad}: {e:?}");
+            let calls = Arc::new(AtomicUsize::new(0));
+            let mock = Mock {
+                calls: Arc::clone(&calls),
+                cancel: None,
+            };
+            let e = run_with(block_with(mock), &CancelSource::new(), &batch, c)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&e, Error::Config(m) if m.contains(named)),
+                "{bad}: {e:?}"
+            );
+            assert_eq!(calls.load(Ordering::SeqCst), 0, "{bad}");
         }
-        let only_target = reg_batch().project(&[2]).unwrap();
-        let e = run(&only_target, json!({"metric": "rmse"}))
-            .await
-            .unwrap_err();
-        assert!(matches!(e, Error::Config(_)), "{e:?}");
     }
 
     #[test]
@@ -1167,18 +1188,23 @@ mod tests {
         Manifest::new(ArtifactKind::Dataset, "parquet")
     }
 
-    /// Packages a mock model (recording `target`, if any) with an optional transform, and returns
-    /// the inputs of `std/explain.package` on `data`.
+    /// A mock model recording `target`, if any.
+    fn mock_model(target: Option<&str>) -> Manifest {
+        let mm = Manifest::new(ArtifactKind::Model, "mock").with_flavor(FLAVOR);
+        match target {
+            Some(t) => mm.with_metadata_entry("target", json!(t)),
+            None => mm,
+        }
+    }
+
+    /// Packages the model `mm` with an optional transform, and returns the inputs of
+    /// `std/explain.package` on `data`.
     async fn packaged(
         store: &Arc<MemoryStore>,
         data: &RecordBatch,
-        target: Option<&str>,
+        mm: Manifest,
         transform: Option<Artifact>,
     ) -> Inputs {
-        let mut mm = Manifest::new(ArtifactKind::Model, "mock").with_flavor(FLAVOR);
-        if let Some(t) = target {
-            mm = mm.with_metadata_entry("target", json!(t));
-        }
         let mid = store
             .put(mm.clone(), PayloadSource::Bytes(b"m"))
             .await
@@ -1238,7 +1264,7 @@ mod tests {
         config: Value,
     ) -> Result<(Manifest, BTreeMap<String, f64>), Error> {
         let store = Arc::new(MemoryStore::new());
-        let inputs = packaged(&store, data, target, None).await;
+        let inputs = packaged(&store, data, mock_model(target), None).await;
         run_package(
             &store,
             inputs,
@@ -1266,6 +1292,25 @@ mod tests {
         let (_, m) = explain_data(&reg_batch(), None, with_target).await.unwrap();
         assert_eq!(m, want);
 
+        // Extra data column, and a model whose `io_schema` also declares the target.
+        let mut columns: Vec<(String, ArrayRef)> = reg_batch()
+            .schema()
+            .fields()
+            .iter()
+            .map(|f| f.name().clone())
+            .zip(reg_batch().columns().iter().cloned())
+            .collect();
+        columns.push(("extra".into(), reg_batch().column(0).clone()));
+        let data = RecordBatch::try_from_iter(columns).unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let mm = mock_model(Some("y")).with_io_schema(json!({"input": ["a", "b", "y"]}));
+        let inputs = packaged(&store, &data, mm, None).await;
+        let cfg = json!({"metric": "mae", "seed": 7, "n_repeats": 3});
+        let (_, m) = run_package(&store, inputs, cfg, Mock::default(), &CancelSource::new())
+            .await
+            .unwrap();
+        assert_eq!(m, want);
+
         let e = explain_data(
             &reg_batch(),
             Some("y"),
@@ -1279,7 +1324,7 @@ mod tests {
     #[tokio::test]
     async fn package_cancellation_stops_before_the_next_predict_batch() {
         let store = Arc::new(MemoryStore::new());
-        let inputs = packaged(&store, &reg_batch(), Some("y"), None).await;
+        let inputs = packaged(&store, &reg_batch(), mock_model(Some("y")), None).await;
         let calls = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(CancelSource::new());
         let mock = Mock {
@@ -1303,7 +1348,7 @@ mod tests {
             .await
             .unwrap();
         let t = Artifact::new(id, tm);
-        let inputs = packaged(&store, &reg_batch(), Some("y"), Some(t)).await;
+        let inputs = packaged(&store, &reg_batch(), mock_model(Some("y")), Some(t)).await;
         let cfg = json!({"metric": "mae"});
         let e = run_package(&store, inputs, cfg, Mock::default(), &CancelSource::new())
             .await
@@ -1383,7 +1428,21 @@ mod tests {
         )
         .await;
         let cfg = json!({"metric": "rmse", "n_repeats": 3});
-        let inputs = packaged(&store, &raw, None, Some(transform)).await;
+        // The model declares the transformed columns; `extra` is not a transform input.
+        let mut output = transform.manifest().io_schema.as_ref().unwrap()["output"].clone();
+        output.as_array_mut().unwrap().retain(|c| c["name"] != "y");
+        let mm = mock_model(None).with_io_schema(json!({
+            "input": output,
+            "output": [{"name": "y", "type": "float64"}],
+        }));
+        let data = RecordBatch::try_from_iter([
+            ("color", raw.column(0).clone()),
+            ("noise", raw.column(1).clone()),
+            ("extra", raw.column(1).clone()),
+            ("y", raw.column(2).clone()),
+        ])
+        .unwrap();
+        let inputs = packaged(&store, &data, mm, Some(transform)).await;
         let model = stage(&store, &reg_batch())
             .await
             .get(MODEL)
@@ -1466,10 +1525,10 @@ mod tests {
             {"lag": {"column": "y", "lags": [1], "order_by": "day", "group_by": ["station"]}},
             {"split": {"test": 0.25, "by": "day"}},
         ]);
-        let run = async |raw: &RecordBatch, config: Value| {
+        let run = async |raw: &RecordBatch, steps: &Value, config: Value| {
             let store = Arc::new(MemoryStore::new());
             let (_, t) = preprocess(&store, raw, steps.clone()).await;
-            let inputs = packaged(&store, raw, None, Some(t)).await;
+            let inputs = packaged(&store, raw, mock_model(None), Some(t)).await;
             run_package(
                 &store,
                 inputs,
@@ -1480,24 +1539,39 @@ mod tests {
             .await
         };
 
-        let (man, _) = run(&raw, json!({"metric": "rmse"})).await.unwrap();
+        let (man, _) = run(&raw, &steps, json!({"metric": "rmse"})).await.unwrap();
         assert_eq!(man.metadata["ranking"], json!(["a"]));
         assert_eq!(man.metadata["excluded"], json!(["station", "day"]));
 
         let cfg = json!({"metric": "rmse", "groups": {"series": ["station", "day"]}});
-        let (man, m) = run(&raw, cfg).await.unwrap();
+        let (man, m) = run(&raw, &steps, cfg).await.unwrap();
         assert_eq!(man.metadata["ranking"], json!(["a", "series"]));
         assert!(m["series.importance_mean"].abs() < 1e-12, "{m:?}");
         assert!(!man.metadata.contains_key("excluded"));
 
         let only_keys = raw.project(&[0, 1, 3]).unwrap();
-        let e = run(&only_keys, json!({"metric": "rmse"}))
+        let e = run(&only_keys, &steps, json!({"metric": "rmse"}))
             .await
             .unwrap_err();
         assert!(
             matches!(&e, Error::Config(m) if m.contains("groups: { series: [station, day] }")),
             "{e:?}"
         );
+
+        // A single series (no `group_by`): `order_by` is shuffled and reported like any column.
+        let one = RecordBatch::try_from_iter([
+            ("day", col(|i| i)),
+            ("a", num(f64::from)),
+            ("y", num(|i| 3.0 * f64::from(i))),
+        ])
+        .unwrap();
+        let steps = json!([
+            {"lag": {"column": "y", "lags": [1], "order_by": "day"}},
+            {"split": {"test": 0.25, "by": "day"}},
+        ]);
+        let (man, _) = run(&one, &steps, json!({"metric": "rmse"})).await.unwrap();
+        assert_eq!(man.metadata["ranking"], json!(["a", "day"]));
+        assert!(!man.metadata.contains_key("excluded"));
     }
 
     #[test]

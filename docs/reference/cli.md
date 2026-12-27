@@ -10,6 +10,7 @@ mallops [-f mallops.yaml] [-v] <command>
 | [`validate`](#mallops-validate) | checks a pipeline | |
 | [`run`](#mallops-run) | runs a pipeline | ✓ |
 | [`serve`](serve.md) | serves a packaged model over HTTP, gRPC, or MQTT | ✓ |
+| [`sign`](#mallops-sign) <!-- md:since 0.3.0 --> | signs a package | |
 | [`api`](#mallops-api) <!-- md:since 0.3.0 --> | HTTP control API for tools and dashboards | |
 | [`models`](models.md) <!-- md:since 0.2.0 --> | model registry: register, list, show, promote | |
 | [`runs`](#mallops-runs) <!-- md:since 0.2.0 --> | lists and compares past runs | |
@@ -115,6 +116,23 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
   a second `Ctrl-C` exits at once with code `130`.
 - The current git commit, if any, is recorded in the lineage.
 
+## `mallops sign`
+
+<!-- md:since 0.3.0 -->
+
+```bash
+MALLOPS_SECRET_SIGNING_KEY="$(cat signing.pem)" mallops sign --key-secret SIGNING_KEY   # last successful run
+mallops sign model:churn@production --key-secret SIGNING_KEY
+```
+
+| Argument | Meaning |
+|---|---|
+| `PACKAGE` | what to sign, chosen as for [`mallops serve`](serve.md): nothing, `model:<name>@<version\|stage>` or an id |
+| `--key-secret NAME` | the ed25519 private key (PEM, PKCS#8) is read from `MALLOPS_SECRET_NAME` |
+
+Checks that the package is intact, prints the reference, id and flavor, and saves the signature in the store. How to
+create keys and require signatures: [Signing](package.md#signing).
+
 ## `mallops runs`
 
 <!-- md:since 0.2.0 -->
@@ -173,6 +191,8 @@ mallops gc --keep-last 5 --older-than 7d --delete # really delete
 With both `--keep-last` and `--older-than`, a run is dropped only if it matches both.
 An artifact is kept when it is used by a kept run, by the last successful run, by any model registry version, or by a
 running deployment. If something cannot be read, `--delete` stops without deleting anything.
+
+The [signatures](package.md#signing) of deleted artifacts are removed with them.
 
 Do not run `gc` while a pipeline is running on the same store. More: [Artifact stores](store.md#garbage-collection).
 

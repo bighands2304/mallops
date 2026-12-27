@@ -30,6 +30,23 @@ Prefer data-only formats: `smartcore-*` or `onnx`.
     `smartcore-knn-*` models store every training row, and `smartcore-kmeans` the cluster of every row.
     Do not distribute them if the training data is sensitive.
 
+## Signed packages
+
+<!-- md:since 0.3.0 -->
+
+With [`--require-signature`](reference/package.md#signing), `mallops serve` and `mallops-edge serve` load only packages
+signed with a key you trust. Know the limits:
+
+- **A signature vouches for a package, not for which package is served.** Whoever can write to the store can make the
+  server load another package signed with the same key: an older one, or one of another model. Serve an explicit
+  package id, or use one key per model or environment.
+- **Sign only what you trust**: right after `mallops run`, before the store is copied or shared.
+- **Revoking is removing the key** from the public key file and restarting the server. Deleting a signature is not a
+  revocation.
+- Only `serve` checks signatures. `mallops run` does not, and the [deploy blocks](reference/deploy.md) start servers
+  without requiring them.
+- A signature does not make a model safe to load: models that run code still need `--trust-unsafe-flavors`.
+
 ## Secrets
 
 Use `${secret:NAME}` (value from `MALLOPS_SECRET_NAME`) for tokens and passwords: see

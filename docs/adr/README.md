@@ -23,3 +23,4 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0017](0017-mqtt-blocks-refinements.md) | MQTT blocks refinements | Accepted |
 | [0018](0018-mqtt-serving-transport.md) | MQTT serving transport | Accepted |
 | [0019](0019-shared-serve-command-in-mallops-edge.md) | Shared `serve` command in `mallops-edge` | Accepted |
+| [0020](0020-package-signing.md) | Package signing | Accepted |

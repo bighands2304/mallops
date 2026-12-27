@@ -87,6 +87,7 @@ and, for Docker, `<name>.pipeline.yaml`. It belongs to this machine: add it to `
 ## Limits
 
 - HTTP only: the deploy blocks always start `--transport http`, even with `serve.transport: grpc` or `mqtt` (gRPC deploy in v0.3).
+- The deploy blocks do not require [signed packages](package.md#signing): to require them, start `mallops serve` yourself.
 - `std/deploy.docker` mounts the local store read-only into the container, so it needs `store: { kind: local }`.
 - [`mallops gc`](cli.md#mallops-gc) keeps the packages deployed from this pipeline folder only. Packages deployed from
   other machines or folders on a shared store are not protected: register them in the [model registry](models.md).

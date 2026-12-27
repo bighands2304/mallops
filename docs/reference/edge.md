@@ -62,6 +62,22 @@ mallops-edge -f edge.yaml serve <PACKAGE_ID>
 mallops-edge -f edge.yaml serve model:churn@production
 ```
 
+## Signed packages
+
+To run only packages you [signed](package.md#signing) on the build machine, copy the public key file to the device and
+pass it to `serve`:
+
+```bash
+mallops-edge -f edge.yaml serve --require-signature signing.pub.pem
+```
+
+| Flag | Meaning |
+|---|---|
+| `--require-signature FILE` | load only packages signed by one of the public keys in `FILE` |
+
+The signatures must reach the device too. Copying the whole store directory is enough; if you copy only parts, include
+`signatures/<id>/` from the store metadata (`.mallops/meta/signatures/<id>/`).
+
 ## HTTP
 
 ```bash

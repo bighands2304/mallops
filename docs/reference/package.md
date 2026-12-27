@@ -69,4 +69,54 @@ let model = predictor.load(pkg.model(), &pkg.model_dir()).await?;
 It does **not** decide whether a code-executing flavor may be loaded: that is the caller's choice, through
 `PredictorRegistry::get` (see [predictors](predictor.md)).
 
-Not available yet: recording Python dependencies in the package, building an OCI image (planned for v0.5), signing (planned for v0.3).
+Not available yet: recording Python dependencies in the package, building an OCI image (planned for v0.5).
+
+`Package::load` does not check signatures: `serve` does, when asked to (see [Signing](#signing)).
+
+## Signing
+
+<!-- md:since 0.3.0 -->
+
+Sign a package, then tell the server to accept only signed ones:
+
+```bash
+# once: create a key pair
+openssl genpkey -algorithm ed25519 -out signing.pem
+openssl pkey -in signing.pem -pubout -out signing.pub.pem
+
+# after each training
+mallops run
+MALLOPS_SECRET_SIGNING_KEY="$(cat signing.pem)" mallops sign --key-secret SIGNING_KEY
+
+# on the server
+mallops serve --require-signature signing.pub.pem
+```
+
+!!! note "macOS"
+    `/usr/bin/openssl` is LibreSSL and may not support ed25519. Use OpenSSL, for example
+    `$(brew --prefix openssl)/bin/openssl` from Homebrew.
+
+Keep `signing.pem` secret; the server only needs `signing.pub.pem`.
+
+| Command or flag | Meaning |
+|---|---|
+| `mallops sign [PACKAGE] --key-secret NAME` | sign a package with the private key (PEM, PKCS#8) in `MALLOPS_SECRET_NAME`. `PACKAGE` is chosen as for [`mallops serve`](serve.md): nothing, `model:<name>@<version\|stage>` or an id |
+| `--require-signature FILE` | on [`mallops serve`](serve.md) and [`mallops-edge serve`](edge.md): load only packages signed by one of the public keys in `FILE` |
+
+- `mallops sign` checks that the package is intact and prints what it signs: the reference, the id and the flavor.
+  Only packages can be signed.
+- **Sign right after `mallops run`**, before you copy or share the store: signing vouches for what is in the store
+  at that moment.
+- `FILE` holds one or more ed25519 public keys (`PUBLIC KEY` sections). An empty file, another kind of key or another
+  kind of section stops the server at startup.
+- The signature is checked before the package is loaded, also on reload.
+- Signatures are kept in the store, in `signatures/<id>/` of its metadata. Copy them with the package.
+
+### Rotate keys
+
+1. Create the new key pair and add the new public key to `FILE` (`cat new.pub.pem >> signing.pub.pem`). Restart the
+   server: a package signed by either key is accepted.
+2. Sign the packages you still serve with the new key.
+3. Remove the old public key from `FILE` and restart the server.
+
+What a signature does not protect against: see [Security](../security.md#signed-packages).

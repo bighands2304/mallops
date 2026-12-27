@@ -4,7 +4,8 @@ since: 0.2.0
 
 # Artifact stores
 
-The artifact store holds everything a pipeline produces: artifacts, the cache, run records, the model registry.
+The artifact store holds everything a pipeline produces: artifacts, the cache, run records, the model registry, and
+[package signatures](package.md#signing) <!-- md:since 0.3.0 -->.
 Choose it with `store:` in [`mallops.yaml`](../guides/pipeline-yaml.md).
 
 | `kind` | `path` | |
@@ -51,6 +52,7 @@ deployment of this pipeline folder.
   while `mallops api --triggers` is active.
 - Recent artifacts (`--grace`, default 1 hour) are never deleted.
 - Deleted runs still appear in `mallops runs`, without their artifacts.
+- The signatures of deleted artifacts are removed too <!-- md:since 0.3.0 -->.
 - On `local`, `--delete` also cleans up leftovers of interrupted writes. On `object`, such leftovers are not removed:
   use the bucket's lifecycle rules.
 

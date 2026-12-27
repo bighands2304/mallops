@@ -453,7 +453,7 @@ impl PipelineConfig {
             let err = |e| ctx("serve.mqtt".into(), e);
             let mut value =
                 yaml_serde::to_value(&*mqtt).map_err(|e| err(Error::Config(e.to_string())))?;
-            interpolate_mqtt_value(&mut value, env).map_err(&err)?;
+            interpolate_mqtt_value(&mut value, env).map_err(err)?;
             *mqtt = yaml_serde::from_value(value).map_err(|e| err(Error::Config(e.to_string())))?;
         }
         Ok(())

@@ -12,7 +12,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use crate::Error;
+use crate::store::payload;
+use crate::{Error, PayloadSource, StoreError};
 
 /// Domain-separation context string for canonical [`ArtifactId`] v1 hashing.
 const ARTIFACT_ID_V1_CONTEXT: &str = "mallops artifact v1";
@@ -331,6 +332,32 @@ impl ArtifactId {
             .map(|(path, content)| PayloadFile::from_bytes(path, content))
             .collect();
         Self::compute(manifest, &entries)
+    }
+
+    /// Computes the canonical `ArtifactId` v1 digest from a [`Manifest`] and the payload files
+    /// under `dir`, for example a copy materialized by
+    /// [`ArtifactStore::fetch`](crate::ArtifactStore::fetch). Files are hashed in streaming, never
+    /// loaded whole in memory; empty directories do not count.
+    ///
+    /// Blocking: call it from `tokio::task::spawn_blocking` in async code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Error::UnsupportedSchemaVersion`] as [`compute`](Self::compute) does,
+    /// [`Error::InvalidPath`] if a file name is not a valid [`RelPath`] or paths collide, or
+    /// [`Error::Store`] if `dir` is not a directory, contains symlinks or special files, or
+    /// cannot be read.
+    pub fn compute_from_dir(manifest: &Manifest, dir: &Path) -> Result<Self, Error> {
+        manifest.check_schema()?;
+        let files = payload::collect(PayloadSource::Dir(dir))?
+            .into_iter()
+            .map(|(path, entry)| {
+                let (len, digest) =
+                    payload::hash_file(entry.open_verified()?).map_err(StoreError::from)?;
+                Ok(PayloadFile::new(path, len, digest))
+            })
+            .collect::<Result<Vec<_>, Error>>()?;
+        Self::compute(manifest, &files)
     }
 }
 
@@ -1501,5 +1528,34 @@ mod tests {
         assert!(serde_json::to_value(schemars::schema_for!(ArtifactId)).is_ok());
         assert!(serde_json::to_value(schemars::schema_for!(Digest)).is_ok());
         assert!(serde_json::to_value(schemars::schema_for!(RelPath)).is_ok());
+    }
+
+    #[test]
+    fn compute_from_dir_matches_compute_from_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("model/empty")).unwrap();
+        // Longer than one hashing buffer.
+        let big = vec![7u8; 200_000];
+        std::fs::write(dir.path().join("model/weights.bin"), &big).unwrap();
+        std::fs::write(dir.path().join("config.json"), b"{}").unwrap();
+
+        let manifest = golden_manifest();
+        let expected = ArtifactId::compute_from_bytes(
+            &manifest,
+            [
+                (RelPath::parse("model/weights.bin").unwrap(), &big[..]),
+                (RelPath::parse("config.json").unwrap(), b"{}"),
+            ],
+        )
+        .unwrap();
+        let id = ArtifactId::compute_from_dir(&manifest, dir.path()).unwrap();
+        assert_eq!(id, expected);
+
+        std::fs::write(dir.path().join("config.json"), b"[]").unwrap();
+        let changed = ArtifactId::compute_from_dir(&manifest, dir.path()).unwrap();
+        assert_ne!(changed, expected);
+
+        let err = ArtifactId::compute_from_dir(&manifest, &dir.path().join("absent")).unwrap_err();
+        assert!(matches!(err, Error::Store(_)), "{err:?}");
     }
 }

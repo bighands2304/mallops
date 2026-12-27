@@ -478,18 +478,13 @@ fn ensure_regular(file: &File, path: &Path) -> Result<(), Error> {
 }
 
 fn hash_file_streaming(path: &Path) -> Result<(u64, Digest), io::Error> {
-    let mut reader = File::open(path)?;
-    if !reader.metadata()?.is_file() {
+    let file = File::open(path)?;
+    if !file.metadata()?.is_file() {
         return Err(io::Error::other(
             "stored payload entry is not a regular file",
         ));
     }
-    let mut hasher = blake3::Hasher::new();
-    hasher.update_reader(&mut reader)?;
-    Ok((
-        hasher.count(),
-        Digest::from_bytes(*hasher.finalize().as_bytes()),
-    ))
+    payload::hash_file(file)
 }
 
 fn get_sync(root: &Path, id: ArtifactId) -> Result<Option<Artifact>, Error> {

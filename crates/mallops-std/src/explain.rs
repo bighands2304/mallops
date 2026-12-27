@@ -1,5 +1,14 @@
-//! `std/explain.permutation`: permutation feature importance of a model on a held-out `features`
-//! artifact (FR-EVL-4).
+//! Permutation feature importance (FR-EVL-4), in two blocks with the same `with:`:
+//!
+//! - `std/explain.permutation`: a `model` on a held-out `features` artifact; the columns are the
+//!   model's inputs.
+//! - `std/explain.package`: a `package` on a raw `dataset`; the columns are the raw ones (the
+//!   inputs of the bundled transform, which is replayed after every shuffle), so importance is
+//!   reported per original feature. The data must be held out from training; `filter` steps are
+//!   not replayed. The target is never shuffled: its `lag`/`window`/`diff` columns stay fixed. The
+//!   `order_by`/`group_by` columns of a transform with `group_by` are not explained unless named
+//!   in `with.groups` or `with.features` (shuffling one alone duplicates series keys); they are
+//!   listed in the `excluded` metadata.
 //!
 //! The unit of importance is a group of `with.groups` or an input column outside every group.
 //! Baseline = one `predict_batch` on the test set. For every unit and repeat the rows of its
@@ -8,14 +17,16 @@
 //! again and the importance is the degradation of `metric` against the baseline. The output is a
 //! flat `metrics` artifact: `baseline`, `<unit>.importance_mean`, `<unit>.importance_std`.
 //!
-//! Cost: `(1 + U * R)` `predict_batch` calls (`U` units, `R` repeats). Columns are the model's
-//! inputs: without a group, a one-hot encoded feature is split across its columns.
+//! Cost: `(1 + U * R)` `predict_batch` calls (`U` units, `R` repeats). Without a group, a one-hot
+//! encoded feature of a `features` artifact is split across its columns.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use arrow_array::{RecordBatch, UInt32Array};
+use arrow_select::take::take;
 use mallops_core::{
     ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, Context, DraftPayload, Error, Inputs,
     Manifest, OutputDraft, OutputDrafts, Port, Stage,
@@ -23,17 +34,23 @@ use mallops_core::{
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::evaluate::{Task, Truth, load_test_set, resolve_target, score};
+use crate::evaluate::{Task, Truth, load_test_set, load_truth, resolve_target, score};
 use crate::has_secret_ref;
-use crate::ingest::{DATA_FILE, blocking, parse_config};
+use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
 use crate::metrics::{CLASSIFICATION_METRICS, LOWER_IS_BETTER, Label, REGRESSION_METRICS};
+use crate::package::Package;
 use crate::predictor::{
     LoadedPredictor, PredictInput, PredictorRegistry, parse_outputs, resolve_for_block,
 };
+#[cfg(feature = "preprocess-tabular")]
+use crate::preprocess::transform::{FittedStep, FittedTransform};
 use crate::rng::SplitMix64;
+use crate::rows::{feature_names, feature_rows};
 
 const MODEL: &str = "model";
 const TEST: &str = "test";
+const PACKAGE: &str = "package";
+const DATA: &str = "data";
 const EXPLANATION: &str = "explanation";
 const EXPLANATION_FILE: &str = "metrics.json";
 const MAX_REPEATS: usize = 100;
@@ -439,12 +456,243 @@ impl Block for ExplainPermutation {
     }
 }
 
+/// The `std/explain.package` block.
+pub(crate) struct ExplainPackage {
+    spec: BlockSpec,
+    predictors: Arc<PredictorRegistry>,
+}
+
+impl ExplainPackage {
+    /// Creates `std/explain.package`.
+    ///
+    /// Note: bump `BlockSpec.version` when the shuffling or the importance definition changes.
+    pub(crate) fn new(predictors: Arc<PredictorRegistry>) -> Self {
+        let spec = BlockSpec::new("std/explain.package", "0.1.0", Stage::Evaluate)
+            .with_input(Port::new(PACKAGE, ArtifactKind::Package).with_format("dir"))
+            .with_input(Port::new(DATA, ArtifactKind::Dataset).with_format("parquet"))
+            .with_output(Port::new(EXPLANATION, ArtifactKind::Metrics).with_format("json"));
+        #[cfg(feature = "schema")]
+        let spec = spec.with_config_schema(crate::schema_of::<RawConfig>());
+        Self { spec, predictors }
+    }
+}
+
+/// Turns raw rows into what the packaged model reads.
+struct Features {
+    model: Manifest,
+    target: String,
+    #[cfg(feature = "preprocess-tabular")]
+    transform: Option<FittedTransform>,
+}
+
+impl Features {
+    fn inputs(&self, batch: &RecordBatch) -> Result<Vec<PredictInput>, Error> {
+        let rows = feature_rows(
+            batch,
+            &self.model,
+            &self.target,
+            #[cfg(feature = "preprocess-tabular")]
+            self.transform.as_ref(),
+        )?;
+        Ok(rows
+            .into_iter()
+            .map(|mut row| {
+                // Even if the model's `io_schema` declares it.
+                if let Some(o) = row.as_object_mut() {
+                    o.remove(&self.target);
+                }
+                PredictInput::Json(row)
+            })
+            .collect())
+    }
+
+    /// The raw columns that can be shuffled: the transform's inputs, else the model's.
+    fn columns(&self, batch: &RecordBatch) -> Result<Vec<String>, Error> {
+        #[cfg(feature = "preprocess-tabular")]
+        let mut columns = match &self.transform {
+            Some(t) => t.input.iter().map(|c| c.name.clone()).collect(),
+            None => feature_names(&self.model, batch, &self.target)?,
+        };
+        #[cfg(not(feature = "preprocess-tabular"))]
+        let mut columns = feature_names(&self.model, batch, &self.target)?;
+        columns.retain(|c| *c != self.target);
+        Ok(columns)
+    }
+
+    /// The `order_by` / `group_by` columns of the series steps of a panel (with `group_by`).
+    fn series_keys(&self) -> BTreeSet<&str> {
+        #[allow(unused_mut)] // no series steps without `preprocess-tabular`
+        let mut keys = BTreeSet::new();
+        #[cfg(feature = "preprocess-tabular")]
+        for step in self.transform.iter().flat_map(|t| &t.steps) {
+            let (order_by, group_by) = match step {
+                FittedStep::Lag(s) => (&s.order_by, &s.group_by),
+                FittedStep::Window(s) => (&s.order_by, &s.group_by),
+                FittedStep::Diff(s) => (&s.order_by, &s.group_by),
+                _ => continue,
+            };
+            if let Some(group_by) = group_by {
+                keys.extend(group_by.iter().chain([order_by]).map(String::as_str));
+            }
+        }
+        keys
+    }
+}
+
+/// `batch` with the rows of `columns` reordered together: row `i` takes the values of `perm[i]`.
+fn shuffled(batch: &RecordBatch, columns: &[String], perm: &[usize]) -> Result<RecordBatch, Error> {
+    let err = |e: arrow_schema::ArrowError| Error::Runtime(format!("cannot shuffle: {e}"));
+    let indices = perm
+        .iter()
+        .map(|&i| u32::try_from(i))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| Error::Runtime("too many rows to shuffle".into()))?;
+    let indices = UInt32Array::from(indices);
+    let mut arrays = batch.columns().to_vec();
+    for c in columns {
+        let i = batch.schema().index_of(c).map_err(err)?;
+        arrays[i] = take(batch.column(i), &indices, None).map_err(err)?;
+    }
+    RecordBatch::try_new(batch.schema(), arrays).map_err(err)
+}
+
+impl Block for ExplainPackage {
+    fn spec(&self) -> &BlockSpec {
+        &self.spec
+    }
+
+    fn validate_config(&self, config: &Value) -> Result<(), Error> {
+        Config::parse(&self.spec.id, config).map(|_| ())
+    }
+
+    fn run<'a>(
+        &'a self,
+        ctx: &'a Context,
+        inputs: Inputs,
+    ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+        Box::pin(async move {
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let cfg = Config::parse(&self.spec.id, ctx.config())?;
+            let package = inputs.get(PACKAGE)?;
+            let data = inputs.get(DATA)?;
+            let predictor = resolve_for_block(&self.predictors, package)?;
+
+            let data_dir = ctx
+                .store()
+                .fetch(&data.id(), &ctx.workdir().join(DATA))
+                .await?;
+            if ctx.cancel().is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let (file, cancel) = (data_dir.join(DATA_FILE), ctx.cancel().clone());
+            let batch = blocking(move || read_parquet_batch(&file, &cancel)).await?;
+            if batch.num_rows() == 0 {
+                return Err(Error::Runtime("the input data has no rows".into()));
+            }
+
+            let pkg = Package::load(
+                ctx.store().as_ref(),
+                &package.id(),
+                &ctx.workdir().join(PACKAGE),
+            )
+            .await?;
+            let model = pkg.model().manifest().clone();
+            #[cfg(feature = "preprocess-tabular")]
+            let transform = pkg
+                .transform()
+                .map(|(_, d)| FittedTransform::from_dir(&d))
+                .transpose()?;
+            #[cfg(not(feature = "preprocess-tabular"))]
+            pkg.ensure_no_transform(&package.id())?;
+
+            // The transform's target wins; without one, the model's metadata or `with.target`.
+            let with_target = cfg.raw.target.as_deref();
+            #[cfg(feature = "preprocess-tabular")]
+            let fitted_target = transform.as_ref().map(|t| t.target().to_owned());
+            #[cfg(not(feature = "preprocess-tabular"))]
+            let fitted_target: Option<String> = None;
+            let target = match fitted_target {
+                Some(t) => {
+                    if let Some(w) = with_target.filter(|w| *w != t) {
+                        return Err(Error::Runtime(format!(
+                            "with.target `{w}` differs from the transform's target `{t}`"
+                        )));
+                    }
+                    t
+                }
+                None => crate::resolve_target(with_target, &model, "model")?,
+            };
+            let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
+
+            let features = Arc::new(Features {
+                model,
+                target: target.clone(),
+                #[cfg(feature = "preprocess-tabular")]
+                transform,
+            });
+            let task = cfg.task;
+            let (b, f) = (batch.clone(), Arc::clone(&features)); // cheap: columns are Arc-ed
+            let (truth, columns, baseline) = blocking(move || {
+                let truth = load_truth(task, &b, &f.target)?;
+                Ok((truth, f.columns(&b)?, f.inputs(&b)?))
+            })
+            .await?;
+
+            // Series keys are left out unless the config names them.
+            let keys = features.series_keys();
+            let (excluded, columns): (Vec<String>, Vec<String>) =
+                columns.into_iter().partition(|c| {
+                    keys.contains(c.as_str())
+                        && !cfg.raw.groups.iter().flatten().any(|(_, g)| g.contains(c))
+                        && !cfg.raw.features.iter().flatten().any(|f| f == c)
+                });
+            if columns.is_empty()
+                && !excluded.is_empty()
+                && cfg.raw.groups.as_ref().is_none_or(BTreeMap::is_empty)
+            {
+                return Err(Error::Config(format!(
+                    "nothing to explain: the only raw columns are the series keys {excluded:?}; shuffle them together with `groups: {{ series: [{}] }}`",
+                    excluded.join(", ")
+                )));
+            }
+            let units = units(&cfg.raw, &columns, &target)?;
+
+            let (mut manifest, path) = explain(
+                ctx,
+                &cfg,
+                loaded.as_ref(),
+                &truth,
+                &target,
+                baseline,
+                &units,
+                |columns: &[String], perm: &[usize]| {
+                    let (b, f) = (batch.clone(), Arc::clone(&features));
+                    let (columns, perm) = (columns.to_vec(), perm.to_vec());
+                    blocking(move || f.inputs(&shuffled(&b, &columns, &perm)?))
+                },
+            )
+            .await?;
+            if !excluded.is_empty() {
+                manifest = manifest.with_metadata_entry("excluded", json!(excluded));
+            }
+            Ok(BlockOutcome::Produced(OutputDrafts::new().with(
+                EXPLANATION,
+                OutputDraft::new(manifest, DraftPayload::File(path)),
+            )))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatch, RecordBatchIterator};
+    #[cfg(feature = "preprocess-tabular")]
+    use arrow_array::StringArray;
+    use arrow_array::{ArrayRef, Float64Array, Int64Array, RecordBatchIterator};
     use mallops_core::{
         Artifact, ArtifactStore, CancelSource, MemorySecretProvider, MemoryStore, PayloadSource,
         RunId,
@@ -452,7 +700,10 @@ mod tests {
 
     use super::*;
     use crate::ingest::write_parquet;
+    use crate::package::PackageBlock;
     use crate::predictor::Predictor;
+    #[cfg(feature = "preprocess-tabular")]
+    use crate::preprocess::PreprocessTabular;
 
     const FLAVOR: &str = "mock";
 
@@ -493,8 +744,13 @@ mod tests {
                 let PredictInput::Json(row) = input else {
                     return Err(Error::Runtime("json only".into()));
                 };
+                if row.get("y").is_some() {
+                    return Err(Error::Runtime("the target reached the predictor".into()));
+                }
                 let a = &row["a"];
-                let p = if let Some(g) = row["color_g"].as_i64() {
+                let p = if let Some(g) = row["color=g"].as_f64() {
+                    json!(10.0 * g + 20.0 * row["color=r"].as_f64().unwrap_or(0.0))
+                } else if let Some(g) = row["color_g"].as_i64() {
                     json!((10 * g + 20 * row["color_b"].as_i64().unwrap_or(0)) as f64)
                 } else if a.is_i64() {
                     json!(a.as_i64().unwrap_or(0) + row["c"].as_i64().unwrap_or(0))
@@ -857,6 +1113,391 @@ mod tests {
                 "{bad}"
             );
         }
+    }
+
+    /// Runs `block` directly and stores its outputs, by port.
+    async fn exec(
+        store: &Arc<MemoryStore>,
+        block: &dyn Block,
+        inputs: Inputs,
+        config: Value,
+        cancel: &CancelSource,
+        ports: &[&str],
+    ) -> Result<Vec<Artifact>, Error> {
+        let wd = tempfile::tempdir().unwrap();
+        let ctx = Context::new(
+            RunId::new(),
+            wd.path().to_path_buf(),
+            Arc::clone(store) as Arc<dyn ArtifactStore>,
+            config,
+            cancel.token(),
+            Arc::new(MemorySecretProvider::default()),
+        );
+        let BlockOutcome::Produced(d) = block.run(&ctx, inputs).await? else {
+            panic!("expected Produced");
+        };
+        let mut out = Vec::new();
+        for port in ports {
+            let draft = d.get(port).unwrap();
+            let source = match &draft.payload {
+                DraftPayload::File(p) => PayloadSource::File(p),
+                DraftPayload::Dir(p) => PayloadSource::Dir(p),
+                DraftPayload::Bytes(b) => PayloadSource::Bytes(b),
+                p => panic!("unexpected payload {p:?}"),
+            };
+            let id = store.put(draft.manifest.clone(), source).await.unwrap();
+            out.push(Artifact::new(id, draft.manifest.clone()));
+        }
+        Ok(out)
+    }
+
+    async fn put_parquet(store: &Arc<MemoryStore>, batch: &RecordBatch, m: Manifest) -> Artifact {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATA_FILE);
+        let iter = RecordBatchIterator::new([Ok(batch.clone())], batch.schema());
+        write_parquet(iter, &path, &path, &CancelSource::new().token()).unwrap();
+        let id = store
+            .put(m.clone(), PayloadSource::File(&path))
+            .await
+            .unwrap();
+        Artifact::new(id, m)
+    }
+
+    fn dataset() -> Manifest {
+        Manifest::new(ArtifactKind::Dataset, "parquet")
+    }
+
+    /// Packages a mock model (recording `target`, if any) with an optional transform, and returns
+    /// the inputs of `std/explain.package` on `data`.
+    async fn packaged(
+        store: &Arc<MemoryStore>,
+        data: &RecordBatch,
+        target: Option<&str>,
+        transform: Option<Artifact>,
+    ) -> Inputs {
+        let mut mm = Manifest::new(ArtifactKind::Model, "mock").with_flavor(FLAVOR);
+        if let Some(t) = target {
+            mm = mm.with_metadata_entry("target", json!(t));
+        }
+        let mid = store
+            .put(mm.clone(), PayloadSource::Bytes(b"m"))
+            .await
+            .unwrap();
+        let mut inputs = Inputs::new().with("model", Artifact::new(mid, mm));
+        if let Some(t) = transform {
+            inputs = inputs.with("preprocess", t);
+        }
+        let package = exec(
+            store,
+            &PackageBlock::new(),
+            inputs,
+            Value::Null,
+            &CancelSource::new(),
+            &[PACKAGE],
+        )
+        .await
+        .unwrap()
+        .remove(0);
+        Inputs::new()
+            .with(PACKAGE, package)
+            .with(DATA, put_parquet(store, data, dataset()).await)
+    }
+
+    async fn run_package(
+        store: &Arc<MemoryStore>,
+        inputs: Inputs,
+        config: Value,
+        mock: Mock,
+        cancel: &CancelSource,
+    ) -> Result<(Manifest, BTreeMap<String, f64>), Error> {
+        let mut r = PredictorRegistry::new();
+        r.register(Arc::new(mock)).unwrap();
+        let block = ExplainPackage::new(Arc::new(r));
+        let a = exec(store, &block, inputs, config, cancel, &[EXPLANATION])
+            .await?
+            .remove(0);
+        let dir = tempfile::tempdir().unwrap();
+        let out = store.fetch(&a.id(), &dir.path().join("o")).await.unwrap();
+        let file = if out.is_dir() {
+            std::fs::read_dir(&out)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path()
+        } else {
+            out
+        };
+        let values = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+        Ok((a.manifest().clone(), values))
+    }
+
+    async fn explain_data(
+        data: &RecordBatch,
+        target: Option<&str>,
+        config: Value,
+    ) -> Result<(Manifest, BTreeMap<String, f64>), Error> {
+        let store = Arc::new(MemoryStore::new());
+        let inputs = packaged(&store, data, target, None).await;
+        run_package(
+            &store,
+            inputs,
+            config,
+            Mock::default(),
+            &CancelSource::new(),
+        )
+        .await
+    }
+
+    #[tokio::test]
+    async fn package_without_transform_matches_permutation() {
+        let cfg = json!({"metric": "mae", "seed": 7, "n_repeats": 3});
+        let (_, want, _) = run(&reg_batch(), cfg.clone()).await.unwrap();
+        let (man, m) = explain_data(&reg_batch(), Some("y"), cfg.clone())
+            .await
+            .unwrap();
+        assert_eq!(m, want);
+        assert_eq!(man.metadata["target"], "y");
+        assert_eq!(man.metadata["ranking"], json!(["a", "b"]));
+        assert!(!man.metadata.contains_key("excluded"));
+        // The target is only in `with.target`: it still does not reach the model.
+        let mut with_target = cfg;
+        with_target["target"] = json!("y");
+        let (_, m) = explain_data(&reg_batch(), None, with_target).await.unwrap();
+        assert_eq!(m, want);
+
+        let e = explain_data(
+            &reg_batch(),
+            Some("y"),
+            json!({"metric": "mae", "target": "b"}),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("differs"), "{e}");
+    }
+
+    #[tokio::test]
+    async fn package_cancellation_stops_before_the_next_predict_batch() {
+        let store = Arc::new(MemoryStore::new());
+        let inputs = packaged(&store, &reg_batch(), Some("y"), None).await;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(CancelSource::new());
+        let mock = Mock {
+            calls: Arc::clone(&calls),
+            cancel: Some(Arc::clone(&cancel)),
+        };
+        let e = run_package(&store, inputs, json!({"metric": "mae"}), mock, &cancel)
+            .await
+            .unwrap_err();
+        assert!(matches!(e, Error::Cancelled), "{e:?}");
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[cfg(not(feature = "preprocess-tabular"))]
+    #[tokio::test]
+    async fn package_with_transform_needs_preprocess_tabular() {
+        let store = Arc::new(MemoryStore::new());
+        let tm = Manifest::new(ArtifactKind::Transform, "json");
+        let id = store
+            .put(tm.clone(), PayloadSource::Bytes(b"{}"))
+            .await
+            .unwrap();
+        let t = Artifact::new(id, tm);
+        let inputs = packaged(&store, &reg_batch(), Some("y"), Some(t)).await;
+        let cfg = json!({"metric": "mae"});
+        let e = run_package(&store, inputs, cfg, Mock::default(), &CancelSource::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, Error::Config(m) if m.contains("preprocess-tabular")),
+            "{e:?}"
+        );
+    }
+
+    /// Fits `std/preprocess.tabular` on `raw`; returns the `test` features and the transform.
+    #[cfg(feature = "preprocess-tabular")]
+    async fn preprocess(
+        store: &Arc<MemoryStore>,
+        raw: &RecordBatch,
+        steps: Value,
+    ) -> (Artifact, Artifact) {
+        let input = put_parquet(store, raw, dataset()).await;
+        let mut out = exec(
+            store,
+            &PreprocessTabular::new(),
+            Inputs::new().with(DATA, input),
+            json!({"target": "y", "steps": steps}),
+            &CancelSource::new(),
+            &["test", "transform"],
+        )
+        .await
+        .unwrap();
+        let transform = out.remove(1);
+        (out.remove(0), transform)
+    }
+
+    #[cfg(feature = "preprocess-tabular")]
+    #[tokio::test]
+    async fn package_reports_raw_columns_like_groups_on_features() {
+        let colors = ["r", "g", "b"];
+        let raw = RecordBatch::try_from_iter([
+            (
+                "color",
+                Arc::new(StringArray::from_iter_values(
+                    (0..48).map(|i| colors[i % 3]),
+                )) as ArrayRef,
+            ),
+            ("noise", Arc::new(Int64Array::from_iter_values(0..48)) as _),
+            (
+                "y",
+                Arc::new(Float64Array::from_iter_values(
+                    (0..48).map(|i| [20.0, 10.0, 0.0][i % 3]),
+                )) as _,
+            ),
+        ])
+        .unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let steps = json!([
+            {"split": {"test": 0.5, "seed": 1}},
+            {"encode": {"method": "one_hot"}},
+        ]);
+        let (_, transform) = preprocess(&store, &raw, steps).await;
+
+        // The same rows, raw for the package and transformed for the features.
+        let dir = tempfile::tempdir().unwrap();
+        let t = store
+            .fetch(&transform.id(), &dir.path().join("t"))
+            .await
+            .unwrap();
+        let t = if t.is_dir() {
+            t
+        } else {
+            dir.path().to_path_buf()
+        };
+        let fitted = FittedTransform::from_dir(&t).unwrap();
+        let features = put_parquet(
+            &store,
+            &fitted.apply_batch(&raw).unwrap(),
+            Manifest::new(ArtifactKind::Features, "parquet")
+                .with_metadata_entry("target", json!("y")),
+        )
+        .await;
+        let cfg = json!({"metric": "rmse", "n_repeats": 3});
+        let inputs = packaged(&store, &raw, None, Some(transform)).await;
+        let model = stage(&store, &reg_batch())
+            .await
+            .get(MODEL)
+            .unwrap()
+            .clone();
+        let (man, m) = run_package(
+            &store,
+            inputs.clone(),
+            cfg.clone(),
+            Mock::default(),
+            &CancelSource::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(man.metadata["ranking"], json!(["color", "noise"]));
+
+        let mut grouped = cfg.clone();
+        grouped["groups"] = json!({"color": ["color=b", "color=g", "color=r"]});
+        let want = exec(
+            &store,
+            &block(),
+            Inputs::new().with(MODEL, model).with(TEST, features),
+            grouped,
+            &CancelSource::new(),
+            &[EXPLANATION],
+        )
+        .await
+        .unwrap()
+        .remove(0);
+        let out = store
+            .fetch(&want.id(), &dir.path().join("w"))
+            .await
+            .unwrap();
+        let out = if out.is_dir() {
+            std::fs::read_dir(&out)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path()
+        } else {
+            out
+        };
+        let want: BTreeMap<String, f64> =
+            serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+        assert_eq!(
+            m.keys().collect::<Vec<_>>(),
+            want.keys().collect::<Vec<_>>()
+        );
+        for (k, v) in &want {
+            assert!((m[k] - v).abs() < 1e-12, "{k}: {m:?} vs {want:?}");
+        }
+
+        let mut bad = cfg;
+        bad["target"] = json!("noise");
+        let e = run_package(&store, inputs, bad, Mock::default(), &CancelSource::new())
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("differs"), "{e}");
+    }
+
+    #[cfg(feature = "preprocess-tabular")]
+    #[tokio::test]
+    async fn package_panel_leaves_series_keys_out() {
+        // Two stations over 12 days; the model reads `a` only.
+        let col = |f: fn(i64) -> i64| -> ArrayRef {
+            Arc::new(Int64Array::from_iter_values((0..24).map(f)))
+        };
+        let num = |f: fn(u32) -> f64| -> ArrayRef {
+            Arc::new(Float64Array::from_iter_values((0..24).map(f)))
+        };
+        let raw = RecordBatch::try_from_iter([
+            ("station", col(|i| i % 2)),
+            ("day", col(|i| i / 2)),
+            ("a", num(f64::from)),
+            ("y", num(|i| 3.0 * f64::from(i))),
+        ])
+        .unwrap();
+        let steps = json!([
+            {"lag": {"column": "y", "lags": [1], "order_by": "day", "group_by": ["station"]}},
+            {"split": {"test": 0.25, "by": "day"}},
+        ]);
+        let run = async |raw: &RecordBatch, config: Value| {
+            let store = Arc::new(MemoryStore::new());
+            let (_, t) = preprocess(&store, raw, steps.clone()).await;
+            let inputs = packaged(&store, raw, None, Some(t)).await;
+            run_package(
+                &store,
+                inputs,
+                config,
+                Mock::default(),
+                &CancelSource::new(),
+            )
+            .await
+        };
+
+        let (man, _) = run(&raw, json!({"metric": "rmse"})).await.unwrap();
+        assert_eq!(man.metadata["ranking"], json!(["a"]));
+        assert_eq!(man.metadata["excluded"], json!(["station", "day"]));
+
+        let cfg = json!({"metric": "rmse", "groups": {"series": ["station", "day"]}});
+        let (man, m) = run(&raw, cfg).await.unwrap();
+        assert_eq!(man.metadata["ranking"], json!(["a", "series"]));
+        assert!(m["series.importance_mean"].abs() < 1e-12, "{m:?}");
+        assert!(!man.metadata.contains_key("excluded"));
+
+        let only_keys = raw.project(&[0, 1, 3]).unwrap();
+        let e = run(&only_keys, json!({"metric": "rmse"}))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, Error::Config(m) if m.contains("groups: { series: [station, day] }")),
+            "{e:?}"
+        );
     }
 
     #[test]

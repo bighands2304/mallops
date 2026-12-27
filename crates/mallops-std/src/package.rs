@@ -236,7 +236,7 @@ impl Package {
     /// Rejects a package that bundles a transform when built without `preprocess-tabular`.
     #[cfg(all(
         not(feature = "preprocess-tabular"),
-        any(feature = "predict-batch", feature = "serve-http")
+        any(feature = "explain", feature = "predict-batch", feature = "serve-http")
     ))]
     pub(crate) fn ensure_no_transform(&self, id: &ArtifactId) -> Result<(), Error> {
         if self.transform().is_some() {

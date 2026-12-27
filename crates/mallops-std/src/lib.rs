@@ -340,9 +340,14 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
         ))))?;
     }
     #[cfg(feature = "explain")]
-    registry.register(Arc::new(explain::ExplainPermutation::new(Arc::clone(
-        &predictors,
-    ))))?;
+    {
+        registry.register(Arc::new(explain::ExplainPermutation::new(Arc::clone(
+            &predictors,
+        ))))?;
+        registry.register(Arc::new(explain::ExplainPackage::new(Arc::clone(
+            &predictors,
+        ))))?;
+    }
     #[cfg(feature = "predict-batch")]
     registry.register(Arc::new(predict_batch::PredictBatch::new(Arc::clone(
         &predictors,
@@ -482,6 +487,7 @@ mod tests {
         let package: BlockRef = "std/package".parse().unwrap();
         let validate: BlockRef = "std/validate.tabular".parse().unwrap();
         let explain: BlockRef = "std/explain.permutation".parse().unwrap();
+        let explain_package: BlockRef = "std/explain.package".parse().unwrap();
         let drift: BlockRef = "std/monitor.drift".parse().unwrap();
         let profile: BlockRef = "std/monitor.profile".parse().unwrap();
         let predict_batch: BlockRef = "std/predict.batch".parse().unwrap();
@@ -508,6 +514,10 @@ mod tests {
         assert_eq!(registry.contains(&eval_reg), cfg!(feature = "evaluate"));
         assert_eq!(registry.contains(&eval_cluster), cfg!(feature = "evaluate"));
         assert_eq!(registry.contains(&explain), cfg!(feature = "explain"));
+        assert_eq!(
+            registry.contains(&explain_package),
+            cfg!(feature = "explain")
+        );
         assert_eq!(registry.contains(&package), cfg!(feature = "package"));
         assert_eq!(registry.contains(&validate), cfg!(feature = "validate"));
         assert_eq!(registry.contains(&drift), cfg!(feature = "monitor-drift"));

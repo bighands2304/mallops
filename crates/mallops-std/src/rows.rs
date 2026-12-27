@@ -4,7 +4,10 @@ use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, RecordBatch, St
 use mallops_core::{Error, Manifest};
 use serde_json::Value;
 
-#[cfg(all(feature = "predict-batch", feature = "preprocess-tabular"))]
+#[cfg(all(
+    any(feature = "explain", feature = "predict-batch"),
+    feature = "preprocess-tabular"
+))]
 use crate::preprocess::transform::FittedTransform;
 
 /// A typed view over one Arrow column.
@@ -73,7 +76,7 @@ pub(crate) fn feature_names(
 
 /// JSON rows for the predictor: through the transform when there is one, else the raw columns
 /// minus `target`, which is not a feature.
-#[cfg(feature = "predict-batch")]
+#[cfg(any(feature = "explain", feature = "predict-batch"))]
 pub(crate) fn feature_rows(
     batch: &RecordBatch,
     model: &Manifest,

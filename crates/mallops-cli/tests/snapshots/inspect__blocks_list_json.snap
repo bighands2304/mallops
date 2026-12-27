@@ -503,6 +503,107 @@ expression: "String::from_utf8(out.stdout).unwrap()"
     }
   },
   {
+    "id": "std/explain.package",
+    "version": "0.1.0",
+    "stage": "evaluate",
+    "inputs": [
+      {
+        "name": "package",
+        "kind": "package",
+        "required": true
+      },
+      {
+        "name": "data",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "outputs": [
+      {
+        "name": "explanation",
+        "kind": "metrics",
+        "required": true
+      }
+    ],
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "properties": {
+        "features": {
+          "description": "Units to explain (group names or ungrouped columns), without duplicates; defaults to all.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "groups": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "description": "Named groups of input columns, shuffled together and scored as one unit. A column belongs\nto at most one group.",
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "metric": {
+          "description": "Metric whose loss measures the importance of a feature. It also tells the task:\n`rmse`, `mae` and `r2` for regression, the others for classification.",
+          "enum": [
+            "accuracy",
+            "precision",
+            "recall",
+            "f1",
+            "roc_auc",
+            "rmse",
+            "mae",
+            "r2"
+          ],
+          "type": "string"
+        },
+        "n_repeats": {
+          "default": 5,
+          "description": "Shuffles per unit (`1` to `100`, default `5`).",
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "positive": {
+          "description": "Positive class of a binary classification; defaults to the greater class.",
+          "type": [
+            "integer",
+            "boolean",
+            "string",
+            "null"
+          ]
+        },
+        "seed": {
+          "default": 0,
+          "description": "Seed of the shuffles (default `0`).",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "target": {
+          "description": "Column with the true values; defaults to the target declared by the test set.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "metric"
+      ],
+      "type": "object"
+    }
+  },
+  {
     "id": "std/explain.permutation",
     "version": "0.2.0",
     "stage": "evaluate",

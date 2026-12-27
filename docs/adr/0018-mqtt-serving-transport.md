@@ -22,7 +22,7 @@ Implementing `mallops serve --transport mqtt` ([#37](https://github.com/bighands
 - The server subscribes to `request_topic` at QoS 1 with `RetainForwardRule::OnNewSubscribe` only once the initial package is loaded (`Shared.loaded`), and re-subscribes after every reconnect. A rejected `SUBACK` is fatal.
 
 ### D3 — Packet and concurrency limits
-- `receive_maximum` is set to `min(max_concurrency, 65535)`. Because `rumqttd` ignores `receive_maximum` and can deliver up to 100 in-flight packets, the server also bounds in-flight requests on its own side.
+- `receive_maximum` is set to `min(max_concurrency, 65535)`. Because `rumqttd` ignores `receive_maximum` and can deliver up to 100 in-flight packets, the server also enforces an in-flight limit of `max(max_concurrency, 128)`: at the limit only incoming QoS 0 requests are dropped (with power-of-two rate-limited `WARN` logs); QoS 1 requests remain bounded by `receive_maximum`.
 - Incoming `max_packet_size` is advertised as `max_body_bytes + 64 KiB` (capped to `u32`): conformant brokers drop larger packets before delivery. A payload larger than `max_body_bytes` that still fits within the packet limit returns error status `413`.
 
 ### D4 — Ordered acknowledgements and reconnect generations
@@ -33,7 +33,8 @@ Implementing `mallops serve --transport mqtt` ([#37](https://github.com/bighands
 ### D5 — Broker packet limits and topic errors
 - The broker's `max_packet_size` is read from every `CONNACK` and checked against the encoded packet size before publishing; without this check, `rumqttc-v5-next` would drop the connection and reconnect in a loop. An oversized response sends a small `500` error on `error_topic` and then acknowledges the request.
 - A broker rejection (`PUBACK` error reason) on a configured `response_topic` or `error_topic` is fatal: `run_mqtt` returns an error and the request stays unacknowledged.
-- A requester-chosen `response_topic` (when `serve.mqtt.response_topic` is omitted) that is missing, invalid (empty, wildcards, NUL), rejected by the broker, or matches `request_topic` is routed to `error_topic`.
+- Rendered `response_topic` templates and requester-chosen `response_topic` values (when `serve.mqtt.response_topic` is omitted) are validated as non-empty publish topics of at most 65 535 bytes with no wildcards or NUL. A missing, invalid, broker-rejected, or self-matching requester `response_topic` (or an invalid rendered `response_topic`) is routed to `error_topic`.
+- When no valid or small-enough error topic/payload exists (invalid rendered `error_topic`, or an error response that still exceeds the broker's `max_packet_size` even without properties), the server logs a `WARN` without the topic, counts the error in metrics, acknowledges the request, and continues.
 - `NoMatchingSubscribers` on `PUBACK` is treated as success.
 
 ### D6 — Startup topic and config validation
@@ -47,7 +48,7 @@ Implementing `mallops serve --transport mqtt` ([#37](https://github.com/bighands
 ### D7 — Reconnection and graceful shutdown
 - Failure on the initial broker connection is fatal.
 - After the first connection, drops trigger reconnection with growing delay (capped at 30 s, reset on `CONNACK`), cancelling tasks still waiting for a concurrency permit on each drop.
-- Five consecutive drops without any `PUBACK` in between while work was in flight is fatal.
+- Five consecutive drops without progress in between (an incoming broker `PUBACK` for a response/error, or an outgoing `PUBACK` completing a request) while work was in flight is fatal.
 - On shutdown, no new requests are accepted (they remain unacknowledged on the broker); running requests finish up to the drain limit (30 s), publish their responses, send their `PUBACK`s, and the client sends `DISCONNECT`.
 
 ### D8 — Correlation, payloads, metrics, and logs
@@ -62,6 +63,7 @@ Implementing `mallops serve --transport mqtt` ([#37](https://github.com/bighands
 
 ### D10 — CLI integration
 - `mallops serve --transport mqtt` reads MQTT settings exclusively from `serve.mqtt` in `mallops.yaml` and opens no HTTP serving port.
+- Once the initial package is loaded, the CLI prints `loaded <id>, connecting to MQTT (<request_topic>)`; the transport logs an `INFO` line on `SUBACK` (initial subscribe and reconnects).
 - `--port` is an error with `mqtt`.
 - `--metrics-port` is allowed with both `grpc` and `mqtt` (`--host` applies to the metrics listener).
 - `--auth-token-secret` with `mqtt` requires `--metrics-port`, where it protects `/metrics` and `/monitor`; inference clients are authenticated by the broker.

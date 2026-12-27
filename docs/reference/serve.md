@@ -174,8 +174,10 @@ serve:
 - **Payloads and errors:** request and response bodies use the same JSON as `POST /predict`. Errors are published to
   `error_topic` as `{"error": "...", "status": <code>}` with status `400` (bad input), `413` (over `--max-body-bytes`),
   `500` (prediction failed or response larger than the broker's maximum packet size), or `504` (`--timeout` exceeded).
-  A requester-chosen response topic that is missing, invalid, rejected by the broker, or matches `request_topic` also
-  routes to `error_topic`.
+  A requester-chosen response topic that is missing, invalid (empty, wildcards, NUL, or over 65 535 bytes), rejected by
+  the broker, or matches `request_topic` also routes to `error_topic`. If the rendered `error_topic` is itself invalid
+  or the error still exceeds the broker's maximum packet size without properties, the server logs a warning without the
+  topic, counts the error in metrics, acknowledges the request, and continues.
 - **Correlation:** if the request carries MQTT 5 `correlation_data`, it is copied to the response or error. Otherwise,
   user properties `request_topic` and `request_packet_id` are attached. `request_packet_id` is not a deduplication key;
   send `correlation_data` if you need to dedupe.
@@ -189,7 +191,8 @@ serve:
   acknowledges a request only after its response or error is published (`PUBACK` at QoS 1, or flush at QoS 0).
   Duplicates are possible after disconnects or restarts — dedupe with `correlation_data`.
 - **Reconnection:** failing the initial connection exits with an error. Later drops reconnect with backoff up to 30 s
-  and re-subscribe; five consecutive drops with work in flight and no `PUBACK` in between exit with an error.
+  and re-subscribe; five consecutive drops with work in flight and no progress in between (a broker `PUBACK` or a
+  completed request) exit with an error.
 - **Shutdown:** on `Ctrl-C` or `SIGTERM`, the server stops accepting new requests (leaving them unacknowledged on the
   broker), finishes running ones (up to 30 s), publishes and acknowledges them, and disconnects.
 
@@ -198,7 +201,10 @@ serve:
 - **One `client_id` per server:** do not share `client_id` with another server or MQTT block.
 - **MQTT 5 required:** the broker must support MQTT 5.
 - **Packet size limits:** messages larger than the advertised limit (`--max-body-bytes` + 64 KiB) are dropped by the
-  broker before delivery. Responses larger than the broker's maximum packet size produce a `500` on `error_topic`.
+  broker before delivery. Responses larger than the broker's maximum packet size produce a `500` on `error_topic` (or are
+  logged without the topic, counted as errors, and acknowledged if the error itself cannot be delivered).
+- **In-flight QoS 0 cap:** when `max(--max-concurrency, 128)` requests are already in flight, additional incoming QoS 0
+  requests are dropped (QoS 1 requests remain bounded by `receive_maximum`).
 - **No ordering guarantee:** responses may arrive in a different order than requests.
 
 ## Metrics

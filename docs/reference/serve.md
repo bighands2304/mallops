@@ -178,6 +178,10 @@ serve:
   the broker, or matches `request_topic` also routes to `error_topic`. If the rendered `error_topic` is itself invalid
   or the error still exceeds the broker's maximum packet size without properties, the server logs a warning without the
   topic, counts the error in metrics, acknowledges the request, and continues.
+- **Topics rejected by the broker** (for example by its ACL): if a configured topic without placeholders is rejected,
+  the server exits with an error and leaves the request unacknowledged. With `{topic.N}` the publisher chooses part of
+  the topic, so the server reports status `400` on `error_topic` (or only logs a warning if that topic has placeholders
+  and is rejected too), acknowledges the request, and continues: that prediction is lost.
 - **Correlation:** if the request carries MQTT 5 `correlation_data`, it is copied to the response or error. Otherwise,
   user properties `request_topic` and `request_packet_id` are attached. `request_packet_id` is not a deduplication key;
   send `correlation_data` if you need to dedupe.

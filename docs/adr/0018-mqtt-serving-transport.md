@@ -32,7 +32,8 @@ Implementing `mallops serve --transport mqtt` ([#37](https://github.com/bighands
 
 ### D5 — Broker packet limits and topic errors
 - The broker's `max_packet_size` is read from every `CONNACK` and checked against the encoded packet size before publishing; without this check, `rumqttc-v5-next` would drop the connection and reconnect in a loop. An oversized response sends a small `500` error on `error_topic` and then acknowledges the request.
-- A broker rejection (`PUBACK` error reason) on a configured `response_topic` or `error_topic` is fatal: `run_mqtt` returns an error and the request stays unacknowledged.
+- A broker rejection (`PUBACK` error reason) on a configured `response_topic` or `error_topic` without placeholders is fatal: the configuration is wrong for every request, so `run_mqtt` returns an error and the request stays unacknowledged.
+- With `{topic.N}` placeholders the publisher chooses part of the topic, so a rejection must not stop the server (the redelivered request would stop it again after every restart): a rejected `response_topic` is reported on `error_topic` with status `400`, a rejected `error_topic` is only logged (without the topic), and the request is acknowledged. The prediction is lost.
 - Rendered `response_topic` templates and requester-chosen `response_topic` values (when `serve.mqtt.response_topic` is omitted) are validated as non-empty publish topics of at most 65 535 bytes with no wildcards or NUL. A missing, invalid, broker-rejected, or self-matching requester `response_topic` (or an invalid rendered `response_topic`) is routed to `error_topic`.
 - When no valid or small-enough error topic/payload exists (invalid rendered `error_topic`, or an error response that still exceeds the broker's `max_packet_size` even without properties), the server logs a `WARN` without the topic, counts the error in metrics, acknowledges the request, and continues.
 - `NoMatchingSubscribers` on `PUBACK` is treated as success.

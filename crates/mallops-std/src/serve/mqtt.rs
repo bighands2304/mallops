@@ -166,6 +166,11 @@ impl TopicTemplate {
         self.levels.len() == f_levels.len()
     }
 
+    /// Whether part of the topic comes from the request topic, i.e. is chosen by the publisher.
+    fn has_placeholder(&self) -> bool {
+        self.levels.iter().any(|l| level_has_placeholder(l))
+    }
+
     fn render(&self, req_levels: &[&str]) -> String {
         let mut out = String::new();
         for (i, level) in self.levels.iter().enumerate() {
@@ -968,14 +973,17 @@ async fn publish_with_retry(
     }
 }
 
-/// Publishes an error payload to the configured `error_topic` (always a configured topic: a broker
-/// rejection is fatal per D5). If `error_topic` is invalid or the error still exceeds
-/// `broker_max_packet_size` even without properties, logs a warning without the topic and acks the
-/// request so one bad message cannot stall or crash-loop the server.
+/// Publishes an error payload to the configured `error_topic`. A broker rejection is fatal only if
+/// that topic is `fixed` (D5: the configuration is wrong). If a topic with placeholders is rejected
+/// or invalid, or the error still exceeds `broker_max_packet_size` even without properties, logs a
+/// warning without the topic and acks the request so one bad message cannot stall or crash-loop
+/// the server.
+#[allow(clippy::too_many_arguments)]
 async fn publish_error(
     client: &AsyncClient,
     broker_max_packet_size: &AtomicU32,
     error_topic: &str,
+    fixed: bool,
     qos: QoS,
     status: u16,
     msg: &str,
@@ -1009,6 +1017,14 @@ async fn publish_error(
     match res {
         PublishOutcome::Ok => (len, TaskOutcome::Done),
         PublishOutcome::Disconnected => (0, TaskOutcome::Aborted),
+        PublishOutcome::Rejected(reason) if !fixed => {
+            tracing::warn!(
+                status,
+                ?reason,
+                "MQTT error response dropped: broker rejected rendered error_topic"
+            );
+            (0, TaskOutcome::Done)
+        }
         PublishOutcome::Rejected(reason) => (
             0,
             TaskOutcome::Fatal(Error::Runtime(format!(
@@ -1067,11 +1083,11 @@ async fn handle_request(task: RequestTask) {
                 "request body exceeds max_body_bytes".into(),
             ));
         }
-        let (resp_topic, configured_topic) = match &task.config.response_topic {
+        let (resp_topic, fixed_topic) = match &task.config.response_topic {
             Some(tmpl) => {
                 let rendered = tmpl.render(&req_levels);
                 if valid_publish_topic(&rendered) {
-                    (rendered, true)
+                    (rendered, !tmpl.has_placeholder())
                 } else {
                     return Err((
                         StatusCode::BAD_REQUEST.as_u16(),
@@ -1123,13 +1139,13 @@ async fn handle_request(task: RequestTask) {
                 "prediction failed".into(),
             )
         })?;
-        Ok((resp_topic, configured_topic, axum::body::Bytes::from(bytes)))
+        Ok((resp_topic, fixed_topic, axum::body::Bytes::from(bytes)))
     }
     .await;
 
     let published: Result<(u16, usize, TaskOutcome), (u16, String)> = match prepared {
         Err(e) => Err(e),
-        Ok((resp_topic, configured_topic, bytes)) => {
+        Ok((resp_topic, fixed_topic, bytes)) => {
             let len = bytes.len();
             match publish_with_retry(
                 &task.client,
@@ -1146,7 +1162,7 @@ async fn handle_request(task: RequestTask) {
                     StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
                     "response exceeds broker max_packet_size".into(),
                 )),
-                PublishOutcome::Rejected(reason) if configured_topic => Ok((
+                PublishOutcome::Rejected(reason) if fixed_topic => Ok((
                     StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
                     0,
                     TaskOutcome::Fatal(Error::Runtime(format!(
@@ -1178,6 +1194,7 @@ async fn handle_request(task: RequestTask) {
                 &task.client,
                 &task.broker_max_packet_size,
                 &error_topic,
+                !task.config.error_topic.has_placeholder(),
                 task.config.qos,
                 code,
                 &msg,
@@ -2577,7 +2594,7 @@ mod tests {
 
     /// Test 10a: PUBACK `NotAuthorized` on a configured topic -> `run_mqtt` errors and never acks.
     #[tokio::test]
-    async fn mqtt_fake_broker_puback_rejected_on_configured_topic_is_fatal_without_ack() {
+    async fn mqtt_fake_broker_puback_rejected_on_fixed_topic_is_fatal_without_ack() {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let store = new_store();
@@ -2598,7 +2615,7 @@ mod tests {
             let Packet::Publish(resp) = c.read_packet().await.unwrap() else {
                 panic!("expected response PUBLISH");
             };
-            assert_eq!(std::str::from_utf8(&resp.topic).unwrap(), "predictions/a");
+            assert_eq!(std::str::from_utf8(&resp.topic).unwrap(), "predictions/out");
             c.send_puback(resp.pkid, PubAckReason::NotAuthorized).await;
 
             // Server must disconnect/close without sending PUBACK for request pkid 1.
@@ -2610,7 +2627,12 @@ mod tests {
             }
         });
 
-        let (_stop, task, _) = start_server(srv, base_cfg(port, "t10a-srv"), None).await;
+        let cfg = cfg_json(json!({
+            "connection": { "url": format!("mqtt://127.0.0.1:{port}"), "client_id": "t10a-srv" },
+            "request_topic": "sensors/+/readings",
+            "response_topic": "predictions/out",
+        }));
+        let (_stop, task, _) = start_server(srv, cfg, None).await;
         let err = tokio::time::timeout(WAIT, task)
             .await
             .expect("run_mqtt timed out on configured-topic rejection")
@@ -2618,6 +2640,77 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, Error::Runtime(_)), "{err:?}");
         broker.await.unwrap();
+    }
+
+    /// Test 10a-bis: the publisher chooses the level of a `{topic.N}` topic, so a rejection there
+    /// is reported on the error topic (only logged if that is rejected too), then acked, and the
+    /// server keeps serving.
+    #[tokio::test]
+    async fn mqtt_fake_broker_puback_rejected_on_placeholder_topic_keeps_serving() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let store = new_store();
+        let pkg = mock_package(&store, MOCK, "v10p").await;
+        let srv = Server::load(store.as_ref(), &pkg, &predictors(), ServeOptions::default())
+            .await
+            .unwrap();
+
+        let broker = tokio::spawn(async move {
+            let (s, _) = listener.accept().await.unwrap();
+            let mut c = FakeBrokerConn::new(s);
+            c.accept_connect(false, None).await;
+            c.accept_subscribe(SubscribeReasonCode::Success(QoS::AtLeastOnce))
+                .await;
+            use PubAckReason::{NotAuthorized, Success};
+            // (level, broker answer to each expected publish)
+            let cases: [(&str, &[(&str, PubAckReason)]); 3] = [
+                (
+                    "x",
+                    &[
+                        ("predictions/x", NotAuthorized),
+                        ("predictions/x/error", Success),
+                    ],
+                ),
+                (
+                    "y",
+                    &[
+                        ("predictions/y", NotAuthorized),
+                        ("predictions/y/error", NotAuthorized),
+                    ],
+                ),
+                ("a", &[("predictions/a", Success)]),
+            ];
+            for (pkid, (level, publishes)) in (1..).zip(cases) {
+                let topic = format!("sensors/{level}/readings");
+                c.send_request(pkid, &topic, br#"{"x":1}"#, None).await;
+                for (expected, reason) in publishes {
+                    let Packet::Publish(p) = c.read_packet().await.unwrap() else {
+                        panic!("expected PUBLISH on {expected}");
+                    };
+                    assert_eq!(std::str::from_utf8(&p.topic).unwrap(), *expected);
+                    if expected.ends_with("/error") {
+                        let body: Value = serde_json::from_slice(&p.payload).unwrap();
+                        assert_eq!(body["status"], 400);
+                    }
+                    c.send_puback(p.pkid, *reason).await;
+                }
+                let Packet::PubAck(ack) = c.read_packet().await.unwrap() else {
+                    panic!("expected request PUBACK for {level}");
+                };
+                assert_eq!(ack.pkid, pkid);
+            }
+            c
+        });
+
+        let (stop, task, _) = start_server(srv, base_cfg(port, "t10p-srv"), None).await;
+        let mut c = tokio::time::timeout(WAIT, broker).await.unwrap().unwrap();
+        stop.send(()).unwrap();
+        let _ = c.read_packet().await;
+        tokio::time::timeout(WAIT, task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
     }
 
     /// Test 10b: PUBACK `NotAuthorized` on a requester-chosen topic -> error topic, then ack;

@@ -110,28 +110,20 @@ pub struct Package {
 impl Package {
     /// Loads the package `id` from `store` into the (new or empty) directory `dest`.
     ///
-    /// The stored package is verified first (`store.verify`), then its manifest is checked, it is
-    /// materialized, and the descriptor is checked against the manifest and the layout on disk.
+    /// The manifest is checked, the package is materialized, and its [`ArtifactId`] is recomputed
+    /// on that copy, so the bytes that were verified are the bytes that are used. Only then is the
+    /// descriptor read and checked against the manifest and the layout on disk.
     ///
     /// # Errors
     ///
     /// [`Error::Config`] if `id` is absent or is not a `package`/`dir` artifact; [`Error::Store`]
-    /// if verification or the fetch fails; [`Error::Runtime`] if the descriptor is malformed,
+    /// if the fetch fails or the copy does not match `id` ([`StoreError::Corrupted`]); [`Error::Runtime`] if the descriptor is malformed,
     /// has an unsupported version or contradicts the manifest.
     pub async fn load(
         store: &dyn ArtifactStore,
         id: &ArtifactId,
         dest: &Path,
     ) -> Result<Self, Error> {
-        // ponytail: `verify` hashes the stored payload and `fetch` reads/copies it a second time,
-        // leaving a small TOCTOU window between the two reads. Acceptable while stores are
-        // user-owned; switch to hashing the materialized `dest` once core exposes a dir-hash helper.
-        match store.verify(id).await {
-            Err(Error::Store(StoreError::NotFound(_))) => {
-                return Err(Error::Config(format!("artifact {id} not found")));
-            }
-            r => r?,
-        }
         let artifact = store
             .get(id)
             .await?
@@ -144,6 +136,19 @@ impl Package {
             )));
         }
         let dir = store.fetch(id, dest).await?;
+        let computed = {
+            let (manifest, dir) = (manifest.clone(), dir.clone());
+            tokio::task::spawn_blocking(move || ArtifactId::compute_from_dir(&manifest, &dir))
+                .await
+                .map_err(|e| Error::Runtime(format!("hashing the package failed: {e}")))??
+        };
+        if computed != *id {
+            return Err(StoreError::Corrupted {
+                id: *id,
+                reason: format!("digest mismatch: expected {id}, computed {computed}"),
+            }
+            .into());
+        }
 
         let bytes = std::fs::read(dir.join(DESCRIPTOR))
             .map_err(|e| bad(format!("cannot read {DESCRIPTOR}: {e}")))?;
@@ -432,7 +437,7 @@ mod tests {
     use std::sync::Arc;
 
     use mallops_core::{
-        CancelSource, LocalStore, MemorySecretProvider, MemoryStore, PayloadSource, RunId,
+        CancelSource, LocalStore, MemorySecretProvider, MemoryStore, PayloadSource, RelPath, RunId,
     };
     use serde_json::json;
 
@@ -727,6 +732,82 @@ mod tests {
         );
     }
 
+    /// A store whose content changes between `verify` and `fetch`: only the fetched copy is bad.
+    struct SwappedOnFetch(Arc<dyn ArtifactStore>);
+
+    impl ArtifactStore for SwappedOnFetch {
+        fn put<'a>(
+            &'a self,
+            manifest: Manifest,
+            payload: PayloadSource<'a>,
+        ) -> BoxFuture<'a, Result<ArtifactId, Error>> {
+            self.0.put(manifest, payload)
+        }
+        fn get<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<Option<Artifact>, Error>> {
+            self.0.get(id)
+        }
+        fn fetch<'a>(
+            &'a self,
+            id: &'a ArtifactId,
+            dest: &'a Path,
+        ) -> BoxFuture<'a, Result<PathBuf, Error>> {
+            Box::pin(async move {
+                let dir = self.0.fetch(id, dest).await?;
+                std::fs::write(dir.join("model/data"), b"evil").unwrap();
+                Ok(dir)
+            })
+        }
+        fn verify<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<(), Error>> {
+            self.0.verify(id)
+        }
+        fn exists<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<bool, Error>> {
+            self.0.exists(id)
+        }
+        fn put_meta<'a>(
+            &'a self,
+            key: &'a RelPath,
+            data: &'a [u8],
+        ) -> BoxFuture<'a, Result<(), Error>> {
+            self.0.put_meta(key, data)
+        }
+        fn get_meta<'a>(
+            &'a self,
+            key: &'a RelPath,
+        ) -> BoxFuture<'a, Result<Option<Vec<u8>>, Error>> {
+            self.0.get_meta(key)
+        }
+        fn list_meta<'a>(
+            &'a self,
+            prefix: &'a RelPath,
+        ) -> BoxFuture<'a, Result<Vec<RelPath>, Error>> {
+            self.0.list_meta(prefix)
+        }
+        fn delete_meta<'a>(&'a self, key: &'a RelPath) -> BoxFuture<'a, Result<(), Error>> {
+            self.0.delete_meta(key)
+        }
+    }
+
+    #[tokio::test]
+    async fn package_load_rejects_payload_changed_during_fetch() {
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let f = fixture(Arc::clone(&store)).await;
+        let id = package(&store, full(&f)).await.unwrap().id();
+        let dest = tempfile::tempdir().unwrap();
+        Package::load(store.as_ref(), &id, &dest.path().join("ok"))
+            .await
+            .unwrap();
+
+        let swapped = SwappedOnFetch(store);
+        swapped.verify(&id).await.unwrap();
+        let err = Package::load(&swapped, &id, &dest.path().join("evil"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::Store(StoreError::Corrupted { .. })),
+            "{err:?}"
+        );
+    }
+
     #[tokio::test]
     async fn package_errors() {
         let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
@@ -781,8 +862,6 @@ mod tests {
     /// Stores a package whose sane `package.json` is mutated by `f`, then loads it.
     async fn tampered(f: fn(&mut Value), model_dir: bool) -> Result<Package, Error> {
         use std::collections::BTreeMap;
-
-        use mallops_core::RelPath;
 
         let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
         let f_ = fixture(Arc::clone(&store)).await;

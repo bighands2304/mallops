@@ -374,6 +374,52 @@ fn gc_removes_cache_entries_of_missing_artifacts() {
 }
 
 #[test]
+fn gc_removes_signatures_of_deleted_and_missing_artifacts() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", &pipeline("[{ sink: json }]"));
+    let sign = |wd: &WorkDir| {
+        let out = std::process::Command::new(env!("CARGO_BIN_EXE_mallops"))
+            .current_dir(wd.path())
+            .env(
+                "MALLOPS_SECRET_K",
+                include_str!("../../mallops-std/tests/fixtures/signing/a.pem"),
+            )
+            .args(["sign", "--key-secret", "K"])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", stderr(&out));
+    };
+    let (_, old) = run(&wd, &csv(0.0));
+    sign(&wd);
+    let (_, kept) = run(&wd, &csv(0.5));
+    sign(&wd);
+    let signatures = wd.path().join(".mallops/meta/signatures");
+    let files = |id: &str| fs::read_dir(signatures.join(id)).map_or(0, Iterator::count);
+    let key_file = fs::read_dir(signatures.join(&old))
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .file_name()
+        .into_string()
+        .unwrap();
+    let missing = "0".repeat(64);
+    wd.write(
+        &format!(".mallops/meta/signatures/{missing}/{key_file}"),
+        "{}",
+    );
+    let unknown = wd.write(&format!(".mallops/meta/signatures/{missing}/note.txt"), "x");
+
+    let out = ok(&wd, &["gc", "--keep-last", "1", "--grace", "0s"]);
+    assert!(out.contains("and 2 signature(s)"), "{out}");
+    assert_eq!((files(&old), files(&missing), files(&kept)), (1, 2, 1));
+
+    gc_delete(&wd, &["--keep-last", "1"]);
+    assert_eq!((files(&old), files(&missing), files(&kept)), (0, 1, 1));
+    assert!(unknown.exists(), "an unrecognized key was deleted");
+}
+
+#[test]
 fn gc_rejects_bad_durations_lineage_off_and_memory_stores() {
     let wd = WorkDir::new();
     wd.write("mallops.yaml", &pipeline("[{ sink: json }]"));

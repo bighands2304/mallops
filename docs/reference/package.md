@@ -103,7 +103,7 @@ Keep `signing.pem` secret; the server only needs `signing.pub.pem`.
 | `mallops sign [PACKAGE] --key-secret NAME` | sign a package with the private key (PEM, PKCS#8) in `MALLOPS_SECRET_NAME`. `PACKAGE` is chosen as for [`mallops serve`](serve.md): nothing, `model:<name>@<version\|stage>` or an id |
 | `--require-signature FILE` | on [`mallops serve`](serve.md) and [`mallops-edge serve`](edge.md): load only packages signed by one of the public keys in `FILE` |
 
-- `mallops sign` checks that the package is intact and prints what it signs: the reference, the id and the flavor.
+- `mallops sign` checks that the package is intact and prints what it signs: the reference, the id, the flavor and the key id.
   Only packages can be signed.
 - **Sign right after `mallops run`**, before you copy or share the store: signing vouches for what is in the store
   at that moment.

@@ -131,7 +131,7 @@ mallops sign model:churn@production --key-secret SIGNING_KEY
 | `PACKAGE` | what to sign, chosen as for [`mallops serve`](serve.md): nothing, `model:<name>@<version\|stage>` or an id |
 | `--key-secret NAME` | the ed25519 private key (PEM, PKCS#8) is read from `MALLOPS_SECRET_NAME` |
 
-Checks that the package is intact, prints the reference, id and flavor, and saves the signature in the store. How to
+Checks that the package is intact, prints the reference, id, flavor and key id, and saves the signature in the store. How to
 create keys and require signatures: [Signing](package.md#signing).
 
 ## `mallops runs`

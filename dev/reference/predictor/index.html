@@ -1206,7 +1206,7 @@
   <span class="md-ellipsis">
     
   
-    std/explain.permutation
+    std/explain
   
 
     
@@ -1841,7 +1841,7 @@
 
 <h1 id="model-flavors-and-predictors">Model flavors and predictors<a class="headerlink" href="#model-flavors-and-predictors" title="Permanent link">&para;</a></h1>
 <p>A model artifact has a <strong>flavor</strong> (<code>smartcore-logistic</code>, <code>onnx</code>, <code>sklearn-pickle</code>, …) that says how to load it.
-Every block that makes predictions (<code>std/evaluate.*</code>, <code>std/explain.permutation</code>, <code>std/predict.*</code>) and <code>mallops serve</code>
+Every block that makes predictions (<code>std/evaluate.*</code>, <code>std/explain.*</code>, <code>std/predict.*</code>) and <code>mallops serve</code>
 pick the <strong>predictor</strong> for that flavor. The same predictor is used everywhere, so a model evaluates and serves the same way.</p>
 <table>
 <thead>

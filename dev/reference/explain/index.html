@@ -27,7 +27,7 @@
     
     
       
-        <title>std/explain.permutation - mallops</title>
+        <title>std/explain - mallops</title>
       
     
     
@@ -93,7 +93,7 @@
     <div data-md-component="skip">
       
         
-        <a href="#stdexplainpermutation" class="md-skip">
+        <a href="#stdexplain" class="md-skip">
           Skip to content
         </a>
       
@@ -162,7 +162,7 @@
         <div class="md-header__topic" data-md-component="header-topic">
           <span class="md-ellipsis">
             
-              std/explain.permutation
+              std/explain
             
           </span>
         </div>
@@ -1217,7 +1217,7 @@
   <span class="md-ellipsis">
     
   
-    std/explain.permutation
+    std/explain
   
 
     
@@ -1243,7 +1243,7 @@
   <span class="md-ellipsis">
     
   
-    std/explain.permutation
+    std/explain
   
 
     
@@ -1281,6 +1281,28 @@
     <span class="md-ellipsis">
       
         with:
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Groups
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#raw-data-with-a-package" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Raw data with a package
       
     </span>
   </a>
@@ -1757,6 +1779,28 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#groups" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Groups
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#raw-data-with-a-package" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Raw data with a package
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#result" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1803,10 +1847,10 @@
   
 
 
-<h1 id="stdexplainpermutation"><code>std/explain.permutation</code><a class="headerlink" href="#stdexplainpermutation" title="Permanent link">&para;</a></h1>
+<h1 id="stdexplain"><code>std/explain</code><a class="headerlink" href="#stdexplain" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span> <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>explain</code></span></p>
-<p>Which features does the model rely on? For each feature, this block shuffles its values in the test set and measures
-how much a metric gets worse. Works with any model flavor.</p>
+<p>Which features does the model rely on? These blocks shuffle the values of a feature and measure how much a metric gets
+worse. They work with any model flavor.</p>
 <div class="highlight"><pre><span></span><code><span class="nt">explain</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/explain.permutation</span>
 <span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
@@ -1815,7 +1859,31 @@ how much a metric gets worse. Works with any model flavor.</p>
 <span class="w">    </span><span class="nt">n_repeats</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">5</span>
 <span class="w">    </span><span class="nt">seed</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">42</span>
 </code></pre></div>
-<p>Same inputs as <a href="../evaluate/"><code>std/evaluate</code></a>. Output: <code>explanation</code>, a metrics artifact.</p>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th>Inputs</th>
+<th>Scores</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std/explain.permutation</code> <span class="md-badge md-badge--changed">Changed in v0.3.0</span></td>
+<td><code>model</code>, <code>test</code> (features), as in <a href="../evaluate/"><code>std/evaluate</code></a></td>
+<td>the columns the model sees, <strong>after</strong> preprocessing</td>
+</tr>
+<tr>
+<td><code>std/explain.package</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td><code>package</code> (from <a href="../package/"><code>std/package</code></a>), <code>data</code> (raw dataset)</td>
+<td>the original columns, <strong>before</strong> preprocessing</td>
+</tr>
+</tbody>
+</table>
+<p>Use <code>std/explain.permutation</code> to study the model on the test set of the pipeline. Use <code>std/explain.package</code> when you
+want one score per original feature, however many columns preprocessing derives from it (one-hot, lags, windows), and
+you have raw data kept out of training.</p>
+<p>Both take the same <code>with:</code> and write <code>explanation</code>, a metrics artifact.</p>
 <h2 id="with"><code>with:</code><a class="headerlink" href="#with" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1833,7 +1901,7 @@ how much a metric gets worse. Works with any model flavor.</p>
 </tr>
 <tr>
 <td><code>target</code></td>
-<td>from preprocessing</td>
+<td>from preprocessing or the model</td>
 <td>column to predict</td>
 </tr>
 <tr>
@@ -1852,19 +1920,61 @@ how much a metric gets worse. Works with any model flavor.</p>
 <td>seed of the shuffles</td>
 </tr>
 <tr>
+<td><code>groups</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>none</td>
+<td><code>{ name: [columns] }</code>, <a href="#groups">shuffled together</a></td>
+</tr>
+<tr>
 <td><code>features</code></td>
 <td>all</td>
-<td>only these features</td>
+<td>only these features: column or group names</td>
 </tr>
 </tbody>
 </table>
+<h2 id="groups">Groups<a class="headerlink" href="#groups" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>The columns of a group are shuffled together, with the same row order, and get one score under the group name. For
+example, to score a one-hot encoded <code>contract</code> as one feature (quote names that contain <code>=</code>):</p>
+<div class="highlight"><pre><span></span><code><span class="nt">explain</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/explain.permutation</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">metric</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">f1</span>
+<span class="w">    </span><span class="nt">groups</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">contract</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"contract=month"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"contract=year"</span><span class="p p-Indicator">]</span>
+</code></pre></div>
+<p>Columns outside every group are still scored one by one. A group may reuse the name of one of its own columns
+(<code>temp: [temp, temp_lag1]</code>); <code>features: [temp]</code> then selects the group.</p>
+<p>These are errors: an empty group or name, a column listed twice or in two groups, an unknown column, the target in
+<code>groups</code> or <code>features</code>, a group named like a column outside it, a <code>features</code> entry that is neither a group nor an
+ungrouped column, and nothing left to score.</p>
+<h2 id="raw-data-with-a-package">Raw data with a package<a class="headerlink" href="#raw-data-with-a-package" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code><span class="nt">explain</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/explain.package</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="p p-Indicator">,</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">holdout.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">metric</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">f1</span>
+</code></pre></div>
+<p>The block shuffles the raw columns of <code>data</code>, applies the preprocessing bundled in the package again, then predicts.
+<code>groups</code> and <code>features</code> refer to raw column names. Columns of <code>data</code> that the package does not use are ignored.</p>
+<ul>
+<li><strong>Use data kept out of training.</strong> <a href="../preprocess/"><code>std/preprocess.tabular</code></a> does not output a raw test set, so
+  ingest a separate file (here the <code>holdout</code> block). Scores on training rows are misleading.</li>
+<li><strong>Filters are not applied again</strong>: <code>filter</code> steps of the preprocessing do not remove rows from <code>data</code>.</li>
+<li><strong>The target is never shuffled.</strong> It comes from the preprocessing (or the model); a different <code>target</code> in <code>with:</code> is
+  an error. Features built from past target values, such as its lags, stay fixed and get no score.</li>
+<li><strong>Series keys are left out.</strong> When a <code>lag</code>, <code>window</code> or <code>diff</code> step has <code>group_by</code>, shuffling an <code>order_by</code> or
+  <code>group_by</code> column alone would create duplicate keys, so they are not scored and are listed in the <code>excluded</code>
+  metadata. To score them, shuffle them together: <code>groups: { series: [station, day] }</code>.</li>
+</ul>
 <h2 id="result">Result<a class="headerlink" href="#result" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"baseline"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.89</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"age.importance_mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.142</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"age.importance_std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.018</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"income.importance_mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.031</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"income.importance_std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.009</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"contract.importance_mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.031</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"contract.importance_std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.009</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"tenure.importance_mean"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span>
 <span class="w">  </span><span class="nt">"tenure.importance_std"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span>
 <span class="p">}</span>
@@ -1873,15 +1983,15 @@ how much a metric gets worse. Works with any model flavor.</p>
 <li><code>baseline</code> is the metric without shuffling.</li>
 <li><code>importance_mean</code> is how much the metric gets <strong>worse</strong> on average (for <code>rmse</code> and <code>mae</code>, how much it grows).
   Around 0 means the model does not use the feature; small negative values are noise.</li>
-<li>The manifest metadata has <code>ranking</code>: features from most to least important.</li>
+<li>The manifest metadata has <code>ranking</code>: features and groups from most to least important.</li>
 <li>Since the result is a metrics artifact, <code>mallops runs</code> and the <a href="../lineage/#mlflow">MLflow sink</a> show it like any other metric.</li>
 </ul>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Cost</strong>: <code>1 + features × n_repeats</code> prediction calls on the whole test set. Narrow <code>features</code> or lower <code>n_repeats</code>
-  for slow models.</li>
-<li><strong>One-hot columns</strong> are shuffled one by one (<code>contract=month</code>, <code>contract=year</code>), not as one original feature.</li>
-<li><strong>Correlated features</strong> can look less important than they are: shuffling one leaves its twin intact.</li>
+<li><strong>Cost</strong>: <code>1 + features × n_repeats</code> prediction calls on the whole dataset (a group counts as one feature).
+  <code>std/explain.package</code> also preprocesses the data each time. Narrow <code>features</code> or lower <code>n_repeats</code> for slow models.</li>
+<li><strong>Correlated features</strong> can look less important than they are: shuffling one leaves its twin intact. Put them in a
+  group.</li>
 <li>Results are reproducible: the same seed gives the same numbers, also when explaining only some features.</li>
 <li><code>roc_auc</code> needs a binary model that gives probabilities; otherwise the block fails before shuffling.</li>
 </ul>

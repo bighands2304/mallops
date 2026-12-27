@@ -49,7 +49,7 @@ jobs:
       # mallops-std single-block builds: --all-features never compiles them.
       - name: mallops-std per-feature lint and test
         run: |
-          for f in "" ingest-csv ingest-parquet ingest-mqtt storage-mqtt preprocess-tabular join validate external train-smartcore predictor predict-smartcore predict-external predict-onnx evaluate explain package predict-batch predict-forecast monitor-drift monitor-profile serve-http serve-grpc serve-mqtt serve-on-drift deploy-local deploy-docker lineage-sqlite lineage-openlineage lineage-mlflow; do
+          for f in "" ingest-csv ingest-parquet ingest-mqtt storage-mqtt preprocess-tabular join validate external train-smartcore predictor predict-smartcore predict-external predict-onnx evaluate explain package predict-batch predict-forecast monitor-drift monitor-profile serve-http serve-grpc serve-mqtt serve-on-drift deploy-local deploy-docker lineage-sqlite lineage-openlineage lineage-mlflow profile-edge profile-server; do
             cargo clippy -p mallops-std --all-targets --no-default-features --features "$f" -- -D warnings
             cargo test -p mallops-std --no-default-features --features "$f"
           done
@@ -57,6 +57,48 @@ jobs:
           for f in "" ingest-csv ingest-parquet ingest-mqtt storage-mqtt preprocess-tabular join validate external train-smartcore evaluate explain package predict-batch predict-forecast monitor-drift monitor-profile deploy-local deploy-docker; do
             cargo clippy -p mallops-std --all-targets --no-default-features --features "$f,schema" -- -D warnings
           done
+
+  # mallops-edge (ADR-0008): the inference-only program for devices. `--workspace --all-features`
+  # never builds its default features.
+  edge:
+    if: github.event_name != 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          # Same channel as rust-toolchain.toml, so the targets land on the toolchain cargo uses.
+          toolchain: stable
+          components: clippy
+          targets: aarch64-unknown-linux-gnu,armv7-unknown-linux-gnueabihf
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # Checks features, not crates: smartcore is also needed to predict.
+      - name: No training code in the default build
+        run: |
+          set -euo pipefail
+          out=$(cargo tree --locked -p mallops-edge -e normal,features --target all -i mallops-std)
+          grep -q 'feature "profile-edge"' <<<"$out"
+          if grep -E 'feature "(train-[^"]*|external|predict-external|evaluate)"' <<<"$out"; then
+            echo "::error::mallops-edge enables training code from mallops-std"
+            exit 1
+          fi
+      - run: cargo clippy -p mallops-edge --all-targets --locked -- -D warnings
+      - run: cargo clippy -p mallops-edge --all-targets --no-default-features --locked -- -D warnings
+      - run: cargo test -p mallops-edge --locked
+      - name: Install cross linkers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-aarch64-linux-gnu libc6-dev-arm64-cross gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+      # build, not check: also proves the link.
+      - name: Cross-build for ARM
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER: arm-linux-gnueabihf-gcc
+        run: |
+          cargo build --locked -p mallops-edge --target aarch64-unknown-linux-gnu
+          cargo build --locked -p mallops-edge --target armv7-unknown-linux-gnueabihf
 
   test:
     if: github.event_name != 'schedule'
@@ -350,7 +392,7 @@ jobs:
   # Single required status check for branch protection.
   ci-ok:
     if: always() && github.event_name != 'schedule'
-    needs: [fmt, clippy, test, msrv, docs, deny, dco, coverage, codeql, dependency-review, zizmor, examples-python]
+    needs: [fmt, clippy, edge, test, msrv, docs, deny, dco, coverage, codeql, dependency-review, zizmor, examples-python]
     permissions: {}
     runs-on: ubuntu-latest
     steps:

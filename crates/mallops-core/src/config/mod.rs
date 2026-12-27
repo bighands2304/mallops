@@ -451,45 +451,10 @@ impl PipelineConfig {
         }
         if let Some(mqtt) = self.serve.as_mut().and_then(|s| s.mqtt.as_mut()) {
             let err = |e| ctx("serve.mqtt".into(), e);
-            let interp_mqtt = |s: &mut String| -> Result<(), Error> {
-                interp::interpolate_str(s, env).map_err(&err)?;
-                if s.contains("${secret:") {
-                    return Err(err(Error::Config(
-                        "`${secret:...}` is not supported in `serve.mqtt`; use `password_secret` / `tls.key_secret` with the secret name"
-                            .into(),
-                    )));
-                }
-                Ok(())
-            };
-            let interp_opt = |o: &mut Option<String>| -> Result<(), Error> {
-                if let Some(s) = o {
-                    interp_mqtt(s)?;
-                }
-                Ok(())
-            };
-            let interp_path = |o: &mut Option<PathBuf>| -> Result<(), Error> {
-                if let Some(p) = o
-                    && let Some(s) = p.to_str()
-                {
-                    let mut owned = s.to_owned();
-                    interp_mqtt(&mut owned)?;
-                    *p = PathBuf::from(owned);
-                }
-                Ok(())
-            };
-            interp_mqtt(&mut mqtt.connection.url)?;
-            interp_mqtt(&mut mqtt.connection.client_id)?;
-            interp_opt(&mut mqtt.connection.username)?;
-            interp_opt(&mut mqtt.connection.password_secret)?;
-            if let Some(tls) = &mut mqtt.connection.tls {
-                interp_path(&mut tls.ca)?;
-                interp_path(&mut tls.cert)?;
-                interp_opt(&mut tls.key_secret)?;
-            }
-            interp_mqtt(&mut mqtt.request_topic)?;
-            interp_opt(&mut mqtt.response_topic)?;
-            interp_opt(&mut mqtt.error_topic)?;
-            interp_opt(&mut mqtt.drift_topic)?;
+            let mut value =
+                yaml_serde::to_value(&*mqtt).map_err(|e| err(Error::Config(e.to_string())))?;
+            interpolate_mqtt_value(&mut value, env).map_err(&err)?;
+            *mqtt = yaml_serde::from_value(value).map_err(|e| err(Error::Config(e.to_string())))?;
         }
         Ok(())
     }
@@ -508,6 +473,32 @@ impl PipelineConfig {
         let src =
             std::fs::read_to_string(path).map_err(|e| Error::Config(format!("{origin}: {e}")))?;
         Self::from_yaml_str(&src, &origin, env)
+    }
+}
+
+#[cfg(feature = "yaml")]
+fn interpolate_mqtt_value(
+    v: &mut yaml_serde::Value,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), Error> {
+    match v {
+        yaml_serde::Value::String(s) => {
+            interp::interpolate_str(s, env)?;
+            if s.contains("${secret:") {
+                return Err(Error::Config(
+                    "`${secret:...}` is not supported in `serve.mqtt`; use `password_secret` / `tls.key_secret` with the secret name"
+                        .into(),
+                ));
+            }
+            Ok(())
+        }
+        yaml_serde::Value::Sequence(items) => items
+            .iter_mut()
+            .try_for_each(|i| interpolate_mqtt_value(i, env)),
+        yaml_serde::Value::Mapping(map) => map
+            .values_mut()
+            .try_for_each(|val| interpolate_mqtt_value(val, env)),
+        _ => Ok(()),
     }
 }
 

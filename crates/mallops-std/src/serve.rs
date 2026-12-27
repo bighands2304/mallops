@@ -533,13 +533,7 @@ impl Server {
         // The metrics listener is secondary: it ends with gRPC (dropped when `select!` returns),
         // so a half-open scrape connection cannot hold the shutdown. A scrape in progress at
         // shutdown may be cut.
-        let scrape = metrics.map(|m| axum::serve(m, metrics_router(&self.handle, &self.guard)));
-        let scrape = async {
-            match scrape {
-                Some(s) => drop(s.await),
-                None => std::future::pending().await,
-            }
-        };
+        let scrape = run_metrics_listener(metrics, &self.handle, &self.guard);
         let res = tokio::select! {
             r = grpc::run(self.handle, self.guard, self.max_body_bytes, listener, shutdown) => r,
             () = scrape => Err(Error::Runtime("serve: metrics listener stopped".into())),
@@ -594,13 +588,7 @@ impl Server {
             self.max_concurrency,
             self.drain_limit,
         );
-        let scrape = metrics.map(|m| axum::serve(m, metrics_router(&self.handle, &self.guard)));
-        let scrape = async {
-            match scrape {
-                Some(s) => drop(s.await),
-                None => std::future::pending().await,
-            }
-        };
+        let scrape = run_metrics_listener(metrics, &self.handle, &self.guard);
         let res = tokio::select! {
             r = mqtt::run(
                 self.handle,
@@ -629,6 +617,23 @@ impl Server {
                 self.max_batch_delay,
                 Arc::clone(&self.guard.metrics),
             ));
+        }
+    }
+}
+
+/// Runs the secondary HTTP `/metrics` + `/monitor` listener for gRPC/MQTT, or stays pending
+/// when no listener was configured.
+#[cfg(any(feature = "serve-grpc", feature = "serve-mqtt"))]
+fn run_metrics_listener(
+    metrics: Option<tokio::net::TcpListener>,
+    handle: &ServeHandle,
+    guard: &Arc<Guard>,
+) -> impl Future<Output = ()> + use<> {
+    let serve = metrics.map(|m| axum::serve(m, metrics_router(handle, guard)));
+    async move {
+        match serve {
+            Some(s) => drop(s.await),
+            None => std::future::pending().await,
         }
     }
 }

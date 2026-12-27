@@ -395,8 +395,7 @@ struct AckSlot {
 
 enum TaskOutcome {
     Done,
-    Cancelled,
-    Disconnected,
+    Aborted,
     Fatal(Error),
 }
 
@@ -599,14 +598,13 @@ pub(super) async fn run(
                                     consecutive_drops = 0;
                                 }
                             }
-                            Event::Outgoing(Outgoing::PubAck(pkid)) => {
+                            Event::Outgoing(Outgoing::PubAck(_pkid)) => {
                                 consecutive_drops = 0;
                                 acks_sent_unflushed = acks_sent_unflushed.saturating_sub(1);
                                 #[cfg(test)]
                                 if let Some(tx) = &timing.hook_tx {
-                                    let _ = tx.send(TestHookEvent::PubAckFlushed(pkid));
+                                    let _ = tx.send(TestHookEvent::PubAckFlushed(_pkid));
                                 }
-                                let _ = pkid;
                             }
                             Event::Outgoing(Outgoing::Disconnect) => {
                                 if shutting_down {
@@ -737,7 +735,7 @@ pub(super) async fn run(
                             flush_ready_acks(&client, &mut ack_queue, &mut acks_sent_unflushed)?;
                         }
                     }
-                    TaskOutcome::Cancelled | TaskOutcome::Disconnected => {}
+                    TaskOutcome::Aborted => {}
                 }
             }
             Some(payload) = recv_opt(&mut drift_rx), if !shutting_down => {
@@ -1010,7 +1008,7 @@ async fn publish_error(
     };
     match res {
         PublishOutcome::Ok => (len, TaskOutcome::Done),
-        PublishOutcome::Disconnected => (0, TaskOutcome::Disconnected),
+        PublishOutcome::Disconnected => (0, TaskOutcome::Aborted),
         PublishOutcome::Rejected(reason) => (
             0,
             TaskOutcome::Fatal(Error::Runtime(format!(
@@ -1029,30 +1027,28 @@ async fn publish_error(
 }
 
 async fn handle_request(task: RequestTask) {
+    let finish = |outcome| {
+        let _ = task.done_tx.send(TaskDone {
+            req_id: task.req_id,
+            generation: task.generation,
+            outcome,
+        });
+    };
+
     // D2 & D7: await concurrency permit outside the request timeout; cancel while waiting on drop.
     let permit = tokio::select! {
         biased;
         () = task.wait_cancel.cancelled() => {
-            let _ = task.done_tx.send(TaskDone {
-                req_id: task.req_id,
-                generation: task.generation,
-                outcome: TaskOutcome::Cancelled,
-            });
+            finish(TaskOutcome::Aborted);
             return;
         }
-        res = Arc::clone(&task.guard.permits).acquire_owned() => {
-            match res {
-                Ok(p) => Arc::new(p),
-                Err(_) => {
-                    let _ = task.done_tx.send(TaskDone {
-                        req_id: task.req_id,
-                        generation: task.generation,
-                        outcome: TaskOutcome::Cancelled,
-                    });
-                    return;
-                }
+        res = Arc::clone(&task.guard.permits).acquire_owned() => match res {
+            Ok(p) => Arc::new(p),
+            Err(_) => {
+                finish(TaskOutcome::Aborted);
+                return;
             }
-        }
+        },
     };
 
     let start = Instant::now();
@@ -1063,193 +1059,136 @@ async fn handle_request(task: RequestTask) {
     let props = reply_properties(&task.publish, req_topic);
     let error_topic = task.config.error_topic.render(&req_levels);
 
-    // Resolve response target (configured template vs requester MQTT 5 response_topic).
-    let target: Result<(String, bool), (u16, String)> = match &task.config.response_topic {
-        Some(tmpl) => {
-            let rendered = tmpl.render(&req_levels);
-            if valid_publish_topic(&rendered) {
-                Ok((rendered, true))
-            } else {
-                Err((
-                    StatusCode::BAD_REQUEST.as_u16(),
-                    "rendered response topic is invalid".into(),
-                ))
-            }
+    // Validate size and target, run inference, and encode the reply; early returns drop `permit`.
+    let prepared: Result<(String, bool, axum::body::Bytes), (u16, String)> = async {
+        if req_bytes > task.max_body_bytes {
+            return Err((
+                StatusCode::PAYLOAD_TOO_LARGE.as_u16(),
+                "request body exceeds max_body_bytes".into(),
+            ));
         }
-        None => match task
-            .publish
-            .properties
-            .as_ref()
-            .and_then(|p| p.response_topic.as_deref())
-        {
-            None => Err((
-                StatusCode::BAD_REQUEST.as_u16(),
-                "missing MQTT 5 response topic".into(),
-            )),
-            Some(t) if !valid_publish_topic(t) => Err((
-                StatusCode::BAD_REQUEST.as_u16(),
-                "invalid MQTT 5 response topic".into(),
-            )),
-            Some(t) if topic_matches_filter(t, &task.config.request_topic) => Err((
-                StatusCode::BAD_REQUEST.as_u16(),
-                "MQTT 5 response topic matches request_topic".into(),
-            )),
-            Some(t) => Ok((t.to_owned(), false)),
-        },
-    };
-
-    let (mut status, mut resp_bytes, outcome): (u16, usize, TaskOutcome) = if req_bytes
-        > task.max_body_bytes
-    {
-        drop(permit);
-        let code = StatusCode::PAYLOAD_TOO_LARGE.as_u16();
-        let (len, out) = publish_error(
-            &task.client,
-            &task.broker_max_packet_size,
-            &error_topic,
-            task.config.qos,
-            code,
-            "request body exceeds max_body_bytes",
-            props,
-        )
-        .await;
-        (code, len, out)
-    } else {
-        match target {
-            Err((code, msg)) => {
-                drop(permit);
-                let (len, out) = publish_error(
-                    &task.client,
-                    &task.broker_max_packet_size,
-                    &error_topic,
-                    task.config.qos,
-                    code,
-                    &msg,
-                    props,
-                )
-                .await;
-                (code, len, out)
-            }
-            Ok((resp_topic, configured_topic)) => {
-                let body = task.publish.payload.clone();
-                let pred =
-                    tokio::time::timeout(task.guard.timeout, answer(&task.handle, body, permit))
-                        .await;
-                match pred {
-                    Ok(Ok(val)) => match serde_json::to_vec(&val) {
-                        Ok(bytes) => {
-                            let bytes = axum::body::Bytes::from(bytes);
-                            let len = bytes.len();
-                            match publish_with_retry(
-                                &task.client,
-                                &task.broker_max_packet_size,
-                                &resp_topic,
-                                task.config.qos,
-                                bytes,
-                                Some(props.clone()),
-                            )
-                            .await
-                            {
-                                PublishOutcome::Ok => {
-                                    (StatusCode::OK.as_u16(), len, TaskOutcome::Done)
-                                }
-                                PublishOutcome::TooLarge => {
-                                    let code = StatusCode::INTERNAL_SERVER_ERROR.as_u16();
-                                    let (err_len, out) = publish_error(
-                                        &task.client,
-                                        &task.broker_max_packet_size,
-                                        &error_topic,
-                                        task.config.qos,
-                                        code,
-                                        "response exceeds broker max_packet_size",
-                                        props,
-                                    )
-                                    .await;
-                                    (code, err_len, out)
-                                }
-                                PublishOutcome::Rejected(reason) if configured_topic => (
-                                    StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
-                                    0,
-                                    TaskOutcome::Fatal(Error::Runtime(format!(
-                                        "MQTT broker rejected publish on configured response topic: {reason:?}"
-                                    ))),
-                                ),
-                                PublishOutcome::Rejected(reason) => {
-                                    let code = StatusCode::BAD_REQUEST.as_u16();
-                                    let (err_len, out) = publish_error(
-                                        &task.client,
-                                        &task.broker_max_packet_size,
-                                        &error_topic,
-                                        task.config.qos,
-                                        code,
-                                        &format!("broker rejected response topic: {reason:?}"),
-                                        props,
-                                    )
-                                    .await;
-                                    (code, err_len, out)
-                                }
-                                PublishOutcome::Disconnected => (
-                                    StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
-                                    0,
-                                    TaskOutcome::Disconnected,
-                                ),
-                                PublishOutcome::Fatal(e) => (
-                                    StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
-                                    0,
-                                    TaskOutcome::Fatal(e),
-                                ),
-                            }
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "failed to serialize prediction");
-                            let code = StatusCode::INTERNAL_SERVER_ERROR.as_u16();
-                            let (len, out) = publish_error(
-                                &task.client,
-                                &task.broker_max_packet_size,
-                                &error_topic,
-                                task.config.qos,
-                                code,
-                                "prediction failed",
-                                props,
-                            )
-                            .await;
-                            (code, len, out)
-                        }
-                    },
-                    Ok(Err((code, msg))) => {
-                        let code = code.as_u16();
-                        let (len, out) = publish_error(
-                            &task.client,
-                            &task.broker_max_packet_size,
-                            &error_topic,
-                            task.config.qos,
-                            code,
-                            &msg,
-                            props,
-                        )
-                        .await;
-                        (code, len, out)
-                    }
-                    Err(_) => {
-                        let code = StatusCode::GATEWAY_TIMEOUT.as_u16();
-                        let (len, out) = publish_error(
-                            &task.client,
-                            &task.broker_max_packet_size,
-                            &error_topic,
-                            task.config.qos,
-                            code,
-                            "request timed out",
-                            props,
-                        )
-                        .await;
-                        (code, len, out)
-                    }
+        let (resp_topic, configured_topic) = match &task.config.response_topic {
+            Some(tmpl) => {
+                let rendered = tmpl.render(&req_levels);
+                if valid_publish_topic(&rendered) {
+                    (rendered, true)
+                } else {
+                    return Err((
+                        StatusCode::BAD_REQUEST.as_u16(),
+                        "rendered response topic is invalid".into(),
+                    ));
                 }
             }
+            None => match task
+                .publish
+                .properties
+                .as_ref()
+                .and_then(|p| p.response_topic.as_deref())
+            {
+                None => {
+                    return Err((
+                        StatusCode::BAD_REQUEST.as_u16(),
+                        "missing MQTT 5 response topic".into(),
+                    ));
+                }
+                Some(t) if !valid_publish_topic(t) => {
+                    return Err((
+                        StatusCode::BAD_REQUEST.as_u16(),
+                        "invalid MQTT 5 response topic".into(),
+                    ));
+                }
+                Some(t) if topic_matches_filter(t, &task.config.request_topic) => {
+                    return Err((
+                        StatusCode::BAD_REQUEST.as_u16(),
+                        "MQTT 5 response topic matches request_topic".into(),
+                    ));
+                }
+                Some(t) => (t.to_owned(), false),
+            },
+        };
+        let body = task.publish.payload.clone();
+        let val = tokio::time::timeout(task.guard.timeout, answer(&task.handle, body, permit))
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::GATEWAY_TIMEOUT.as_u16(),
+                    "request timed out".into(),
+                )
+            })?
+            .map_err(|(code, msg)| (code.as_u16(), msg))?;
+        let bytes = serde_json::to_vec(&val).map_err(|e| {
+            tracing::warn!(error = %e, "failed to serialize prediction");
+            (
+                StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                "prediction failed".into(),
+            )
+        })?;
+        Ok((resp_topic, configured_topic, axum::body::Bytes::from(bytes)))
+    }
+    .await;
+
+    let published: Result<(u16, usize, TaskOutcome), (u16, String)> = match prepared {
+        Err(e) => Err(e),
+        Ok((resp_topic, configured_topic, bytes)) => {
+            let len = bytes.len();
+            match publish_with_retry(
+                &task.client,
+                &task.broker_max_packet_size,
+                &resp_topic,
+                task.config.qos,
+                bytes,
+                Some(props.clone()),
+            )
+            .await
+            {
+                PublishOutcome::Ok => Ok((StatusCode::OK.as_u16(), len, TaskOutcome::Done)),
+                PublishOutcome::TooLarge => Err((
+                    StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                    "response exceeds broker max_packet_size".into(),
+                )),
+                PublishOutcome::Rejected(reason) if configured_topic => Ok((
+                    StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                    0,
+                    TaskOutcome::Fatal(Error::Runtime(format!(
+                        "MQTT broker rejected publish on configured response topic: {reason:?}"
+                    ))),
+                )),
+                PublishOutcome::Rejected(reason) => Err((
+                    StatusCode::BAD_REQUEST.as_u16(),
+                    format!("broker rejected response topic: {reason:?}"),
+                )),
+                PublishOutcome::Disconnected => Ok((
+                    StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                    0,
+                    TaskOutcome::Aborted,
+                )),
+                PublishOutcome::Fatal(e) => Ok((
+                    StatusCode::INTERNAL_SERVER_ERROR.as_u16(),
+                    0,
+                    TaskOutcome::Fatal(e),
+                )),
+            }
         }
     };
 
-    if matches!(outcome, TaskOutcome::Disconnected) {
+    let (mut status, mut resp_bytes, outcome) = match published {
+        Ok(ok) => ok,
+        Err((code, msg)) => {
+            let (len, out) = publish_error(
+                &task.client,
+                &task.broker_max_packet_size,
+                &error_topic,
+                task.config.qos,
+                code,
+                &msg,
+                props,
+            )
+            .await;
+            (code, len, out)
+        }
+    };
+
+    if matches!(outcome, TaskOutcome::Aborted) {
         status = StatusCode::INTERNAL_SERVER_ERROR.as_u16();
         resp_bytes = 0;
     }
@@ -1265,12 +1204,7 @@ async fn handle_request(task: RequestTask) {
         resp_bytes,
         "request"
     );
-
-    let _ = task.done_tx.send(TaskDone {
-        req_id: task.req_id,
-        generation: task.generation,
-        outcome,
-    });
+    finish(outcome);
 }
 
 #[cfg(test)]
@@ -1300,6 +1234,30 @@ mod tests {
     use crate::serve::{ServeOptions, Server};
 
     const WAIT: Duration = Duration::from_secs(5);
+
+    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+    impl std::io::Write for SharedBuf {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn capture_logs(
+        level: tracing::Level,
+    ) -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
+        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
+        let writer = Arc::clone(&logs);
+        let sub = tracing_subscriber::fmt()
+            .with_ansi(false)
+            .with_max_level(level)
+            .with_writer(move || SharedBuf(Arc::clone(&writer)))
+            .finish();
+        (logs, tracing::subscriber::set_default(sub))
+    }
 
     fn cfg_json(v: Value) -> MqttConfig {
         serde_json::from_value(v).unwrap()
@@ -1691,17 +1649,6 @@ mod tests {
     /// `correlation_data`, plus `/metrics` counter and INFO log without topic or body.
     #[tokio::test]
     async fn mqtt_predict_copies_correlation_data_updates_metrics_and_logs_without_body() {
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
         let port = test_broker::start();
         let store = new_store();
         let pkg = mock_package(&store, MOCK, "ok-pred").await;
@@ -1720,14 +1667,7 @@ mod tests {
             start_server(srv, base_cfg(port, "t1-srv"), Some(metrics_listener)).await;
         wait_hook(&mut hook_rx, TestHookEvent::SubAck).await;
 
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let writer = Arc::clone(&logs);
-        let sub = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::INFO)
-            .with_writer(move || SharedBuf(Arc::clone(&writer)))
-            .finish();
-        let _guard = tracing::subscriber::set_default(sub);
+        let (logs, _guard) = capture_logs(tracing::Level::INFO);
 
         let corr = axum::body::Bytes::from_static(b"corr-42");
         client
@@ -2329,32 +2269,40 @@ mod tests {
     fn mqtt_startup_checks_d6() {
         let secrets = MemorySecretProvider::default();
         let check = |v: Value| prepare(&cfg_json(v), &secrets, 8, 1024);
+        let cfg = |req: &str, resp: Option<&str>, extra: Value| {
+            let mut v = json!({
+                "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
+                "request_topic": req,
+            });
+            if let Some(r) = resp {
+                v["response_topic"] = json!(r);
+            }
+            if let Some(obj) = extra.as_object() {
+                for (k, val) in obj {
+                    v[k] = val.clone();
+                }
+            }
+            v
+        };
 
         // Valid configurations.
         for ok in [
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                "request_topic": "sensors/+/readings",
-                "response_topic": "predictions/{topic.1}",
-                "drift_topic": "monitoring/drift",
-                "qos": 1,
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                "request_topic": "$share/workers/sensors/+/readings",
-                "response_topic": "predictions/{topic.1}",
-                "qos": 0,
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                "request_topic": "sensors/#",
-                "response_topic": "out/{topic.0}",
-            }),
-            json!({
-                "connection": { "url": "mqtt://127.0.0.1:1883", "client_id": "c1" },
-                "request_topic": "sensors/+/readings",
-                "error_topic": "errors/{topic.1}",
-            }),
+            cfg(
+                "sensors/+/readings",
+                Some("predictions/{topic.1}"),
+                json!({"drift_topic": "monitoring/drift", "qos": 1}),
+            ),
+            cfg(
+                "$share/workers/sensors/+/readings",
+                Some("predictions/{topic.1}"),
+                json!({"qos": 0}),
+            ),
+            cfg("sensors/#", Some("out/{topic.0}"), json!({})),
+            cfg(
+                "sensors/+/readings",
+                None,
+                json!({"error_topic": "errors/{topic.1}"}),
+            ),
         ] {
             check(ok.clone()).unwrap_or_else(|e| panic!("expected ok for {ok}: {e}"));
         }
@@ -2363,215 +2311,136 @@ mod tests {
         let bad_cases: Vec<(&str, Value)> = vec![
             (
                 "invalid connection url",
-                json!({
-                    "connection": { "url": "http://127.0.0.1:1883", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/{topic.1}",
-                }),
+                cfg(
+                    "sensors/+",
+                    Some("pred/{topic.1}"),
+                    json!({"connection": {"url": "http://127.0.0.1:1883", "client_id": "c1"}}),
+                ),
             ),
             (
                 "secret ref in connection",
-                json!({
-                    "connection": { "url": "mqtts://b", "client_id": "c1", "password_secret": "${secret:P}" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/{topic.1}",
-                }),
+                cfg(
+                    "sensors/+",
+                    Some("pred/{topic.1}"),
+                    json!({"connection": {"url": "mqtts://b", "client_id": "c1", "password_secret": "${secret:P}"}}),
+                ),
             ),
             (
                 "secret ref in topic",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/${secret:X}",
-                    "response_topic": "pred/a",
-                }),
+                cfg("sensors/${secret:X}", Some("pred/a"), json!({})),
             ),
-            (
-                "empty request_topic",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "",
-                    "response_topic": "pred/a",
-                }),
-            ),
+            ("empty request_topic", cfg("", Some("pred/a"), json!({}))),
             (
                 "invalid filter # in middle",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/#/readings",
-                    "response_topic": "pred/a",
-                }),
+                cfg("sensors/#/readings", Some("pred/a"), json!({})),
             ),
             (
                 "invalid filter attached +",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/a+",
-                    "response_topic": "pred/a",
-                }),
+                cfg("sensors/a+", Some("pred/a"), json!({})),
             ),
             (
                 "invalid $share empty group",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "$share//sensors/+",
-                    "response_topic": "pred/{topic.1}",
-                }),
+                cfg("$share//sensors/+", Some("pred/{topic.1}"), json!({})),
             ),
             (
                 "invalid $share wildcard group",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "$share/+/sensors/+",
-                    "response_topic": "pred/{topic.1}",
-                }),
+                cfg("$share/+/sensors/+", Some("pred/{topic.1}"), json!({})),
             ),
             (
                 "invalid $share empty filter",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "$share/g/",
-                    "response_topic": "pred/a",
-                }),
+                cfg("$share/g/", Some("pred/a"), json!({})),
             ),
             (
                 "qos 2 rejected",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/{topic.1}",
-                    "qos": 2,
-                }),
+                cfg("sensors/+", Some("pred/{topic.1}"), json!({"qos": 2})),
             ),
             (
                 "placeholder level out of bounds",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+/readings",
-                    "response_topic": "pred/{topic.3}",
-                }),
+                cfg("sensors/+/readings", Some("pred/{topic.3}"), json!({})),
             ),
             (
                 "placeholder past # not guaranteed",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/#",
-                    "response_topic": "pred/{topic.1}",
-                }),
+                cfg("sensors/#", Some("pred/{topic.1}"), json!({})),
             ),
             (
                 "$share placeholder counts real filter levels not $share prefix",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "$share/g/sensors/+",
-                    "response_topic": "pred/{topic.2}",
-                }),
+                cfg("$share/g/sensors/+", Some("pred/{topic.2}"), json!({})),
             ),
             (
                 "unknown placeholder name",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/{device}",
-                }),
+                cfg("sensors/+", Some("pred/{device}"), json!({})),
             ),
             (
                 "negative placeholder index",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/{topic.-1}",
-                }),
+                cfg("sensors/+", Some("pred/{topic.-1}"), json!({})),
             ),
             (
                 "unclosed brace",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/{topic.1",
-                }),
+                cfg("sensors/+", Some("pred/{topic.1"), json!({})),
             ),
             (
                 "unmatched closing brace",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/topic.1}",
-                }),
+                cfg("sensors/+", Some("pred/topic.1}"), json!({})),
             ),
             (
                 "wildcard in response_topic",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/+/out",
-                }),
+                cfg("sensors/+", Some("pred/+/out"), json!({})),
             ),
             (
                 "drift_topic with placeholder",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/{topic.1}",
-                    "drift_topic": "drift/{topic.0}",
-                }),
+                cfg(
+                    "sensors/+",
+                    Some("pred/{topic.1}"),
+                    json!({"drift_topic": "drift/{topic.0}"}),
+                ),
             ),
             (
                 "drift_topic with wildcard",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                    "response_topic": "pred/{topic.1}",
-                    "drift_topic": "drift/+",
-                }),
+                cfg(
+                    "sensors/+",
+                    Some("pred/{topic.1}"),
+                    json!({"drift_topic": "drift/+"}),
+                ),
             ),
             (
                 "error_topic required when response_topic omitted",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+",
-                }),
+                cfg("sensors/+", None, json!({})),
             ),
             (
                 "response_topic loop with placeholder as wildcard",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+/readings",
-                    "response_topic": "sensors/{topic.1}/readings",
-                }),
+                cfg(
+                    "sensors/+/readings",
+                    Some("sensors/{topic.1}/readings"),
+                    json!({}),
+                ),
             ),
             (
                 "response_topic loop under $share filter",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "$share/g/sensors/+/readings",
-                    "response_topic": "{topic.0}/{topic.1}/readings",
-                }),
+                cfg(
+                    "$share/g/sensors/+/readings",
+                    Some("{topic.0}/{topic.1}/readings"),
+                    json!({}),
+                ),
             ),
             (
                 "defaulted error_topic loop",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/+/+",
-                    "response_topic": "sensors/{topic.1}",
-                }),
+                cfg("sensors/+/+", Some("sensors/{topic.1}"), json!({})),
             ),
             (
                 "explicit error_topic loop",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/#",
-                    "response_topic": "out/{topic.0}",
-                    "error_topic": "sensors/err",
-                }),
+                cfg(
+                    "sensors/#",
+                    Some("out/{topic.0}"),
+                    json!({"error_topic": "sensors/err"}),
+                ),
             ),
             (
                 "drift_topic loop",
-                json!({
-                    "connection": { "url": "mqtt://127.0.0.1", "client_id": "c1" },
-                    "request_topic": "sensors/#",
-                    "response_topic": "out/{topic.0}",
-                    "drift_topic": "sensors/drift",
-                }),
+                cfg(
+                    "sensors/#",
+                    Some("out/{topic.0}"),
+                    json!({"drift_topic": "sensors/drift"}),
+                ),
             ),
         ];
 
@@ -2586,15 +2455,11 @@ mod tests {
         }
 
         // Missing referenced secret -> Error::Secret.
-        let missing_secret = check(json!({
-            "connection": {
-                "url": "mqtt://127.0.0.1:1883",
-                "client_id": "c1",
-                "password_secret": "NO_SUCH_SECRET",
-            },
-            "request_topic": "sensors/+",
-            "response_topic": "pred/{topic.1}",
-        }));
+        let missing_secret = check(cfg(
+            "sensors/+",
+            Some("pred/{topic.1}"),
+            json!({"connection": {"url": "mqtt://127.0.0.1:1883", "client_id": "c1", "password_secret": "NO_SUCH_SECRET"}}),
+        ));
         assert!(matches!(missing_secret, Err(Error::Secret(_))));
     }
 
@@ -3092,17 +2957,6 @@ mod tests {
     /// subscription are not served, are acked in FIFO order, and log a WARN with the count only.
     #[tokio::test]
     async fn mqtt_unmatched_topic_from_old_subscription_acked_in_fifo_and_warns_count_only() {
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
         let port = test_broker::start();
         let store = new_store();
         let pkg = mock_package(&store, MOCK, "v12").await;
@@ -3136,14 +2990,7 @@ mod tests {
             .count();
         assert_eq!(connacks, 1);
 
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let writer = Arc::clone(&logs);
-        let sub = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || SharedBuf(Arc::clone(&writer)))
-            .finish();
-        let _guard = tracing::subscriber::set_default(sub);
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
 
         // 1. Slow matching request (pkid 1), 2. Unmatched old-subscription message (pkid 2),
         // 3. Fast matching request (pkid 3).
@@ -3411,17 +3258,6 @@ mod tests {
     /// rendered `error_topic` warn without topic, ack, count as errors in metrics, and keep going.
     #[tokio::test]
     async fn mqtt_b2_empty_level_and_overlong_topic_do_not_crash() {
-        struct LogBuf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for LogBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
         let store = new_store();
         let pkg = mock_package(&store, MOCK, "b2b").await;
 
@@ -3486,14 +3322,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-            let writer = Arc::clone(&logs);
-            let sub = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_max_level(tracing::Level::WARN)
-                .with_writer(move || LogBuf(Arc::clone(&writer)))
-                .finish();
-            let _guard = tracing::subscriber::set_default(sub);
+            let (logs, _guard) = capture_logs(tracing::Level::WARN);
 
             let broker = tokio::spawn(async move {
                 let (s, _) = listener.accept().await.unwrap();
@@ -3556,14 +3385,7 @@ mod tests {
                 .await
                 .unwrap();
 
-            let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-            let writer = Arc::clone(&logs);
-            let sub = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_max_level(tracing::Level::WARN)
-                .with_writer(move || LogBuf(Arc::clone(&writer)))
-                .finish();
-            let _guard = tracing::subscriber::set_default(sub);
+            let (logs, _guard) = capture_logs(tracing::Level::WARN);
 
             let long_seg = "a".repeat(65535 - "sensors/".len() - "/readings".len());
             let long_topic = format!("sensors/{long_seg}/readings");
@@ -3621,17 +3443,6 @@ mod tests {
     /// warns without topic, acks, counts as error in metrics, and keeps the server alive.
     #[tokio::test]
     async fn mqtt_b3_oversized_error_response_warns_acks_and_continues() {
-        struct LogBuf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for LogBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let metrics_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -3642,14 +3453,7 @@ mod tests {
             .await
             .unwrap();
 
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let writer = Arc::clone(&logs);
-        let sub = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || LogBuf(Arc::clone(&writer)))
-            .finish();
-        let _guard = tracing::subscriber::set_default(sub);
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
 
         let broker = tokio::spawn(async move {
             let (s, _) = listener.accept().await.unwrap();
@@ -3942,17 +3746,6 @@ mod tests {
     /// warning log is rate-limited with `is_power_of_two()`.
     #[tokio::test]
     async fn mqtt_m2_qos0_in_flight_limit_drops_excess_and_rate_limits_warn() {
-        struct LogBuf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for LogBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let store = new_store();
@@ -3966,14 +3759,7 @@ mod tests {
             .await
             .unwrap();
 
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let writer = Arc::clone(&logs);
-        let sub = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(tracing::Level::WARN)
-            .with_writer(move || LogBuf(Arc::clone(&writer)))
-            .finish();
-        let _guard = tracing::subscriber::set_default(sub);
+        let (logs, _guard) = capture_logs(tracing::Level::WARN);
 
         let started_b = Arc::clone(&started);
         let release_b = Arc::clone(&release);

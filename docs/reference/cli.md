@@ -121,7 +121,8 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
 <!-- md:since 0.3.0 -->
 
 ```bash
-MALLOPS_SECRET_SIGNING_KEY="$(cat signing.pem)" mallops sign --key-secret SIGNING_KEY   # last successful run
+export MALLOPS_SECRET_SIGNING_KEY="$(cat signing.pem)"
+mallops sign --key-secret SIGNING_KEY                           # last successful run
 mallops sign model:churn@production --key-secret SIGNING_KEY
 ```
 

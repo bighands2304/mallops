@@ -27,7 +27,7 @@ Only `mallops sign [PACKAGE] --key-secret NAME`. `PACKAGE` takes the same refere
 The policy has a shape that plugins ([#216](https://github.com/bighands2304/mallops/issues/216)) will reuse: `key: <PEM file>` (the flag), with `keyless: {identity, issuer}` reserved. The algorithm comes from the type of the key, so P-256 cosign keys can be added with #216.
 
 ### D6 — `Package::load` checks the copy it reads
-`Package::load` calls `store.verify`, then `get`, `fetch`, and recomputes the `ArtifactId` of the materialized copy with the same `Manifest` before reading `package.json`; a different id is `StoreError::Corrupted`. This closes the time-of-check to time-of-use window between `verify` and `fetch`. `mallops-core` gains `ArtifactId::compute_from_dir`: additive, no cryptographic signatures in the core, streaming hashes, called in `spawn_blocking`.
+`Package::load` no longer calls `store.verify`: it calls `get` and `fetch`, then recomputes the `ArtifactId` of the materialized copy with the same `Manifest` before reading `package.json`; a different id is `StoreError::Corrupted`. The package is hashed once, on the files that are then loaded: there is no time-of-check to time-of-use window and one read less. `store.verify` is still what `mallops sign` and `mallops store verify` use. `mallops-core` gains `ArtifactId::compute_from_dir`: additive, no cryptographic signatures in the core, streaming hashes, called in `spawn_blocking`.
 
 ### D7 — Limits
 - A signature authenticates the package, not the pointer to it: whoever can write to the store can make the server load another package signed with the same key, older or of another model. Remedies: serve an explicit id, or use one key per model or environment.
@@ -36,7 +36,7 @@ The policy has a shape that plugins ([#216](https://github.com/bighands2304/mall
 - Flavors that execute code still need `--trust-unsafe-flavors`.
 
 ### Dependencies
-`mallops-std` depends directly on `ring` 0.17, already in the lockfile and compiled in every build, edge included, through rustls. PEM parsing comes from `rustls::pki_types`. No new crate is added to the build.
+`mallops-std` depends directly on `ring` 0.17 (`dep:ring`, behind its `signing` feature), already in the lockfile and compiled in every build, edge included, through rustls. PEM parsing comes from `rustls::pki_types`. No new crate is added to the build.
 
 ## Alternatives considered
 - **Sigstore keyless now.** Rejected (D1): verification needs the trust root and signing needs an OIDC identity and the network, and an edge device must work offline.

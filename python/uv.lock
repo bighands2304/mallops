@@ -8,7 +8,7 @@ resolution-markers = [
 ]
 
 [[package]]
-name = "mallops"
+name = "mallops-py"
 version = "0.2.0"
 source = { editable = "." }
 

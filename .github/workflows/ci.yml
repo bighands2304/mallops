@@ -324,6 +324,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # start-release.yml bumps all three; a manual hotfix must too.
+      - name: Python SDK version matches the workspace
+        run: |
+          set -euo pipefail
+          cargo=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          py=$(grep -m1 '^version' python/pyproject.toml | cut -d'"' -f2)
+          lock=$(grep -A1 '^name = "mallops-py"$' python/uv.lock | grep '^version' | cut -d'"' -f2)
+          if [[ "$py" != "$cargo" || "$lock" != "$cargo" ]]; then
+            echo "::error::versions differ: Cargo.toml $cargo, python/pyproject.toml $py, python/uv.lock $lock"
+            exit 1
+          fi
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
           toolchain: stable
@@ -348,6 +359,18 @@ jobs:
           uv run --locked --only-group dev ruff format --check . ../examples/python-sdk
           uv run --locked --only-group dev ty check src tests ../examples/python-sdk
       - run: cargo build --locked -p mallops-cli
+      # The built wheel, not python/src: fresh venv.
+      - name: python SDK example with the built wheel
+        run: |
+          set -euo pipefail
+          # Build backend: same 7-day cooldown as Dependabot.
+          uv build python --exclude-newer "7 days" --out-dir "$RUNNER_TEMP/dist"
+          python -m venv "$RUNNER_TEMP/wheel-venv"
+          "$RUNNER_TEMP/wheel-venv/bin/pip" install --no-deps --no-index "$RUNNER_TEMP"/dist/*.whl
+          export PATH="$RUNNER_TEMP/wheel-venv/bin:$PATH"
+          python3 -c 'import sys, mallops.external as m; assert m.__file__.startswith(sys.prefix), m.__file__'
+          target/debug/mallops run -f examples/python-sdk/mallops.yaml | tee "$RUNNER_TEMP/sdk.txt"
+          grep -q '2 executed, 0 cached' "$RUNNER_TEMP/sdk.txt"
       - name: churn (python)
         working-directory: examples/churn
         run: |

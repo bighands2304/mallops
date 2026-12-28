@@ -57,6 +57,9 @@ jobs:
           # Internal path dependencies carry a version requirement too (needed by cargo publish).
           sed -i -E "s/(path = \"\.\.\/mallops-[a-z]+\", version = )\"[^\"]*\"/\1\"$V\"/" crates/*/Cargo.toml
           cargo update --workspace
+          # Python SDK: same version as the workspace. In uv.lock only the `mallops-py` entry.
+          sed -i "s/^version = \".*\"/version = \"$V\"/" python/pyproject.toml
+          sed -i "/^name = \"mallops-py\"\$/{n;s/^version = \".*\"/version = \"$V\"/;}" python/uv.lock
 
       - name: Create branch and PR
         env:

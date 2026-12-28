@@ -15,20 +15,27 @@ It does not change the contract: it reads `inputs.json` and `config.json`, check
 
 ## Install
 
-The package is **not published on PyPI yet** (tracked in [#141](https://github.com/bighands2304/mallops/issues/141)).
-Use one of:
+<!-- md:changed 0.3.0 -->
 
 ```bash
-# from a checkout of the repository, editable
-pip install -e python/
-
-# straight from GitHub
-pip install "git+https://github.com/bighands2304/mallops#subdirectory=python"
+pip install mallops-py
 ```
 
-Or, without installing, point `PYTHONPATH` at `python/src` with an **absolute** path. The child
-runs in a temporary working directory with a cleared environment, so a relative path would not
-resolve and the variable must be forwarded with `env:`:
+The package is called `mallops-py` on PyPI and imported as `mallops`.
+
+The interpreter in `command` must be the one where `mallops-py` is installed (for example
+`["./.venv/bin/python", "./make.py"]` with a virtual environment); see
+[Containers and virtual environments](../reference/external.md#containers-and-virtual-environments).
+
+From a checkout or for unreleased code:
+
+```bash
+pip install -e python/                                                      # editable checkout
+pip install "git+https://github.com/bighands2304/mallops#subdirectory=python"  # unreleased code
+```
+
+Or, without installing, set `PYTHONPATH` to the **absolute** path of `python/src` and forward it
+with `env:` (the child runs in a temporary working directory with a cleared environment):
 
 ```yaml
 with:
@@ -181,7 +188,7 @@ exercised by the Rust test matrix: it runs the pipeline, then runs it again and 
 
 The block is cacheable only because of `watch_files`. The cache key hashes those files and
 nothing else of the Python side: **the SDK itself and your installed dependencies are not seen**.
-After upgrading `mallops`, `pyarrow` or any other package, either add a lock file to `watch_files`
+After upgrading `mallops-py`, `pyarrow` or any other package, either add a lock file to `watch_files`
 or change a value in `params`. See [Cache](../reference/external.md#cache).
 
 !!! tip "One file per block"

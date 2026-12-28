@@ -60,8 +60,40 @@ jobs:
           path: ${{ steps.build.outputs.asset }}
           if-no-files-found: error
 
+  # Python SDK sdist and wheel; release.yml publishes these same files to PyPI.
+  python:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag }}
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.15"
+          enable-cache: false
+      - name: Build sdist and wheel
+        run: |
+          set -euo pipefail
+          # Build backend: same 7-day cooldown as Dependabot.
+          uv build python --exclude-newer "7 days" --out-dir dist
+          # Not compared with the tag: on beta tags the binaries have the tag in the archive name
+          # and X.Y.Z inside, the wheel is X.Y.Z everywhere.
+          v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          test -f "dist/mallops_py-$v.tar.gz"
+          test -f "dist/mallops_py-$v-py3-none-any.whl"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-python
+          path: |
+            dist/*.tar.gz
+            dist/*.whl
+          if-no-files-found: error
+
   upload:
-    needs: build
+    needs: [build, python]
     permissions:
       contents: write
     runs-on: ubuntu-latest

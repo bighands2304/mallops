@@ -1,15 +1,29 @@
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mallops"
+name = "mallops-py"  # `mallops` is refused by PyPI (too similar to `mailops`); the import name is `mallops`
 version = "0.2.0"
 description = "Python SDK for the mallops std/external CLI contract v1"
 readme = "README.md"
 requires-python = ">=3.9"
-license = { text = "Apache-2.0" }
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3 :: Only",
+    "Topic :: Scientific/Engineering",
+    "Typing :: Typed",
+]
 dependencies = []
+
+[project.urls]
+Repository = "https://github.com/bighands2304/mallops"
+Documentation = "https://bighands2304.github.io/mallops/"
+Changelog = "https://github.com/bighands2304/mallops/blob/main/CHANGELOG.md"
 
 [dependency-groups]
 # Lint and type-check tools (never installed with the package); locked in uv.lock.

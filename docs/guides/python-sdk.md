@@ -176,8 +176,6 @@ blocks:
 
 `make.py` is the block above; `stats.py` is in
 [`examples/python-sdk/stats.py`](https://github.com/bighands2304/mallops/blob/dev/examples/python-sdk/stats.py).
-If `mallops` is installed in the interpreter used by `command`, you can omit `env: [PYTHONPATH]`
-(it is kept in the repository example so it also runs from a checkout without installing).
 
 The runnable pipeline lives in
 [`examples/python-sdk/`](https://github.com/bighands2304/mallops/tree/dev/examples/python-sdk) and is

@@ -359,12 +359,12 @@ jobs:
           uv run --locked --only-group dev ruff format --check . ../examples/python-sdk
           uv run --locked --only-group dev ty check src tests ../examples/python-sdk
       - run: cargo build --locked -p mallops-cli
-      # The built wheel, not python/src: fresh venv, no PYTHONPATH.
+      # The built wheel, not python/src: fresh venv.
       - name: python SDK example with the built wheel
         run: |
           set -euo pipefail
-          unset PYTHONPATH
-          uv build python --out-dir "$RUNNER_TEMP/dist"
+          # Build backend: same 7-day cooldown as Dependabot.
+          uv build python --exclude-newer "7 days" --out-dir "$RUNNER_TEMP/dist"
           python -m venv "$RUNNER_TEMP/wheel-venv"
           "$RUNNER_TEMP/wheel-venv/bin/pip" install --no-deps --no-index "$RUNNER_TEMP"/dist/*.whl
           export PATH="$RUNNER_TEMP/wheel-venv/bin:$PATH"

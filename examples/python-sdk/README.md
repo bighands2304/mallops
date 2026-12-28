@@ -8,6 +8,8 @@ pip install mallops
 mallops run -f examples/python-sdk/mallops.yaml
 ```
 
+`python3` in `PATH` must be the interpreter where `mallops` is installed (e.g. an active venv).
+
 Or, from a checkout without installing:
 
 ```sh

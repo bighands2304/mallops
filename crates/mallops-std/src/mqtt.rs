@@ -535,6 +535,7 @@ mod tests {
     use rumqttc::ConnectAuth;
 
     use super::*;
+    use crate::test_log::capture_logs;
 
     fn test_ctx(secrets: MemorySecretProvider) -> (Context, tempfile::TempDir) {
         let dir = tempfile::tempdir().unwrap();
@@ -788,28 +789,9 @@ mod tests {
 
     #[test]
     fn mqtt_plaintext_non_loopback_emits_warning_log() {
-        use std::sync::Mutex;
-
-        struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-        impl std::io::Write for SharedBuf {
-            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-                self.0.lock().unwrap().extend_from_slice(buf);
-                Ok(buf.len())
-            }
-            fn flush(&mut self) -> std::io::Result<()> {
-                Ok(())
-            }
-        }
-
         let (ctx, _dir) = test_ctx(MemorySecretProvider::default());
         let capture = |url: &str| {
-            let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-            let writer = Arc::clone(&logs);
-            let subscriber = tracing_subscriber::fmt()
-                .with_ansi(false)
-                .with_writer(move || SharedBuf(Arc::clone(&writer)))
-                .finish();
-            let _guard = tracing::subscriber::set_default(subscriber);
+            let (logs, _guard) = capture_logs(tracing::Level::INFO);
             let c: Connection = serde_json::from_value(serde_json::json!({
                 "url": url,
                 "client_id": "warn-test",

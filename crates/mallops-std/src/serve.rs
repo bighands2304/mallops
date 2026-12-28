@@ -1076,6 +1076,7 @@ mod tests {
     use super::*;
     use crate::package::PackageBlock;
     use crate::predictor::Predictor;
+    use crate::test_log::global_sink;
 
     pub(super) const MOCK: &str = "mock";
     const UNSAFE: &str = "mock-unsafe";
@@ -1239,20 +1240,6 @@ mod tests {
         handle: ServeHandle,
         stop: oneshot::Sender<()>,
         task: JoinHandle<Result<(), Error>>,
-    }
-
-    /// A global INFO subscriber that discards everything, installed before any server runs: a
-    /// callsite first hit by a thread without a subscriber could otherwise cache `Interest::never`
-    /// and hide events from the thread-local subscriber of `serve_http_hardening`.
-    pub(super) fn global_sink() {
-        static ONCE: std::sync::Once = std::sync::Once::new();
-        ONCE.call_once(|| {
-            let sink = tracing_subscriber::fmt()
-                .with_writer(std::io::sink)
-                .with_max_level(tracing::Level::INFO)
-                .finish();
-            tracing::subscriber::set_global_default(sink).unwrap();
-        });
     }
 
     async fn start(server: Server) -> Running {

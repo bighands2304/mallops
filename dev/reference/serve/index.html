@@ -2412,7 +2412,8 @@ its own answer and its own errors; a request larger than N rows runs alone.</p>
   <a href="https://github.com/bighands2304/mallops/blob/dev/proto/mallops/v1/predictor.proto"><code>proto/mallops/v1/predictor.proto</code></a>.
   Request and response have a single field <code>bytes json</code>, holding the same JSON as <code>POST /predict</code>.</li>
 <li><strong>Health</strong>: the standard <code>grpc.health.v1.Health</code> service, <code>NOT_SERVING</code> while loading, then <code>SERVING</code>,
-  for both <code>""</code> and <code>mallops.v1.Predictor</code>.</li>
+  under three names: <code>""</code>, <code>mallops.v1.Predictor</code>, and <code>mallops.pid.&lt;pid&gt;</code> <span class="md-badge md-badge--new">New in v0.3.0</span>
+  (lets the <a href="../deploy/">deploy blocks</a> recognize the server they started).</li>
 <li><strong>Errors</strong>: <code>INVALID_ARGUMENT</code> (400), <code>UNAUTHENTICATED</code> (401), <code>OUT_OF_RANGE</code> (413), <code>UNAVAILABLE</code> (503),
   <code>DEADLINE_EXCEEDED</code> (504), <code>INTERNAL</code> (500).</li>
 </ul>

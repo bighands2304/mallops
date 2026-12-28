@@ -2215,7 +2215,8 @@ shown by <code>mallops runs</code>, and sent to MLflow. <code>${secret:…}</cod
 </code></pre></div>
 <p><code>serve:</code> is not a block: <code>mallops run</code> builds the package, <code>mallops serve</code> serves the one from the last fully successful run.
 Command-line flags override these values. <code>transport</code> <span class="md-badge md-badge--new">New in v0.2.0</span>: see <a href="../../reference/serve/#grpc">gRPC</a> and
-<a href="../../reference/serve/#mqtt">MQTT</a> <span class="md-badge md-badge--new">New in v0.3.0</span>.</p>
+<a href="../../reference/serve/#mqtt">MQTT</a> <span class="md-badge md-badge--new">New in v0.3.0</span>.
+The <a href="../../reference/deploy/">deploy blocks</a> use <code>transport</code> too <span class="md-badge md-badge--changed">Changed in v0.3.0</span>.</p>
 <h2 id="register"><code>register</code><a class="headerlink" href="#register" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
 <div class="highlight"><pre><span></span><code><span class="nt">register</span><span class="p">:</span>

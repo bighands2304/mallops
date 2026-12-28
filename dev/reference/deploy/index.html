@@ -1850,7 +1850,8 @@
 <h1 id="stddeploylocal-and-stddeploydocker"><code>std/deploy.local</code> and <code>std/deploy.docker</code><a class="headerlink" href="#stddeploylocal-and-stddeploydocker" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span> <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>deploy-local</code></span>
 <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>deploy-docker</code></span>
-<span class="md-badge md-badge--experimental" title="May change in a minor release">Experimental</span></p>
+<span class="md-badge md-badge--experimental" title="May change in a minor release">Experimental</span>
+<span class="md-badge md-badge--changed">Changed in v0.3.0</span> block version <code>0.2.0</code></p>
 <p>Start <a href="../serve/"><code>mallops serve</code></a> as the last step of a pipeline, so <code>mallops run</code> ends with a live endpoint.
 The block waits until the server is ready, then the run ends and the server keeps running.</p>
 <table>
@@ -1889,6 +1890,14 @@ The block waits until the server is ready, then the run ends and the server keep
 <span class="w">    </span><span class="nt">mallops_bin</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">/usr/local/bin/mallops</span><span class="w">   </span><span class="c1"># or an image that already has mallops in PATH</span>
 <span class="w">    </span><span class="nt">auth_token_secret</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">SERVE_TOKEN</span>
 </code></pre></div>
+<p>To serve over <a href="../serve/#grpc">gRPC</a> instead of HTTP <span class="md-badge md-badge--new">New in v0.3.0</span>:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">deploy</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/deploy.local</span>
+<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> package</span><span class="p">:</span><span class="w"> </span><span class="nv">package.package</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">churn</span><span class="p p-Indicator">,</span><span class="nt"> port</span><span class="p">:</span><span class="w"> </span><span class="nv">8080</span><span class="p p-Indicator">,</span><span class="nt"> transport</span><span class="p">:</span><span class="w"> </span><span class="nv">grpc</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w">   </span><span class="c1"># endpoint: grpc://127.0.0.1:8080</span>
+</code></pre></div>
+<p>If your pipeline already has <code>serve.transport: grpc</code>, the deploy blocks now start a gRPC server, not an HTTP one
+<span class="md-badge md-badge--changed">Changed in v0.3.0</span>. To stay on HTTP, set <code>with: { transport: http }</code>.</p>
 <h2 id="with"><code>with:</code><a class="headerlink" href="#with" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -1917,6 +1926,12 @@ The block waits until the server is ready, then the run ends and the server keep
 <td>both</td>
 <td><code>8080</code></td>
 <td>port (not <code>0</code>)</td>
+</tr>
+<tr>
+<td><code>transport</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>both</td>
+<td><code>serve.transport</code> if <code>http</code> or <code>grpc</code>, else <code>http</code></td>
+<td><code>http</code> or <code>grpc</code></td>
 </tr>
 <tr>
 <td><code>auth_token_secret</code></td>
@@ -1953,7 +1968,7 @@ The block waits until the server is ready, then the run ends and the server keep
 <p>Output: <code>deployment</code>, a JSON record also saved as <code>.mallops-deploy/&lt;name&gt;.json</code> next to the pipeline:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="w"> </span><span class="nt">"target"</span><span class="p">:</span><span class="w"> </span><span class="s2">"local"</span><span class="p">,</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn"</span><span class="p">,</span><span class="w"> </span><span class="nt">"package"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"endpoint"</span><span class="p">:</span><span class="w"> </span><span class="s2">"http://127.0.0.1:8080"</span><span class="p">,</span><span class="w"> </span><span class="nt">"pid"</span><span class="p">:</span><span class="w"> </span><span class="mi">12345</span><span class="w"> </span><span class="p">}</span>
 </code></pre></div>
-<p>For Docker the record has <code>container</code> and <code>image</code> instead of <code>pid</code>.</p>
+<p>With gRPC, <code>endpoint</code> is <code>grpc://host:port</code> <span class="md-badge md-badge--new">New in v0.3.0</span>. For Docker the record has <code>container</code> and <code>image</code> instead of <code>pid</code>.</p>
 <h2 id="how-it-behaves">How it behaves<a class="headerlink" href="#how-it-behaves" title="Permanent link">&para;</a></h2>
 <ul>
 <li><strong>Always runs</strong>: the block is never cached.</li>
@@ -1976,7 +1991,7 @@ The block waits until the server is ready, then the run ends and the server keep
 and, for Docker, <code>&lt;name&gt;.pipeline.yaml</code>. It belongs to this machine: add it to <code>.gitignore</code>.</p>
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
-<li>HTTP only: the deploy blocks always start <code>--transport http</code>, even with <code>serve.transport: grpc</code> or <code>mqtt</code> (gRPC deploy in v0.3).</li>
+<li>No MQTT deploy: with <code>serve.transport: mqtt</code>, the deploy blocks still start an HTTP server.</li>
 <li>The deploy blocks do not require <a href="../package/#signing">signed packages</a>: to require them, start <code>mallops serve</code> yourself.</li>
 <li><code>std/deploy.docker</code> mounts the local store read-only into the container, so it needs <code>store: { kind: local }</code>.</li>
 <li><a href="../cli/#mallops-gc"><code>mallops gc</code></a> keeps the packages deployed from this pipeline folder only. Packages deployed from

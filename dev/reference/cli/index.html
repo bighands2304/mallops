@@ -2298,7 +2298,8 @@ churn  std/deploy.local  abababababababababababababababababababababababababababa
 recorded server still answers (local) or its container runs (docker), and <code>stale</code> otherwise: the record is left
 over, so <code>deploy stop</code> removes it. <code>PID</code> shows the container name for docker. With no deployments it prints
 <code>no deployments</code>. Like <code>deploy stop</code>, it reads only the folder of <code>--file</code>, not the YAML.</p>
-<p><code>--json</code> prints <code>{"deployments": [{name, block, package, endpoint, pid?, container?, status}]}</code>, sorted by name.</p>
+<p><code>--json</code> prints <code>{"deployments": [{name, block, package, endpoint, transport, pid?, container?, status}]}</code>, sorted by name.
+<code>transport</code> <span class="md-badge md-badge--new">New in v0.3.0</span> is <code>http</code> or <code>grpc</code>.</p>
 <h2 id="mallops-api"><code>mallops api</code><a class="headerlink" href="#mallops-api" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>api<span class="w"> </span><span class="o">[</span>--host<span class="w"> </span><span class="m">127</span>.0.0.1<span class="o">]</span><span class="w"> </span><span class="o">[</span>--port<span class="w"> </span><span class="m">7700</span><span class="o">]</span><span class="w"> </span><span class="o">[</span>--token-secret<span class="w"> </span>NAME<span class="o">]</span><span class="w"> </span><span class="o">[</span>--allow-write<span class="o">]</span><span class="w"> </span><span class="o">[</span>--triggers<span class="o">]</span><span class="w"> </span><span class="o">[</span>--cors-origin<span class="w"> </span>ORIGIN<span class="o">]</span>...<span class="w"> </span><span class="o">[</span>--static-dir<span class="w"> </span>DIR<span class="o">]</span>
@@ -2364,8 +2365,8 @@ also cancel the run it started, if one is active.
 </code></pre></div>
 <div class="highlight"><pre><span></span><code>ID                           VERSION  STAGE       INPUTS                                              OUTPUTS
 core/noop                    1.0.0    custom      in?:blob                                            out:blob
-std/deploy.docker            0.1.0    deploy      package:package                                     deployment:blob
-std/deploy.local             0.1.0    deploy      package:package                                     deployment:blob
+std/deploy.docker            0.2.0    deploy      package:package                                     deployment:blob
+std/deploy.local             0.2.0    deploy      package:package                                     deployment:blob
 std/evaluate.classification  0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/evaluate.clustering      0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/evaluate.regression      0.1.0    evaluate    model:model,test:features                           metrics:metrics

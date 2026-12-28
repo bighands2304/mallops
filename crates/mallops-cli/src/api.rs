@@ -110,8 +110,8 @@ struct Api {
     allow_write: bool,
     /// `--files`.
     files: bool,
-    /// Serializes `PUT /v1/pipeline`.
-    pipeline_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Serializes `PUT /v1/pipeline` and the writes of the project files.
+    write_lock: Arc<tokio::sync::Mutex<()>>,
     /// The runs started by this process.
     runs: runs::Runs,
     /// Alert signals to the scheduler: `None` without `--triggers`.
@@ -270,7 +270,7 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             static_dir,
             allow_write: args.allow_write,
             files: args.files,
-            pipeline_lock: Arc::default(),
+            write_lock: Arc::default(),
             runs: runs::Runs::default(),
             signals: args.triggers.then_some(signals),
         });
@@ -320,9 +320,16 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/files", get(files::list))
         .route("/v1/files/content", get(files::content));
     let files = files.route_layer(from_fn_with_state(state.files, require_files));
+    let file_writes: Router<Arc<Api>> =
+        Router::new().route("/v1/files/content", put(files::write).delete(files::remove));
+    // The last layer runs first: `files_disabled` before `write_disabled`.
+    let file_writes = file_writes
+        .route_layer(from_fn_with_state(state.allow_write, require_write))
+        .route_layer(from_fn_with_state(state.files, require_files));
     let routes: Router<Arc<Api>> = Router::new()
         .merge(writes)
         .merge(files)
+        .merge(file_writes)
         .route("/v1/health", get(health))
         .route("/v1/schema", get(schema))
         .route("/v1/schema/api", get(api_schema))
@@ -575,6 +582,16 @@ fn api_schema_doc() -> Value {
             "/v1/files/content",
             g.subschema_for::<files::FileContentReport>(),
         ),
+        ep(
+            "PUT",
+            "/v1/files/content",
+            g.subschema_for::<files::FileWriteReport>(),
+        ),
+        ep(
+            "DELETE",
+            "/v1/files/content",
+            schemars::json_schema!({ "description": "`204`, no body" }),
+        ),
         ep("PUT", "/v1/pipeline", g.subschema_for::<PipelineReport>()),
         ep(
             "POST",
@@ -665,6 +682,16 @@ fn pipeline_report(file: &Path, bytes: &[u8]) -> PipelineReport {
     }
 }
 
+/// The value of a precondition header, trimmed and without its quotes; `None` if missing or empty.
+fn header_value(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
+    let v = headers.get(name)?.to_str().ok()?.trim();
+    let v = v
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(v);
+    (!v.is_empty()).then(|| v.to_owned())
+}
+
 /// `PUT /v1/pipeline`: replaces the file with the body if `If-Match` is its current hash and the
 /// body is valid (like `POST /v1/pipeline/validate`); the file is replaced atomically or not
 /// at all. Answers with the new [`PipelineReport`].
@@ -673,24 +700,13 @@ async fn pipeline_put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<PipelineReport>, ApiError> {
-    let want = headers
-        .get(header::IF_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim())
-        .map(|v| {
-            v.strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .unwrap_or(v)
-                .to_owned()
-        })
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
-            let msg = "`If-Match` is required: the `hash` of `GET /v1/pipeline`";
-            ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
-        })?;
+    let want = header_value(&headers, header::IF_MATCH).ok_or_else(|| {
+        let msg = "`If-Match` is required: the `hash` of `GET /v1/pipeline`";
+        ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
+    })?;
     // ponytail: external edits between the hash check and the rename are not covered; upgrade: flock
     // The guard moves into the blocking task: a dropped request cannot release it mid-write.
-    let guard = Arc::clone(&api.pipeline_lock).lock_owned().await;
+    let guard = Arc::clone(&api.write_lock).lock_owned().await;
     let file = api.file.clone();
     blocking(move || {
         let _guard = guard;
@@ -718,17 +734,23 @@ async fn pipeline_put(
     .await?
 }
 
-/// Replaces `file` with `bytes` through a synced temporary file in the same directory and a
-/// rename; the temporary file never outlives an error.
+/// Creates or replaces `file` with `bytes` through a synced temporary file in the same directory
+/// and a rename, keeping the permissions of a replaced file; the temporary file never outlives an
+/// error.
 fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     let mut name = file.file_name().unwrap_or_default().to_os_string();
-    // One writer at a time (`pipeline_lock`): the pid is enough to keep processes apart.
+    // One writer at a time (`write_lock`): the pid is enough to keep processes apart.
     name.push(format!(".{}.tmp", std::process::id()));
     let tmp = file.with_file_name(name);
+    // `create_new`: never follows or truncates what is already there, nor removes it on error.
+    let mut f = std::fs::File::create_new(&tmp)?;
     let res = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.set_permissions(std::fs::metadata(file)?.permissions())?;
+        match std::fs::metadata(file) {
+            Ok(meta) => f.set_permissions(meta.permissions())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f); // Windows cannot rename an open file
@@ -1441,9 +1463,10 @@ async fn cors(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response
     let mut resp = if preflight {
         let mut r = StatusCode::NO_CONTENT.into_response();
         let h = r.headers_mut();
-        let methods = HeaderValue::from_static("GET, POST, PUT");
+        let methods = HeaderValue::from_static("GET, POST, PUT, DELETE");
         h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, methods);
-        let headers = HeaderValue::from_static("authorization, content-type, if-match");
+        let headers =
+            HeaderValue::from_static("authorization, content-type, if-match, if-none-match");
         h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, headers);
         r
     } else {

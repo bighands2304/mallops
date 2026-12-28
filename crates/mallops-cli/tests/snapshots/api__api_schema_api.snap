@@ -576,6 +576,23 @@ expression: pretty(&doc)
       ],
       "type": "object"
     },
+    "FileWriteReport": {
+      "description": "`PUT /v1/files/content`.",
+      "properties": {
+        "hash": {
+          "description": "BLAKE3 of the file as written.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "hash"
+      ],
+      "type": "object"
+    },
     "GraphReport": {
       "properties": {
         "edges": {
@@ -1532,6 +1549,20 @@ expression: pretty(&doc)
       "path": "/v1/files/content",
       "response": {
         "$ref": "#/$defs/FileContentReport"
+      }
+    },
+    {
+      "method": "PUT",
+      "path": "/v1/files/content",
+      "response": {
+        "$ref": "#/$defs/FileWriteReport"
+      }
+    },
+    {
+      "method": "DELETE",
+      "path": "/v1/files/content",
+      "response": {
+        "description": "`204`, no body"
       }
     },
     {

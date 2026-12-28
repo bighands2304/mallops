@@ -1,5 +1,5 @@
-//! `GET /v1/files` and `GET /v1/files/content` (ADR-0022, issue #272): the files of the project,
-//! the folder of the pipeline file. [`Project::resolve`] is the only way from a client path to a
+//! `/v1/files` and `/v1/files/content` (ADR-0022, issue #272): the files of the project, the
+//! folder of the pipeline file. [`Project::resolve`] is the only way from a client path to a
 //! real one; excluded files and links are answered like missing ones.
 
 use std::fs::Metadata;
@@ -8,12 +8,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use axum::Json;
+use axum::body::Bytes;
 use axum::extract::{RawQuery, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode, header};
 use mallops_core::config::LineageConfig;
 use mallops_core::{Digest, RelPath};
 
-use super::{Api, ApiError, blocking, load_config, percent_decode};
+use super::{Api, ApiError, blocking, header_value, load_config, percent_decode, write_atomic};
 use crate::run::{StoreKind, base_dir, parse_sqlite_path, parse_store_kind};
 
 /// Largest file whose content is returned.
@@ -57,6 +58,14 @@ pub(super) struct FileContentReport {
     hash: String,
 }
 
+/// `PUT /v1/files/content`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub(super) struct FileWriteReport {
+    path: String,
+    /// BLAKE3 of the file as written.
+    hash: String,
+}
+
 /// The root of the project and what is never served from it, read at each request.
 struct Project {
     /// Canonical folder of the pipeline file.
@@ -66,6 +75,10 @@ struct Project {
     /// Device and inode of the excluded paths that exist: the same file under another name.
     #[cfg(unix)]
     ids: Vec<(u64, u64)>,
+    /// The pipeline file, and its target if it is a link, case folded.
+    pipeline: [PathBuf; 2],
+    #[cfg(unix)]
+    pipeline_id: Option<(u64, u64)>,
 }
 
 /// A client path that passed every check.
@@ -117,7 +130,11 @@ impl Project {
                 }
             }
         }
+        let pipeline = root.join(file.file_name().unwrap_or_default());
         Ok(Self {
+            pipeline: [fold(&pipeline), fold(&real_path(&pipeline, 40))],
+            #[cfg(unix)]
+            pipeline_id: file.metadata().ok().and_then(|m| id(&m)),
             #[cfg(unix)]
             ids: excluded
                 .iter()
@@ -165,6 +182,42 @@ impl Project {
             meta = self.check(&path)?;
         }
         Ok(Resolved { path, meta })
+    }
+
+    /// `409 use_pipeline_endpoint` for the pipeline file, whatever the name it is reached with.
+    fn refuse_pipeline(&self, target: &Resolved) -> Result<(), ApiError> {
+        let same = self.pipeline.contains(&fold(&target.path));
+        #[cfg(unix)]
+        let same = same
+            || self.pipeline_id.is_some() && target.meta.as_ref().and_then(id) == self.pipeline_id;
+        if same {
+            let msg = "the pipeline file is written with `PUT /v1/pipeline` and never deleted";
+            return Err(conflict("use_pipeline_endpoint", msg));
+        }
+        Ok(())
+    }
+
+    /// Creates the missing folders above `rel` one at a time, each checked after its creation.
+    fn create_parents(&self, rel: &RelPath) -> Result<(), ApiError> {
+        let Some((parents, _)) = rel.as_str().rsplit_once('/') else {
+            return Ok(());
+        };
+        let mut path = self.root.clone();
+        for name in parents.split('/') {
+            path.push(name);
+            if self.check(&path)?.is_none() {
+                match std::fs::create_dir(&path) {
+                    Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => {
+                        return Err(ApiError::internal("cannot create the folder"));
+                    }
+                    _ => {}
+                }
+            }
+            if !self.check(&path)?.is_some_and(|m| m.is_dir()) {
+                return Err(not_found());
+            }
+        }
+        Ok(())
     }
 }
 
@@ -218,6 +271,15 @@ fn hidden(name: &str) -> bool {
 fn not_found() -> ApiError {
     let msg = "file or folder not found";
     ApiError::new(StatusCode::NOT_FOUND, "file_not_found", msg)
+}
+
+fn conflict(code: &'static str, msg: &str) -> ApiError {
+    ApiError::new(StatusCode::CONFLICT, code, msg)
+}
+
+fn not_text() -> ApiError {
+    let msg = "not a UTF-8 text file";
+    ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_text", msg)
 }
 
 fn invalid_path() -> ApiError {
@@ -308,10 +370,20 @@ pub(super) async fn content(
 fn read_file(file: &Path, path: String) -> Result<FileContentReport, ApiError> {
     let rel = RelPath::parse(&path).map_err(|_| invalid_path())?;
     let found = Project::open(file)?.resolve(Some(&rel))?;
-    let meta = found.meta.ok_or_else(not_found)?;
+    let (content, hash) = read_text(&found)?;
+    Ok(FileContentReport {
+        path,
+        content,
+        hash,
+    })
+}
+
+/// The text of `found` and its hash.
+fn read_text(found: &Resolved) -> Result<(String, String), ApiError> {
+    let meta = found.meta.as_ref().ok_or_else(not_found)?;
     if !meta.is_file() {
         let msg = "not a file: list it with `/v1/files`";
-        return Err(ApiError::new(StatusCode::CONFLICT, "not_a_file", msg));
+        return Err(conflict("not_a_file", msg));
     }
     if meta.len() > MAX_FILE {
         return Err(too_large());
@@ -325,15 +397,111 @@ fn read_file(file: &Path, path: String) -> Result<FileContentReport, ApiError> {
         return Err(too_large());
     }
     let hash = Digest::hash(&bytes).to_hex();
-    let content = String::from_utf8(bytes).map_err(|_| {
-        let msg = "not a UTF-8 text file";
-        ApiError::new(StatusCode::UNSUPPORTED_MEDIA_TYPE, "not_text", msg)
-    })?;
-    Ok(FileContentReport {
-        path,
-        content,
-        hash,
+    let content = String::from_utf8(bytes).map_err(|_| not_text())?;
+    Ok((content, hash))
+}
+
+/// `409 file_changed` unless `want` is the hash of the file `found`.
+fn check_hash(found: &Resolved, want: &str) -> Result<(), ApiError> {
+    if read_text(found)?.1 != want {
+        return Err(conflict(
+            "file_changed",
+            "the file changed: reload it and retry",
+        ));
+    }
+    Ok(())
+}
+
+fn precondition_required(msg: &str) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
+}
+
+/// `PUT /v1/files/content?path=`: with `If-None-Match: *` creates the file and its folders
+/// (`201`), with `If-Match: <hash>` replaces it (`200`), atomically.
+pub(super) async fn write(
+    State(api): State<Arc<Api>>,
+    RawQuery(q): RawQuery,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<(StatusCode, Json<FileWriteReport>), ApiError> {
+    let path = path_param(q.as_deref())?;
+    let rel = RelPath::parse(&path).map_err(|_| invalid_path())?;
+    // `None`: create.
+    let want = match (
+        header_value(&headers, header::IF_MATCH),
+        header_value(&headers, header::IF_NONE_MATCH),
+    ) {
+        (Some(hash), None) => Some(hash),
+        (None, Some(any)) if any == "*" => None,
+        _ => {
+            return Err(precondition_required(
+                "send either `If-Match: <hash>` to replace a file or `If-None-Match: *` to create it",
+            ));
+        }
+    };
+    if std::str::from_utf8(&body).is_err() {
+        return Err(not_text());
+    }
+    // The guard moves into the blocking task: a dropped request cannot release it mid-write.
+    let guard = Arc::clone(&api.write_lock).lock_owned().await;
+    let file = api.file.clone();
+    blocking(move || {
+        let _guard = guard;
+        let project = Project::open(&file)?;
+        let target = project.resolve(Some(&rel))?;
+        project.refuse_pipeline(&target)?;
+        let status = if let Some(want) = want {
+            check_hash(&target, &want)?;
+            StatusCode::OK
+        } else {
+            if target.meta.is_some() {
+                return Err(conflict("file_exists", "something is already there"));
+            }
+            project.create_parents(&rel)?;
+            StatusCode::CREATED
+        };
+        write_atomic(&target.path, &body)
+            .map_err(|_| ApiError::internal("cannot write the file"))?;
+        let hash = Digest::hash(&body).to_hex();
+        Ok((status, Json(FileWriteReport { path, hash })))
     })
+    .await?
+}
+
+/// `DELETE /v1/files/content?path=`: a file with `If-Match: <hash>`, or an empty folder.
+pub(super) async fn remove(
+    State(api): State<Arc<Api>>,
+    RawQuery(q): RawQuery,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let path = path_param(q.as_deref())?;
+    let rel = RelPath::parse(&path).map_err(|_| invalid_path())?;
+    let want = header_value(&headers, header::IF_MATCH);
+    let guard = Arc::clone(&api.write_lock).lock_owned().await;
+    let file = api.file.clone();
+    blocking(move || {
+        let _guard = guard;
+        let project = Project::open(&file)?;
+        let target = project.resolve(Some(&rel))?;
+        project.refuse_pipeline(&target)?;
+        let failed = |_| ApiError::internal("cannot delete");
+        if target.meta.as_ref().ok_or_else(not_found)?.is_dir() {
+            std::fs::remove_dir(&target.path).map_err(|e| match e.kind() {
+                std::io::ErrorKind::DirectoryNotEmpty => {
+                    conflict("directory_not_empty", "the folder is not empty")
+                }
+                _ => failed(e),
+            })?;
+        } else {
+            let want = want.ok_or_else(|| {
+                precondition_required("`If-Match` is required: the `hash` of the file")
+            })?;
+            check_hash(&target, &want)?;
+            std::fs::remove_file(&target.path).map_err(failed)?;
+        }
+        Ok(StatusCode::NO_CONTENT)
+    })
+    .await?
 }
 
 #[cfg(test)]

@@ -2323,14 +2323,14 @@ also cancel the run it started, if one is active.
   (repeatable; <code>*</code>, <code>null</code> and a trailing <code>/</code> are refused). Preflight requests from an allowed origin get <code>204</code>
   without the token.</li>
 <li><strong><code>--files</code></strong> enables <a href="../api/#project-files"><code>/v1/files</code> and <code>/v1/files/content</code></a>, which list and read the text files
-  of the project; without it they answer <code>403</code> (<code>files_disabled</code>). With <code>--allow-write</code> they also create, replace and
-  delete files, so the token gives code execution. <span class="md-badge md-badge--new">New in v0.3.0</span></li>
+  of the project; without it they answer <code>403</code> (<code>files_disabled</code>). With <code>--allow-write</code> they also create (any type and size),
+  replace and delete files, so the token gives code execution. <span class="md-badge md-badge--new">New in v0.3.0</span></li>
 <li><strong><code>--triggers</code></strong> starts the runs of <code>triggers</code>: <a href="../api/#scheduled-runs"><code>schedule</code></a>, <a href="../api/#alerts"><code>alerts</code></a>
   received on <code>POST /v1/triggers/alert</code>, and <a href="../api/#new-data"><code>new_data</code></a> <span class="md-badge md-badge--new">New in v0.3.0</span>.</li>
 <li><strong><code>--static-dir DIR</code></strong> serves the files of <code>DIR</code> at <code>/</code> from the same origin, so a browser client needs no CORS.
   <code>GET</code>/<code>HEAD</code> outside <code>/v1</code> need no token (the client asks the user for it); a missing file or a directory gets
   <code>index.html</code>, and a path that leaves <code>DIR</code> (<code>..</code>, a symlink out) gets <code>404</code>. <code>/v1</code> keeps every rule above.</li>
-<li>Request bodies over 1 MiB get <code>413</code>. Errors are JSON: <code>{"error": {"code", "message", "details"}}</code>.</li>
+<li>Request bodies over 1 MiB get <code>413</code>, except when creating a project file. Errors are JSON: <code>{"error": {"code", "message", "details"}}</code>.</li>
 </ul>
 <h2 id="mallops-graph"><code>mallops graph</code><a class="headerlink" href="#mallops-graph" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>graph<span class="w"> </span><span class="o">[</span>--format<span class="w"> </span>mermaid<span class="p">|</span>dot<span class="p">|</span>json<span class="o">]</span>

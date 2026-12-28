@@ -2165,7 +2165,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <li><strong>Host check:</strong> the <code>Host</code> header must be <code>localhost</code>, a loopback address or the bound host (against DNS
   rebinding); otherwise <code>400 host_not_allowed</code>.</li>
 <li><strong>CORS</strong> is off unless <code>--cors-origin</code> is given. There is no TLS: put a reverse proxy in front of a non-loopback bind.</li>
-<li>Request bodies are limited to 1 MiB. Secrets are never in a response: <code>${secret:…}</code> stays literal. The one secret the API
+<li>Request bodies are limited to 1 MiB, except when <a href="#changing-files">creating a project file</a>. Secrets are never in a response: <code>${secret:…}</code> stays literal. The one secret the API
   reads besides its own token is the token of a deployment, to ask it for its <a href="#deployment-metrics">metrics</a>.</li>
 </ul>
 <h2 id="endpoints">Endpoints<a class="headerlink" href="#endpoints" title="Permanent link">&para;</a></h2>
@@ -2326,23 +2326,33 @@ curl<span class="w"> </span>-s<span class="w"> </span><span class="s1">'localhos
 curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=scripts/clean.py'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'If-None-Match: *'</span><span class="w"> </span>--data-binary<span class="w"> </span>@clean.py
 <span class="c1"># {"path":"scripts/clean.py","hash":"&lt;blake3&gt;"}</span>
 
+<span class="c1"># create a binary or large file: the same request</span>
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=data/sales.parquet'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'If-None-Match: *'</span><span class="w"> </span>-T<span class="w"> </span>sales.parquet
+
 <span class="c1"># replace: 200, only if the file still has that hash</span>
 curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=scripts/clean.py'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"If-Match: </span><span class="nv">$H</span><span class="s2">"</span><span class="w"> </span>--data-binary<span class="w"> </span>@clean.py
 
 <span class="c1"># delete: 204</span>
 curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=scripts/clean.py'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"If-Match: </span><span class="nv">$H</span><span class="s2">"</span>
+
+<span class="c1"># delete whatever the content (a binary file has no hash to send)</span>
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=data/sales.parquet'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'If-Match: *'</span>
 </code></pre></div>
 <ul>
-<li><code>PUT</code> takes the text of the file as the body: UTF-8 (<code>415 not_text</code>), at most 1 MiB (<code>413 payload_too_large</code>). Send
-  exactly one of <code>If-Match: &lt;hash&gt;</code> and <code>If-None-Match: *</code>, otherwise <code>400 if_match_required</code>.</li>
-<li>Creating over a file or folder is <code>409 file_exists</code>. Replacing a missing file is <code>404 file_not_found</code>, a changed one
-  <code>409 file_changed</code>.</li>
-<li>Writes are atomic and on Unix a replaced file keeps its permissions. A change made by another program between the
-  hash check and the write is not detected.</li>
-<li><code>DELETE</code> of a file needs <code>If-Match</code>. A folder takes no <code>If-Match</code> (<code>409 not_a_file</code>) and must be empty
-  (<code>409 directory_not_empty</code>): excluded files and links count, though they are not listed. The root cannot be deleted.</li>
-<li>A file without a hash (not UTF-8, or larger than 1 MiB) can be neither replaced nor deleted: <code>415 not_text</code> or
-  <code>413 file_too_large</code>.</li>
+<li><code>PUT</code> takes the content of the file as the body. Send exactly one of <code>If-Match: &lt;hash&gt;</code> and <code>If-None-Match: *</code>,
+  otherwise <code>400 if_match_required</code>.</li>
+<li><strong>Creating</strong> takes any bytes, with no size limit, and writes them to disk as they arrive.<span class="md-badge md-badge--new">New in v0.3.0</span> The
+  content appears under its name when it is complete (for an instant before that the name holds an empty file). Other
+  files can be written meanwhile. Creating over a file or folder is <code>409 file_exists</code>, also one made while uploading.</li>
+<li>A failed creation leaves no file and no folder: a body cut short (<code>400 upload_incomplete</code>), nothing received for
+  60 s (<code>408 upload_timeout</code>), the API stopping (<code>503 shutting_down</code>), a full disk (<code>507 insufficient_storage</code>). Only
+  a killed process or a power loss can leave a hidden <code>.mallops-*.tmp</code> file behind (or the empty file).</li>
+<li><strong>Replacing</strong> takes UTF-8 text (<code>415 not_text</code>) of at most 1 MiB (<code>413 payload_too_large</code>). A missing file is
+  <code>404 file_not_found</code>, a changed one <code>409 file_changed</code>. A replacement is atomic and on Unix keeps the permissions
+  of the file. A change made by another program between the hash check and the write is not detected.</li>
+<li><code>DELETE</code> of a file needs <code>If-Match</code>: the hash, or <code>*</code> for whatever content.<span class="md-badge md-badge--new">New in v0.3.0</span> A folder takes no
+  <code>If-Match</code> (<code>409 not_a_file</code>) and must be empty (<code>409 directory_not_empty</code>): excluded files, links and uploads in
+  progress count, though they are not listed. The root cannot be deleted.</li>
 <li>The pipeline file is changed only with <a href="#write-endpoints"><code>PUT /v1/pipeline</code></a>, which validates it, and is never
   deleted: <code>409 use_pipeline_endpoint</code>.</li>
 </ul>
@@ -2403,12 +2413,12 @@ curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>
 </tr>
 <tr>
 <td><code>PUT /v1/files/content?path=</code></td>
-<td>the text of the file; <code>If-Match</code> or <code>If-None-Match: *</code></td>
+<td>the content of the file; <code>If-Match</code> or <code>If-None-Match: *</code></td>
 <td><code>200</code> or <code>201 {path, hash}</code>; needs <code>--files</code> (<a href="#changing-files">Changing files</a>)</td>
 </tr>
 <tr>
 <td><code>DELETE /v1/files/content?path=</code></td>
-<td>none; <code>If-Match</code> for a file</td>
+<td>none; <code>If-Match</code> (hash or <code>*</code>) for a file</td>
 <td><code>204</code>; needs <code>--files</code></td>
 </tr>
 </tbody>
@@ -2572,7 +2582,7 @@ same run manager, pipeline lock and coalescing as <code>schedule</code> and <cod
 <tbody>
 <tr>
 <td><code>400</code></td>
-<td><code>host_not_allowed</code>, <code>invalid_artifact_id</code>, <code>missing_parameter</code>, <code>invalid_model_name</code>, <code>if_match_required</code>, <code>invalid_body</code>, <code>invalid_run_id</code>, <code>invalid_version</code>, <code>invalid_stage</code>, <code>invalid_deployment_name</code>, <code>invalid_path</code></td>
+<td><code>host_not_allowed</code>, <code>invalid_artifact_id</code>, <code>missing_parameter</code>, <code>invalid_model_name</code>, <code>if_match_required</code>, <code>invalid_body</code>, <code>invalid_run_id</code>, <code>invalid_version</code>, <code>invalid_stage</code>, <code>invalid_deployment_name</code>, <code>invalid_path</code>, <code>upload_incomplete</code></td>
 </tr>
 <tr>
 <td><code>401</code></td>
@@ -2589,6 +2599,10 @@ same run manager, pipeline lock and coalescing as <code>schedule</code> and <cod
 <tr>
 <td><code>405</code></td>
 <td><code>method_not_allowed</code></td>
+</tr>
+<tr>
+<td><code>408</code></td>
+<td><code>upload_timeout</code></td>
 </tr>
 <tr>
 <td><code>409</code></td>
@@ -2616,7 +2630,11 @@ same run manager, pipeline lock and coalescing as <code>schedule</code> and <cod
 </tr>
 <tr>
 <td><code>503</code></td>
-<td><code>shutting_down</code> (no new runs while the API stops)</td>
+<td><code>shutting_down</code> (no new runs while the API stops; an upload in progress is dropped)</td>
+</tr>
+<tr>
+<td><code>507</code></td>
+<td><code>insufficient_storage</code></td>
 </tr>
 </tbody>
 </table>

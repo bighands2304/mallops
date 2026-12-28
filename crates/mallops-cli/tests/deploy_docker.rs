@@ -156,3 +156,46 @@ fn deploy_docker_run_redeploy_stop_and_foreign_container() {
     assert!(container_id(&name).is_some(), "foreign container removed");
     docker(&["rm", "-f", &name]);
 }
+
+/// The gRPC variant of the run and stop above; the rest does not depend on the transport.
+#[test]
+fn deploy_docker_grpc_run_list_stop() {
+    if !docker_ok() {
+        eprintln!("skipped: docker is not available");
+        return;
+    }
+    let image = std::env::var("MALLOPS_TEST_DOCKER_IMAGE").unwrap_or_else(|_| host_image());
+    let port = free_port();
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    // Another work directory, so another container name (the label suffix differs).
+    wd.write(
+        "mallops.yaml",
+        &(pipeline(port, &image) + "serve: { package: package.package, transport: grpc }\n"),
+    );
+    let cleanup = Cleanup(&wd, Default::default());
+
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let rec = record(&wd);
+    let name = rec["container"].as_str().unwrap().to_owned();
+    cleanup.1.borrow_mut().push(name.clone());
+    assert_eq!(rec["endpoint"], format!("grpc://127.0.0.1:{port}"));
+    let out = run_cli(wd.path(), &["deploy", "list", "--json"]);
+    let list: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let d = &list["deployments"][0];
+    assert_eq!(
+        (d["status"].as_str(), d["transport"].as_str()),
+        (Some("running"), Some("grpc"))
+    );
+
+    let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(container_id(&name).is_none());
+}

@@ -14,12 +14,14 @@ use mallops_core::{
 use serde_json::Value;
 
 use super::{
-    Common, Launcher, Record, bracket, health, outcome, preflight, probe_addr, read_record,
-    state_file, wait_ready, write_record,
+    Common, Launcher, Probe, Record, Transport, bracket, grpc_probe, health, http_ready, outcome,
+    preflight, probe_addr, read_record, state_file, wait_ready, write_record,
 };
 
 const LABEL: &str = "mallops.deploy";
 const POLL: Duration = Duration::from_millis(300);
+/// gRPC health service of `mallops serve`; ownership of the port is proven by the container label.
+const GRPC_SERVICE: &str = "mallops.v1.Predictor";
 /// Port the server listens on inside the container.
 const INNER_PORT: u16 = 8080;
 /// Pipeline mounted into the container: only `serve <id>` is run against it.
@@ -32,7 +34,7 @@ pub(super) struct DeployDocker {
 
 impl DeployDocker {
     pub(super) fn new(launcher: Launcher) -> Self {
-        let spec = BlockSpec::new("std/deploy.docker", "0.1.0", Stage::Deploy)
+        let spec = BlockSpec::new("std/deploy.docker", "0.2.0", Stage::Deploy)
             .with_input(Port::new("package", ArtifactKind::Package))
             .with_output(Port::new("deployment", ArtifactKind::Blob).with_format("json"));
         #[cfg(feature = "schema")]
@@ -80,8 +82,9 @@ impl Block for DeployDocker {
         inputs: Inputs,
     ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
         Box::pin(async move {
-            let cfg: Common = ctx.config_as()?;
+            let mut cfg: Common = ctx.config_as()?;
             self.validate_config(ctx.config())?;
+            cfg.transport.get_or_insert(self.launcher.transport);
             let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.docker")?;
             let package = inputs.get("package")?.id().to_string();
             outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
@@ -165,9 +168,9 @@ fn run_args(s: &RunSpec<'_>) -> Result<Vec<String>, Error> {
             "0.0.0.0",
             "--port",
             &INNER_PORT.to_string(),
-            // The readiness probe is HTTP: never inherit `serve.transport: grpc`.
+            // Always explicit: the probe must match, whatever `serve.transport` says.
             "--transport",
-            "http",
+            c.transport.unwrap_or_default().as_str(),
         ]
         .map(String::from),
     );
@@ -263,9 +266,12 @@ async fn deploy(
     if let Some(old) = read_record(state_dir, &cfg.name)? {
         let same = old.same_config(&want)
             && matches!(inspect(&container).await?, Some((l, true)) if l == label)
-            && health(&probe)
-                .await
-                .is_some_and(|h| h["package"] == package);
+            && match cfg.transport.unwrap_or_default() {
+                Transport::Http => health(&probe)
+                    .await
+                    .is_some_and(|h| h["package"] == package),
+                Transport::Grpc => grpc_ready(&probe).await,
+            };
         if same {
             return Ok(old);
         }
@@ -303,13 +309,16 @@ async fn deploy(
         return Err(Error::Runtime(format!("docker run: {err}")));
     }
 
-    let outcome = wait_ready(ctx, &probe, package, cfg.ready_timeout_secs, POLL, || {
+    let outcome = wait_ready(ctx, cfg.ready_timeout_secs, POLL, || {
         Box::pin(async {
-            if matches!(inspect(&container).await?, Some((_, true))) {
-                Ok(())
-            } else {
-                Err(Error::Runtime("container exited".into()))
+            if !matches!(inspect(&container).await?, Some((_, true))) {
+                return Err(Error::Runtime("container exited".into()));
             }
+            // Not ready whatever else answers: docker's port proxy accepts before the server does.
+            Ok(match cfg.transport.unwrap_or_default() {
+                Transport::Http => http_ready(&probe, package).await,
+                Transport::Grpc => grpc_ready(&probe).await,
+            })
         })
     })
     .await;
@@ -337,6 +346,11 @@ async fn deploy(
         return Err(e);
     }
     Ok(record)
+}
+
+/// Whether the gRPC server at `addr` is SERVING.
+async fn grpc_ready(addr: &str) -> bool {
+    grpc_probe(addr, GRPC_SERVICE, None).await == (Probe::Ours { ready: true })
 }
 
 /// Whether an `inspect` result (`(label, running)`) is a running container of `label`.
@@ -438,6 +452,17 @@ mod tests {
                 .join(" ")
                 .contains("/usr/local/bin")
         );
+
+        let grpc = Common {
+            transport: Some(Transport::Grpc),
+            ..cfg()
+        };
+        let a = run_args(&RunSpec {
+            cfg: &grpc,
+            ..spec(None)
+        })
+        .unwrap();
+        assert!(a.join(" ").contains("--transport grpc"));
 
         let bad = RunSpec {
             store_dir: Path::new("/a,b"),

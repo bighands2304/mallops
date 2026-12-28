@@ -60,9 +60,9 @@ serve-mqtt = ["serve-http", "_mqtt"]
 # ed25519 signatures of packages (`signing` module, #210) and `ServeOptions::require_signature`.
 signing = ["dep:ring", "dep:rustls"]
 # `std/deploy.local` (`deploy` module, #117): detached `mallops serve`; register with `register_deploy`.
-deploy-local = ["dep:nix", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
+deploy-local = ["dep:nix", "dep:tonic", "tonic/channel", "dep:tonic-health", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
 # `std/deploy.docker` (`deploy` module, #117): `docker run` of `mallops serve`; no nix.
-deploy-docker = ["tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
+deploy-docker = ["dep:tonic", "tonic/channel", "dep:tonic-health", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
 # SQLite lineage sink (`lineage` module, #109); bundled SQLite, WAL.
 lineage-sqlite = ["dep:rusqlite"]
 # OpenLineage HTTP sink (`openlineage` module, #110); rustls + ring through `install_tls`.
@@ -130,7 +130,8 @@ smartcore = { version = "0.7", default-features = false, features = ["std", "ser
 # Lineage sink on SQLite (#109); `bundled` compiles SQLite (with JSON1) through `cc`, no system library.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled"], optional = true }
 # gRPC serving (#129). The generated code in `src/serve/pb/` is committed: no protoc, no build script.
-# No TLS (as HTTP: terminate it at a reverse proxy), so no client transport or rustls.
+# No TLS (as HTTP: terminate it at a reverse proxy), so no rustls. The only client is the plaintext
+# health probe of `deploy-*` (`tonic/channel`).
 tonic = { version = "0.14.10", default-features = false, features = ["server", "router", "codegen"], optional = true }
 tonic-health = { version = "0.14.10", default-features = false, optional = true }
 tonic-prost = { version = "0.14.10", default-features = false, optional = true }

@@ -25,7 +25,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
   },
   {
     "id": "std/deploy.docker",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "stage": "deploy",
     "inputs": [
       {
@@ -90,6 +90,29 @@ expression: "String::from_utf8(out.stdout).unwrap()"
           "minimum": 1,
           "type": "integer"
         },
+        "transport": {
+          "anyOf": [
+            {
+              "description": "Wire protocol of a deployed server.",
+              "oneOf": [
+                {
+                  "const": "http",
+                  "description": "HTTP/1.1 with JSON bodies (`POST /predict`).",
+                  "type": "string"
+                },
+                {
+                  "const": "grpc",
+                  "description": "gRPC (`mallops.v1.Predictor`) with the `grpc.health.v1.Health` service.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Wire protocol (default: `serve.transport` if it is `grpc`, else `http`)."
+        },
         "trust_unsafe_flavors": {
           "default": false,
           "description": "Serve models whose flavor can execute code.",
@@ -105,7 +128,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
   },
   {
     "id": "std/deploy.local",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "stage": "deploy",
     "inputs": [
       {
@@ -157,6 +180,29 @@ expression: "String::from_utf8(out.stdout).unwrap()"
           "format": "uint64",
           "minimum": 1,
           "type": "integer"
+        },
+        "transport": {
+          "anyOf": [
+            {
+              "description": "Wire protocol of a deployed server.",
+              "oneOf": [
+                {
+                  "const": "http",
+                  "description": "HTTP/1.1 with JSON bodies (`POST /predict`).",
+                  "type": "string"
+                },
+                {
+                  "const": "grpc",
+                  "description": "gRPC (`mallops.v1.Predictor`) with the `grpc.health.v1.Health` service.",
+                  "type": "string"
+                }
+              ]
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Wire protocol (default: `serve.transport` if it is `grpc`, else `http`)."
         },
         "trust_unsafe_flavors": {
           "default": false,

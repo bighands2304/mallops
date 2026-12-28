@@ -12,8 +12,9 @@ use mallops_core::{
 };
 use serde_json::Value;
 
-use super::{Common, Launcher, Record, outcome, preflight};
-use super::{health, probe_addr, read_record, state_file, wait_ready, write_record};
+use super::{Common, Launcher, Probe, Record, Transport, outcome, preflight};
+use super::{grpc_probe, health, http_ready, probe_addr};
+use super::{read_record, state_file, wait_ready, write_record};
 
 const POLL: Duration = Duration::from_millis(200);
 const TERM_GRACE: Duration = Duration::from_secs(10);
@@ -26,7 +27,7 @@ pub(super) struct DeployLocal {
 
 impl DeployLocal {
     pub(super) fn new(launcher: Launcher) -> Self {
-        let spec = BlockSpec::new("std/deploy.local", "0.1.0", Stage::Deploy)
+        let spec = BlockSpec::new("std/deploy.local", "0.2.0", Stage::Deploy)
             .with_input(Port::new("package", ArtifactKind::Package))
             .with_output(Port::new("deployment", ArtifactKind::Blob).with_format("json"));
         #[cfg(feature = "schema")]
@@ -73,8 +74,9 @@ impl Block for DeployLocal {
         inputs: Inputs,
     ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
         Box::pin(async move {
-            let cfg: Common = ctx.config_as()?;
+            let mut cfg: Common = ctx.config_as()?;
             cfg.check()?;
+            cfg.transport.get_or_insert(self.launcher.transport);
             let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.local")?;
             let package = inputs.get("package")?.id().to_string();
             outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
@@ -96,11 +98,10 @@ async fn deploy(
     let want = cfg.record("local", package);
     if let Some(old) = read_record(state_dir, &cfg.name)? {
         // Same settings, same live process: nothing to do.
-        let h = health(&probe).await;
-        let same = old.same_config(&want)
-            && h.as_ref()
-                .is_some_and(|h| h["package"] == package && old.pid.is_some_and(|p| h["pid"] == p));
-        if same {
+        if old.same_config(&want)
+            && let Some(pid) = old.pid
+            && check(&old, &probe, pid).await == (Probe::Ours { ready: true })
+        {
             return Ok(old);
         }
         // Whatever the old target was; removes the record, so a failed start leaves none.
@@ -122,8 +123,8 @@ async fn deploy(
     cmd.args(&l.args)
         .args(["serve", package, "--host", &cfg.host, "--port"])
         .arg(cfg.port.to_string())
-        // The readiness probe is HTTP: never inherit `serve.transport: grpc`.
-        .args(["--transport", "http"])
+        // Always explicit: the probe must match, whatever `serve.transport` says.
+        .args(["--transport", cfg.transport.unwrap_or_default().as_str()])
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(io)?)
         .stderr(log)
@@ -155,26 +156,34 @@ async fn deploy(
     // `Mutex` only so the liveness probe below is `Send`.
     let child = std::sync::Mutex::new(child);
 
+    let transport = cfg.transport.unwrap_or_default();
     let outcome = async {
-        wait_ready(ctx, &probe, package, cfg.ready_timeout_secs, POLL, || {
+        wait_ready(ctx, cfg.ready_timeout_secs, POLL, || {
             let exited = child
                 .lock()
                 .ok()
                 .and_then(|mut c| c.try_wait().ok().flatten());
-            Box::pin(std::future::ready(match exited {
-                Some(status) => Err(Error::Runtime(format!("server exited ({status})"))),
-                None => Ok(()),
-            }))
+            let probe = &probe;
+            Box::pin(async move {
+                if let Some(status) = exited {
+                    return Err(Error::Runtime(format!("server exited ({status})")));
+                }
+                match transport {
+                    Transport::Http => Ok(http_ready(probe, package).await),
+                    Transport::Grpc => match grpc_pid(probe, pid).await {
+                        Probe::Ours { ready } => Ok(ready),
+                        Probe::NoAnswer => Ok(false),
+                        Probe::Other => Err(foreign(probe)),
+                    },
+                }
+            })
         })
         .await?;
-        // A foreign server on the port also answers: it must be our child.
-        if health(&probe).await.is_some_and(|h| h["pid"] == pid) {
-            Ok(())
-        } else {
-            Err(Error::Runtime(format!(
-                "{probe} is served by another process"
-            )))
+        // A foreign HTTP server on the port also answers `/ready`: it must be our child.
+        if transport == Transport::Http && !health(&probe).await.is_some_and(|h| h["pid"] == pid) {
+            return Err(foreign(&probe));
         }
+        Ok(())
     }
     .await;
     if let Err(e) = outcome {
@@ -198,6 +207,11 @@ async fn deploy(
     // The child stays running after this process exits; it is reaped by init.
     drop(child);
     Ok(record)
+}
+
+#[cfg(unix)]
+fn foreign(addr: &str) -> Error {
+    Error::Runtime(format!("{addr} is served by another process"))
 }
 
 #[cfg(not(unix))]
@@ -241,9 +255,10 @@ fn kill_group(pid: u32, sig: nix::sys::signal::Signal) {
 /// `host:port` to probe, from the endpoint of `record`.
 #[cfg(unix)]
 fn addr_of(record: &Record) -> Result<String, Error> {
-    record
-        .endpoint
+    let endpoint = &record.endpoint;
+    endpoint
         .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("grpc://"))
         .map(|hp| hp.rsplit_once(':'))
         .and_then(|hp| hp.map(|(h, p)| (h, p.parse::<u16>().ok())))
         .and_then(|(h, p)| p.map(|p| probe_addr(h, p)))
@@ -257,15 +272,36 @@ fn is_ours(h: &Value, pid: u32, package: &str) -> bool {
     h["pid"] == pid && (h["package"].is_null() || h["package"] == package)
 }
 
+/// The gRPC server of process `pid` at `addr`.
+#[cfg(unix)]
+async fn grpc_pid(addr: &str, pid: u32) -> Probe {
+    let absent = crate::pid_service(0);
+    grpc_probe(addr, &crate::pid_service(pid), Some(&absent)).await
+}
+
+/// Whether what answers at `addr` is, now, the server of `record` running as `pid`, probed with
+/// the transport of the record.
+#[cfg(unix)]
+async fn check(record: &Record, addr: &str, pid: u32) -> Probe {
+    match Transport::of_endpoint(&record.endpoint) {
+        Transport::Grpc => grpc_pid(addr, pid).await,
+        Transport::Http => match health(addr).await {
+            None => Probe::NoAnswer,
+            Some(h) if is_ours(&h, pid, &record.package) => Probe::Ours {
+                ready: !h["package"].is_null(),
+            },
+            Some(_) => Probe::Other,
+        },
+    }
+}
+
 /// Whether the server of `record` is up and is the recorded process (same rule as `stop`).
 #[cfg(unix)]
 pub(super) async fn is_running(record: &Record) -> bool {
     let (Ok(addr), Some(pid)) = (addr_of(record), record.pid) else {
         return false;
     };
-    health(&addr)
-        .await
-        .is_some_and(|h| is_ours(&h, pid, &record.package))
+    matches!(check(record, &addr, pid).await, Probe::Ours { .. })
 }
 
 #[cfg(not(unix))]
@@ -283,17 +319,19 @@ pub(super) async fn stop(record: &Record) -> Result<String, Error> {
     let Some(pid) = record.pid else {
         return Err(Error::Runtime(format!("record of `{name}` has no pid")));
     };
-    let Some(h) = health(&addr).await else {
-        return Ok(format!("{name}: not running (record removed)"));
-    };
-    if !is_ours(&h, pid, &record.package) {
-        return Ok(format!(
-            "{name}: {addr} is not served by pid {pid}, nothing killed (record removed)"
-        ));
+    match check(record, &addr, pid).await {
+        Probe::NoAnswer => return Ok(format!("{name}: not running (record removed)")),
+        Probe::Other => {
+            return Ok(format!(
+                "{name}: {addr} is not served by pid {pid}, nothing killed (record removed)"
+            ));
+        }
+        Probe::Ours { .. } => {}
     }
+    let ours = async || matches!(check(record, &addr, pid).await, Probe::Ours { .. });
     kill_group(pid, Signal::SIGTERM);
     let deadline = Instant::now() + TERM_GRACE;
-    while health(&addr).await.is_some_and(|h| h["pid"] == pid) {
+    while ours().await {
         if Instant::now() >= deadline {
             kill_group(pid, Signal::SIGKILL);
             tokio::time::sleep(POLL).await;
@@ -301,7 +339,7 @@ pub(super) async fn stop(record: &Record) -> Result<String, Error> {
         }
         tokio::time::sleep(POLL).await;
     }
-    if health(&addr).await.is_some_and(|h| h["pid"] == pid) {
+    if ours().await {
         return Err(Error::Runtime(format!("pid {pid} did not stop")));
     }
     Ok(format!("{name}: stopped (pid {pid})"))
@@ -319,6 +357,87 @@ mod tests {
     use serde_json::json;
 
     use super::is_ours;
+    use super::*;
+
+    fn context(dir: &Path) -> Context {
+        Context::new(
+            mallops_core::RunId::new(),
+            dir.to_path_buf(),
+            std::sync::Arc::new(mallops_core::MemoryStore::new()),
+            Value::Null,
+            mallops_core::CancelSource::new().token(),
+            std::sync::Arc::new(mallops_core::MemorySecretProvider::default()),
+        )
+    }
+
+    /// A gRPC server that never answers: no record, and the started process is gone.
+    #[tokio::test]
+    async fn never_ready_leaves_no_record_and_no_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let script = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
+        let l = Launcher::new("sh".into(), vec!["-c".into(), script], None, None);
+        let port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = Common::parse(&json!({
+            "name": "a", "port": port, "transport": "grpc", "ready_timeout_secs": 1
+        }))
+        .unwrap();
+        let e = deploy(&l, dir.path(), &cfg, "P", &context(dir.path()))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("not ready after 1s"), "{e}");
+        assert!(read_record(dir.path(), "a").unwrap().is_none());
+        let pid = std::fs::read_to_string(pid_file).unwrap();
+        let pid = nix::unistd::Pid::from_raw(pid.trim().parse().unwrap());
+        assert!(nix::sys::signal::kill(pid, None).is_err(), "still alive");
+    }
+
+    /// The recorded pid was recycled by a process that is not the server on the port.
+    #[cfg(feature = "serve-grpc")]
+    #[tokio::test]
+    async fn stop_never_signals_a_pid_the_server_does_not_confirm() {
+        use std::os::unix::process::CommandExt as _;
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let server = crate::serve::Server::new(crate::serve::ServeOptions::default()).unwrap();
+        tokio::spawn(server.run_grpc(l, std::future::pending()));
+        let mut sleep = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let record: Record = serde_json::from_value(json!({
+            "target": "local", "name": "a", "package": "P",
+            "endpoint": format!("grpc://{addr}"), "pid": sleep.id()
+        }))
+        .unwrap();
+        assert!(!is_running(&record).await);
+        let note = stop(&record).await.unwrap();
+        let alive = sleep.try_wait().unwrap().is_none();
+        sleep.kill().unwrap();
+        sleep.wait().unwrap();
+        assert!(note.contains("nothing killed"), "{note}");
+        assert!(alive, "a foreign process was signalled");
+    }
+
+    /// A record as written by 0.2.0 (HTTP, no other fields) is read and can be stopped.
+    #[tokio::test]
+    async fn old_record_is_read_and_stopped() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            state_file(dir.path(), "a", "json"),
+            r#"{"target":"local","name":"a","package":"P","endpoint":"http://127.0.0.1:1","pid":999999}"#,
+        )
+        .unwrap();
+        let note = super::super::stop(dir.path(), "a").await.unwrap();
+        assert!(note.contains("not running"), "{note}");
+        assert!(read_record(dir.path(), "a").unwrap().is_none());
+    }
 
     #[test]
     fn ours_needs_same_pid_and_package_or_loading() {

@@ -57,7 +57,7 @@ If your pipeline already has `serve.transport: grpc`, the deploy blocks now star
 | `host` | both | `127.0.0.1` | address to listen on |
 | `port` | both | `8080` | port (not `0`) |
 | `transport` <!-- md:since 0.3.0 --> | both | `serve.transport` if `http` or `grpc`, else `http` | `http` or `grpc` |
-| `auth_token_secret` | both | none | as `mallops serve --auth-token-secret`: the token comes from `MALLOPS_SECRET_<NAME>` |
+| `auth_token_secret` | both | none | as `mallops serve --auth-token-secret`: the token comes from `MALLOPS_SECRET_<NAME>` (set it for `mallops api` too, to read [metrics](api.md#deployment-metrics)) |
 | `trust_unsafe_flavors` | both | `false` | as `mallops serve --trust-unsafe-flavors` |
 | `ready_timeout_secs` | both | `60` | how long to wait for the server to be ready |
 | `image` | docker | required | image to run |
@@ -86,6 +86,7 @@ With gRPC, `endpoint` is `grpc://host:port` <!-- md:since 0.3.0 -->. For Docker 
 ## Listing and stopping
 
 See what is deployed, and whether each server is still up, with [`mallops deploy list`](cli.md#mallops-deploy-list).
+The control API also reads the [requests and drift](api.md#deployment-metrics) of a deployment <!-- md:since 0.3.0 -->.
 
 ```bash
 mallops deploy stop churn

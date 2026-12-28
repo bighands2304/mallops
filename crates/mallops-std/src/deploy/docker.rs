@@ -14,7 +14,7 @@ use mallops_core::{
 use serde_json::Value;
 
 use super::{
-    Common, Launcher, Probe, Record, Transport, bracket, grpc_probe, http_ready, outcome,
+    Common, Launcher, Probe, Record, Transport, bracket, grpc_probe, health, http_ready, outcome,
     preflight, probe_addr, read_record, state_file, wait_ready, write_record,
 };
 
@@ -190,6 +190,7 @@ async fn docker(
     let out = tokio::process::Command::new("docker")
         .args(args)
         .stdin(std::process::Stdio::null())
+        .kill_on_drop(true)
         .output()
         .await
         .map_err(|e| Error::Runtime(format!("cannot run `docker`: {e}")))?;
@@ -366,6 +367,24 @@ pub(super) async fn is_running(record: &Record, state_dir: &Path) -> bool {
     )
 }
 
+/// Whether `addr` is, now, confirmed to be the HTTP server of `record`: the container is ours and
+/// runs, and `/health` shows its package (or none yet). The port alone proves nothing, and the pid
+/// there is the one inside the container.
+pub(super) async fn confirmed(record: &Record, state_dir: &Path, addr: &str) -> bool {
+    // `docker inspect` has no limit of its own.
+    let running = tokio::time::timeout(Duration::from_secs(5), is_running(record, state_dir));
+    matches!(running.await, Ok(true))
+        && health(addr)
+            .await
+            .is_some_and(|h| serves(&h, &record.package))
+}
+
+/// Whether the `/health` answer `h` shows `package`, or none yet.
+fn serves(h: &serde_json::Value, package: &str) -> bool {
+    h.get("package")
+        .is_some_and(|p| p.is_null() || p == package)
+}
+
 /// Removes the container of `record` if it is owned by `state_dir`; see [`super::stop`].
 pub(super) async fn stop(record: &Record, state_dir: &Path) -> Result<String, Error> {
     let name = &record.name;
@@ -394,6 +413,15 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn health_must_show_the_package_or_none_yet() {
+        let h = |v| serves(&v, "P");
+        assert!(h(serde_json::json!({"package": "P"})));
+        assert!(h(serde_json::json!({"package": null})));
+        assert!(!h(serde_json::json!({"package": "Q"})));
+        assert!(!h(serde_json::json!({"status": "ok"})));
+    }
 
     fn cfg() -> Common {
         serde_json::from_value(serde_json::json!({

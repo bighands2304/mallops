@@ -16,7 +16,7 @@ mallops api -f mallops.yaml
 curl -s http://127.0.0.1:7700/v1/runs -H 'Authorization: Bearer 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28'
 ```
 
-One process serves one pipeline file. Responses are the same documents as the matching `--json` CLI commands.
+One process serves one pipeline file. Responses are the same documents as the matching `--json` CLI commands, where there is one.
 
 ## Options
 
@@ -37,7 +37,8 @@ One process serves one pipeline file. Responses are the same documents as the ma
 - **Host check:** the `Host` header must be `localhost`, a loopback address or the bound host (against DNS
   rebinding); otherwise `400 host_not_allowed`.
 - **CORS** is off unless `--cors-origin` is given. There is no TLS: put a reverse proxy in front of a non-loopback bind.
-- Request bodies are limited to 1 MiB. Secrets are never resolved: `${secret:…}` stays literal in responses.
+- Request bodies are limited to 1 MiB. Secrets are never in a response: `${secret:…}` stays literal. The one secret the API
+  reads besides its own token is the token of a deployment, to ask it for its [metrics](#deployment-metrics).
 
 ## Endpoints
 
@@ -60,6 +61,7 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | `/v1/models` | registered models |
 | `/v1/models/{name}` | one model with its versions |
 | `/v1/deployments` | deployment records |
+| `/v1/deployments/{name}/metrics` | requests, latency and input drift of one deployment ([Deployment metrics](#deployment-metrics)) |
 | `/v1/secrets` | the secrets the pipeline refers to: name, `set`, where used (never a value) |
 
 `/v1/runs*` (except the events) needs a persistent store and a lineage sink of kind `json` or `sqlite`; models need a persistent store.
@@ -74,6 +76,42 @@ when `MALLOPS_SECRET_<NAME>` exists and is not empty. The response never has a v
 ```json
 [{ "name": "TOK", "set": true, "used_by": ["blocks.train.with.token", "lineage.1.with.api_key_secret"] }]
 ```
+
+### Deployment metrics
+
+<!-- md:since 0.3.0 -->
+
+```bash
+curl -s localhost:7700/v1/deployments/churn/metrics -H "$AUTH"
+```
+
+```json
+{
+  "name": "churn",
+  "package": { "id": "<artifact-id>", "flavor": "smartcore-logistic" },
+  "requests": [{ "route": "/predict", "status": "200", "count": 12 }],
+  "duration_seconds": { "count": 12, "sum": 0.034, "buckets": [{ "le": 0.001, "count": 3 }, { "le": 10.0, "count": 12 }] },
+  "in_flight": 0,
+  "swaps": { "ok": 1, "error": 0 },
+  "drift": {
+    "package": "<artifact-id>", "window": 100, "rows": 37,
+    "columns": { "age": { "out": 0.02, "missing": 0.0, "consecutive": 0, "drifting": false } }
+  }
+}
+```
+
+- The counters start when the server starts. `buckets` are cumulative (only two are shown); above the last one the value
+  is `count`.
+- `package` is `null` while the server loads it.
+- `drift` is the document of [`GET /monitor`](serve.md#input-drift): `null` when the package has no input profile or is
+  not loaded yet.
+
+The API asks the server at the recorded address, after checking that it is the recorded one. If the deployment has
+`auth_token_secret`, set the same `MALLOPS_SECRET_<NAME>` in the environment of `mallops api`: it is sent to that server
+only ([ADR-0021](../adr/0021-deployment-metrics-in-the-api.md)).
+
+Only deployments made by the [deploy blocks](deploy.md) over HTTP: not servers started by hand, and not MQTT. A gRPC
+deployment, or a server older than 0.3, answers `409 metrics_unavailable`.
 
 ### `GET /v1/schema/api`
 
@@ -245,10 +283,11 @@ Every error has the same shape; `details` is a list (empty unless noted):
 | `403` | `write_disabled` |
 | `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found`, `triggers_off` |
 | `405` | `method_not_allowed` |
-| `409` | `run_active`, `run_not_active`, `pipeline_changed`, `version_exists` (another register took the number: retry) |
+| `409` | `run_active`, `run_not_active`, `pipeline_changed`, `version_exists` (another register took the number: retry), and for [deployment metrics](#deployment-metrics): `not_running` (stopped, or not confirmed to be the recorded server), `metrics_unavailable`, `secret_missing`, `token_rejected` (the server refused the token) |
 | `413` | `payload_too_large` |
 | `422` | `pipeline_invalid`, `store_not_persistent`, `lineage_not_configured`, `package_unresolved` |
 | `500` | `internal` |
+| `502` | `bad_server_response` (the deployed server gave no usable answer) |
 | `503` | `shutting_down` (no new runs while the API stops) |
 
 `POST /v1/pipeline/validate` with an invalid pipeline answers `422 pipeline_invalid`, never `200` with

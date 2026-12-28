@@ -201,6 +201,33 @@ fn escape(v: &str) -> String {
 mod tests {
     use super::*;
 
+    #[cfg(any(feature = "deploy-local", feature = "deploy-docker"))]
+    #[test]
+    fn render_parse_round_trip() {
+        let m = Metrics::new();
+        let _g = m.in_flight();
+        m.request("/predict", "200".into(), 0.003);
+        m.request("/predict", "400".into(), 20.0);
+        m.batch(4);
+        m.swap(true);
+        let s = crate::deploy::metrics::parse(&m.render(Some(("a\"b\\c", "onnx")))).unwrap();
+        let p = s.package.unwrap();
+        assert_eq!((p.id.as_str(), p.flavor.as_str()), ("a\"b\\c", "onnx"));
+        let requests: Vec<_> = s
+            .requests
+            .iter()
+            .map(|r| (r.route.as_str(), r.status.as_str(), r.count))
+            .collect();
+        assert_eq!(requests, [("/predict", "200", 1), ("/predict", "400", 1)]);
+        let d = s.duration_seconds;
+        assert_eq!((d.count, d.sum), (2, 20.003));
+        assert_eq!(d.buckets.len(), DURATION_BUCKETS.len());
+        assert_eq!(d.buckets.last().map(|b| (b.le, b.count)), Some((10.0, 1)));
+        assert_eq!((s.in_flight, s.swaps.ok, s.swaps.error), (1, 1, 0));
+        let empty = crate::deploy::metrics::parse(&Metrics::new().render(None)).unwrap();
+        assert!(empty.package.is_none() && empty.requests.is_empty());
+    }
+
     #[test]
     fn render_format() {
         let m = Metrics::new();

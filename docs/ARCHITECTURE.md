@@ -492,6 +492,8 @@ Behind the `serve-http` (HTTP/1.1 over `axum`), `serve-grpc` (v0.2, `#129`; impl
 
 `mallops api` ([ADR-0014](adr/0014-http-control-api.md), [reference](reference/api.md)) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from `mallops serve` and never shares its port, so the exposed data plane gains no control-plane powers. With `--allow-write` it also edits the pipeline file (atomic replace guarded by `If-Match` on the file hash), registers and promotes model versions and stops deployments, reusing the code of the CLI commands.
 
+`GET /v1/deployments/{name}/metrics` is the one endpoint that talks to another server ([ADR-0021](adr/0021-deployment-metrics-in-the-api.md)). `mallops_std::deploy::metrics` takes the address from the deployment record, checks that the server there is the recorded one (local: live pid and `/health`; Docker: owned running container and `/health`), then reads `/metrics` and `/monitor` with the deployment's own token, if any, and parses them into typed structures. gRPC deployments have no such port.
+
 Runs started through it are child processes of the same binary, never in-process (D4), one at a time:
 
 - The API generates the run id and starts `mallops run --run-id <id> --cancel-on-stdin-close` (hidden flags) with piped stdio.
@@ -507,6 +509,7 @@ flowchart LR
     A -->|stdin EOF = cancel| R[mallops run]
     R -->|stdout, stderr| A
     R --> L
+    A -->|metrics, drift| S[mallops serve]
 ```
 
 ### 7.3 Retrain triggers

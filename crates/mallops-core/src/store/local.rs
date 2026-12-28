@@ -551,7 +551,7 @@ fn delete_sync(root: &Path, id: ArtifactId) -> Result<(), Error> {
     }
 
     // Into `<trash>/a`: renaming onto an existing (even empty) directory fails on Windows.
-    match fs::rename(&dir, trash.join("a")) {
+    match move_dir(&dir, &trash.join("a")) {
         Ok(()) => {
             // Make the removal durable, as `put_sync` does for the publish.
             if let Some(parent) = dir.parent() {
@@ -569,6 +569,30 @@ fn delete_sync(root: &Path, id: ArtifactId) -> Result<(), Error> {
             let _ = set_dir_readonly(&dir);
             Err(StoreError::Io(err).into())
         }
+    }
+}
+
+/// [`fs::rename`] of a directory that a racing delete may be moving too.
+///
+/// Windows can answer that race with `PermissionDenied` instead of `NotFound`, so there the source
+/// is looked at again: gone is reported as `NotFound`, anything else is retried.
+fn move_dir(from: &Path, to: &Path) -> io::Result<()> {
+    // ponytail: 10 retries, 550 ms of sleep in total; a handle held longer still fails the delete.
+    let mut retries = 0;
+    loop {
+        let Err(err) = fs::rename(from, to) else {
+            return Ok(());
+        };
+        if !cfg!(windows) || err.kind() != io::ErrorKind::PermissionDenied {
+            return Err(err);
+        }
+        match fs::symlink_metadata(from) {
+            Err(gone) if gone.kind() == io::ErrorKind::NotFound => return Err(gone),
+            _ if retries == 10 => return Err(err),
+            _ => {}
+        }
+        retries += 1;
+        std::thread::sleep(Duration::from_millis(10 * retries));
     }
 }
 
@@ -1077,6 +1101,7 @@ fn make_tree_writable(path: &Path) {
 mod tests {
     use super::*;
     use crate::ArtifactKind;
+    use std::sync::Arc;
 
     /// Guard that restores write permissions before `TempDir` drops so Unix `0555` dirs clean up.
     struct TestStore {
@@ -1372,6 +1397,65 @@ mod tests {
             .map(|e| e.unwrap().file_name())
             .collect();
         assert!(leftovers.is_empty(), "{leftovers:?}");
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn racing_deletes_all_succeed() {
+        let ts = TestStore::new();
+        let store = &ts.store;
+        for _ in 0..30 {
+            let id = store
+                .put(sample_manifest(), PayloadSource::Bytes(b"payload"))
+                .await
+                .unwrap();
+            let barrier = Arc::new(tokio::sync::Barrier::new(8));
+            let tasks: Vec<_> = (0..8)
+                .map(|_| {
+                    let store = store.clone();
+                    let barrier = Arc::clone(&barrier);
+                    tokio::spawn(async move {
+                        barrier.wait().await;
+                        store.delete(&id).await
+                    })
+                })
+                .collect();
+            for task in tasks {
+                task.await.unwrap().unwrap();
+            }
+            assert!(!store.exists(&id).await.unwrap());
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn delete_of_a_held_artifact_fails_and_keeps_it() {
+        use std::os::windows::fs::OpenOptionsExt;
+
+        let ts = TestStore::new();
+        let store = &ts.store;
+        let id = store
+            .put(sample_manifest(), PayloadSource::Bytes(b"held"))
+            .await
+            .unwrap();
+
+        let path = artifact_dir(store.root(), id)
+            .join(PAYLOAD_DIR)
+            .join("data");
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap();
+        let err = store.delete(&id).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Store(StoreError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "expected PermissionDenied, got {err:?}"
+        );
+        assert!(store.exists(&id).await.unwrap());
+
+        drop(held);
+        store.delete(&id).await.unwrap();
+        assert!(!store.exists(&id).await.unwrap());
     }
 
     #[tokio::test]

@@ -316,20 +316,19 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/runs", post(runs::start))
         .route("/v1/runs/{id}/cancel", post(runs::cancel));
     let writes = writes.route_layer(from_fn_with_state(state.allow_write, require_write));
-    let files: Router<Arc<Api>> = Router::new()
-        .route("/v1/files", get(files::list))
-        .route("/v1/files/content", get(files::content));
+    // `route_layer` covers the methods before it: only the writes need `--allow-write`.
+    let files: Router<Arc<Api>> = Router::new().route("/v1/files", get(files::list)).route(
+        "/v1/files/content",
+        put(files::write)
+            .delete(files::remove)
+            .route_layer(from_fn_with_state(state.allow_write, require_write))
+            .get(files::content),
+    );
+    // Outside `require_write`: `files_disabled` answers first.
     let files = files.route_layer(from_fn_with_state(state.files, require_files));
-    let file_writes: Router<Arc<Api>> =
-        Router::new().route("/v1/files/content", put(files::write).delete(files::remove));
-    // The last layer runs first: `files_disabled` before `write_disabled`.
-    let file_writes = file_writes
-        .route_layer(from_fn_with_state(state.allow_write, require_write))
-        .route_layer(from_fn_with_state(state.files, require_files));
     let routes: Router<Arc<Api>> = Router::new()
         .merge(writes)
         .merge(files)
-        .merge(file_writes)
         .route("/v1/health", get(health))
         .route("/v1/schema", get(schema))
         .route("/v1/schema/api", get(api_schema))
@@ -682,6 +681,11 @@ fn pipeline_report(file: &Path, bytes: &[u8]) -> PipelineReport {
     }
 }
 
+/// `400 if_match_required`: a write without the precondition it needs.
+fn if_match_required(msg: &str) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
+}
+
 /// The value of a precondition header, trimmed and without its quotes; `None` if missing or empty.
 fn header_value(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
     let v = headers.get(name)?.to_str().ok()?.trim();
@@ -702,7 +706,7 @@ async fn pipeline_put(
 ) -> Result<Json<PipelineReport>, ApiError> {
     let want = header_value(&headers, header::IF_MATCH).ok_or_else(|| {
         let msg = "`If-Match` is required: the `hash` of `GET /v1/pipeline`";
-        ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
+        if_match_required(msg)
     })?;
     // ponytail: external edits between the hash check and the rename are not covered; upgrade: flock
     // The guard moves into the blocking task: a dropped request cannot release it mid-write.
@@ -735,8 +739,8 @@ async fn pipeline_put(
 }
 
 /// Creates or replaces `file` with `bytes` through a synced temporary file in the same directory
-/// and a rename, keeping the permissions of a replaced file on Unix; the temporary file never outlives an
-/// error.
+/// and a rename, keeping the permissions of a replaced file on Unix; the temporary file never
+/// outlives an error.
 fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
     // Hidden, so never served, and random: an orphan of a crash blocks no later write.
@@ -1578,6 +1582,7 @@ mod tests {
                 let rest = rest.split(';').next().unwrap();
                 let rest = rest.strip_suffix(')').unwrap_or(rest);
                 rest.split(").")
+                    .filter(|m| !m.starts_with("route_layer("))
                     .map(|m| {
                         (
                             m.split_once('(').unwrap().0.to_ascii_uppercase(),

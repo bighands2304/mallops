@@ -167,8 +167,8 @@ curl -s -X DELETE 'localhost:7700/v1/files/content?path=scripts/clean.py' -H "$A
   exactly one of `If-Match: <hash>` and `If-None-Match: *`, otherwise `400 if_match_required`.
 - Creating over a file or folder is `409 file_exists`. Replacing a missing file is `404 file_not_found`, a changed one
   `409 file_changed`.
-- Writes are atomic and on Unix a replaced file keeps its permissions. A change made by another program between the hash check
-  and the write is not detected.
+- Writes are atomic and on Unix a replaced file keeps its permissions. A change made by another program between the
+  hash check and the write is not detected.
 - `DELETE` of a file needs `If-Match`. A folder takes no `If-Match` (`409 not_a_file`) and must be empty
   (`409 directory_not_empty`): excluded files and links count, though they are not listed. The root cannot be deleted.
 - A file without a hash (not UTF-8, or larger than 1 MiB) can be neither replaced nor deleted: `415 not_text` or

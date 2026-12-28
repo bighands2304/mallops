@@ -14,7 +14,10 @@ use axum::http::{HeaderMap, StatusCode, header};
 use mallops_core::config::LineageConfig;
 use mallops_core::{Digest, RelPath};
 
-use super::{Api, ApiError, blocking, header_value, load_config, percent_decode, write_atomic};
+use super::{
+    Api, ApiError, blocking, header_value, if_match_required, load_config, percent_decode,
+    write_atomic,
+};
 use crate::run::{StoreKind, base_dir, parse_sqlite_path, parse_store_kind};
 
 /// Largest file whose content is returned.
@@ -73,11 +76,9 @@ struct Project {
     /// Real paths of the local store and of the SQLite database, case folded.
     excluded: Vec<PathBuf>,
     /// Device and inode of the excluded paths that exist: the same file under another name.
-    #[cfg(unix)]
     ids: Vec<(u64, u64)>,
     /// The pipeline file, and its target if it is a link, case folded.
     pipeline: [PathBuf; 2],
-    #[cfg(unix)]
     pipeline_id: Option<(u64, u64)>,
 }
 
@@ -142,9 +143,7 @@ impl Project {
         let pipeline = root.join(file.file_name().unwrap_or_default());
         Ok(Self {
             pipeline: [fold(&pipeline), fold(&real_path(&pipeline, 40))],
-            #[cfg(unix)]
             pipeline_id: file.metadata().ok().and_then(|m| id(&m)),
-            #[cfg(unix)]
             ids: excluded
                 .iter()
                 .filter_map(|p| id(&p.metadata().ok()?))
@@ -166,7 +165,6 @@ impl Project {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(_) => return Err(not_found()),
         };
-        #[cfg(unix)]
         if id(&meta).is_some_and(|i| self.ids.contains(&i)) {
             return Err(not_found());
         }
@@ -195,10 +193,8 @@ impl Project {
 
     /// `409 use_pipeline_endpoint` for the pipeline file, whatever the name it is reached with.
     fn refuse_pipeline(&self, target: &Resolved) -> Result<(), ApiError> {
-        let same = self.pipeline.contains(&fold(&target.path));
-        #[cfg(unix)]
-        let same = same
-            || self.pipeline_id.is_some() && target.meta.as_ref().and_then(id) == self.pipeline_id;
+        let same = self.pipeline.contains(&fold(&target.path))
+            || (target.meta.as_ref().and_then(id)).is_some_and(|i| self.pipeline_id == Some(i));
         if same {
             let msg = "the pipeline file is written with `PUT /v1/pipeline` and never deleted";
             return Err(conflict("use_pipeline_endpoint", msg));
@@ -242,6 +238,12 @@ fn fold(p: &Path) -> PathBuf {
 fn id(meta: &Metadata) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt as _;
     Some((meta.dev(), meta.ino()))
+}
+
+/// No file identity in the standard library here: only the names are compared.
+#[cfg(not(unix))]
+fn id(_: &Metadata) -> Option<(u64, u64)> {
+    None
 }
 
 /// Names that are never served (ADR-0022).
@@ -408,10 +410,6 @@ fn check_hash(found: &Resolved, want: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-fn precondition_required(msg: &str) -> ApiError {
-    ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
-}
-
 /// `PUT /v1/files/content?path=`: with `If-None-Match: *` creates the file and its folders
 /// (`201`), with `If-Match: <hash>` replaces it (`200`), atomically.
 pub(super) async fn write(
@@ -430,7 +428,7 @@ pub(super) async fn write(
         (Some(hash), None) => Some(hash),
         (None, Some(any)) if any == "*" => None,
         _ => {
-            return Err(precondition_required(
+            return Err(if_match_required(
                 "send either `If-Match: <hash>` to replace a file or `If-None-Match: *` to create it",
             ));
         }
@@ -562,9 +560,8 @@ fn remove_path(file: &Path, rel: &RelPath, want: Option<&str>) -> Result<(), Api
             _ => failed(e),
         })
     } else {
-        let want = want.ok_or_else(|| {
-            precondition_required("`If-Match` is required: the `hash` of the file")
-        })?;
+        let want = want
+            .ok_or_else(|| if_match_required("`If-Match` is required: the `hash` of the file"))?;
         check_hash(&target, want)?;
         std::fs::remove_file(&target.path).map_err(failed)
     }

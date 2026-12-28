@@ -211,7 +211,10 @@ fn parse_mlflow(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Resul
 }
 
 /// Database path of `sink: sqlite`; `with` is null, `{}` or `{ path: <string> }` and nothing else.
-fn parse_sqlite_path(cfg: &PipelineConfig, with: &serde_json::Value) -> anyhow::Result<PathBuf> {
+pub(crate) fn parse_sqlite_path(
+    cfg: &PipelineConfig,
+    with: &serde_json::Value,
+) -> anyhow::Result<PathBuf> {
     let path = opt_str("sqlite", &with_map("sqlite", with, &SQLITE_KEYS)?, "path")?;
     match path {
         Some(path) if path.contains("${secret:") => {

@@ -3,8 +3,10 @@
 //! Every request goes through, outermost first: `Host` check → CORS → bearer token → body size.
 //! The read endpoints (schema, blocks, pipeline, validate, artifacts, runs, models, deployments, secrets)
 //! reuse the reports of the CLI `--json` commands, so both print the same documents. Starting,
-//! following and cancelling runs (issue #201) is in [`runs`].
+//! following and cancelling runs (issue #201) is in [`runs`], the project files (issue #272) in
+//! [`files`].
 
+mod files;
 mod runs;
 mod triggers;
 
@@ -73,6 +75,10 @@ pub(crate) struct Args {
     /// Enable the endpoints that change state (write the pipeline, start runs…).
     #[arg(long)]
     allow_write: bool,
+    /// Enable the endpoints of the project files, `/v1/files` (ADR-0022): every UTF-8 file in the
+    /// folder of the pipeline, except hidden files, keys, the store and the lineage database.
+    #[arg(long)]
+    files: bool,
     /// Start the runs of `triggers.schedule`, of the alerts (`triggers.alerts`,
     /// `POST /v1/triggers/alert`) and of new data (`triggers.new_data`, checked every minute),
     /// independent of `--allow-write`.
@@ -102,8 +108,10 @@ struct Api {
     static_dir: Option<PathBuf>,
     /// `--allow-write`.
     allow_write: bool,
-    /// Serializes `PUT /v1/pipeline`.
-    pipeline_lock: Arc<tokio::sync::Mutex<()>>,
+    /// `--files`.
+    files: bool,
+    /// Serializes `PUT /v1/pipeline` and the writes of the project files.
+    write_lock: Arc<tokio::sync::Mutex<()>>,
     /// The runs started by this process.
     runs: runs::Runs,
     /// Alert signals to the scheduler: `None` without `--triggers`.
@@ -261,7 +269,8 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             cors_origins: args.cors_origins.clone(),
             static_dir,
             allow_write: args.allow_write,
-            pipeline_lock: Arc::default(),
+            files: args.files,
+            write_lock: Arc::default(),
             runs: runs::Runs::default(),
             signals: args.triggers.then_some(signals),
         });
@@ -307,8 +316,19 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/runs", post(runs::start))
         .route("/v1/runs/{id}/cancel", post(runs::cancel));
     let writes = writes.route_layer(from_fn_with_state(state.allow_write, require_write));
+    // `route_layer` covers the methods before it: only the writes need `--allow-write`.
+    let files: Router<Arc<Api>> = Router::new().route("/v1/files", get(files::list)).route(
+        "/v1/files/content",
+        put(files::write)
+            .delete(files::remove)
+            .route_layer(from_fn_with_state(state.allow_write, require_write))
+            .get(files::content),
+    );
+    // Outside `require_write`: `files_disabled` answers first.
+    let files = files.route_layer(from_fn_with_state(state.files, require_files));
     let routes: Router<Arc<Api>> = Router::new()
         .merge(writes)
+        .merge(files)
         .route("/v1/health", get(health))
         .route("/v1/schema", get(schema))
         .route("/v1/schema/api", get(api_schema))
@@ -551,6 +571,26 @@ fn api_schema_doc() -> Value {
             g.subschema_for::<DeploymentMetrics>(),
         ),
         ep("GET", "/v1/secrets", g.subschema_for::<Vec<SecretRow>>()),
+        ep(
+            "GET",
+            "/v1/files",
+            g.subschema_for::<files::FileListReport>(),
+        ),
+        ep(
+            "GET",
+            "/v1/files/content",
+            g.subschema_for::<files::FileContentReport>(),
+        ),
+        ep(
+            "PUT",
+            "/v1/files/content",
+            g.subschema_for::<files::FileWriteReport>(),
+        ),
+        ep(
+            "DELETE",
+            "/v1/files/content",
+            schemars::json_schema!({ "description": "`204`, no body" }),
+        ),
         ep("PUT", "/v1/pipeline", g.subschema_for::<PipelineReport>()),
         ep(
             "POST",
@@ -641,6 +681,21 @@ fn pipeline_report(file: &Path, bytes: &[u8]) -> PipelineReport {
     }
 }
 
+/// `400 if_match_required`: a write without the precondition it needs.
+fn if_match_required(msg: &str) -> ApiError {
+    ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
+}
+
+/// The value of a precondition header, trimmed and without its quotes; `None` if missing or empty.
+fn header_value(headers: &HeaderMap, name: header::HeaderName) -> Option<String> {
+    let v = headers.get(name)?.to_str().ok()?.trim();
+    let v = v
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(v);
+    (!v.is_empty()).then(|| v.to_owned())
+}
+
 /// `PUT /v1/pipeline`: replaces the file with the body if `If-Match` is its current hash and the
 /// body is valid (like `POST /v1/pipeline/validate`); the file is replaced atomically or not
 /// at all. Answers with the new [`PipelineReport`].
@@ -649,24 +704,13 @@ async fn pipeline_put(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<PipelineReport>, ApiError> {
-    let want = headers
-        .get(header::IF_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .map(|v| v.trim())
-        .map(|v| {
-            v.strip_prefix('"')
-                .and_then(|s| s.strip_suffix('"'))
-                .unwrap_or(v)
-                .to_owned()
-        })
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
-            let msg = "`If-Match` is required: the `hash` of `GET /v1/pipeline`";
-            ApiError::new(StatusCode::BAD_REQUEST, "if_match_required", msg)
-        })?;
+    let want = header_value(&headers, header::IF_MATCH).ok_or_else(|| {
+        let msg = "`If-Match` is required: the `hash` of `GET /v1/pipeline`";
+        if_match_required(msg)
+    })?;
     // ponytail: external edits between the hash check and the rename are not covered; upgrade: flock
     // The guard moves into the blocking task: a dropped request cannot release it mid-write.
-    let guard = Arc::clone(&api.pipeline_lock).lock_owned().await;
+    let guard = Arc::clone(&api.write_lock).lock_owned().await;
     let file = api.file.clone();
     blocking(move || {
         let _guard = guard;
@@ -694,17 +738,25 @@ async fn pipeline_put(
     .await?
 }
 
-/// Replaces `file` with `bytes` through a synced temporary file in the same directory and a
-/// rename; the temporary file never outlives an error.
+/// Creates or replaces `file` with `bytes` through a synced temporary file in the same directory
+/// and a rename, keeping the permissions of a replaced file on Unix; the temporary file never
+/// outlives an error.
 fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let mut name = file.file_name().unwrap_or_default().to_os_string();
-    // One writer at a time (`pipeline_lock`): the pid is enough to keep processes apart.
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = file.with_file_name(name);
+    // Hidden, so never served, and random: an orphan of a crash blocks no later write.
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let tmp = file.with_file_name(format!(".mallops-{:032x}.tmp", u128::from_ne_bytes(random)));
+    // `create_new`: never follows or truncates what is already there, nor removes it on error.
+    let mut f = std::fs::File::create_new(&tmp)?;
     let res = (|| {
-        let mut f = std::fs::File::create(&tmp)?;
-        f.set_permissions(std::fs::metadata(file)?.permissions())?;
+        // Unix only: on Windows a read-only temporary file could not be removed.
+        #[cfg(unix)]
+        match std::fs::metadata(file) {
+            Ok(meta) => f.set_permissions(meta.permissions())?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
         f.write_all(bytes)?;
         f.sync_all()?;
         drop(f); // Windows cannot rename an open file
@@ -1417,9 +1469,10 @@ async fn cors(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response
     let mut resp = if preflight {
         let mut r = StatusCode::NO_CONTENT.into_response();
         let h = r.headers_mut();
-        let methods = HeaderValue::from_static("GET, POST, PUT");
+        let methods = HeaderValue::from_static("GET, POST, PUT, DELETE");
         h.insert(header::ACCESS_CONTROL_ALLOW_METHODS, methods);
-        let headers = HeaderValue::from_static("authorization, content-type, if-match");
+        let headers =
+            HeaderValue::from_static("authorization, content-type, if-match, if-none-match");
         h.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, headers);
         r
     } else {
@@ -1457,7 +1510,8 @@ async fn auth(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response
 }
 
 /// `413` on a declared `Content-Length` over [`MAX_BODY`], also on routes that never read the
-/// body; the plain-text `413` of [`DefaultBodyLimit`] becomes an [`ApiError`].
+/// body; the plain-text `413` of [`DefaultBodyLimit`] becomes an [`ApiError`], one that is already
+/// JSON (`file_too_large`) passes.
 async fn body_limit(req: Request, next: Next) -> Response {
     let too_big = req
         .headers()
@@ -1470,7 +1524,14 @@ async fn body_limit(req: Request, next: Next) -> Response {
         Some(next.run(req).await)
     };
     match resp {
-        Some(r) if r.status() != StatusCode::PAYLOAD_TOO_LARGE => r,
+        Some(r)
+            if r.status() != StatusCode::PAYLOAD_TOO_LARGE
+                || r.headers()
+                    .get(header::CONTENT_TYPE)
+                    .is_some_and(|t| t == "application/json") =>
+        {
+            r
+        }
         _ => {
             let msg = format!("request body larger than {MAX_BODY} bytes");
             ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", msg).into_response()
@@ -1483,6 +1544,15 @@ async fn require_write(State(allow): State<bool>, req: Request, next: Next) -> R
     if !allow {
         let msg = "write endpoints are disabled: start `mallops api` with `--allow-write`";
         return ApiError::new(StatusCode::FORBIDDEN, "write_disabled", msg).into_response();
+    }
+    next.run(req).await
+}
+
+/// `route_layer` for the project files: `403 files_disabled` unless `--files`.
+async fn require_files(State(files): State<bool>, req: Request, next: Next) -> Response {
+    if !files {
+        let msg = "the project files are disabled: start `mallops api` with `--files`";
+        return ApiError::new(StatusCode::FORBIDDEN, "files_disabled", msg).into_response();
     }
     next.run(req).await
 }
@@ -1512,6 +1582,7 @@ mod tests {
                 let rest = rest.split(';').next().unwrap();
                 let rest = rest.strip_suffix(')').unwrap_or(rest);
                 rest.split(").")
+                    .filter(|m| !m.starts_with("route_layer("))
                     .map(|m| {
                         (
                             m.split_once('(').unwrap().0.to_ascii_uppercase(),

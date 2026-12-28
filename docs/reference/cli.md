@@ -233,7 +233,7 @@ over, so `deploy stop` removes it. `PID` shows the container name for docker. Wi
 <!-- md:since 0.3.0 -->
 
 ```bash
-mallops api [--host 127.0.0.1] [--port 7700] [--token-secret NAME] [--allow-write] [--triggers] [--cors-origin ORIGIN]... [--static-dir DIR]
+mallops api [--host 127.0.0.1] [--port 7700] [--token-secret NAME] [--allow-write] [--files] [--triggers] [--cors-origin ORIGIN]... [--static-dir DIR]
 ```
 
 ```text
@@ -243,7 +243,7 @@ token: 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28
 
 Starts the [HTTP control API](api.md) for the pipeline of `--file` (one pipeline per process) until `Ctrl-C` or `SIGTERM`, which
 also cancel the run it started, if one is active.
-`--port 0` lets the OS pick a free port; the first line shows the real address. Endpoints so far (all `GET` unless noted): `/v1/health`, `/v1/schema`, `/v1/schema/api`, `/v1/blocks`, `/v1/pipeline`, `POST /v1/pipeline/validate`, `/v1/artifacts/{id}`, `/v1/runs`, `/v1/runs/{id}`, `/v1/runs/compare?a=&b=`, `/v1/models`, `/v1/models/{name}`, `/v1/deployments`, `/v1/secrets`, [`POST /v1/triggers/alert`](api.md#alerts) and [`POST /v1/runs`, `/v1/runs/{id}/events` and `POST /v1/runs/{id}/cancel`](api.md#runs) to start, follow and cancel a run. The runs, models and deployments ones return the document of the matching `--json` command (`/v1/runs/{id}` is that run's row of `runs list --json`); an unknown run or model is a `404`, a memory store a `422 store_not_persistent`, and a store that does not exist yet an empty list.
+`--port 0` lets the OS pick a free port; the first line shows the real address. Endpoints so far (all `GET` unless noted): `/v1/health`, `/v1/schema`, `/v1/schema/api`, `/v1/blocks`, `/v1/pipeline`, `POST /v1/pipeline/validate`, `/v1/artifacts/{id}`, `/v1/runs`, `/v1/runs/{id}`, `/v1/runs/compare?a=&b=`, `/v1/models`, `/v1/models/{name}`, `/v1/deployments`, `/v1/secrets`, [`/v1/files` and `/v1/files/content`](api.md#project-files) (with `--files`), [`POST /v1/triggers/alert`](api.md#alerts) and [`POST /v1/runs`, `/v1/runs/{id}/events` and `POST /v1/runs/{id}/cancel`](api.md#runs) to start, follow and cancel a run. The runs, models and deployments ones return the document of the matching `--json` command (`/v1/runs/{id}` is that run's row of `runs list --json`); an unknown run or model is a `404`, a memory store a `422 store_not_persistent`, and a store that does not exist yet an empty list.
 
 - **Token:** every request, reads included, needs `Authorization: Bearer <token>`, otherwise `401`. With
   `--token-secret NAME` the token is read from `MALLOPS_SECRET_<NAME>` and never printed; without it a random token
@@ -256,6 +256,9 @@ also cancel the run it started, if one is active.
 - **CORS** is off unless `--cors-origin`, which allows one exact origin such as `http://localhost:5173`
   (repeatable; `*`, `null` and a trailing `/` are refused). Preflight requests from an allowed origin get `204`
   without the token.
+- **`--files`** enables [`/v1/files` and `/v1/files/content`](api.md#project-files), which list and read the text files
+  of the project; without it they answer `403` (`files_disabled`). With `--allow-write` they also create, replace and
+  delete files, so the token gives code execution. <!-- md:since 0.3.0 -->
 - **`--triggers`** starts the runs of `triggers`: [`schedule`](api.md#scheduled-runs), [`alerts`](api.md#alerts)
   received on `POST /v1/triggers/alert`, and [`new_data`](api.md#new-data) <!-- md:since 0.3.0 -->.
 - **`--static-dir DIR`** serves the files of `DIR` at `/` from the same origin, so a browser client needs no CORS.

@@ -149,10 +149,14 @@ fn guards_every_request_and_prints_the_token_once() {
         "{res}"
     );
     assert!(
-        has(&res, "access-control-allow-methods: get, post, put\r\n"),
+        has(
+            &res,
+            "access-control-allow-methods: get, post, put, delete\r\n"
+        ),
         "{res}"
     );
-    let headers = "access-control-allow-headers: authorization, content-type, if-match\r\n";
+    let headers =
+        "access-control-allow-headers: authorization, content-type, if-match, if-none-match\r\n";
     assert!(has(&res, headers), "{res}");
     let res = api.req(
         "OPTIONS",
@@ -1280,5 +1284,517 @@ fn stopping_a_stale_deployment_removes_its_record() {
     assert!(!record.exists());
     assert_snapshot!("api_deployment_stop", pretty(&v));
     assert_eq!(api.json("POST", "/v1/deployments/d/stop", "").0, 404);
+    api.stop();
+}
+
+// ---- project files (issue #272) ----
+
+/// `mallops api --files` (no `--allow-write`) on the `mallops.yaml` of `wd`.
+fn spawn_files(wd: &WorkDir) -> Api {
+    let env = [("MALLOPS_SECRET_API_TOKEN", TOKEN)];
+    spawn_api(wd, &["--token-secret", "API_TOKEN", "--files"], &env)
+}
+
+/// `(status, error code or null, body)` of `GET /v1/files<rest>`.
+fn files(api: &Api, rest: &str) -> (u16, Value, Value) {
+    let (st, v) = api.json("GET", &format!("/v1/files{rest}"), "");
+    (st, v["error"]["code"].clone(), v)
+}
+
+fn names(api: &Api, path: &str) -> Vec<String> {
+    let (st, _, v) = files(api, &format!("?path={path}"));
+    assert_eq!(st, 200, "{v}");
+    v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+const FILES_YAML: &str = "version: 1\nname: f\nstore: { path: var/cas }\nlineage: [{ sink: sqlite, with: { path: lineage.db } }]\nblocks: {}\n";
+
+#[test]
+fn project_files_need_the_flag_and_are_listed_and_read() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", FILES_YAML);
+    wd.write("scripts/train.py", "print(1)\n");
+    wd.write("a b+c.txt", "x");
+    let api = spawn_read(&wd, &[]);
+    for rest in ["", "?path=scripts", "/content?path=mallops.yaml"] {
+        let (st, code, _) = files(&api, rest);
+        assert_eq!((st, code.as_str()), (403, Some("files_disabled")), "{rest}");
+        let res = api.req("GET", &format!("/v1/files{rest}"), "");
+        assert_eq!(status(&res), "401", "{rest}: {res}");
+    }
+    api.stop();
+
+    let api = spawn_files(&wd);
+    let (st, _, root) = files(&api, "");
+    assert_eq!(st, 200, "{root}");
+    assert_eq!(
+        root,
+        serde_json::json!({
+            "path": "",
+            "truncated": false,
+            "entries": [
+                { "name": "scripts", "kind": "directory", "size": null },
+                { "name": "a b+c.txt", "kind": "file", "size": 1 },
+                { "name": "mallops.yaml", "kind": "file", "size": FILES_YAML.len() },
+            ],
+        })
+    );
+    assert_eq!(names(&api, "scripts"), ["train.py"]);
+    let (st, _, v) = files(&api, "/content?path=scripts%2Ftrain.py");
+    assert_eq!(st, 200, "{v}");
+    let pipeline = files(&api, "/content?path=mallops.yaml").2;
+    assert_eq!(pipeline["content"], FILES_YAML);
+    assert_eq!(
+        pipeline["hash"],
+        api.json("GET", "/v1/pipeline", "").1["hash"]
+    );
+    assert_eq!(v["path"], "scripts/train.py");
+    assert_eq!(v["content"], "print(1)\n");
+    assert_eq!(files(&api, "/content?path=a+b%2Bc.txt").2["content"], "x");
+
+    for (rest, st, code) in [
+        ("?path=mallops.yaml", 409, "not_a_directory"),
+        ("/content?path=scripts", 409, "not_a_file"),
+        ("?path=nope", 404, "file_not_found"),
+        ("/content?path=nope", 404, "file_not_found"),
+        ("/content?path=mallops.yaml%2Fx", 404, "file_not_found"),
+        // Encoded twice: a literal `%2e%2e`, which is not there.
+        ("/content?path=%252e%252e", 404, "file_not_found"),
+        ("/content", 400, "invalid_path"),
+        ("/content?path=", 400, "invalid_path"),
+    ] {
+        let (got, got_code, _) = files(&api, rest);
+        assert_eq!((got, got_code.as_str()), (st, Some(code)), "{rest}");
+    }
+    for bad in [
+        "..",
+        "%2e%2e",
+        "scripts%2F..%2F..%2Fx",
+        "%2Fetc%2Fpasswd",
+        "C:%5Cwindows",
+        "C:/windows",
+        "scripts%5Ctrain.py",
+        "a%00b",
+        "scripts%2F",
+        ".%2Fmallops.yaml",
+        "%ff",
+        "%zz",
+    ] {
+        for rest in [format!("?path={bad}"), format!("/content?path={bad}")] {
+            let (st, code, _) = files(&api, &rest);
+            assert_eq!((st, code.as_str()), (400, Some("invalid_path")), "{rest}");
+        }
+    }
+    api.stop();
+}
+
+#[test]
+fn excluded_project_files_look_missing() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", FILES_YAML);
+    for f in [
+        ".env",
+        ".git/config",
+        "scripts/.hidden",
+        "server.PEM",
+        "a.key",
+        "a.p12",
+        "a.Pfx",
+        "var/cas/x",
+        "lineage.db",
+        "lineage.db-wal",
+        "lineage.db-shm",
+        "lineage.db-journal",
+    ] {
+        wd.write(f, "secret");
+    }
+    let api = spawn_files(&wd);
+    assert_eq!(names(&api, ""), ["scripts", "var", "mallops.yaml"]);
+    assert_eq!(names(&api, "scripts"), [""; 0]);
+    assert_eq!(names(&api, "var"), [""; 0]);
+    let missing = files(&api, "/content?path=nope").2;
+    for f in [
+        ".env",
+        ".ENV",
+        ".git/config",
+        ".GIT/config",
+        "scripts/.hidden",
+        "server.PEM",
+        "a.key",
+        "a.p12",
+        "a.Pfx",
+        "var/cas",
+        "var/cas/x",
+        "var/CAS/x",
+        "var/cas/not-there",
+        "lineage.db",
+        "LINEAGE.DB",
+        "lineage.db-wal",
+        "lineage.db-shm",
+        "lineage.db-journal",
+    ] {
+        let (st, _, v) = files(&api, &format!("/content?path={f}"));
+        assert_eq!((st, &v), (404, &missing), "{f}");
+    }
+    for dir in [".git", "var/cas"] {
+        assert_eq!(files(&api, &format!("?path={dir}")).0, 404, "{dir}");
+    }
+    api.stop();
+}
+
+#[test]
+fn project_files_over_the_limit_or_not_text_are_not_opened() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    wd.write("max.txt", &"a".repeat(1 << 20));
+    wd.write("big.txt", &"a".repeat((1 << 20) + 1));
+    std::fs::write(wd.path().join("model.bin"), [0xff, 0xfe]).unwrap();
+    let api = spawn_files(&wd);
+    assert_eq!(files(&api, "/content?path=max.txt").0, 200);
+    for (name, st, code) in [
+        ("big.txt", 413, "file_too_large"),
+        ("model.bin", 415, "not_text"),
+    ] {
+        let (got, got_code, _) = files(&api, &format!("/content?path={name}"));
+        assert_eq!((got, got_code.as_str()), (st, Some(code)), "{name}");
+    }
+    assert_eq!(
+        names(&api, ""),
+        ["big.txt", "mallops.yaml", "max.txt", "model.bin"]
+    );
+
+    // The store is unknown: nothing is served, and no path of the machine is told.
+    for yaml in [
+        "version: [",
+        "version: 1\nname: p\nstore: { path: \"${env:UNSET_272}\" }\nblocks: {}\n",
+    ] {
+        wd.write("mallops.yaml", yaml);
+        for rest in ["", "/content?path=max.txt"] {
+            let (st, code, v) = files(&api, rest);
+            assert_eq!(
+                (st, code.as_str()),
+                (422, Some("pipeline_invalid")),
+                "{yaml}"
+            );
+            let dir = wd.path().file_name().unwrap().to_str().unwrap();
+            assert!(!v.to_string().contains(dir), "{v}");
+        }
+    }
+    api.stop();
+}
+
+#[test]
+fn project_files_never_follow_links() {
+    use std::os::unix::fs::symlink;
+
+    let outside = WorkDir::new();
+    outside.write("secret.txt", "secret");
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", FILES_YAML);
+    wd.write("data/x.csv", "x");
+    wd.write("var/cas/x", "secret");
+    let root = wd.path();
+    symlink(outside.path().join("secret.txt"), root.join("out-file")).unwrap();
+    symlink(outside.path(), root.join("out-dir")).unwrap();
+    symlink(root.join("data/x.csv"), root.join("in-file")).unwrap();
+    symlink(root.join("data"), root.join("in-dir")).unwrap();
+    symlink(root.join("nope"), root.join("dangling")).unwrap();
+    // A hard link to an excluded path is the same file.
+    std::fs::write(root.join("lineage.db"), "secret").unwrap();
+    std::fs::hard_link(root.join("lineage.db"), root.join("db-copy")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("sock")).unwrap();
+    let api = spawn_files(&wd);
+    assert_eq!(names(&api, ""), ["data", "var", "mallops.yaml"]);
+    for path in [
+        "out-file",
+        "out-dir/secret.txt",
+        "in-file",
+        "in-dir/x.csv",
+        "dangling",
+        "db-copy",
+        "sock",
+    ] {
+        let (st, code, _) = files(&api, &format!("/content?path={path}"));
+        assert_eq!((st, code.as_str()), (404, Some("file_not_found")), "{path}");
+    }
+    for dir in ["out-dir", "in-dir"] {
+        assert_eq!(files(&api, &format!("?path={dir}")).0, 404, "{dir}");
+    }
+    api.stop();
+}
+
+/// `mallops api --files --allow-write` on the `mallops.yaml` of `wd`.
+fn spawn_file_writes(wd: &WorkDir) -> Api {
+    let env = [("MALLOPS_SECRET_API_TOKEN", TOKEN)];
+    let args = ["--token-secret", "API_TOKEN", "--files", "--allow-write"];
+    spawn_api(wd, &args, &env)
+}
+
+const CREATE: &str = "If-None-Match: *\r\n";
+
+fn if_match(content: &str) -> String {
+    let hash = mallops_core::Digest::hash(content.as_bytes()).to_hex();
+    format!("If-Match: \"{hash}\"\r\n")
+}
+
+/// `(status, error code or empty)` of `method` on the content of `path`.
+fn change(api: &Api, method: &str, path: &str, headers: &str, body: &[u8]) -> (u16, String) {
+    let url = format!("/v1/files/content?path={path}");
+    let (st, text) = api.call_with(method, &url, headers, body);
+    let v: Value = serde_json::from_str(&text).unwrap_or_default();
+    (st, v["error"]["code"].as_str().unwrap_or("").to_owned())
+}
+
+/// Every file of `dir`, links not followed, as paths relative to it.
+fn tree(dir: &std::path::Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(d).unwrap() {
+            let e = e.unwrap();
+            if e.file_type().unwrap().is_dir() {
+                stack.push(e.path());
+            }
+            let p = e.path();
+            out.push(p.strip_prefix(dir).unwrap().to_str().unwrap().to_owned());
+        }
+    }
+    out.sort();
+    out
+}
+
+fn expect(got: (u16, String), st: u16, code: &str, what: &str) {
+    assert_eq!(got, (st, code.to_owned()), "{what}");
+}
+
+#[test]
+fn project_files_are_created_replaced_and_deleted() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    for (spawn, code) in [
+        (
+            spawn_read as fn(&WorkDir, &[(&str, &str)]) -> Api,
+            "files_disabled",
+        ),
+        (|wd, _| spawn_write(wd), "files_disabled"),
+        (|wd, _| spawn_files(wd), "write_disabled"),
+    ] {
+        let api = spawn(&wd, &[]);
+        for method in ["PUT", "DELETE"] {
+            expect(change(&api, method, "a", CREATE, b"x"), 403, code, method);
+        }
+        api.stop();
+    }
+
+    let api = spawn_file_writes(&wd);
+    let read = |p: &str| std::fs::read_to_string(wd.path().join(p)).unwrap();
+    let (st, text) = api.call_with(
+        "PUT",
+        "/v1/files/content?path=a%2Fb%2Frun.sh",
+        CREATE,
+        b"one",
+    );
+    let v: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!((st, v["path"].as_str()), (201, Some("a/b/run.sh")), "{v}");
+    let hash = mallops_core::Digest::hash(b"one").to_hex();
+    assert_eq!(v["hash"], hash.as_str());
+    assert_eq!(read("a/b/run.sh"), "one");
+    for path in ["a/b/run.sh", "a/b"] {
+        expect(
+            change(&api, "PUT", path, CREATE, b"x"),
+            409,
+            "file_exists",
+            path,
+        );
+    }
+
+    let script = wd.path().join("a/b/run.sh");
+    std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o751)).unwrap();
+    let (st, text) = api.call_with(
+        "PUT",
+        "/v1/files/content?path=a/b/run.sh",
+        &if_match("one"),
+        b"two",
+    );
+    assert_eq!(st, 200, "{text}");
+    assert_eq!(read("a/b/run.sh"), "two");
+    let mode = std::fs::metadata(&script).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o751);
+
+    // Changed on disk since it was read: nothing is overwritten.
+    std::fs::write(&script, "disk").unwrap();
+    for method in ["PUT", "DELETE"] {
+        let got = change(&api, method, "a/b/run.sh", &if_match("two"), b"x");
+        expect(got, 409, "file_changed", method);
+    }
+    assert_eq!(read("a/b/run.sh"), "disk");
+
+    for (method, headers) in [
+        ("PUT", String::new()),
+        ("PUT", format!("{CREATE}{}", if_match("disk"))),
+        ("PUT", "If-None-Match: abc\r\n".to_owned()),
+        ("DELETE", String::new()),
+    ] {
+        let got = change(&api, method, "a/b/run.sh", &headers, b"x");
+        expect(got, 400, "if_match_required", &headers);
+    }
+    for method in ["PUT", "DELETE"] {
+        let m = if_match("disk");
+        expect(
+            change(&api, method, "nope", &m, b"x"),
+            404,
+            "file_not_found",
+            method,
+        );
+        for bad in ["", "..%2Fx", "%2Ftmp%2Fx"] {
+            expect(
+                change(&api, method, bad, CREATE, b"x"),
+                400,
+                "invalid_path",
+                bad,
+            );
+        }
+    }
+    let got = change(&api, "PUT", "a", &if_match("x"), b"x");
+    expect(got, 409, "not_a_file", "a");
+    expect(
+        change(&api, "PUT", "bin", CREATE, &[0xff]),
+        415,
+        "not_text",
+        "bin",
+    );
+    let big = vec![b'a'; (1 << 20) + 1];
+    // Refused on the declared length: the body is not sent.
+    let headers = format!(
+        "Authorization: Bearer {TOKEN}\r\n{CREATE}Content-Length: {}\r\n",
+        big.len()
+    );
+    let res = api.req("PUT", "/v1/files/content?path=big", &headers);
+    assert_eq!(
+        (status(&res), error_code(&res).as_str()),
+        ("413", "payload_too_large")
+    );
+    expect(
+        change(&api, "PUT", "max", CREATE, &big[1..]),
+        201,
+        "",
+        "max",
+    );
+
+    // What has no hash stays: not text, or too large.
+    std::fs::write(wd.path().join("bin"), [0xff]).unwrap();
+    std::fs::write(wd.path().join("big"), &big).unwrap();
+    for (path, st, code) in [("bin", 415, "not_text"), ("big", 413, "file_too_large")] {
+        for method in ["PUT", "DELETE"] {
+            expect(
+                change(&api, method, path, &if_match("x"), b"x"),
+                st,
+                code,
+                path,
+            );
+        }
+        assert!(wd.path().join(path).exists(), "{path}");
+    }
+
+    expect(
+        change(&api, "DELETE", "a", "", b""),
+        409,
+        "directory_not_empty",
+        "a",
+    );
+    let got = change(&api, "DELETE", "a/b/run.sh", &if_match("disk"), b"");
+    expect(got, 204, "", "file");
+    for dir in ["a/b", "a"] {
+        expect(change(&api, "DELETE", dir, "", b""), 204, "", dir);
+    }
+    // No temporary file, after successes and errors.
+    assert_eq!(tree(wd.path()), ["big", "bin", "mallops.yaml", "max"]);
+
+    // Two creations at once: one wins.
+    let both = std::thread::scope(|s| {
+        let put = || change(&api, "PUT", "race/f", CREATE, b"x").0;
+        let (a, b) = (s.spawn(put), s.spawn(put));
+        let mut both = [a.join().unwrap(), b.join().unwrap()];
+        both.sort_unstable();
+        both
+    });
+    assert_eq!(both, [201, 409]);
+    api.stop();
+}
+
+#[test]
+fn excluded_files_links_and_the_pipeline_are_never_written() {
+    use std::os::unix::fs::symlink;
+
+    let outside = WorkDir::new();
+    outside.write("secret.txt", "secret");
+    let wd = WorkDir::new();
+    // The pipeline file is a link to a file of the project.
+    wd.write("real/pipeline.yaml", FILES_YAML);
+    let root = wd.path();
+    symlink(root.join("real/pipeline.yaml"), root.join("mallops.yaml")).unwrap();
+    wd.write(".env", "secret");
+    wd.write("lineage.db", "secret");
+    wd.write("data/x.csv", "secret");
+    symlink(outside.path().join("secret.txt"), root.join("out-file")).unwrap();
+    symlink(outside.path(), root.join("out-dir")).unwrap();
+    symlink(root.join("data/x.csv"), root.join("in-file")).unwrap();
+    symlink(root.join("data"), root.join("in-dir")).unwrap();
+    symlink(root.join("nope"), root.join("dangling")).unwrap();
+    std::fs::hard_link(root.join("real/pipeline.yaml"), root.join("copy.yaml")).unwrap();
+    let before = tree(root);
+    let api = spawn_file_writes(&wd);
+    let secret = if_match("secret");
+    for path in [
+        ".env",
+        ".ENV",
+        "new/.env",
+        ".git/config",
+        "x.pem",
+        "new/x.KEY",
+        // The store does not exist yet.
+        "var/cas/x",
+        "VAR/Cas",
+        "lineage.db",
+        "lineage.db-wal",
+        "out-file",
+        "out-dir/secret.txt",
+        "out-dir/new",
+        "in-file",
+        "in-dir/x.csv",
+        "in-dir/new",
+        "dangling",
+        "dangling/new",
+    ] {
+        for (method, headers) in [("PUT", CREATE), ("PUT", &secret), ("DELETE", &secret)] {
+            let got = change(&api, method, path, headers, b"x");
+            expect(got, 404, "file_not_found", path);
+        }
+    }
+    let pipeline = if_match(FILES_YAML);
+    for path in ["real/pipeline.yaml", "REAL/Pipeline.YAML", "copy.yaml"] {
+        for (method, headers) in [("PUT", CREATE), ("PUT", &pipeline), ("DELETE", &pipeline)] {
+            let got = change(&api, method, path, headers, b"x");
+            // On a case-sensitive file system the other spelling is not there: still refused.
+            expect(got, 409, "use_pipeline_endpoint", path);
+        }
+    }
+    assert_eq!(tree(root), before);
+    assert_eq!(
+        std::fs::read_to_string(root.join("mallops.yaml")).unwrap(),
+        FILES_YAML
+    );
+    assert_eq!(
+        std::fs::read_to_string(outside.path().join("secret.txt")).unwrap(),
+        "secret"
+    );
+    assert_eq!(tree(outside.path()), ["secret.txt"]);
     api.stop();
 }

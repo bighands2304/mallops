@@ -26,6 +26,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 | `--port` | `7700` | bind port (`0` = any free port) |
 | `--token-secret NAME` | generated | read the token from `MALLOPS_SECRET_NAME`; otherwise a random token is generated and printed once at startup |
 | `--allow-write` | off | enable the write endpoints (without it they answer `403 write_disabled`) |
+| `--files` | off | enable the endpoints of the [project files](#project-files) (without it they answer `403 files_disabled`) <!-- md:since 0.3.0 --> |
 | `--triggers` | off | start the runs of `triggers`: [`schedule`](#scheduled-runs), [`alerts`](#alerts), and [`new_data`](#new-data) <!-- md:since 0.3.0 --> |
 | `--cors-origin ORIGIN` | none | allow this exact origin; repeatable, never `*` |
 | `--static-dir DIR` | none | serve the files of `DIR` at `/` (with `index.html` fallback), so a browser client shares the API origin |
@@ -34,6 +35,9 @@ One process serves one pipeline file. Responses are the same documents as the ma
 
 - **Token:** every request, reads included, needs `Authorization: Bearer <token>`; otherwise `401`. No cookies. Exceptions: `GET`/`HEAD` outside `/v1` with `--static-dir`, and CORS preflight `OPTIONS` from an allowed origin.
 - **Writes** are off unless `--allow-write`. The pipeline file is trusted code, so a write is code execution.
+- **Project files** are off unless `--files`. With it, whoever has the token reads every text file of the project that is
+  not [excluded](#project-files): a secret in a file with an ordinary name (`credentials.json`) is readable. With `--files`
+  and `--allow-write` together, the token gives code execution: it can change the scripts the pipeline runs.
 - **Host check:** the `Host` header must be `localhost`, a loopback address or the bound host (against DNS
   rebinding); otherwise `400 host_not_allowed`.
 - **CORS** is off unless `--cors-origin` is given. There is no TLS: put a reverse proxy in front of a non-loopback bind.
@@ -64,6 +68,8 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | `/v1/deployments` | deployment records |
 | `/v1/deployments/{name}/metrics` | requests, latency and input drift of one deployment ([Deployment metrics](#deployment-metrics)) |
 | `/v1/secrets` | the secrets the pipeline refers to: name, `set`, where used (never a value) |
+| `/v1/files?path=` | the entries of one folder of the project; needs `--files` ([Project files](#project-files)) <!-- md:since 0.3.0 --> |
+| `/v1/files/content?path=` | one text file and its hash; needs `--files` <!-- md:since 0.3.0 --> |
 
 `/v1/runs*` (except the events) needs a persistent store and a lineage sink of kind `json` or `sqlite`; models need a persistent store.
 
@@ -114,6 +120,62 @@ only ([ADR-0021](../adr/0021-deployment-metrics-in-the-api.md)).
 Only deployments made by the [deploy blocks](deploy.md) over HTTP: not servers started by hand, and not MQTT. A gRPC
 deployment, or a server older than 0.3, answers `409 metrics_unavailable`.
 
+### Project files
+
+<!-- md:since 0.3.0 -->
+
+```bash
+mallops api -f mallops.yaml --files
+curl -s 'localhost:7700/v1/files?path=scripts' -H "$AUTH"
+# {"path":"scripts","entries":[{"name":"train.py","kind":"file","size":214}],"truncated":false}
+curl -s 'localhost:7700/v1/files/content?path=scripts/train.py' -H "$AUTH"
+# {"path":"scripts/train.py","content":"import sys\n…","hash":"<blake3>"}
+```
+
+Reading needs no `--allow-write`; [writing](#changing-files) does. The root is the folder of the pipeline file.
+
+- `path` is relative to the root, with `/` separators, encoded like any query value (`+` is a space). Without it, or
+  empty, the listing is of the root. It is given once. `..`, absolute paths and `\` are `400 invalid_path`.
+- A listing has folders first, then files, by name; `size` is `null` for a folder. Above 10000 entries `truncated` is
+  `true`.
+- The content is UTF-8 text up to 1 MiB; `hash` is its BLAKE3, as in `/v1/pipeline`. A larger file is
+  `413 file_too_large`, any other `415 not_text`; both are still listed.
+- **Excluded**, never listed, read, written or deleted: names starting with `.` (`.git`, `.env`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, the
+  `local` store and the SQLite lineage file. Names are compared ignoring case.
+- Symbolic links are not followed nor listed, in any part of the path; nor are sockets, pipes and devices.
+- Excluded files and links answer `404 file_not_found`, like a missing file.
+- When the store cannot be known (invalid pipeline file, unset `${env:…}` in its path) the endpoints answer
+  `422 pipeline_invalid`; a missing pipeline file is `404 pipeline_not_found`.
+
+#### Changing files
+
+Needs `--files` and `--allow-write`.
+
+```bash
+# create (with its folders): 201
+curl -s -X PUT 'localhost:7700/v1/files/content?path=scripts/clean.py' -H "$AUTH" -H 'If-None-Match: *' --data-binary @clean.py
+# {"path":"scripts/clean.py","hash":"<blake3>"}
+
+# replace: 200, only if the file still has that hash
+curl -s -X PUT 'localhost:7700/v1/files/content?path=scripts/clean.py' -H "$AUTH" -H "If-Match: $H" --data-binary @clean.py
+
+# delete: 204
+curl -s -X DELETE 'localhost:7700/v1/files/content?path=scripts/clean.py' -H "$AUTH" -H "If-Match: $H"
+```
+
+- `PUT` takes the text of the file as the body: UTF-8 (`415 not_text`), at most 1 MiB (`413 payload_too_large`). Send
+  exactly one of `If-Match: <hash>` and `If-None-Match: *`, otherwise `400 if_match_required`.
+- Creating over a file or folder is `409 file_exists`. Replacing a missing file is `404 file_not_found`, a changed one
+  `409 file_changed`.
+- Writes are atomic and on Unix a replaced file keeps its permissions. A change made by another program between the
+  hash check and the write is not detected.
+- `DELETE` of a file needs `If-Match`. A folder takes no `If-Match` (`409 not_a_file`) and must be empty
+  (`409 directory_not_empty`): excluded files and links count, though they are not listed. The root cannot be deleted.
+- A file without a hash (not UTF-8, or larger than 1 MiB) can be neither replaced nor deleted: `415 not_text` or
+  `413 file_too_large`.
+- The pipeline file is changed only with [`PUT /v1/pipeline`](#write-endpoints), which validates it, and is never
+  deleted: `409 use_pipeline_endpoint`.
+
 ### `GET /v1/schema/api`
 
 ```json
@@ -146,6 +208,8 @@ curl -s -X POST localhost:7700/v1/models/churn/versions -H "$AUTH" -d '{"package
 | `POST /v1/deployments/{name}/stop` | none | `200 {name, note}` |
 | `POST /v1/runs` | `{"jobs"?, "no_cache"?}`, as `mallops run` | `202 {id}` |
 | `POST /v1/runs/{id}/cancel` | none | `202 {id}` |
+| `PUT /v1/files/content?path=` | the text of the file; `If-Match` or `If-None-Match: *` | `200` or `201 {path, hash}`; needs `--files` ([Changing files](#changing-files)) |
+| `DELETE /v1/files/content?path=` | none; `If-Match` for a file | `204`; needs `--files` |
 
 `PUT /v1/pipeline` checks the body like `POST /v1/pipeline/validate` (`${env:…}` only for variables the current file
 already uses) and replaces the file atomically; an invalid body leaves it byte-identical. Without `If-Match` it is
@@ -292,13 +356,14 @@ Every error has the same shape; `details` is a list (empty unless noted):
 
 | Status | `code` |
 |---|---|
-| `400` | `host_not_allowed`, `invalid_artifact_id`, `missing_parameter`, `invalid_model_name`, `if_match_required`, `invalid_body`, `invalid_run_id`, `invalid_version`, `invalid_stage`, `invalid_deployment_name` |
+| `400` | `host_not_allowed`, `invalid_artifact_id`, `missing_parameter`, `invalid_model_name`, `if_match_required`, `invalid_body`, `invalid_run_id`, `invalid_version`, `invalid_stage`, `invalid_deployment_name`, `invalid_path` |
 | `401` | `unauthorized` |
-| `403` | `write_disabled` |
-| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found`, `triggers_off` |
+| `403` | `write_disabled`, `files_disabled` |
+| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found`, `triggers_off`, `file_not_found` |
 | `405` | `method_not_allowed` |
-| `409` | `run_active`, `run_not_active`, `pipeline_changed`, `version_exists` (another register took the number: retry), and for [deployment metrics](#deployment-metrics): `not_running` (stopped, or not confirmed to be the recorded server), `metrics_unavailable`, `secret_missing`, `token_rejected` (the server refused the token) |
-| `413` | `payload_too_large` |
+| `409` | `not_a_file`, `not_a_directory`, `file_exists`, `file_changed`, `directory_not_empty`, `use_pipeline_endpoint`, `run_active`, `run_not_active`, `pipeline_changed`, `version_exists` (another register took the number: retry), and for [deployment metrics](#deployment-metrics): `not_running` (stopped, or not confirmed to be the recorded server), `metrics_unavailable`, `secret_missing`, `token_rejected` (the server refused the token) |
+| `413` | `payload_too_large`, `file_too_large` |
+| `415` | `not_text` |
 | `422` | `pipeline_invalid`, `store_not_persistent`, `lineage_not_configured`, `package_unresolved` |
 | `500` | `internal` |
 | `502` | `bad_server_response` (the deployed server gave no usable answer) |

@@ -3,20 +3,22 @@
 //! real one; excluded files and links are answered like missing ones.
 
 use std::fs::Metadata;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::Json;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{RawQuery, State};
 use axum::http::{HeaderMap, StatusCode, header};
+use futures_util::stream::{Stream, StreamExt as _};
 use mallops_core::config::LineageConfig;
-use mallops_core::{Digest, RelPath};
+use mallops_core::{CancelToken, Digest, Hasher, RelPath};
 
 use super::{
-    Api, ApiError, blocking, header_value, if_match_required, load_config, percent_decode,
-    write_atomic,
+    Api, ApiError, TempFile, blocking, blocking_async, declares_too_much, header_value,
+    if_match_required, load_config, payload_too_large, percent_decode, write_atomic,
 };
 use crate::run::{StoreKind, base_dir, parse_sqlite_path, parse_store_kind};
 
@@ -25,6 +27,9 @@ const MAX_FILE: u64 = 1 << 20;
 
 /// Most entries of one listing.
 const MAX_ENTRIES: usize = 10_000;
+
+/// How long an upload may send nothing before it is dropped.
+const UPLOAD_IDLE: Duration = Duration::from_secs(60);
 
 /// `GET /v1/files`.
 #[derive(serde::Serialize, schemars::JsonSchema)]
@@ -88,6 +93,8 @@ struct Resolved {
     path: PathBuf,
     /// `None` if nothing is there.
     meta: Option<Metadata>,
+    /// The deepest folder above `path` that exists (the root for the root itself).
+    dir: PathBuf,
 }
 
 impl Project {
@@ -180,15 +187,19 @@ impl Project {
     /// components may not exist.
     fn resolve(&self, rel: Option<&RelPath>) -> Result<Resolved, ApiError> {
         let mut path = self.root.clone();
+        let mut dir = path.clone();
         let mut meta = self.check(&path)?;
         for name in rel.into_iter().flat_map(|r| r.as_str().split('/')) {
             if hidden(name) || meta.as_ref().is_some_and(|m| !m.is_dir()) {
                 return Err(not_found());
             }
+            if meta.is_some() {
+                dir.clone_from(&path);
+            }
             path.push(name);
             meta = self.check(&path)?;
         }
-        Ok(Resolved { path, meta })
+        Ok(Resolved { path, meta, dir })
     }
 
     /// `409 use_pipeline_endpoint` for the pipeline file, whatever the name it is reached with.
@@ -410,81 +421,189 @@ fn check_hash(found: &Resolved, want: &str) -> Result<(), ApiError> {
     Ok(())
 }
 
-/// `PUT /v1/files/content?path=`: with `If-None-Match: *` creates the file and its folders
-/// (`201`), with `If-Match: <hash>` replaces it (`200`), atomically.
+/// `PUT /v1/files/content?path=`: with `If-None-Match: *` creates the file, of any bytes and
+/// size, and its folders (`201`); with `If-Match: <hash>` replaces it with UTF-8 text up to 1 MiB
+/// (`200`).
 pub(super) async fn write(
     State(api): State<Arc<Api>>,
     RawQuery(q): RawQuery,
     headers: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Result<(StatusCode, Json<FileWriteReport>), ApiError> {
+    let if_match = header_value(&headers, header::IF_MATCH);
+    let if_none_match = header_value(&headers, header::IF_NONE_MATCH);
+    let creating = if_match.is_none() && if_none_match.as_deref() == Some("*");
+    // Only a creation is unlimited.
+    if !creating && declares_too_much(&headers) {
+        return Err(payload_too_large());
+    }
     let path = path_param(q.as_deref())?;
     let rel = RelPath::parse(&path).map_err(|_| invalid_path())?;
     // `None`: create.
-    let want = match (
-        header_value(&headers, header::IF_MATCH),
-        header_value(&headers, header::IF_NONE_MATCH),
-    ) {
+    let want = match (if_match, if_none_match) {
         (Some(hash), None) => Some(hash),
-        (None, Some(any)) if any == "*" => None,
+        _ if creating => None,
         _ => {
             return Err(if_match_required(
                 "send either `If-Match: <hash>` to replace a file or `If-None-Match: *` to create it",
             ));
         }
     };
-    if std::str::from_utf8(&body).is_err() {
-        return Err(not_text());
-    }
-    // The guard moves into the blocking task: a dropped request cannot release it mid-write.
-    let guard = Arc::clone(&api.write_lock).lock_owned().await;
+    let body = body.into_data_stream();
     let file = api.file.clone();
-    blocking(move || {
-        let _guard = guard;
-        let (status, hash) = write_file(&file, &rel, want.as_deref(), &body)?;
-        Ok((status, Json(FileWriteReport { path, hash })))
-    })
-    .await?
+    let (status, hash) = if let Some(want) = want {
+        let bytes = read_small(body, UPLOAD_IDLE, &api.stopping).await?;
+        if std::str::from_utf8(&bytes).is_err() {
+            return Err(not_text());
+        }
+        // The guard moves into the blocking task: a dropped request cannot release it mid-write.
+        let guard = Arc::clone(&api.write_lock).lock_owned().await;
+        let hash = Digest::hash(&bytes).to_hex();
+        blocking(move || {
+            let _guard = guard;
+            replace_file(&file, &rel, &want, &bytes)
+        })
+        .await??;
+        (StatusCode::OK, hash)
+    } else {
+        // Without the lock and before the body: only to avoid a useless transfer.
+        let (f, r) = (file.clone(), rel.clone());
+        let dir = blocking(move || check_new(&f, &r)).await??.1;
+        // In the blocking pool: it writes, and the body errors when the client goes away.
+        let stopping = api.stopping.clone();
+        let (tmp, hash) =
+            blocking_async(async move { receive(&dir, body, UPLOAD_IDLE, &stopping).await })
+                .await?;
+        // Not held while waiting for the client.
+        let guard = Arc::clone(&api.write_lock).lock_owned().await;
+        blocking(move || {
+            let _guard = guard;
+            publish(&file, &rel, tmp)
+        })
+        .await??;
+        (StatusCode::CREATED, hash.to_hex())
+    };
+    Ok((status, Json(FileWriteReport { path, hash })))
 }
 
-/// Replaces `rel` if it has the hash `want`, or creates it (`None`): the status and the new hash.
-fn write_file(
-    file: &Path,
-    rel: &RelPath,
-    want: Option<&str>,
-    bytes: &[u8],
-) -> Result<(StatusCode, String), ApiError> {
+/// The next chunk of the body, `None` at its end: `408` after `idle` without one, `400` if it is
+/// cut short, `503` if the server is stopping (which also comes before a silently dropped
+/// connection could look like the end of the body).
+async fn next_chunk<E>(
+    body: &mut (impl Stream<Item = Result<Bytes, E>> + Unpin),
+    idle: Duration,
+    stopping: &CancelToken,
+) -> Result<Option<Bytes>, ApiError> {
+    tokio::select! {
+        biased;
+        () = stopping.cancelled() => Err(ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "shutting_down",
+            "the server is stopping",
+        )),
+        next = tokio::time::timeout(idle, body.next()) => match next {
+            Err(_) => Err(ApiError::new(
+                StatusCode::REQUEST_TIMEOUT,
+                "upload_timeout",
+                format!("no data for {} s", idle.as_secs()),
+            )),
+            Ok(chunk) => chunk.transpose().map_err(|_| {
+                ApiError::new(
+                    StatusCode::BAD_REQUEST,
+                    "upload_incomplete",
+                    "the body ended before its end",
+                )
+            }),
+        },
+    }
+}
+
+/// The whole body of a replacement, at most [`MAX_FILE`] bytes.
+async fn read_small<E>(
+    mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+    idle: Duration,
+    stopping: &CancelToken,
+) -> Result<Vec<u8>, ApiError> {
+    let mut bytes = Vec::new();
+    while let Some(chunk) = next_chunk(&mut body, idle, stopping).await? {
+        if (bytes.len() + chunk.len()) as u64 > MAX_FILE {
+            return Err(payload_too_large());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
+
+/// Writes the body to a synced temporary file in `dir`, chunk by chunk: the file and its hash.
+async fn receive<E>(
+    dir: &Path,
+    mut body: impl Stream<Item = Result<Bytes, E>> + Unpin,
+    idle: Duration,
+    stopping: &CancelToken,
+) -> Result<(TempFile, Digest), ApiError> {
+    let mut tmp = TempFile::create_in(dir).map_err(|e| write_error(&e))?;
+    let mut hasher = Hasher::new();
+    while let Some(chunk) = next_chunk(&mut body, idle, stopping).await? {
+        hasher.update(&chunk);
+        tmp.file.write_all(&chunk).map_err(|e| write_error(&e))?;
+    }
+    tmp.file.sync_all().map_err(|e| write_error(&e))?;
+    Ok((tmp, hasher.finalize()))
+}
+
+/// `507 insufficient_storage` for a full disk or quota, otherwise `500`; never with a path.
+fn write_error(e: &std::io::Error) -> ApiError {
+    use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+    if matches!(e.kind(), StorageFull | QuotaExceeded) {
+        let msg = "no space left to write the file";
+        ApiError::new(
+            StatusCode::INSUFFICIENT_STORAGE,
+            "insufficient_storage",
+            msg,
+        )
+    } else {
+        ApiError::internal("cannot write the file")
+    }
+}
+
+/// Replaces `rel` if it has the hash `want`.
+fn replace_file(file: &Path, rel: &RelPath, want: &str, bytes: &[u8]) -> Result<(), ApiError> {
     let project = Project::open(file)?;
     let target = project.resolve(Some(rel))?;
     project.refuse_pipeline(&target)?;
-    let status = if let Some(want) = want {
-        check_hash(&target, want)?;
-        replace(&target.path, bytes)?;
-        StatusCode::OK
-    } else {
-        if target.meta.is_some() {
-            return Err(file_exists());
-        }
-        let mut made = Vec::new();
-        let res = create(file, &project.root, rel, &mut made).and_then(|p| replace(&p, bytes));
-        if res.is_err() {
-            // Exactly what this request created, the last first; never a recursive delete.
-            for (path, is_dir) in made.iter().rev() {
-                let _ = if *is_dir {
-                    std::fs::remove_dir(path)
-                } else {
-                    std::fs::remove_file(path)
-                };
-            }
-        }
-        res?;
-        StatusCode::CREATED
-    };
-    Ok((status, Digest::hash(bytes).to_hex()))
+    check_hash(&target, want)?;
+    write_atomic(&target.path, bytes).map_err(|e| write_error(&e))
 }
 
-fn replace(path: &Path, bytes: &[u8]) -> Result<(), ApiError> {
-    write_atomic(path, bytes).map_err(|_| ApiError::internal("cannot write the file"))
+/// Whether `rel` can be created: the project and the deepest folder of `rel` that exists (checked
+/// by `resolve`, and on the same file system as the file to be).
+fn check_new(file: &Path, rel: &RelPath) -> Result<(Project, PathBuf), ApiError> {
+    let project = Project::open(file)?;
+    let target = project.resolve(Some(rel))?;
+    project.refuse_pipeline(&target)?;
+    if target.meta.is_some() {
+        return Err(file_exists());
+    }
+    Ok((project, target.dir))
+}
+
+/// Gives the received file its name `rel`, unless something took it meanwhile.
+fn publish(file: &Path, rel: &RelPath, tmp: TempFile) -> Result<(), ApiError> {
+    let project = check_new(file, rel)?.0;
+    let mut made = Vec::new();
+    let res = create(file, &project.root, rel, &mut made)
+        .and_then(|p| tmp.persist(&p).map_err(|e| write_error(&e)));
+    if res.is_err() {
+        // Exactly what this request created, the last first; never a recursive delete.
+        for (path, is_dir) in made.iter().rev() {
+            let _ = if *is_dir {
+                std::fs::remove_dir(path)
+            } else {
+                std::fs::remove_file(path)
+            };
+        }
+    }
+    res
 }
 
 /// Creates the missing folders of `rel` and then `rel` itself, empty, one at a time, adding each
@@ -514,14 +633,15 @@ fn create(
                     return Err(file_exists());
                 }
             }
-            Err(_) => return Err(ApiError::internal("cannot create the file or its folders")),
+            Err(e) => return Err(write_error(&e)),
         }
         Project::open(file)?.resolve(Some(rel))?;
     }
     Ok(path)
 }
 
-/// `DELETE /v1/files/content?path=`: a file with `If-Match: <hash>`, or an empty folder.
+/// `DELETE /v1/files/content?path=`: a file with `If-Match: <hash>` (`*`: whatever its content),
+/// or an empty folder.
 pub(super) async fn remove(
     State(api): State<Arc<Api>>,
     RawQuery(q): RawQuery,
@@ -540,7 +660,8 @@ pub(super) async fn remove(
     .await?
 }
 
-/// Removes the file `rel` if it has the hash `want`, or the empty folder `rel` (`None`).
+/// Removes the file `rel` if it has the hash `want` or `want` is `*`, or the empty folder `rel`
+/// (`None`).
 fn remove_path(file: &Path, rel: &RelPath, want: Option<&str>) -> Result<(), ApiError> {
     let project = Project::open(file)?;
     let target = project.resolve(Some(rel))?;
@@ -560,9 +681,13 @@ fn remove_path(file: &Path, rel: &RelPath, want: Option<&str>) -> Result<(), Api
             _ => failed(e),
         })
     } else {
-        let want = want
-            .ok_or_else(|| if_match_required("`If-Match` is required: the `hash` of the file"))?;
-        check_hash(&target, want)?;
+        let want = want.ok_or_else(|| {
+            if_match_required("`If-Match` is required: the `hash` of the file, or `*`")
+        })?;
+        // `*` deletes without reading: a binary or large file has no hash.
+        if want != "*" {
+            check_hash(&target, want)?;
+        }
         std::fs::remove_file(&target.path).map_err(failed)
     }
 }
@@ -615,6 +740,131 @@ mod tests {
         }
     }
 
+    /// A replacement (`want`) or a creation as `write` does it, the body already in memory.
+    fn write_file(
+        file: &Path,
+        rel: &RelPath,
+        want: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<StatusCode, ApiError> {
+        if let Some(want) = want {
+            return replace_file(file, rel, want, bytes).map(|()| StatusCode::OK);
+        }
+        let dir = check_new(file, rel)?.1;
+        let mut tmp = TempFile::create_in(&dir).map_err(|e| write_error(&e))?;
+        tmp.file.write_all(bytes).map_err(|e| write_error(&e))?;
+        publish(file, rel, tmp).map(|()| StatusCode::CREATED)
+    }
+
+    /// `receive` of `chunks` (`Err`: the connection broke), then, if `open`, nothing more.
+    fn received(
+        dir: &Path,
+        chunks: &[Result<&'static [u8], ()>],
+        open: bool,
+        stopping: &CancelToken,
+    ) -> Result<(TempFile, Digest), (u16, &'static str)> {
+        let chunks: Vec<_> = chunks.iter().map(|c| c.map(Bytes::from_static)).collect();
+        let rest = futures_util::stream::unfold((), move |()| async move {
+            if open {
+                std::future::pending::<()>().await;
+            }
+            None
+        });
+        let body = Box::pin(futures_util::stream::iter(chunks).chain(rest));
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let idle = Duration::from_millis(20);
+        code(rt.block_on(receive(dir, body, idle, stopping)))
+    }
+
+    #[test]
+    fn a_body_is_written_and_hashed_or_leaves_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let count = || std::fs::read_dir(dir.path()).unwrap().count();
+        let run = mallops_core::CancelSource::new();
+        let stopping = run.token();
+        let chunks: &[Result<&[u8], ()>] = &[Ok(b"\xff\0"), Ok(b"two")];
+        let (tmp, hash) = received(dir.path(), chunks, false, &stopping).ok().unwrap();
+        assert_eq!(hash, Digest::hash(b"\xff\0two"));
+        assert_eq!(count(), 1);
+        tmp.persist(&dir.path().join("x")).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("x")).unwrap(), b"\xff\0two");
+        assert_eq!(count(), 1);
+        let failed = |chunks, open| received(dir.path(), chunks, open, &stopping).map(drop);
+        assert_eq!(failed(chunks, true), Err((408, "upload_timeout")));
+        let cut: &[Result<&[u8], ()>] = &[Ok(b"a"), Err(())];
+        assert_eq!(failed(cut, false), Err((400, "upload_incomplete")));
+        // Also when the body seems to have ended.
+        run.cancel();
+        assert_eq!(failed(chunks, false), Err((503, "shutting_down")));
+        assert_eq!(count(), 1);
+    }
+
+    #[test]
+    fn a_full_disk_is_507_without_a_path() {
+        use std::io::{Error, ErrorKind};
+        for (kind, want) in [
+            (ErrorKind::StorageFull, (507, "insufficient_storage")),
+            (ErrorKind::QuotaExceeded, (507, "insufficient_storage")),
+            (ErrorKind::PermissionDenied, (500, "internal")),
+        ] {
+            let e = write_error(&Error::new(kind, "/secret/path"));
+            assert_eq!((e.status.as_u16(), e.code), want);
+            assert!(!e.message.contains("secret"), "{}", e.message);
+        }
+    }
+
+    /// The checks before the body do not count: they are repeated once it is there.
+    #[test]
+    fn a_name_taken_during_the_upload_is_not_overwritten() {
+        let (dir, file) = project("store: { kind: memory }");
+        let tmp = TempFile::create_in(dir.path()).unwrap();
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        std::fs::write(dir.path().join("a/x"), "theirs").unwrap();
+        let got = code(publish(&file, &rel("a/x"), tmp));
+        assert_eq!(got, Err((409, "file_exists")));
+        assert_eq!(std::fs::read(dir.path().join("a/x")).unwrap(), b"theirs");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    /// Excluded meanwhile: it must look missing, not taken.
+    #[test]
+    fn a_name_excluded_during_the_upload_looks_missing() {
+        let (dir, file) = project("store: { kind: memory }");
+        let tmp = TempFile::create_in(dir.path()).unwrap();
+        std::fs::write(dir.path().join("x"), "theirs").unwrap();
+        let yaml = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, yaml.replace("{ kind: memory }", "{ path: x }")).unwrap();
+        let got = code(publish(&file, &rel("x"), tmp));
+        assert_eq!(got, Err((404, "file_not_found")));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    /// The same file system as the file to be, also when a folder of the project is a mount.
+    #[test]
+    fn the_temporary_file_goes_in_the_deepest_folder_that_exists() {
+        let (dir, file) = project("store: { kind: memory }");
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for (path, want) in [("x", ""), ("n/x", ""), ("a/x", "a"), ("a/b/c/x", "a")] {
+            let got = code(check_new(&file, &rel(path)).map(|(_, dir)| dir)).unwrap();
+            assert_eq!(got, root.join(want), "{path}");
+        }
+    }
+
+    #[test]
+    fn any_content_is_deleted_with_a_star() {
+        let (dir, file) = project("store: { kind: memory }");
+        std::fs::write(dir.path().join("bin"), [0xff; 2]).unwrap();
+        std::fs::create_dir(dir.path().join("d")).unwrap();
+        let got = code(remove_path(&file, &rel("d"), Some("*")));
+        assert_eq!(got, Err((409, "not_a_file")));
+        assert_eq!(code(remove_path(&file, &rel("bin"), Some("*"))), Ok(()));
+        assert!(!dir.path().join("bin").exists());
+    }
+
     /// `(status, code)` of the error of a result.
     fn code<T>(res: Result<T, ApiError>) -> Result<T, (u16, &'static str)> {
         res.map_err(|e| (e.status.as_u16(), e.code))
@@ -634,7 +884,7 @@ mod tests {
     }
 
     fn create_at(file: &Path, p: &str) -> Result<StatusCode, (u16, &'static str)> {
-        code(write_file(file, &rel(p), None, b"new")).map(|r| r.0)
+        code(write_file(file, &rel(p), None, b"new"))
     }
 
     const GONE: (u16, &str) = (404, "file_not_found");
@@ -691,7 +941,7 @@ mod tests {
         let stale = code(write_file(&file, &p, Some(&hash("old")), b"two"));
         assert_eq!(stale.map(drop), Err((409, "file_changed")));
         let done = code(write_file(&file, &p, Some(&hash("new")), b"two"));
-        assert_eq!(done.map(|r| r.0), Ok(StatusCode::OK));
+        assert_eq!(done, Ok(StatusCode::OK));
         assert_eq!(std::fs::read(dir.path().join("a/b/x.txt")).unwrap(), b"two");
         for (path, want, err) in [
             ("a/b", Some(hash("two")), (409, "not_a_file")),

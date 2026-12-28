@@ -1181,6 +1181,44 @@ expression: pretty(&doc)
         }
       ]
     },
+    "TriggersReport": {
+      "description": "Answer of `GET /v1/triggers`.",
+      "properties": {
+        "alerts": {
+          "description": "`triggers.alerts` of the file.",
+          "type": "boolean"
+        },
+        "new_data": {
+          "description": "`triggers.new_data` of the file.",
+          "type": "boolean"
+        },
+        "next_fire": {
+          "description": "The next fire of the schedule (RFC 3339, UTC); `null` when the scheduler is off or nothing\nis scheduled. If a run is active at that moment, the scheduled one starts after it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "schedule": {
+          "description": "`triggers.schedule` of the file: cron expressions, UTC.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "scheduler": {
+          "description": "The API runs with `--triggers`: without it nothing starts by itself.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "scheduler",
+        "schedule",
+        "alerts",
+        "new_data"
+      ],
+      "type": "object"
+    },
     "ValidateError": {
       "properties": {
         "message": {
@@ -1437,6 +1475,13 @@ expression: pretty(&doc)
       "path": "/v1/runs",
       "response": {
         "$ref": "#/$defs/RunRef"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/triggers",
+      "response": {
+        "$ref": "#/$defs/TriggersReport"
       }
     },
     {

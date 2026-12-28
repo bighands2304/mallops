@@ -369,6 +369,69 @@ fn new_data_without_the_flag_is_a_warning() {
     assert!(err.contains("ignored without `--triggers`"), "{err}");
 }
 
+#[test]
+fn triggers_report_follows_the_file_and_the_flag() {
+    let wd = WorkDir::new();
+    // Far from now: the scheduler must not start a run during the test.
+    let file = |triggers: &str| {
+        wd.write(
+            "mallops.yaml",
+            &format!("version: 1\nname: p\n{triggers}{BLOCKS}"),
+        );
+    };
+    file("");
+    let on = spawn_scheduler(&wd);
+    let off = spawn(&wd);
+    let get = |api: &Api| api.json("GET", "/v1/triggers", "");
+    let none = |scheduler: bool| {
+        json!({ "scheduler": scheduler, "schedule": [], "alerts": false, "new_data": false,
+            "next_fire": null })
+    };
+    assert_eq!(get(&on), (200, none(true)));
+    assert_eq!(get(&off), (200, none(false)));
+
+    // An edit is seen by the next request.
+    file("triggers:\n  schedule: [\"0 0 29 2 *\"]\n  alerts: true\n");
+    let (status, v) = get(&on);
+    assert_eq!(status, 200, "{v}");
+    assert_eq!(v["schedule"], json!(["0 0 29 2 *"]));
+    assert_eq!(
+        (&v["alerts"], &v["new_data"]),
+        (&json!(true), &json!(false))
+    );
+    let next = v["next_fire"].as_str().unwrap();
+    assert!(next.ends_with("-02-29T00:00:00.000Z"), "{next}");
+    let (_, v) = get(&off);
+    assert_eq!(v["schedule"], json!(["0 0 29 2 *"]));
+    assert_eq!(v["next_fire"], Value::Null, "{v}");
+
+    // An invalid cron, then an invalid DAG.
+    for (yaml, what) in [
+        (
+            format!("version: 1\nname: p\ntriggers:\n  schedule: [\"nope\"]\n{BLOCKS}"),
+            "triggers.schedule[0]",
+        ),
+        (
+            "version: 1\nname: p\nblocks:\n  a:\n    use: core/noop\n    in: { in: gone.out }\n"
+                .to_owned(),
+            "gone",
+        ),
+    ] {
+        wd.write("mallops.yaml", &yaml);
+        for api in [&on, &off] {
+            let (status, v) = get(api);
+            assert_eq!(status, 422, "{v}");
+            assert_eq!(v["error"]["code"], "pipeline_invalid", "{v}");
+            assert!(v["error"]["details"].to_string().contains(what), "{v}");
+        }
+    }
+
+    std::fs::remove_file(wd.path().join("mallops.yaml")).unwrap();
+    let (status, v) = get(&off);
+    assert_eq!(status, 404, "{v}");
+    assert_eq!(v["error"]["code"], "pipeline_not_found", "{v}");
+}
+
 /// Waits for the next minute of the wall clock: run it by hand (`--ignored`).
 #[test]
 #[ignore = "takes up to a minute"]

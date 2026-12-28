@@ -86,6 +86,7 @@ With gRPC, `endpoint` is `grpc://host:port` <!-- md:since 0.3.0 -->. For Docker 
 ## Listing and stopping
 
 See what is deployed, and whether each server is still up, with [`mallops deploy list`](cli.md#mallops-deploy-list).
+The control API also reads the [requests and drift](api.md#deployment-metrics) of a deployment <!-- md:since 0.3.0 -->.
 
 ```bash
 mallops deploy stop churn

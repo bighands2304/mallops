@@ -10,8 +10,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use common::{
-    WorkDir, alive, csv, deploy_pipeline, deploy_record as record, free_port, http, run_cli,
-    stderr, stdout, wait_until,
+    Api, BIN, WorkDir, alive, csv, deploy_pipeline, deploy_record as record, free_port, http,
+    run_cli, spawn_api, stderr, stdout, wait_until,
 };
 use serde_json::Value;
 
@@ -261,4 +261,173 @@ fn deploy_list_snapshots() {
     let out = run_cli(wd.path(), &["deploy", "list"]);
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("bad.json"), "{}", stderr(&out));
+}
+
+const SERVE_TOKEN: &str = "serve-t0ken-do-not-print";
+const API_TOKEN: &str = "api-t0ken";
+
+/// `(status, body)` of an authenticated `GET` on the control API.
+fn api_get(api: &Api, path: &str) -> (u16, String) {
+    let res = http(
+        &api.addr,
+        &format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {API_TOKEN}\r\n\
+             Connection: close\r\n\r\n",
+            api.addr
+        ),
+    );
+    let (head, body) = res.split_once("\r\n\r\n").unwrap();
+    assert!(
+        !res.contains(SERVE_TOKEN),
+        "token in the response of {path}"
+    );
+    (
+        head.split(' ').nth(1).unwrap().parse().unwrap(),
+        body.to_owned(),
+    )
+}
+
+/// The API with the server token secret set to `serve_token`, or not set at all.
+fn control_api(wd: &WorkDir, serve_token: Option<&str>) -> Api {
+    let mut env = vec![("MALLOPS_SECRET_API_TOKEN", API_TOKEN)];
+    if let Some(t) = serve_token {
+        env.push(("MALLOPS_SECRET_SERVE_TOKEN", t));
+    }
+    spawn_api(wd, &["--token-secret", "API_TOKEN"], &env)
+}
+
+/// Kills the API and checks that it never printed the server token.
+fn finish(mut api: Api) {
+    use std::io::Read as _;
+
+    let _ = api.child.kill();
+    let mut text = String::new();
+    api.out.read_to_string(&mut text).unwrap();
+    let mut err = api.child.stderr.take().unwrap();
+    err.read_to_string(&mut text).unwrap();
+    assert!(!text.contains(SERVE_TOKEN), "token in the API output");
+}
+
+fn assert_error(api: &Api, name: &str, status: u16, code: &str) {
+    let (st, body) = api_get(api, &format!("/v1/deployments/{name}/metrics"));
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (status, Some(code)),
+        "{name}: {body}"
+    );
+}
+
+/// `GET /v1/deployments/{name}/metrics` on a real deployment with a token and an input profile.
+#[test]
+fn api_reads_metrics_and_drift_of_a_deployment() {
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    let yaml = pipeline(port)
+        .replace(
+            "with: { name: t,",
+            "with: { name: t, auth_token_secret: SERVE_TOKEN,",
+        )
+        .replace(
+            "  package:\n    use: std/package\n    in: { model: model.model, preprocess: features.transform }",
+            "  inputs:\n    use: std/monitor.profile\n    in: { data: raw.dataset }\n    \
+             with: { columns: [x1, x2], window: 10, consecutive: 1 }\n  \
+             package:\n    use: std/package\n    \
+             in: { model: model.model, preprocess: features.transform, profile: inputs.profile }",
+        );
+    assert!(yaml.contains("std/monitor.profile") && yaml.contains("SERVE_TOKEN"));
+    wd.write("mallops.yaml", &yaml);
+    let _stop = Stop(wd.path());
+    let out = std::process::Command::new(BIN)
+        .current_dir(wd.path())
+        .arg("run")
+        .env("MALLOPS_SECRET_SERVE_TOKEN", SERVE_TOKEN)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rec = record(&wd);
+
+    let predict = |body: &str| {
+        let res = http(
+            &addr,
+            &format!(
+                "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+                 Authorization: Bearer {SERVE_TOKEN}\r\nContent-Length: {}\r\n\
+                 Connection: close\r\n\r\n{body}",
+                body.len()
+            ),
+        );
+        res.split(' ').nth(1).unwrap().to_owned()
+    };
+    // 12 rows out of range: one full window of 10 and 2 rows in the open one.
+    let rows = [r#"{"x1":100.0,"x2":0.1}"#; 11].join(",");
+    assert_eq!(predict(&format!("[{rows}]")), "200");
+    assert_eq!(predict(r#"{"x1":100.0,"x2":0.1}"#), "200");
+    assert_eq!(predict("{"), "400");
+
+    let api = control_api(&wd, Some(SERVE_TOKEN));
+    let (st, body) = api_get(&api, "/v1/deployments/t/metrics");
+    assert_eq!(st, 200, "{body}");
+    let m: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(m["name"], "t");
+    assert_eq!(m["package"]["id"], rec["package"]);
+    assert_eq!(m["package"]["flavor"], "smartcore-logistic");
+    assert_eq!(
+        m["requests"],
+        serde_json::json!([
+            { "route": "/predict", "status": "200", "count": 2 },
+            { "route": "/predict", "status": "400", "count": 1 },
+        ])
+    );
+    let d = &m["duration_seconds"];
+    assert_eq!(d["count"], 3);
+    assert!(d["sum"].as_f64().unwrap() > 0.0, "{d}");
+    let buckets = d["buckets"].as_array().unwrap();
+    assert_eq!(buckets.len(), 13);
+    assert_eq!(buckets[12]["count"], 3);
+    assert_eq!((&m["in_flight"], &m["swaps"]["ok"]), (&0.into(), &1.into()));
+    let drift = &m["drift"];
+    assert_eq!(drift["package"], rec["package"]);
+    assert_eq!((&drift["window"], &drift["rows"]), (&10.into(), &2.into()));
+    assert_eq!(drift["columns"]["x1"]["out"], 1.0);
+    assert_eq!(drift["columns"]["x1"]["drifting"], true);
+    assert_eq!(drift["columns"]["x2"]["drifting"], false);
+
+    assert_error(&api, "nope", 404, "deployment_not_found");
+    assert_error(&api, "BAD!", 400, "invalid_deployment_name");
+    assert_error(&api, "..%2Fx", 400, "invalid_deployment_name");
+    wd.write(
+        ".mallops-deploy/g.json",
+        r#"{"target":"local","name":"g","package":"P","endpoint":"grpc://127.0.0.1:1","pid":999999}"#,
+    );
+    assert_error(&api, "g", 409, "metrics_unavailable");
+    finish(api);
+
+    let unset = control_api(&wd, None);
+    assert_error(&unset, "t", 409, "secret_missing");
+    finish(unset);
+    let other = control_api(&wd, Some("another-token"));
+    assert_error(&other, "t", 409, "token_rejected");
+    finish(other);
+
+    let pid = rec["pid"].as_u64().unwrap();
+    assert!(
+        std::process::Command::new("kill")
+            .args(["-KILL", &pid.to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert!(
+        wait_until(Duration::from_secs(15), || TcpStream::connect(&addr)
+            .is_err()),
+        "timed out: port closed"
+    );
+    let api = control_api(&wd, Some(SERVE_TOKEN));
+    assert_error(&api, "t", 409, "not_running");
+    finish(api);
+    let log = std::fs::read_to_string(wd.path().join(".mallops-deploy/t.log")).unwrap();
+    assert!(!log.contains(SERVE_TOKEN), "token in the deployment log");
 }

@@ -143,6 +143,42 @@ expression: pretty(&doc)
       ],
       "type": "object"
     },
+    "ColumnDrift": {
+      "description": "Drift state of one column.",
+      "properties": {
+        "consecutive": {
+          "description": "Windows in a row above the threshold.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "drifting": {
+          "description": "Whether the column is drifting.",
+          "type": "boolean"
+        },
+        "missing": {
+          "description": "Share of missing values in the last closed window; `null` before the first one.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "out": {
+          "description": "Share of values out of range in the last closed window; `null` before the first one.",
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "consecutive",
+        "drifting"
+      ],
+      "type": "object"
+    },
     "CompareReport": {
       "description": "`mallops runs compare --json`.",
       "properties": {
@@ -259,6 +295,116 @@ expression: pretty(&doc)
         "endpoint",
         "transport",
         "status"
+      ],
+      "type": "object"
+    },
+    "DeploymentMetrics": {
+      "description": "What a deployed server says about itself. Counters start when the server starts.",
+      "properties": {
+        "drift": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/InputDrift"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Input drift; `null` when the package has no input profile or is still loading."
+        },
+        "duration_seconds": {
+          "$ref": "#/$defs/DurationHistogram",
+          "description": "Duration of the requests, in seconds."
+        },
+        "in_flight": {
+          "description": "Requests being served now.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "name": {
+          "description": "Deployment name.",
+          "type": "string"
+        },
+        "package": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ServedPackage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Package being served; `null` while it is loading."
+        },
+        "requests": {
+          "description": "Requests served, sorted by route and status.",
+          "items": {
+            "$ref": "#/$defs/RequestCount"
+          },
+          "type": "array"
+        },
+        "swaps": {
+          "$ref": "#/$defs/SwapCounts",
+          "description": "Package loads and swaps since the server started."
+        }
+      },
+      "required": [
+        "name",
+        "requests",
+        "duration_seconds",
+        "in_flight",
+        "swaps"
+      ],
+      "type": "object"
+    },
+    "DurationBucket": {
+      "description": "One cumulative bucket of a [`DurationHistogram`].",
+      "properties": {
+        "count": {
+          "description": "Requests that took at most `le` seconds.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "le": {
+          "description": "Upper bound in seconds, inclusive.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "le",
+        "count"
+      ],
+      "type": "object"
+    },
+    "DurationHistogram": {
+      "description": "Histogram of request durations.",
+      "properties": {
+        "buckets": {
+          "description": "Cumulative buckets with finite bounds, ascending; above the last one the value is `count`.",
+          "items": {
+            "$ref": "#/$defs/DurationBucket"
+          },
+          "type": "array"
+        },
+        "count": {
+          "description": "Number of requests observed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "sum": {
+          "description": "Sum of their durations, in seconds.",
+          "format": "double",
+          "type": "number"
+        }
+      },
+      "required": [
+        "count",
+        "sum",
+        "buckets"
       ],
       "type": "object"
     },
@@ -412,6 +558,41 @@ expression: pretty(&doc)
         "at",
         "version",
         "stage"
+      ],
+      "type": "object"
+    },
+    "InputDrift": {
+      "description": "The document of `GET /monitor`. Its windows restart when the package changes.",
+      "properties": {
+        "columns": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ColumnDrift"
+          },
+          "description": "State of each monitored column.",
+          "type": "object"
+        },
+        "package": {
+          "description": "Package artifact id the windows belong to.",
+          "type": "string"
+        },
+        "rows": {
+          "description": "Rows in the open window.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window": {
+          "description": "Rows per window.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "package",
+        "window",
+        "rows",
+        "columns"
       ],
       "type": "object"
     },
@@ -688,6 +869,31 @@ expression: pretty(&doc)
       ],
       "type": "object"
     },
+    "RequestCount": {
+      "description": "Requests of one route with one status.",
+      "properties": {
+        "count": {
+          "description": "Number of requests.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "route": {
+          "description": "Route, e.g. `/predict`.",
+          "type": "string"
+        },
+        "status": {
+          "description": "HTTP status (or gRPC code) as a string.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "route",
+        "status",
+        "count"
+      ],
+      "type": "object"
+    },
     "RunEvent": {
       "description": "One Server-Sent Event of `GET /v1/runs/{id}/events`: `event` is its SSE event name, `data` its\nJSON data. `finished` is the last one.",
       "oneOf": [
@@ -888,6 +1094,24 @@ expression: pretty(&doc)
       ],
       "type": "object"
     },
+    "ServedPackage": {
+      "description": "The package a server serves.",
+      "properties": {
+        "flavor": {
+          "description": "Model flavor.",
+          "type": "string"
+        },
+        "id": {
+          "description": "Package artifact id.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "flavor"
+      ],
+      "type": "object"
+    },
     "Status": {
       "description": "Whether a listed deployment is still up.",
       "oneOf": [
@@ -917,6 +1141,28 @@ expression: pretty(&doc)
       "required": [
         "name",
         "note"
+      ],
+      "type": "object"
+    },
+    "SwapCounts": {
+      "description": "Package loads and swaps, by result.",
+      "properties": {
+        "error": {
+          "description": "Failed ones.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "ok": {
+          "description": "Successful ones.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "ok",
+        "error"
       ],
       "type": "object"
     },
@@ -1139,6 +1385,13 @@ expression: pretty(&doc)
       "path": "/v1/deployments",
       "response": {
         "$ref": "#/$defs/ListReport"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/deployments/{name}/metrics",
+      "response": {
+        "$ref": "#/$defs/DeploymentMetrics"
       }
     },
     {

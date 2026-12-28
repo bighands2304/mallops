@@ -30,6 +30,7 @@ use mallops_core::{
     Artifact, ArtifactId, ArtifactStore, CancelSource, Digest, EnvSecretProvider, RunId,
     SecretProvider as _,
 };
+use mallops_std::deploy::{DeploymentMetrics, MetricsError};
 use serde_json::{Value, json};
 
 use crate::deploy::{ListReport as DeployReport, list_report as deploy_report, state_dir};
@@ -323,6 +324,7 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/models", get(models_list))
         .route("/v1/models/{name}", get(model_show))
         .route("/v1/deployments", get(deployments))
+        .route("/v1/deployments/{name}/metrics", get(deployment_metrics))
         .route("/v1/secrets", get(secrets))
         .fallback(fallback)
         .method_not_allowed_fallback(|| async {
@@ -542,6 +544,11 @@ fn api_schema_doc() -> Value {
         ep("GET", "/v1/models", g.subschema_for::<ModelsListReport>()),
         ep("GET", "/v1/models/{name}", g.subschema_for::<ModelReport>()),
         ep("GET", "/v1/deployments", g.subschema_for::<DeployReport>()),
+        ep(
+            "GET",
+            "/v1/deployments/{name}/metrics",
+            g.subschema_for::<DeploymentMetrics>(),
+        ),
         ep("GET", "/v1/secrets", g.subschema_for::<Vec<SecretRow>>()),
         ep("PUT", "/v1/pipeline", g.subschema_for::<PipelineReport>()),
         ep(
@@ -1178,6 +1185,38 @@ async fn deployments(State(api): State<Arc<Api>>) -> Result<Json<DeployReport>, 
     })
     .await
     .map(Json)
+}
+
+/// `GET /v1/deployments/{name}/metrics`: asks the deployed server, with its own token secret
+/// (ADR-0021).
+async fn deployment_metrics(
+    State(api): State<Arc<Api>>,
+    UrlPath(name): UrlPath<String>,
+) -> Result<Json<DeploymentMetrics>, ApiError> {
+    let file = api.file.clone();
+    blocking_async(async move {
+        let dir = state_dir(&file).map_err(ApiError::internal)?;
+        mallops_std::deploy::metrics(&dir, &name, &EnvSecretProvider)
+            .await
+            .map_err(metrics_error)
+    })
+    .await
+    .map(Json)
+}
+
+fn metrics_error(e: MetricsError) -> ApiError {
+    let (status, code) = match &e {
+        MetricsError::InvalidName => (StatusCode::BAD_REQUEST, "invalid_deployment_name"),
+        MetricsError::NotFound => (StatusCode::NOT_FOUND, "deployment_not_found"),
+        MetricsError::MetricsUnavailable => (StatusCode::CONFLICT, "metrics_unavailable"),
+        MetricsError::NotRunning => (StatusCode::CONFLICT, "not_running"),
+        MetricsError::SecretMissing { .. } => (StatusCode::CONFLICT, "secret_missing"),
+        // Never 401: that would mean the token of this API.
+        MetricsError::TokenRejected => (StatusCode::CONFLICT, "token_rejected"),
+        MetricsError::BadResponse { .. } => (StatusCode::BAD_GATEWAY, "bad_server_response"),
+        _ => return ApiError::internal(e),
+    };
+    ApiError::new(status, code, e.to_string())
 }
 
 /// One secret the pipeline refers to (`GET /v1/secrets`). Never a value, a length or a hash.

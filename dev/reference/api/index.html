@@ -900,6 +900,34 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#project-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Project files
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Project files">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#changing-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing files
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#get-v1schemaapi" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1918,6 +1946,34 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#project-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Project files
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Project files">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#changing-files" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Changing files
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#get-v1schemaapi" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2078,6 +2134,11 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <td>enable the write endpoints (without it they answer <code>403 write_disabled</code>)</td>
 </tr>
 <tr>
+<td><code>--files</code></td>
+<td>off</td>
+<td>enable the endpoints of the <a href="#project-files">project files</a> (without it they answer <code>403 files_disabled</code>) <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+</tr>
+<tr>
 <td><code>--triggers</code></td>
 <td>off</td>
 <td>start the runs of <code>triggers</code>: <a href="#scheduled-runs"><code>schedule</code></a>, <a href="#alerts"><code>alerts</code></a>, and <a href="#new-data"><code>new_data</code></a> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
@@ -2098,6 +2159,9 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <ul>
 <li><strong>Token:</strong> every request, reads included, needs <code>Authorization: Bearer &lt;token&gt;</code>; otherwise <code>401</code>. No cookies. Exceptions: <code>GET</code>/<code>HEAD</code> outside <code>/v1</code> with <code>--static-dir</code>, and CORS preflight <code>OPTIONS</code> from an allowed origin.</li>
 <li><strong>Writes</strong> are off unless <code>--allow-write</code>. The pipeline file is trusted code, so a write is code execution.</li>
+<li><strong>Project files</strong> are off unless <code>--files</code>. With it, whoever has the token reads every text file of the project that is
+  not <a href="#project-files">excluded</a>: a secret in a file with an ordinary name (<code>credentials.json</code>) is readable. With <code>--files</code>
+  and <code>--allow-write</code> together, the token gives code execution: it can change the scripts the pipeline runs.</li>
 <li><strong>Host check:</strong> the <code>Host</code> header must be <code>localhost</code>, a loopback address or the bound host (against DNS
   rebinding); otherwise <code>400 host_not_allowed</code>.</li>
 <li><strong>CORS</strong> is off unless <code>--cors-origin</code> is given. There is no TLS: put a reverse proxy in front of a non-loopback bind.</li>
@@ -2186,6 +2250,14 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <td><code>/v1/secrets</code></td>
 <td>the secrets the pipeline refers to: name, <code>set</code>, where used (never a value)</td>
 </tr>
+<tr>
+<td><code>/v1/files?path=</code></td>
+<td>the entries of one folder of the project; needs <code>--files</code> (<a href="#project-files">Project files</a>) <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+</tr>
+<tr>
+<td><code>/v1/files/content?path=</code></td>
+<td>one text file and its hash; needs <code>--files</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+</tr>
 </tbody>
 </table>
 <p><code>/v1/runs*</code> (except the events) needs a persistent store and a lineage sink of kind <code>json</code> or <code>sqlite</code>; models need a persistent store.</p>
@@ -2225,6 +2297,55 @@ when <code>MALLOPS_SECRET_&lt;NAME&gt;</code> exists and is not empty. The respo
 only (<a href="../../adr/0021-deployment-metrics-in-the-api/">ADR-0021</a>).</p>
 <p>Only deployments made by the <a href="../deploy/">deploy blocks</a> over HTTP: not servers started by hand, and not MQTT. A gRPC
 deployment, or a server older than 0.3, answers <code>409 metrics_unavailable</code>.</p>
+<h3 id="project-files">Project files<a class="headerlink" href="#project-files" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>api<span class="w"> </span>-f<span class="w"> </span>mallops.yaml<span class="w"> </span>--files
+curl<span class="w"> </span>-s<span class="w"> </span><span class="s1">'localhost:7700/v1/files?path=scripts'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span>
+<span class="c1"># {"path":"scripts","entries":[{"name":"train.py","kind":"file","size":214}],"truncated":false}</span>
+curl<span class="w"> </span>-s<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=scripts/train.py'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span>
+<span class="c1"># {"path":"scripts/train.py","content":"import sys\n…","hash":"&lt;blake3&gt;"}</span>
+</code></pre></div>
+<p>Reading needs no <code>--allow-write</code>; <a href="#changing-files">writing</a> does. The root is the folder of the pipeline file.</p>
+<ul>
+<li><code>path</code> is relative to the root, with <code>/</code> separators, encoded like any query value (<code>+</code> is a space). Without it, or
+  empty, the listing is of the root. It is given once. <code>..</code>, absolute paths and <code>\</code> are <code>400 invalid_path</code>.</li>
+<li>A listing has folders first, then files, by name; <code>size</code> is <code>null</code> for a folder. Above 10000 entries <code>truncated</code> is
+  <code>true</code>.</li>
+<li>The content is UTF-8 text up to 1 MiB; <code>hash</code> is its BLAKE3, as in <code>/v1/pipeline</code>. A larger file is
+  <code>413 file_too_large</code>, any other <code>415 not_text</code>; both are still listed.</li>
+<li><strong>Excluded</strong>, never listed, read, written or deleted: names starting with <code>.</code> (<code>.git</code>, <code>.env</code>), <code>*.pem</code>, <code>*.key</code>, <code>*.p12</code>, <code>*.pfx</code>, the
+  <code>local</code> store and the SQLite lineage file. Names are compared ignoring case.</li>
+<li>Symbolic links are not followed nor listed, in any part of the path; nor are sockets, pipes and devices.</li>
+<li>Excluded files and links answer <code>404 file_not_found</code>, like a missing file.</li>
+<li>When the store cannot be known (invalid pipeline file, unset <code>${env:…}</code> in its path) the endpoints answer
+  <code>422 pipeline_invalid</code>; a missing pipeline file is <code>404 pipeline_not_found</code>.</li>
+</ul>
+<h4 id="changing-files">Changing files<a class="headerlink" href="#changing-files" title="Permanent link">&para;</a></h4>
+<p>Needs <code>--files</code> and <code>--allow-write</code>.</p>
+<div class="highlight"><pre><span></span><code><span class="c1"># create (with its folders): 201</span>
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=scripts/clean.py'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s1">'If-None-Match: *'</span><span class="w"> </span>--data-binary<span class="w"> </span>@clean.py
+<span class="c1"># {"path":"scripts/clean.py","hash":"&lt;blake3&gt;"}</span>
+
+<span class="c1"># replace: 200, only if the file still has that hash</span>
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>PUT<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=scripts/clean.py'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"If-Match: </span><span class="nv">$H</span><span class="s2">"</span><span class="w"> </span>--data-binary<span class="w"> </span>@clean.py
+
+<span class="c1"># delete: 204</span>
+curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>DELETE<span class="w"> </span><span class="s1">'localhost:7700/v1/files/content?path=scripts/clean.py'</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-H<span class="w"> </span><span class="s2">"If-Match: </span><span class="nv">$H</span><span class="s2">"</span>
+</code></pre></div>
+<ul>
+<li><code>PUT</code> takes the text of the file as the body: UTF-8 (<code>415 not_text</code>), at most 1 MiB (<code>413 payload_too_large</code>). Send
+  exactly one of <code>If-Match: &lt;hash&gt;</code> and <code>If-None-Match: *</code>, otherwise <code>400 if_match_required</code>.</li>
+<li>Creating over a file or folder is <code>409 file_exists</code>. Replacing a missing file is <code>404 file_not_found</code>, a changed one
+  <code>409 file_changed</code>.</li>
+<li>Writes are atomic and on Unix a replaced file keeps its permissions. A change made by another program between the
+  hash check and the write is not detected.</li>
+<li><code>DELETE</code> of a file needs <code>If-Match</code>. A folder takes no <code>If-Match</code> (<code>409 not_a_file</code>) and must be empty
+  (<code>409 directory_not_empty</code>): excluded files and links count, though they are not listed. The root cannot be deleted.</li>
+<li>A file without a hash (not UTF-8, or larger than 1 MiB) can be neither replaced nor deleted: <code>415 not_text</code> or
+  <code>413 file_too_large</code>.</li>
+<li>The pipeline file is changed only with <a href="#write-endpoints"><code>PUT /v1/pipeline</code></a>, which validates it, and is never
+  deleted: <code>409 use_pipeline_endpoint</code>.</li>
+</ul>
 <h3 id="get-v1schemaapi"><code>GET /v1/schema/api</code><a class="headerlink" href="#get-v1schemaapi" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"v1"</span><span class="p">,</span>
@@ -2279,6 +2400,16 @@ curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>
 <td><code>POST /v1/runs/{id}/cancel</code></td>
 <td>none</td>
 <td><code>202 {id}</code></td>
+</tr>
+<tr>
+<td><code>PUT /v1/files/content?path=</code></td>
+<td>the text of the file; <code>If-Match</code> or <code>If-None-Match: *</code></td>
+<td><code>200</code> or <code>201 {path, hash}</code>; needs <code>--files</code> (<a href="#changing-files">Changing files</a>)</td>
+</tr>
+<tr>
+<td><code>DELETE /v1/files/content?path=</code></td>
+<td>none; <code>If-Match</code> for a file</td>
+<td><code>204</code>; needs <code>--files</code></td>
 </tr>
 </tbody>
 </table>
@@ -2441,7 +2572,7 @@ same run manager, pipeline lock and coalescing as <code>schedule</code> and <cod
 <tbody>
 <tr>
 <td><code>400</code></td>
-<td><code>host_not_allowed</code>, <code>invalid_artifact_id</code>, <code>missing_parameter</code>, <code>invalid_model_name</code>, <code>if_match_required</code>, <code>invalid_body</code>, <code>invalid_run_id</code>, <code>invalid_version</code>, <code>invalid_stage</code>, <code>invalid_deployment_name</code></td>
+<td><code>host_not_allowed</code>, <code>invalid_artifact_id</code>, <code>missing_parameter</code>, <code>invalid_model_name</code>, <code>if_match_required</code>, <code>invalid_body</code>, <code>invalid_run_id</code>, <code>invalid_version</code>, <code>invalid_stage</code>, <code>invalid_deployment_name</code>, <code>invalid_path</code></td>
 </tr>
 <tr>
 <td><code>401</code></td>
@@ -2449,11 +2580,11 @@ same run manager, pipeline lock and coalescing as <code>schedule</code> and <cod
 </tr>
 <tr>
 <td><code>403</code></td>
-<td><code>write_disabled</code></td>
+<td><code>write_disabled</code>, <code>files_disabled</code></td>
 </tr>
 <tr>
 <td><code>404</code></td>
-<td><code>not_found</code> (no such endpoint), <code>pipeline_not_found</code>, <code>artifact_not_found</code>, <code>run_not_found</code>, <code>model_not_found</code>, <code>package_not_found</code>, <code>version_not_found</code>, <code>deployment_not_found</code>, <code>triggers_off</code></td>
+<td><code>not_found</code> (no such endpoint), <code>pipeline_not_found</code>, <code>artifact_not_found</code>, <code>run_not_found</code>, <code>model_not_found</code>, <code>package_not_found</code>, <code>version_not_found</code>, <code>deployment_not_found</code>, <code>triggers_off</code>, <code>file_not_found</code></td>
 </tr>
 <tr>
 <td><code>405</code></td>
@@ -2461,11 +2592,15 @@ same run manager, pipeline lock and coalescing as <code>schedule</code> and <cod
 </tr>
 <tr>
 <td><code>409</code></td>
-<td><code>run_active</code>, <code>run_not_active</code>, <code>pipeline_changed</code>, <code>version_exists</code> (another register took the number: retry), and for <a href="#deployment-metrics">deployment metrics</a>: <code>not_running</code> (stopped, or not confirmed to be the recorded server), <code>metrics_unavailable</code>, <code>secret_missing</code>, <code>token_rejected</code> (the server refused the token)</td>
+<td><code>not_a_file</code>, <code>not_a_directory</code>, <code>file_exists</code>, <code>file_changed</code>, <code>directory_not_empty</code>, <code>use_pipeline_endpoint</code>, <code>run_active</code>, <code>run_not_active</code>, <code>pipeline_changed</code>, <code>version_exists</code> (another register took the number: retry), and for <a href="#deployment-metrics">deployment metrics</a>: <code>not_running</code> (stopped, or not confirmed to be the recorded server), <code>metrics_unavailable</code>, <code>secret_missing</code>, <code>token_rejected</code> (the server refused the token)</td>
 </tr>
 <tr>
 <td><code>413</code></td>
-<td><code>payload_too_large</code></td>
+<td><code>payload_too_large</code>, <code>file_too_large</code></td>
+</tr>
+<tr>
+<td><code>415</code></td>
+<td><code>not_text</code></td>
 </tr>
 <tr>
 <td><code>422</code></td>

@@ -100,6 +100,12 @@ use mallops_core::{BlockRegistry, Error};
 ))]
 pub(crate) const PROFILE_FILE: &str = "profile.json";
 
+/// gRPC health service that only the server running as process `pid` registers.
+#[cfg(feature = "serve-grpc")]
+pub(crate) fn pid_service(pid: u32) -> String {
+    format!("mallops.pid.{pid}")
+}
+
 #[cfg(any(
     feature = "_store-cloud",
     feature = "_mqtt",

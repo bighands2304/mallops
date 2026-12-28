@@ -89,15 +89,25 @@ fn status((code, msg): Fail) -> Status {
     Status::new(code, msg)
 }
 
-/// Sets `""` and `mallops.v1.Predictor` to SERVING (`up`) or NOT_SERVING.
+/// The health services: `""`, `mallops.v1.Predictor` and `mallops.pid.<own pid>`.
+fn services() -> [String; 3] {
+    [
+        String::new(),
+        SERVICE_NAME.into(),
+        crate::pid_service(std::process::id()),
+    ]
+}
+
+/// Sets all [`services`] to SERVING (`up`) or NOT_SERVING.
 async fn set_health(r: &HealthReporter, up: bool) {
     let s = if up {
         ServingStatus::Serving
     } else {
         ServingStatus::NotServing
     };
-    r.set_service_status("", s).await;
-    r.set_service_status(SERVICE_NAME, s).await;
+    for name in services() {
+        r.set_service_status(name, s).await;
+    }
 }
 
 /// Serves `Predict` and the health service on `listener` until `shutdown` resolves.
@@ -109,18 +119,31 @@ pub(super) async fn run(
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> Result<(), Error> {
     let (reporter, health) = tonic_health::server::health_reporter();
-    // The reporter starts `""` as SERVING: both names follow the load state before serving.
+    // The reporter starts `""` as SERVING: all names follow the load state before serving.
     let mut loaded = handle.0.loaded.subscribe();
     let up = *loaded.borrow_and_update();
     set_health(&reporter, up).await;
-    if !up {
+    let mut closing = reporter.clone();
+    let loading = (!up).then(|| {
         tokio::spawn(async move {
             // `wait_for` sees a load that finished before this task started; `Err` = server gone.
             if loaded.wait_for(|l| *l).await.is_ok() {
                 set_health(&reporter, true).await;
             }
-        });
-    }
+        })
+    });
+    // Open `Health/Watch` streams would keep the server alive: removing the services ends them.
+    let shutdown = async move {
+        shutdown.await;
+        // Ended before clearing, so a late load cannot register the services again.
+        if let Some(task) = loading {
+            task.abort();
+            let _ = task.await;
+        }
+        for name in services() {
+            closing.clear_service_status(&name).await;
+        }
+    };
     let predictor =
         PredictorServer::new(Svc { handle, guard }).max_decoding_message_size(max_body_bytes);
     TonicServer::builder()

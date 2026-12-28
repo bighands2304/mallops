@@ -3,8 +3,10 @@
 //! Every request goes through, outermost first: `Host` check → CORS → bearer token → body size.
 //! The read endpoints (schema, blocks, pipeline, validate, artifacts, runs, models, deployments, secrets)
 //! reuse the reports of the CLI `--json` commands, so both print the same documents. Starting,
-//! following and cancelling runs (issue #201) is in [`runs`].
+//! following and cancelling runs (issue #201) is in [`runs`], the project files (issue #272) in
+//! [`files`].
 
+mod files;
 mod runs;
 mod triggers;
 
@@ -73,6 +75,10 @@ pub(crate) struct Args {
     /// Enable the endpoints that change state (write the pipeline, start runs…).
     #[arg(long)]
     allow_write: bool,
+    /// Enable the endpoints of the project files, `/v1/files` (ADR-0022): every UTF-8 file in the
+    /// folder of the pipeline, except hidden files, keys, the store and the lineage database.
+    #[arg(long)]
+    files: bool,
     /// Start the runs of `triggers.schedule`, of the alerts (`triggers.alerts`,
     /// `POST /v1/triggers/alert`) and of new data (`triggers.new_data`, checked every minute),
     /// independent of `--allow-write`.
@@ -102,6 +108,8 @@ struct Api {
     static_dir: Option<PathBuf>,
     /// `--allow-write`.
     allow_write: bool,
+    /// `--files`.
+    files: bool,
     /// Serializes `PUT /v1/pipeline`.
     pipeline_lock: Arc<tokio::sync::Mutex<()>>,
     /// The runs started by this process.
@@ -261,6 +269,7 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             cors_origins: args.cors_origins.clone(),
             static_dir,
             allow_write: args.allow_write,
+            files: args.files,
             pipeline_lock: Arc::default(),
             runs: runs::Runs::default(),
             signals: args.triggers.then_some(signals),
@@ -307,8 +316,13 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/runs", post(runs::start))
         .route("/v1/runs/{id}/cancel", post(runs::cancel));
     let writes = writes.route_layer(from_fn_with_state(state.allow_write, require_write));
+    let files: Router<Arc<Api>> = Router::new()
+        .route("/v1/files", get(files::list))
+        .route("/v1/files/content", get(files::content));
+    let files = files.route_layer(from_fn_with_state(state.files, require_files));
     let routes: Router<Arc<Api>> = Router::new()
         .merge(writes)
+        .merge(files)
         .route("/v1/health", get(health))
         .route("/v1/schema", get(schema))
         .route("/v1/schema/api", get(api_schema))
@@ -551,6 +565,16 @@ fn api_schema_doc() -> Value {
             g.subschema_for::<DeploymentMetrics>(),
         ),
         ep("GET", "/v1/secrets", g.subschema_for::<Vec<SecretRow>>()),
+        ep(
+            "GET",
+            "/v1/files",
+            g.subschema_for::<files::FileListReport>(),
+        ),
+        ep(
+            "GET",
+            "/v1/files/content",
+            g.subschema_for::<files::FileContentReport>(),
+        ),
         ep("PUT", "/v1/pipeline", g.subschema_for::<PipelineReport>()),
         ep(
             "POST",
@@ -1457,7 +1481,8 @@ async fn auth(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response
 }
 
 /// `413` on a declared `Content-Length` over [`MAX_BODY`], also on routes that never read the
-/// body; the plain-text `413` of [`DefaultBodyLimit`] becomes an [`ApiError`].
+/// body; the plain-text `413` of [`DefaultBodyLimit`] becomes an [`ApiError`], one that is already
+/// JSON (`file_too_large`) passes.
 async fn body_limit(req: Request, next: Next) -> Response {
     let too_big = req
         .headers()
@@ -1470,7 +1495,14 @@ async fn body_limit(req: Request, next: Next) -> Response {
         Some(next.run(req).await)
     };
     match resp {
-        Some(r) if r.status() != StatusCode::PAYLOAD_TOO_LARGE => r,
+        Some(r)
+            if r.status() != StatusCode::PAYLOAD_TOO_LARGE
+                || r.headers()
+                    .get(header::CONTENT_TYPE)
+                    .is_some_and(|t| t == "application/json") =>
+        {
+            r
+        }
         _ => {
             let msg = format!("request body larger than {MAX_BODY} bytes");
             ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", msg).into_response()
@@ -1483,6 +1515,15 @@ async fn require_write(State(allow): State<bool>, req: Request, next: Next) -> R
     if !allow {
         let msg = "write endpoints are disabled: start `mallops api` with `--allow-write`";
         return ApiError::new(StatusCode::FORBIDDEN, "write_disabled", msg).into_response();
+    }
+    next.run(req).await
+}
+
+/// `route_layer` for the project files: `403 files_disabled` unless `--files`.
+async fn require_files(State(files): State<bool>, req: Request, next: Next) -> Response {
+    if !files {
+        let msg = "the project files are disabled: start `mallops api` with `--files`";
+        return ApiError::new(StatusCode::FORBIDDEN, "files_disabled", msg).into_response();
     }
     next.run(req).await
 }

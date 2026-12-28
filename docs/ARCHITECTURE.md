@@ -494,6 +494,8 @@ Behind the `serve-http` (HTTP/1.1 over `axum`), `serve-grpc` (v0.2, `#129`; impl
 
 `GET /v1/deployments/{name}/metrics` is the one endpoint that talks to another server ([ADR-0021](adr/0021-deployment-metrics-in-the-api.md)). `mallops_std::deploy::metrics` takes the address from the deployment record, checks that the server there is the recorded one (local: live pid and `/health`; Docker: owned running container and `/health`), then reads `/metrics` and `/monitor` with the deployment's own token, if any, and parses them into typed structures. gRPC deployments have no such port.
 
+With `--files` it also lists and reads the project files ([ADR-0022](adr/0022-project-files-in-the-api.md)). One function (`api/files.rs`) turns a client path into a real one for every file endpoint: `RelPath`, fixed exclusions, no links in any component, and the canonical path must be the expected one (Windows junctions and short names). The store and the SQLite file are read from the pipeline file at each request and excluded by real path; if they cannot be known, nothing is served.
+
 Runs started through it are child processes of the same binary, never in-process (D4), one at a time:
 
 - The API generates the run id and starts `mallops run --run-id <id> --cancel-on-stdin-close` (hidden flags) with piped stdio.

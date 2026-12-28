@@ -233,7 +233,7 @@ over, so `deploy stop` removes it. `PID` shows the container name for docker. Wi
 <!-- md:since 0.3.0 -->
 
 ```bash
-mallops api [--host 127.0.0.1] [--port 7700] [--token-secret NAME] [--allow-write] [--triggers] [--cors-origin ORIGIN]... [--static-dir DIR]
+mallops api [--host 127.0.0.1] [--port 7700] [--token-secret NAME] [--allow-write] [--files] [--triggers] [--cors-origin ORIGIN]... [--static-dir DIR]
 ```
 
 ```text
@@ -256,6 +256,8 @@ also cancel the run it started, if one is active.
 - **CORS** is off unless `--cors-origin`, which allows one exact origin such as `http://localhost:5173`
   (repeatable; `*`, `null` and a trailing `/` are refused). Preflight requests from an allowed origin get `204`
   without the token.
+- **`--files`** enables [`/v1/files` and `/v1/files/content`](api.md#project-files), which list and read the text files
+  of the project; without it they answer `403` (`files_disabled`). <!-- md:since 0.3.0 -->
 - **`--triggers`** starts the runs of `triggers`: [`schedule`](api.md#scheduled-runs), [`alerts`](api.md#alerts)
   received on `POST /v1/triggers/alert`, and [`new_data`](api.md#new-data) <!-- md:since 0.3.0 -->.
 - **`--static-dir DIR`** serves the files of `DIR` at `/` from the same origin, so a browser client needs no CORS.

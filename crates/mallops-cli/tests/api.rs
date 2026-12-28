@@ -1282,3 +1282,244 @@ fn stopping_a_stale_deployment_removes_its_record() {
     assert_eq!(api.json("POST", "/v1/deployments/d/stop", "").0, 404);
     api.stop();
 }
+
+// ---- project files (issue #272) ----
+
+/// `mallops api --files` (no `--allow-write`) on the `mallops.yaml` of `wd`.
+fn spawn_files(wd: &WorkDir) -> Api {
+    let env = [("MALLOPS_SECRET_API_TOKEN", TOKEN)];
+    spawn_api(wd, &["--token-secret", "API_TOKEN", "--files"], &env)
+}
+
+/// `(status, error code or null, body)` of `GET /v1/files<rest>`.
+fn files(api: &Api, rest: &str) -> (u16, Value, Value) {
+    let (st, v) = api.json("GET", &format!("/v1/files{rest}"), "");
+    (st, v["error"]["code"].clone(), v)
+}
+
+fn names(api: &Api, path: &str) -> Vec<String> {
+    let (st, _, v) = files(api, &format!("?path={path}"));
+    assert_eq!(st, 200, "{v}");
+    v["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+const FILES_YAML: &str = "version: 1\nname: f\nstore: { path: var/cas }\nlineage: [{ sink: sqlite, with: { path: lineage.db } }]\nblocks: {}\n";
+
+#[test]
+fn project_files_need_the_flag_and_are_listed_and_read() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", FILES_YAML);
+    wd.write("scripts/train.py", "print(1)\n");
+    wd.write("a b+c.txt", "x");
+    let api = spawn_read(&wd, &[]);
+    for rest in ["", "?path=scripts", "/content?path=mallops.yaml"] {
+        let (st, code, _) = files(&api, rest);
+        assert_eq!((st, code.as_str()), (403, Some("files_disabled")), "{rest}");
+        let res = api.req("GET", &format!("/v1/files{rest}"), "");
+        assert_eq!(status(&res), "401", "{rest}: {res}");
+    }
+    api.stop();
+
+    let api = spawn_files(&wd);
+    let (st, _, root) = files(&api, "");
+    assert_eq!(st, 200, "{root}");
+    assert_eq!(
+        root,
+        serde_json::json!({
+            "path": "",
+            "truncated": false,
+            "entries": [
+                { "name": "scripts", "kind": "directory", "size": null },
+                { "name": "a b+c.txt", "kind": "file", "size": 1 },
+                { "name": "mallops.yaml", "kind": "file", "size": FILES_YAML.len() },
+            ],
+        })
+    );
+    assert_eq!(names(&api, "scripts"), ["train.py"]);
+    let (st, _, v) = files(&api, "/content?path=scripts%2Ftrain.py");
+    assert_eq!(st, 200, "{v}");
+    let pipeline = files(&api, "/content?path=mallops.yaml").2;
+    assert_eq!(pipeline["content"], FILES_YAML);
+    assert_eq!(
+        pipeline["hash"],
+        api.json("GET", "/v1/pipeline", "").1["hash"]
+    );
+    assert_eq!(v["path"], "scripts/train.py");
+    assert_eq!(v["content"], "print(1)\n");
+    assert_eq!(files(&api, "/content?path=a+b%2Bc.txt").2["content"], "x");
+
+    for (rest, st, code) in [
+        ("?path=mallops.yaml", 409, "not_a_directory"),
+        ("/content?path=scripts", 409, "not_a_file"),
+        ("?path=nope", 404, "file_not_found"),
+        ("/content?path=nope", 404, "file_not_found"),
+        ("/content?path=mallops.yaml%2Fx", 404, "file_not_found"),
+        // Encoded twice: a literal `%2e%2e`, which is not there.
+        ("/content?path=%252e%252e", 404, "file_not_found"),
+        ("/content", 400, "invalid_path"),
+        ("/content?path=", 400, "invalid_path"),
+    ] {
+        let (got, got_code, _) = files(&api, rest);
+        assert_eq!((got, got_code.as_str()), (st, Some(code)), "{rest}");
+    }
+    for bad in [
+        "..",
+        "%2e%2e",
+        "scripts%2F..%2F..%2Fx",
+        "%2Fetc%2Fpasswd",
+        "C:%5Cwindows",
+        "C:/windows",
+        "scripts%5Ctrain.py",
+        "a%00b",
+        "scripts%2F",
+        ".%2Fmallops.yaml",
+        "%ff",
+        "%zz",
+    ] {
+        for rest in [format!("?path={bad}"), format!("/content?path={bad}")] {
+            let (st, code, _) = files(&api, &rest);
+            assert_eq!((st, code.as_str()), (400, Some("invalid_path")), "{rest}");
+        }
+    }
+    api.stop();
+}
+
+#[test]
+fn excluded_project_files_look_missing() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", FILES_YAML);
+    for f in [
+        ".env",
+        ".git/config",
+        "scripts/.hidden",
+        "server.PEM",
+        "a.key",
+        "a.p12",
+        "a.Pfx",
+        "var/cas/x",
+        "lineage.db",
+        "lineage.db-wal",
+        "lineage.db-shm",
+        "lineage.db-journal",
+    ] {
+        wd.write(f, "secret");
+    }
+    let api = spawn_files(&wd);
+    assert_eq!(names(&api, ""), ["scripts", "var", "mallops.yaml"]);
+    assert_eq!(names(&api, "scripts"), [""; 0]);
+    assert_eq!(names(&api, "var"), [""; 0]);
+    let missing = files(&api, "/content?path=nope").2;
+    for f in [
+        ".env",
+        ".ENV",
+        ".git/config",
+        ".GIT/config",
+        "scripts/.hidden",
+        "server.PEM",
+        "a.key",
+        "a.p12",
+        "a.Pfx",
+        "var/cas",
+        "var/cas/x",
+        "var/CAS/x",
+        "var/cas/not-there",
+        "lineage.db",
+        "LINEAGE.DB",
+        "lineage.db-wal",
+        "lineage.db-shm",
+        "lineage.db-journal",
+    ] {
+        let (st, _, v) = files(&api, &format!("/content?path={f}"));
+        assert_eq!((st, &v), (404, &missing), "{f}");
+    }
+    for dir in [".git", "var/cas"] {
+        assert_eq!(files(&api, &format!("?path={dir}")).0, 404, "{dir}");
+    }
+    api.stop();
+}
+
+#[test]
+fn project_files_over_the_limit_or_not_text_are_not_opened() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    wd.write("max.txt", &"a".repeat(1 << 20));
+    wd.write("big.txt", &"a".repeat((1 << 20) + 1));
+    std::fs::write(wd.path().join("model.bin"), [0xff, 0xfe]).unwrap();
+    let api = spawn_files(&wd);
+    assert_eq!(files(&api, "/content?path=max.txt").0, 200);
+    for (name, st, code) in [
+        ("big.txt", 413, "file_too_large"),
+        ("model.bin", 415, "not_text"),
+    ] {
+        let (got, got_code, _) = files(&api, &format!("/content?path={name}"));
+        assert_eq!((got, got_code.as_str()), (st, Some(code)), "{name}");
+    }
+    assert_eq!(
+        names(&api, ""),
+        ["big.txt", "mallops.yaml", "max.txt", "model.bin"]
+    );
+
+    // The store is unknown: nothing is served, and no path of the machine is told.
+    for yaml in [
+        "version: [",
+        "version: 1\nname: p\nstore: { path: \"${env:UNSET_272}\" }\nblocks: {}\n",
+    ] {
+        wd.write("mallops.yaml", yaml);
+        for rest in ["", "/content?path=max.txt"] {
+            let (st, code, v) = files(&api, rest);
+            assert_eq!(
+                (st, code.as_str()),
+                (422, Some("pipeline_invalid")),
+                "{yaml}"
+            );
+            let dir = wd.path().file_name().unwrap().to_str().unwrap();
+            assert!(!v.to_string().contains(dir), "{v}");
+        }
+    }
+    api.stop();
+}
+
+#[test]
+fn project_files_never_follow_links() {
+    use std::os::unix::fs::symlink;
+
+    let outside = WorkDir::new();
+    outside.write("secret.txt", "secret");
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", FILES_YAML);
+    wd.write("data/x.csv", "x");
+    wd.write("var/cas/x", "secret");
+    let root = wd.path();
+    symlink(outside.path().join("secret.txt"), root.join("out-file")).unwrap();
+    symlink(outside.path(), root.join("out-dir")).unwrap();
+    symlink(root.join("data/x.csv"), root.join("in-file")).unwrap();
+    symlink(root.join("data"), root.join("in-dir")).unwrap();
+    symlink(root.join("nope"), root.join("dangling")).unwrap();
+    // A hard link to an excluded path is the same file.
+    std::fs::write(root.join("lineage.db"), "secret").unwrap();
+    std::fs::hard_link(root.join("lineage.db"), root.join("db-copy")).unwrap();
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("sock")).unwrap();
+    let api = spawn_files(&wd);
+    assert_eq!(names(&api, ""), ["data", "var", "mallops.yaml"]);
+    for path in [
+        "out-file",
+        "out-dir/secret.txt",
+        "in-file",
+        "in-dir/x.csv",
+        "dangling",
+        "db-copy",
+        "sock",
+    ] {
+        let (st, code, _) = files(&api, &format!("/content?path={path}"));
+        assert_eq!((st, code.as_str()), (404, Some("file_not_found")), "{path}");
+    }
+    for dir in ["out-dir", "in-dir"] {
+        assert_eq!(files(&api, &format!("?path={dir}")).0, 404, "{dir}");
+    }
+    api.stop();
+}

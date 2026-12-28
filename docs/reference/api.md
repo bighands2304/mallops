@@ -26,6 +26,7 @@ One process serves one pipeline file. Responses are the same documents as the ma
 | `--port` | `7700` | bind port (`0` = any free port) |
 | `--token-secret NAME` | generated | read the token from `MALLOPS_SECRET_NAME`; otherwise a random token is generated and printed once at startup |
 | `--allow-write` | off | enable the write endpoints (without it they answer `403 write_disabled`) |
+| `--files` | off | enable the endpoints of the [project files](#project-files) (without it they answer `403 files_disabled`) <!-- md:since 0.3.0 --> |
 | `--triggers` | off | start the runs of `triggers`: [`schedule`](#scheduled-runs), [`alerts`](#alerts), and [`new_data`](#new-data) <!-- md:since 0.3.0 --> |
 | `--cors-origin ORIGIN` | none | allow this exact origin; repeatable, never `*` |
 | `--static-dir DIR` | none | serve the files of `DIR` at `/` (with `index.html` fallback), so a browser client shares the API origin |
@@ -34,6 +35,8 @@ One process serves one pipeline file. Responses are the same documents as the ma
 
 - **Token:** every request, reads included, needs `Authorization: Bearer <token>`; otherwise `401`. No cookies. Exceptions: `GET`/`HEAD` outside `/v1` with `--static-dir`, and CORS preflight `OPTIONS` from an allowed origin.
 - **Writes** are off unless `--allow-write`. The pipeline file is trusted code, so a write is code execution.
+- **Project files** are off unless `--files`. With it, whoever has the token reads every text file of the project that is
+  not [excluded](#project-files): a secret in a file with an ordinary name (`credentials.json`) is readable.
 - **Host check:** the `Host` header must be `localhost`, a loopback address or the bound host (against DNS
   rebinding); otherwise `400 host_not_allowed`.
 - **CORS** is off unless `--cors-origin` is given. There is no TLS: put a reverse proxy in front of a non-loopback bind.
@@ -64,6 +67,8 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | `/v1/deployments` | deployment records |
 | `/v1/deployments/{name}/metrics` | requests, latency and input drift of one deployment ([Deployment metrics](#deployment-metrics)) |
 | `/v1/secrets` | the secrets the pipeline refers to: name, `set`, where used (never a value) |
+| `/v1/files?path=` | the entries of one folder of the project; needs `--files` ([Project files](#project-files)) <!-- md:since 0.3.0 --> |
+| `/v1/files/content?path=` | one text file and its hash; needs `--files` <!-- md:since 0.3.0 --> |
 
 `/v1/runs*` (except the events) needs a persistent store and a lineage sink of kind `json` or `sqlite`; models need a persistent store.
 
@@ -113,6 +118,33 @@ only ([ADR-0021](../adr/0021-deployment-metrics-in-the-api.md)).
 
 Only deployments made by the [deploy blocks](deploy.md) over HTTP: not servers started by hand, and not MQTT. A gRPC
 deployment, or a server older than 0.3, answers `409 metrics_unavailable`.
+
+### Project files
+
+<!-- md:since 0.3.0 -->
+
+```bash
+mallops api -f mallops.yaml --files
+curl -s 'localhost:7700/v1/files?path=scripts' -H "$AUTH"
+# {"path":"scripts","entries":[{"name":"train.py","kind":"file","size":214}],"truncated":false}
+curl -s 'localhost:7700/v1/files/content?path=scripts/train.py' -H "$AUTH"
+# {"path":"scripts/train.py","content":"import sys\n…","hash":"<blake3>"}
+```
+
+Read only, and no `--allow-write` needed. The root is the folder of the pipeline file.
+
+- `path` is relative to the root, with `/` separators, encoded like any query value (`+` is a space). Without it, or
+  empty, the listing is of the root. `..`, absolute paths and `\` are `400 invalid_path`.
+- A listing has folders first, then files, by name; `size` is `null` for a folder. Above 10000 entries `truncated` is
+  `true`.
+- The content is UTF-8 text up to 1 MiB; `hash` is its BLAKE3, as in `/v1/pipeline`. A larger file is
+  `413 file_too_large`, any other `415 not_text`; both are still listed.
+- **Excluded**, never listed or read: names starting with `.` (`.git`, `.env`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, the
+  `local` store and the SQLite lineage file. Names are compared ignoring case.
+- Symbolic links are not followed nor listed, in any part of the path; nor are sockets, pipes and devices.
+- Excluded files and links answer `404 file_not_found`, like a missing file.
+- When the store cannot be known (invalid pipeline file, unset `${env:…}` in its path) the endpoints answer
+  `422 pipeline_invalid`.
 
 ### `GET /v1/schema/api`
 
@@ -292,13 +324,14 @@ Every error has the same shape; `details` is a list (empty unless noted):
 
 | Status | `code` |
 |---|---|
-| `400` | `host_not_allowed`, `invalid_artifact_id`, `missing_parameter`, `invalid_model_name`, `if_match_required`, `invalid_body`, `invalid_run_id`, `invalid_version`, `invalid_stage`, `invalid_deployment_name` |
+| `400` | `host_not_allowed`, `invalid_artifact_id`, `missing_parameter`, `invalid_model_name`, `if_match_required`, `invalid_body`, `invalid_run_id`, `invalid_version`, `invalid_stage`, `invalid_deployment_name`, `invalid_path` |
 | `401` | `unauthorized` |
-| `403` | `write_disabled` |
-| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found`, `triggers_off` |
+| `403` | `write_disabled`, `files_disabled` |
+| `404` | `not_found` (no such endpoint), `pipeline_not_found`, `artifact_not_found`, `run_not_found`, `model_not_found`, `package_not_found`, `version_not_found`, `deployment_not_found`, `triggers_off`, `file_not_found` |
 | `405` | `method_not_allowed` |
-| `409` | `run_active`, `run_not_active`, `pipeline_changed`, `version_exists` (another register took the number: retry), and for [deployment metrics](#deployment-metrics): `not_running` (stopped, or not confirmed to be the recorded server), `metrics_unavailable`, `secret_missing`, `token_rejected` (the server refused the token) |
-| `413` | `payload_too_large` |
+| `409` | `not_a_file`, `not_a_directory`, `run_active`, `run_not_active`, `pipeline_changed`, `version_exists` (another register took the number: retry), and for [deployment metrics](#deployment-metrics): `not_running` (stopped, or not confirmed to be the recorded server), `metrics_unavailable`, `secret_missing`, `token_rejected` (the server refused the token) |
+| `413` | `payload_too_large`, `file_too_large` |
+| `415` | `not_text` |
 | `422` | `pipeline_invalid`, `store_not_persistent`, `lineage_not_configured`, `package_unresolved` |
 | `500` | `internal` |
 | `502` | `bad_server_response` (the deployed server gave no usable answer) |

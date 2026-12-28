@@ -498,6 +498,84 @@ expression: pretty(&doc)
       ],
       "type": "object"
     },
+    "FileContentReport": {
+      "description": "`GET /v1/files/content`.",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "hash": {
+          "description": "BLAKE3 of the file bytes.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "content",
+        "hash"
+      ],
+      "type": "object"
+    },
+    "FileEntry": {
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/FileKind"
+        },
+        "name": {
+          "type": "string"
+        },
+        "size": {
+          "description": "Bytes of a file; `null` for a folder.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "name",
+        "kind"
+      ],
+      "type": "object"
+    },
+    "FileKind": {
+      "enum": [
+        "file",
+        "directory"
+      ],
+      "type": "string"
+    },
+    "FileListReport": {
+      "description": "`GET /v1/files`.",
+      "properties": {
+        "entries": {
+          "description": "Folders first, then by name.",
+          "items": {
+            "$ref": "#/$defs/FileEntry"
+          },
+          "type": "array"
+        },
+        "path": {
+          "description": "The listed folder; empty for the root.",
+          "type": "string"
+        },
+        "truncated": {
+          "description": "Whether the folder has more than 10000 entries.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "entries",
+        "truncated"
+      ],
+      "type": "object"
+    },
     "GraphReport": {
       "properties": {
         "edges": {
@@ -1440,6 +1518,20 @@ expression: pretty(&doc)
           "$ref": "#/$defs/SecretRow"
         },
         "type": "array"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/files",
+      "response": {
+        "$ref": "#/$defs/FileListReport"
+      }
+    },
+    {
+      "method": "GET",
+      "path": "/v1/files/content",
+      "response": {
+        "$ref": "#/$defs/FileContentReport"
       }
     },
     {

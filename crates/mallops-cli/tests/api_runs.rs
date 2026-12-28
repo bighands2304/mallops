@@ -426,6 +426,8 @@ fn triggers_report_follows_the_file_and_the_flag() {
         }
     }
 
+    // On Windows the scheduler may hold the file open while it reads it.
+    drop(on);
     std::fs::remove_file(wd.path().join("mallops.yaml")).unwrap();
     let (status, v) = get(&off);
     assert_eq!(status, 404, "{v}");

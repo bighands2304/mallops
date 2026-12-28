@@ -97,19 +97,20 @@ pub(super) async fn status(State(api): State<Arc<Api>>) -> Result<Json<TriggersR
 
 /// The report on `file` at `now`, validated like the scheduler does.
 fn report(file: &Path, scheduler: bool, now: u64) -> Result<TriggersReport, ApiError> {
-    let src = String::from_utf8_lossy(&read_pipeline(file)?).into_owned();
+    let bytes = read_pipeline(file)?;
+    let src = String::from_utf8_lossy(&bytes);
     let pipeline = checked(load_str(&src, file, &env_lookup(None))).map_err(ApiError::invalid)?;
     let crons = check_backends(pipeline.config()).map_err(ApiError::internal)?;
     let triggers = pipeline.config().triggers.as_ref();
-    let next = crons.iter().filter_map(|c| c.next_after(now)).min();
+    let next = scheduler
+        .then(|| crons.iter().filter_map(|c| c.next_after(now)).min())
+        .flatten();
     Ok(TriggersReport {
         scheduler,
         schedule: triggers.map(|t| t.schedule.clone()).unwrap_or_default(),
         alerts: triggers.is_some_and(|t| t.alerts),
         new_data: triggers.is_some_and(|t| t.new_data),
-        next_fire: next
-            .filter(|_| scheduler)
-            .map(|n| Timestamp::new(UNIX_EPOCH + Duration::from_secs(n))),
+        next_fire: next.map(|n| Timestamp::new(UNIX_EPOCH + Duration::from_secs(n))),
     })
 }
 
@@ -670,6 +671,12 @@ mod tests {
         assert_eq!(next(two, true, 5400), "1970-01-01T03:00:00.000Z");
         assert!(next(two, false, 0).is_null());
         assert!(next("", true, 0).is_null());
+
+        let yaml = "version: 1\nname: p\ntriggers:\n  new_data: true\n\
+                    blocks:\n  a:\n    use: core/noop\n";
+        std::fs::write(&file, yaml).unwrap();
+        let report = report(&file, false, 0).ok().unwrap();
+        assert!(report.new_data && !report.alerts);
     }
 
     #[test]

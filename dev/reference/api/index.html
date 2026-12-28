@@ -2139,6 +2139,10 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <td>validates a submitted config, saves nothing</td>
 </tr>
 <tr>
+<td><code>/v1/triggers</code></td>
+<td>whether the scheduler is on, the triggers of the file and the next scheduled run (<a href="#scheduled-runs">Scheduled runs</a>) <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+</tr>
+<tr>
 <td><code>POST /v1/triggers/alert</code></td>
 <td>asks for a run; needs <code>--triggers</code> and <code>triggers.alerts: true</code> (<a href="#alerts">Alerts</a>)</td>
 </tr>
@@ -2354,6 +2358,17 @@ data: {"node":"train","status":"running"}
   changing <code>name</code> or <code>store</code>.</li>
 <li>Edits to <code>triggers:</code> apply within a minute, without a restart. While the file is invalid nothing fires. Fires missed
   while the API was not running are not recovered.</li>
+</ul>
+<p><code>GET /v1/triggers</code> tells whether the scheduler is on and what starts a run. <span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-s<span class="w"> </span>localhost:7700/v1/triggers<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span>
+<span class="c1"># {"scheduler":true,"schedule":["0 3 * * *"],"alerts":false,"new_data":false,"next_fire":"2026-12-29T03:00:00.000Z"}</span>
+</code></pre></div>
+<ul>
+<li><code>scheduler</code> is <code>true</code> with <code>--triggers</code>. The other triggers are read from the file at each request; without a
+  <code>triggers:</code> section they are <code>[]</code>, <code>false</code> and <code>false</code>.</li>
+<li><code>next_fire</code> is the earliest next fire of <code>schedule</code>, in UTC: <code>null</code> without <code>--triggers</code>, or without a schedule.
+  If a run is active at that moment, the scheduled one starts after it.</li>
+<li>A missing file is <code>404 pipeline_not_found</code>, an invalid one <code>422 pipeline_invalid</code>. It needs no <code>--allow-write</code>.</li>
 </ul>
 <h2 id="alerts">Alerts<a class="headerlink" href="#alerts" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>

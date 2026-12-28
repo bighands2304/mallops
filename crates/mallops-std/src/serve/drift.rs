@@ -381,6 +381,23 @@ pub(super) mod tests {
         d.report(&ArtifactId::from_bytes([1; 32]))["columns"]["x"].clone()
     }
 
+    #[cfg(any(feature = "deploy-local", feature = "deploy-docker"))]
+    #[tokio::test]
+    async fn report_is_read_as_the_deployment_type() {
+        let d = drift(&["x"], json!({"window": 10, "consecutive": 1}), None).await;
+        let id = ArtifactId::from_bytes([1; 32]);
+        let read = || serde_json::from_value::<crate::deploy::InputDrift>(d.report(&id)).unwrap();
+        assert_eq!(read().columns["x"].out, None);
+        feed(&d, 12, 20_000.0);
+        let r = read();
+        assert_eq!((r.package, r.window, r.rows), (id.to_string(), 10, 2));
+        let x = &r.columns["x"];
+        assert_eq!(
+            (x.out, x.missing, x.consecutive, x.drifting),
+            (Some(1.0), Some(0.0), 1, true)
+        );
+    }
+
     #[tokio::test]
     async fn shifted_feature_is_flagged_at_the_consecutive_th_window() {
         let d = drift(&["x"], json!({"window": 10, "consecutive": 3}), None).await;

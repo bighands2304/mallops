@@ -13,6 +13,8 @@ use mallops_core::{
 use serde_json::Value;
 
 #[cfg(unix)]
+use super::addr_of;
+#[cfg(unix)]
 use super::health;
 use super::{Common, Launcher, Probe, Record, Transport, outcome, preflight};
 use super::{grpc_probe, http_ready, probe_addr};
@@ -251,17 +253,6 @@ fn kill_group(pid: u32, sig: nix::sys::signal::Signal) {
     }
 }
 
-/// `host:port` to probe, from the endpoint of `record`.
-#[cfg(unix)]
-fn addr_of(record: &Record) -> Result<String, Error> {
-    record
-        .endpoint
-        .split_once("://")
-        .and_then(|(_, hp)| hp.rsplit_once(':'))
-        .and_then(|(h, p)| Some(probe_addr(h, p.parse().ok()?)))
-        .ok_or_else(|| Error::Runtime(format!("bad endpoint `{}`", record.endpoint)))
-}
-
 /// Whether the `/health` answer `h` is the server of `pid` for `package`. Loading
 /// (`package: null`) still counts: serve was started for this package.
 #[cfg(unix)]
@@ -304,6 +295,23 @@ pub(super) async fn is_running(record: &Record) -> bool {
 #[cfg(not(unix))]
 pub(super) async fn is_running(_: &Record) -> bool {
     false
+}
+
+/// Whether `addr` is, now, confirmed to be the HTTP server of `record`: asked before a token is
+/// sent there, so the recorded process must also be alive.
+#[cfg(unix)]
+pub(super) async fn confirmed(record: &Record, addr: &str) -> bool {
+    let Some(pid) = record.pid else {
+        return false;
+    };
+    let answers = health(addr)
+        .await
+        .is_some_and(|h| is_ours(&h, pid, &record.package));
+    // Last, closest to the request that carries the token.
+    answers
+        && i32::try_from(pid).is_ok_and(|p| {
+            p > 0 && nix::sys::signal::kill(nix::unistd::Pid::from_raw(p), None).is_ok()
+        })
 }
 
 /// Stops the server of `record`; see [`super::stop`].

@@ -33,6 +33,12 @@ use tonic_health::pb::health_client::HealthClient;
 mod docker;
 #[cfg(feature = "deploy-local")]
 mod local;
+pub(crate) mod metrics;
+
+pub use metrics::{
+    ColumnDrift, DeploymentMetrics, DurationBucket, DurationHistogram, InputDrift, MetricsError,
+    RequestCount, ServedPackage, SwapCounts, metrics,
+};
 
 /// Wire protocol of a deployed server.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -363,7 +369,7 @@ pub(crate) async fn wait_ready<'a>(
 
 /// Whether `GET /ready` reports `package`.
 pub(crate) async fn http_ready(addr: &str, package: &str) -> bool {
-    matches!(http_get(addr, "/ready").await, Ok((200, body))
+    matches!(http_get(addr, "/ready", None, PROBE_LIMIT).await, Ok((200, body))
         if serde_json::from_str::<serde_json::Value>(&body)
             .is_ok_and(|v| v["package"] == package))
 }
@@ -427,22 +433,38 @@ pub(crate) fn read_record(state_dir: &Path, name: &str) -> Result<Option<Record>
     }
 }
 
-/// Minimal `GET` (HTTP/1.0, so no chunking): status and body, 2 s overall timeout.
-pub(crate) async fn http_get(addr: &str, path: &str) -> Result<(u16, String), Error> {
+/// Largest answer read from a server that was not confirmed yet.
+const PROBE_LIMIT: usize = 64 * 1024;
+
+/// Minimal `GET` (HTTP/1.0, so no chunking): status and body, 2 s overall timeout. `token` is
+/// sent as a bearer token; an answer (head included) over `limit` bytes is an error.
+pub(crate) async fn http_get(
+    addr: &str,
+    path: &str,
+    token: Option<&str>,
+    limit: usize,
+) -> Result<(u16, String), Error> {
     let fail = |e: &dyn std::fmt::Display| Error::Runtime(format!("GET {addr}{path}: {e}"));
+    let auth = token.map_or_else(String::new, |t| format!("Authorization: Bearer {t}\r\n"));
+    let request = format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\n{auth}\r\n");
     let work = async {
         let mut s = tokio::net::TcpStream::connect(addr).await?;
-        s.write_all(format!("GET {path} HTTP/1.0\r\nHost: {addr}\r\n\r\n").as_bytes())
-            .await?;
+        s.write_all(request.as_bytes()).await?;
         let mut raw = Vec::new();
         // A stranger on the port must not make us buffer without bound.
-        (&mut s).take(64 * 1024).read_to_end(&mut raw).await?;
+        (&mut s)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut raw)
+            .await?;
         Ok::<_, std::io::Error>(raw)
     };
     let raw = tokio::time::timeout(Duration::from_secs(2), work)
         .await
         .map_err(|_| fail(&"timed out"))?
         .map_err(|e| fail(&e))?;
+    if raw.len() > limit {
+        return Err(fail(&"response too large"));
+    }
     let text = String::from_utf8_lossy(&raw);
     let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
     let status = head
@@ -453,10 +475,19 @@ pub(crate) async fn http_get(addr: &str, path: &str) -> Result<(u16, String), Er
     Ok((status, body.to_owned()))
 }
 
+/// `host:port` to probe, from the endpoint of `record`.
+pub(crate) fn addr_of(record: &Record) -> Result<String, Error> {
+    record
+        .endpoint
+        .split_once("://")
+        .and_then(|(_, hp)| hp.rsplit_once(':'))
+        .and_then(|(h, p)| Some(probe_addr(h, p.parse().ok()?)))
+        .ok_or_else(|| Error::Runtime(format!("bad endpoint `{}`", record.endpoint)))
+}
+
 /// `GET /health` as JSON; `None` when nothing answers.
-#[cfg(any(all(unix, feature = "deploy-local"), test))]
 pub(crate) async fn health(addr: &str) -> Option<serde_json::Value> {
-    let (200, body) = http_get(addr, "/health").await.ok()? else {
+    let (200, body) = http_get(addr, "/health", None, PROBE_LIMIT).await.ok()? else {
         return None;
     };
     serde_json::from_str(&body).ok()

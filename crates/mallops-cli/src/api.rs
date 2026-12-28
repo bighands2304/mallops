@@ -735,17 +735,19 @@ async fn pipeline_put(
 }
 
 /// Creates or replaces `file` with `bytes` through a synced temporary file in the same directory
-/// and a rename, keeping the permissions of a replaced file; the temporary file never outlives an
+/// and a rename, keeping the permissions of a replaced file on Unix; the temporary file never outlives an
 /// error.
 fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write as _;
-    let mut name = file.file_name().unwrap_or_default().to_os_string();
-    // One writer at a time (`write_lock`): the pid is enough to keep processes apart.
-    name.push(format!(".{}.tmp", std::process::id()));
-    let tmp = file.with_file_name(name);
+    // Hidden, so never served, and random: an orphan of a crash blocks no later write.
+    let mut random = [0u8; 16];
+    getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let tmp = file.with_file_name(format!(".mallops-{:032x}.tmp", u128::from_ne_bytes(random)));
     // `create_new`: never follows or truncates what is already there, nor removes it on error.
     let mut f = std::fs::File::create_new(&tmp)?;
     let res = (|| {
+        // Unix only: on Windows a read-only temporary file could not be removed.
+        #[cfg(unix)]
         match std::fs::metadata(file) {
             Ok(meta) => f.set_permissions(meta.permissions())?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}

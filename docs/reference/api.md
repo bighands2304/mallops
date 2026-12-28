@@ -135,7 +135,7 @@ curl -s 'localhost:7700/v1/files/content?path=scripts/train.py' -H "$AUTH"
 Reading needs no `--allow-write`; [writing](#changing-files) does. The root is the folder of the pipeline file.
 
 - `path` is relative to the root, with `/` separators, encoded like any query value (`+` is a space). Without it, or
-  empty, the listing is of the root. `..`, absolute paths and `\` are `400 invalid_path`.
+  empty, the listing is of the root. It is given once. `..`, absolute paths and `\` are `400 invalid_path`.
 - A listing has folders first, then files, by name; `size` is `null` for a folder. Above 10000 entries `truncated` is
   `true`.
 - The content is UTF-8 text up to 1 MiB; `hash` is its BLAKE3, as in `/v1/pipeline`. A larger file is
@@ -145,7 +145,7 @@ Reading needs no `--allow-write`; [writing](#changing-files) does. The root is t
 - Symbolic links are not followed nor listed, in any part of the path; nor are sockets, pipes and devices.
 - Excluded files and links answer `404 file_not_found`, like a missing file.
 - When the store cannot be known (invalid pipeline file, unset `${env:…}` in its path) the endpoints answer
-  `422 pipeline_invalid`.
+  `422 pipeline_invalid`; a missing pipeline file is `404 pipeline_not_found`.
 
 #### Changing files
 
@@ -167,10 +167,10 @@ curl -s -X DELETE 'localhost:7700/v1/files/content?path=scripts/clean.py' -H "$A
   exactly one of `If-Match: <hash>` and `If-None-Match: *`, otherwise `400 if_match_required`.
 - Creating over a file or folder is `409 file_exists`. Replacing a missing file is `404 file_not_found`, a changed one
   `409 file_changed`.
-- Writes are atomic and a replaced file keeps its permissions. A change made by another program between the hash check
+- Writes are atomic and on Unix a replaced file keeps its permissions. A change made by another program between the hash check
   and the write is not detected.
-- `DELETE` of a file needs `If-Match`. A folder needs no header and must be empty (`409 directory_not_empty`); the root
-  cannot be deleted.
+- `DELETE` of a file needs `If-Match`. A folder takes no `If-Match` (`409 not_a_file`) and must be empty
+  (`409 directory_not_empty`): excluded files and links count, though they are not listed. The root cannot be deleted.
 - A file without a hash (not UTF-8, or larger than 1 MiB) can be neither replaced nor deleted: `415 not_text` or
   `413 file_too_large`.
 - The pipeline file is changed only with [`PUT /v1/pipeline`](#write-endpoints), which validates it, and is never

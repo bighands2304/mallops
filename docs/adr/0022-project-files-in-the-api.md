@@ -28,7 +28,7 @@ The control API reads and writes one file, `mallops.yaml`. The scripts of `std/e
 - A secret in a file with an ordinary name (`credentials.json`) is readable. That is why the endpoints need their own flag.
 - A local process that swaps a file or folder with a link between the check and the open can redirect one access. Such a process can already write in the project. Closing the gap needs handle-relative access, so a new dependency.
 - A change made by another program between the hash check and the rename is lost, as for `PUT /v1/pipeline`.
-- A hard link to an outside file is not recognizable.
+- A hard link to an outside file, or to an excluded one (a file of the store, `.env`, a key), is not recognizable.
 
 ## Considered options
 

@@ -4,11 +4,11 @@ Two `std/external` blocks written with the `mallops` Python SDK (standard librar
 Walkthrough: [Python SDK guide](../../docs/guides/python-sdk.md).
 
 ```sh
-pip install mallops
+pip install mallops-py
 mallops run -f examples/python-sdk/mallops.yaml
 ```
 
-`python3` in `PATH` must be the interpreter where `mallops` is installed (e.g. an active venv).
+`python3` in `PATH` must be the interpreter where `mallops-py` is installed (e.g. an active venv).
 
 Or, from a checkout without installing:
 

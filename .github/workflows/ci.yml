@@ -330,7 +330,7 @@ jobs:
           set -euo pipefail
           cargo=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           py=$(grep -m1 '^version' python/pyproject.toml | cut -d'"' -f2)
-          lock=$(grep -A1 '^name = "mallops"$' python/uv.lock | grep '^version' | cut -d'"' -f2)
+          lock=$(grep -A1 '^name = "mallops-py"$' python/uv.lock | grep '^version' | cut -d'"' -f2)
           if [[ "$py" != "$cargo" || "$lock" != "$cargo" ]]; then
             echo "::error::versions differ: Cargo.toml $cargo, python/pyproject.toml $py, python/uv.lock $lock"
             exit 1

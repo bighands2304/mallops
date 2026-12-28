@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mallops"
+name = "mallops-py"  # `mallops` is refused by PyPI (too similar to `mailops`); the import name is `mallops`
 version = "0.2.0"
 description = "Python SDK for the mallops std/external CLI contract v1"
 readme = "README.md"

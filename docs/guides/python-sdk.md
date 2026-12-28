@@ -18,10 +18,12 @@ It does not change the contract: it reads `inputs.json` and `config.json`, check
 <!-- md:changed 0.3.0 -->
 
 ```bash
-pip install mallops
+pip install mallops-py
 ```
 
-The interpreter in `command` must be the one where `mallops` is installed (for example
+The package is called `mallops-py` on PyPI and imported as `mallops`.
+
+The interpreter in `command` must be the one where `mallops-py` is installed (for example
 `["./.venv/bin/python", "./make.py"]` with a virtual environment); see
 [Containers and virtual environments](../reference/external.md#containers-and-virtual-environments).
 
@@ -186,7 +188,7 @@ exercised by the Rust test matrix: it runs the pipeline, then runs it again and 
 
 The block is cacheable only because of `watch_files`. The cache key hashes those files and
 nothing else of the Python side: **the SDK itself and your installed dependencies are not seen**.
-After upgrading `mallops`, `pyarrow` or any other package, either add a lock file to `watch_files`
+After upgrading `mallops-py`, `pyarrow` or any other package, either add a lock file to `watch_files`
 or change a value in `params`. See [Cache](../reference/external.md#cache).
 
 !!! tip "One file per block"

@@ -82,8 +82,8 @@ jobs:
           # Not compared with the tag: on beta tags the binaries have the tag in the archive name
           # and X.Y.Z inside, the wheel is X.Y.Z everywhere.
           v=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          test -f "dist/mallops-$v.tar.gz"
-          test -f "dist/mallops-$v-py3-none-any.whl"
+          test -f "dist/mallops_py-$v.tar.gz"
+          test -f "dist/mallops_py-$v-py3-none-any.whl"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: binary-python

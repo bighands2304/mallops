@@ -1,4 +1,4 @@
-# mallops (Python SDK)
+# mallops-py (Python SDK)
 
 Pure-Python helper for the mallops `std/external` CLI contract v1: a block is a decorated function.
 Requires Python 3.9 or later; no runtime dependencies (`pyarrow` is optional for table helpers).
@@ -22,10 +22,12 @@ if __name__ == "__main__":
 ## Install
 
 ```sh
-pip install mallops
+pip install mallops-py
 ```
 
-Point `command` in `mallops.yaml` at the interpreter where `mallops` is installed (for example
+The import name is `mallops`.
+
+Point `command` in `mallops.yaml` at the interpreter where `mallops-py` is installed (for example
 `./.venv/bin/python`); see
 [Containers and virtual environments](https://bighands2304.github.io/mallops/latest/reference/external/#containers-and-virtual-environments).
 

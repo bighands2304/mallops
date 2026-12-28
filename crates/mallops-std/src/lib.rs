@@ -72,6 +72,8 @@ mod smartcore_model;
 mod storage_mqtt;
 #[cfg(feature = "store-object")]
 pub mod store;
+#[cfg(all(test, any(feature = "_mqtt", feature = "serve-http")))]
+mod test_log;
 #[cfg(feature = "train-smartcore")]
 mod train;
 #[cfg(feature = "validate")]

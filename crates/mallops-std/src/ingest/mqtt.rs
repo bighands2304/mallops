@@ -534,8 +534,10 @@ impl Block for IngestMqtt {
 #[cfg(test)]
 mod tests {
     use std::fs::File;
+    use std::io::{ErrorKind, Read, Write};
+    use std::net::{TcpListener, TcpStream};
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Arc;
 
     use ::parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
     use arrow_array::RecordBatch;
@@ -552,6 +554,7 @@ mod tests {
 
     use super::*;
     use crate::mqtt::test_broker;
+    use crate::test_log::capture_logs;
 
     fn make_ctx(workdir: PathBuf, config: Value) -> (Context, CancelSource) {
         let cancel = CancelSource::new();
@@ -1199,68 +1202,134 @@ blocks:
         );
     }
 
+    fn try_read_pkt(socket: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
+        let mut hdr = [0u8; 2];
+        socket.read_exact(&mut hdr)?;
+        let mut body = vec![0u8; usize::from(hdr[1])];
+        socket.read_exact(&mut body)?;
+        Ok((hdr[0] >> 4, body))
+    }
+
+    fn read_pkt(socket: &mut TcpStream) -> (u8, Vec<u8>) {
+        try_read_pkt(socket).unwrap()
+    }
+
+    /// Scripted broker side of one client session: accepts, answers CONNECT and SUBSCRIBE.
+    fn accept_subscriber(listener: &TcpListener) -> TcpStream {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .unwrap();
+        let (pkt_type, _) = read_pkt(&mut socket);
+        assert_eq!(pkt_type, 1, "expected CONNECT");
+        // CONNACK(Success)
+        socket.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).unwrap();
+
+        let (pkt_type, sub_body) = read_pkt(&mut socket);
+        assert_eq!(pkt_type, 8, "expected SUBSCRIBE");
+        // SUBACK(QoS 1 granted = 0x01)
+        socket
+            .write_all(&[0x90, 0x04, sub_body[0], sub_body[1], 0x00, 0x01])
+            .unwrap();
+        socket
+    }
+
+    /// A QoS 1 PUBLISH packet (remaining length below 128).
+    fn publish_pkt(pkid: u16, topic: &str, payload: &[u8]) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&(topic.len() as u16).to_be_bytes());
+        body.extend_from_slice(topic.as_bytes());
+        body.extend_from_slice(&pkid.to_be_bytes());
+        body.push(0x00); // properties length
+        body.extend_from_slice(payload);
+        let mut pkt = vec![0x32, body.len() as u8];
+        pkt.extend_from_slice(&body);
+        pkt
+    }
+
+    /// Serves one session with 3 QoS 1 messages, the second one `bad_payload`; returns the packet
+    /// ids the client acked before closing the connection.
+    fn serve_three_messages(
+        listener: TcpListener,
+        bad_payload: Vec<u8>,
+    ) -> std::thread::JoinHandle<Vec<u16>> {
+        std::thread::spawn(move || {
+            let mut socket = accept_subscriber(&listener);
+            let payloads: [&[u8]; 3] = [br#"{"v":1}"#, &bad_payload, br#"{"v":3}"#];
+            let pkts: Vec<u8> = (1..)
+                .zip(payloads)
+                .flat_map(|(pkid, p)| publish_pkt(pkid, "sensors/x", p))
+                .collect();
+            socket.write_all(&pkts).unwrap();
+
+            let mut acked = Vec::new();
+            loop {
+                match try_read_pkt(&mut socket) {
+                    Ok((4, body)) => acked.push(u16::from_be_bytes([body[0], body[1]])),
+                    Ok(_) => {}
+                    Err(e)
+                        if matches!(
+                            e.kind(),
+                            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
+                        ) =>
+                    {
+                        return acked;
+                    }
+                    Err(e) => panic!("client did not close the connection: {e}"),
+                }
+            }
+        })
+    }
+
     #[tokio::test]
-    async fn ingest_mqtt_on_invalid_fail_redelivers_and_skip_acks_and_warns_count_only() {
-        let port = test_broker::start();
-        let block = IngestMqtt::new();
-        let schema = json!([{ "name": "v", "type": "int64" }]);
-
-        // Run 1: on_invalid = fail (default) fails on wrong type and does NOT ack messages.
-        let dir1 = tempfile::tempdir().unwrap();
-        let mut cfg_fail = base_config(port, "invalid-client");
-        cfg_fail["max_messages"] = json!(3);
-        cfg_fail["idle_timeout_secs"] = json!(5);
-        cfg_fail["schema"] = schema.clone();
-        let (ctx1, _c1) = make_ctx(dir1.path().to_path_buf(), cfg_fail);
-
+    async fn ingest_mqtt_on_invalid_fail_does_not_ack_and_skip_acks_and_warns_count_only() {
         let secret_payload_marker = "DO_NOT_LOG_THIS_PAYLOAD_9999";
         let bad_payload = format!(r#"{{"v":"{secret_payload_marker}"}}"#).into_bytes();
-        let pub_task = tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_millis(150)).await;
-            publish_qos1(
-                port,
-                "invalid-pub",
-                vec![
-                    ("sensors/1", br#"{"v":1}"#.to_vec()),
-                    ("sensors/2", bad_payload),
-                    ("sensors/3", br#"{"v":3}"#.to_vec()),
-                ],
-            )
-            .await;
-        });
+        let run = |on_invalid: &str| {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = serve_three_messages(listener, bad_payload.clone());
+            let dir = tempfile::tempdir().unwrap();
+            let mut cfg = base_config(port, "invalid-client");
+            cfg["max_messages"] = json!(3);
+            cfg["idle_timeout_secs"] = json!(5);
+            cfg["schema"] = json!([{ "name": "v", "type": "int64" }]);
+            cfg["on_invalid"] = json!(on_invalid);
+            let (ctx, cancel) = make_ctx(dir.path().to_path_buf(), cfg);
+            (server, dir, ctx, cancel)
+        };
 
-        let err = block.run(&ctx1, Inputs::new()).await.unwrap_err();
-        pub_task.await.unwrap();
+        // on_invalid = fail: errors on the wrong type and acks nothing.
+        let (server, _dir, ctx, _c) = run("fail");
+        let err = IngestMqtt::new()
+            .run(&ctx, Inputs::new())
+            .await
+            .unwrap_err();
         let err_msg = err.to_string();
         assert!(matches!(err, Error::Runtime(_)), "{err_msg}");
         assert!(
             !err_msg.contains(secret_payload_marker),
             "payload leaked into error: {err_msg}"
         );
+        assert_eq!(server.join().unwrap(), Vec::<u16>::new());
 
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        // on_invalid = skip: keeps the 2 valid rows, acks all 3, warns with the count only.
+        let (server, dir, ctx, _c) = run("skip");
+        let (logs, guard) = capture_logs(tracing::Level::INFO);
+        IngestMqtt::new().run(&ctx, Inputs::new()).await.unwrap();
+        drop(guard);
+        assert_eq!(server.join().unwrap(), vec![1, 2, 3]);
 
-        // Run 2: same client_id with on_invalid = skip receives all 3 redelivered messages,
-        // keeps the 2 valid ones, skips and acks the invalid one, and emits one warning without payloads.
-        let dir2 = tempfile::tempdir().unwrap();
-        let mut cfg_skip = base_config(port, "invalid-client");
-        cfg_skip["max_messages"] = json!(3);
-        cfg_skip["idle_timeout_secs"] = json!(5);
-        cfg_skip["schema"] = schema.clone();
-        cfg_skip["on_invalid"] = json!("skip");
-        let (ctx2, _c2) = make_ctx(dir2.path().to_path_buf(), cfg_skip);
-
-        // Capture tracing output on this subscriber.
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let logs_writer = Arc::clone(&logs);
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || SharedBuf(Arc::clone(&logs_writer)))
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
-
-        block.run(&ctx2, Inputs::new()).await.unwrap();
-        drop(_guard);
+        let (_, batch) = read_parquet(&dir.path().join(DATA_FILE));
+        assert_eq!(
+            batch
+                .column_by_name("v")
+                .unwrap()
+                .as_primitive::<Int64Type>()
+                .iter()
+                .collect::<Vec<_>>(),
+            vec![Some(1), Some(3)]
+        );
 
         let log_text = String::from_utf8(logs.lock().unwrap().clone()).unwrap();
         assert!(
@@ -1270,38 +1339,6 @@ blocks:
         assert!(
             !log_text.contains(secret_payload_marker),
             "payload leaked into warning log: {log_text}"
-        );
-
-        let (_, batch2) = read_parquet(&dir2.path().join(DATA_FILE));
-        assert_eq!(
-            batch2
-                .column_by_name("v")
-                .unwrap()
-                .as_primitive::<Int64Type>()
-                .iter()
-                .collect::<Vec<_>>(),
-            vec![Some(1), Some(3)]
-        );
-
-        tokio::time::sleep(Duration::from_millis(100)).await;
-
-        // Run 3: skipped message was acked, so nothing is redelivered.
-        let dir3 = tempfile::tempdir().unwrap();
-        let mut cfg3 = base_config(port, "invalid-client");
-        cfg3["idle_timeout_secs"] = json!(1);
-        cfg3["schema"] = schema;
-        let (ctx3, _c3) = make_ctx(dir3.path().to_path_buf(), cfg3);
-        block.run(&ctx3, Inputs::new()).await.unwrap();
-
-        let (schema3, batch3) = read_parquet(&dir3.path().join(DATA_FILE));
-        assert_eq!(batch3.num_rows(), 0);
-        assert_eq!(
-            schema3
-                .fields()
-                .iter()
-                .map(|f| f.name().as_str())
-                .collect::<Vec<_>>(),
-            vec!["topic", "timestamp", "qos", "v"]
         );
     }
 
@@ -1414,13 +1451,7 @@ blocks:
         cfg1["max_messages"] = json!(total);
         let (ctx1, _c1) = make_ctx(dir1.path().to_path_buf(), cfg1);
 
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let logs_writer = Arc::clone(&logs);
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || SharedBuf(Arc::clone(&logs_writer)))
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (logs, _guard) = capture_logs(tracing::Level::INFO);
 
         block.run(&ctx1, Inputs::new()).await.unwrap();
         drop(_guard);
@@ -1474,49 +1505,16 @@ blocks:
 
     #[tokio::test]
     async fn ingest_mqtt_puback_flush_failure_returns_ok_with_all_rows() {
-        use std::io::{Read, Write};
-        use std::net::TcpListener;
-
-        fn read_pkt(socket: &mut std::net::TcpStream) -> (u8, Vec<u8>) {
-            let mut hdr = [0u8; 2];
-            socket.read_exact(&mut hdr).unwrap();
-            let pkt_type = hdr[0] >> 4;
-            let len = usize::from(hdr[1]);
-            let mut body = vec![0u8; len];
-            socket.read_exact(&mut body).unwrap();
-            (pkt_type, body)
-        }
-
         let total = 80usize;
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            let (mut socket, _) = listener.accept().unwrap();
-            let (pkt_type, _) = read_pkt(&mut socket);
-            assert_eq!(pkt_type, 1, "expected CONNECT");
-            // CONNACK(Success)
-            socket.write_all(&[0x20, 0x03, 0x00, 0x00, 0x00]).unwrap();
-
-            let (pkt_type, sub_body) = read_pkt(&mut socket);
-            assert_eq!(pkt_type, 8, "expected SUBSCRIBE");
-            // SUBACK(QoS 1 granted = 0x01)
-            socket
-                .write_all(&[0x90, 0x04, sub_body[0], sub_body[1], 0x00, 0x01])
-                .unwrap();
+            let mut socket = accept_subscriber(&listener);
 
             // Send `total` QoS 1 PUBLISH packets on topic "sensors/x".
-            let topic = b"sensors/x";
             for idx in 0..total {
-                let pkid = (idx as u16) + 1;
                 let payload = format!("row-{idx:02}");
-                let mut body = Vec::new();
-                body.extend_from_slice(&(topic.len() as u16).to_be_bytes());
-                body.extend_from_slice(topic);
-                body.extend_from_slice(&pkid.to_be_bytes());
-                body.push(0x00); // properties length
-                body.extend_from_slice(payload.as_bytes());
-                let mut pkt = vec![0x32, body.len() as u8];
-                pkt.extend_from_slice(&body);
+                let pkt = publish_pkt(idx as u16 + 1, "sensors/x", payload.as_bytes());
                 socket.write_all(&pkt).unwrap();
             }
             socket.flush().unwrap();
@@ -1534,13 +1532,7 @@ blocks:
         cfg["max_messages"] = json!(total);
         let (ctx, _c) = make_ctx(dir.path().to_path_buf(), cfg);
 
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let logs_writer = Arc::clone(&logs);
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || SharedBuf(Arc::clone(&logs_writer)))
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (logs, _guard) = capture_logs(tracing::Level::INFO);
 
         let outcome = IngestMqtt::new().run(&ctx, Inputs::new()).await.unwrap();
         drop(_guard);
@@ -1632,13 +1624,7 @@ blocks:
             .await;
         });
 
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let logs_writer = Arc::clone(&logs);
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer(move || SharedBuf(Arc::clone(&logs_writer)))
-            .finish();
-        let _guard = tracing::subscriber::set_default(subscriber);
+        let (logs, _guard) = capture_logs(tracing::Level::INFO);
 
         block.run(&ctx2, Inputs::new()).await.unwrap();
         drop(_guard);
@@ -1735,18 +1721,5 @@ blocks:
                 .collect::<Vec<_>>(),
             vec![Some("must-redeliver-after-write-fail")]
         );
-    }
-
-    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-
-    impl std::io::Write for SharedBuf {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
     }
 }

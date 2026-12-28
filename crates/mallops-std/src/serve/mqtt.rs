@@ -1228,8 +1228,8 @@ async fn handle_request(task: RequestTask) {
 mod tests {
     use std::collections::BTreeMap;
     use std::path::Path;
+    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-    use std::sync::{Arc, Mutex};
 
     use mallops_core::{
         Artifact, ArtifactId, ArtifactKind, BoxFuture, Manifest, MemorySecretProvider,
@@ -1245,36 +1245,11 @@ mod tests {
     use crate::PROFILE_FILE;
     use crate::mqtt::test_broker;
     use crate::predictor::{LoadedPredictor, PredictInput, Predictor, PredictorRegistry};
-    use crate::serve::tests::{
-        MOCK, call, global_sink, mock_package, new_store, package_with, predictors, put,
-    };
+    use crate::serve::tests::{MOCK, call, mock_package, new_store, package_with, predictors, put};
     use crate::serve::{ServeOptions, Server};
+    use crate::test_log::{capture_logs, global_sink};
 
     const WAIT: Duration = Duration::from_secs(5);
-
-    struct SharedBuf(Arc<Mutex<Vec<u8>>>);
-    impl std::io::Write for SharedBuf {
-        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-            self.0.lock().unwrap().extend_from_slice(buf);
-            Ok(buf.len())
-        }
-        fn flush(&mut self) -> std::io::Result<()> {
-            Ok(())
-        }
-    }
-
-    fn capture_logs(
-        level: tracing::Level,
-    ) -> (Arc<Mutex<Vec<u8>>>, tracing::subscriber::DefaultGuard) {
-        let logs: Arc<Mutex<Vec<u8>>> = Arc::new(Mutex::new(Vec::new()));
-        let writer = Arc::clone(&logs);
-        let sub = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_max_level(level)
-            .with_writer(move || SharedBuf(Arc::clone(&writer)))
-            .finish();
-        (logs, tracing::subscriber::set_default(sub))
-    }
 
     fn cfg_json(v: Value) -> MqttConfig {
         serde_json::from_value(v).unwrap()

@@ -26,11 +26,45 @@ use mallops_core::{
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tonic_health::pb::health_check_response::ServingStatus;
+use tonic_health::pb::health_client::HealthClient;
 
 #[cfg(feature = "deploy-docker")]
 mod docker;
 #[cfg(feature = "deploy-local")]
 mod local;
+
+/// Wire protocol of a deployed server.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+#[non_exhaustive]
+pub enum Transport {
+    /// HTTP/1.1 with JSON bodies (`POST /predict`).
+    #[default]
+    Http,
+    /// gRPC (`mallops.v1.Predictor`) with the `grpc.health.v1.Health` service.
+    Grpc,
+}
+
+impl Transport {
+    /// `http` or `grpc`: the `serve --transport` value and the endpoint scheme.
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Grpc => "grpc",
+        }
+    }
+
+    /// The transport of a recorded endpoint (its scheme).
+    fn of_endpoint(endpoint: &str) -> Self {
+        if endpoint.starts_with("grpc://") {
+            Self::Grpc
+        } else {
+            Self::Http
+        }
+    }
+}
 
 /// How a deploy block starts the server; supplied by the host (the CLI), plain data.
 #[derive(Debug, Clone)]
@@ -45,6 +79,8 @@ pub struct Launcher {
     pub state_dir: Option<PathBuf>,
     /// Absolute directory of the local artifact store (`None` for other store kinds).
     pub store_dir: Option<PathBuf>,
+    /// Transport of blocks without `with.transport` (`http` unless the host sets it).
+    pub transport: Transport,
 }
 
 impl Launcher {
@@ -61,6 +97,7 @@ impl Launcher {
             args,
             state_dir,
             store_dir,
+            transport: Transport::Http,
         }
     }
 }
@@ -131,6 +168,8 @@ pub(crate) struct Common {
     #[serde(default = "default_port")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub(crate) port: u16,
+    /// Wire protocol (default: `serve.transport` if it is `grpc`, else `http`).
+    pub(crate) transport: Option<Transport>,
     /// Serve models whose flavor can execute code.
     #[serde(default)]
     pub(crate) trust_unsafe_flavors: bool,
@@ -212,7 +251,8 @@ impl Common {
     }
 
     pub(crate) fn endpoint(&self) -> String {
-        format!("http://{}:{}", bracket(&self.host), self.port)
+        let scheme = self.transport.unwrap_or_default().as_str();
+        format!("{scheme}://{}:{}", bracket(&self.host), self.port)
     }
 
     /// The record of a deployment started with this config (`pid` / `container` are the caller's).
@@ -296,26 +336,20 @@ pub(crate) fn write_record(state_dir: &Path, record: &Record) -> Result<(), Erro
     })
 }
 
-/// Polls `GET /ready` until it reports `package`, for at most `timeout_secs`. `alive` runs before
-/// each poll and fails when the server (process / container) is gone.
+/// Polls `ready` until it returns `true`, for at most `timeout_secs`. `ready` fails when the
+/// server cannot become ready (process / container gone, port taken).
 pub(crate) async fn wait_ready<'a>(
     ctx: &Context,
-    probe: &str,
-    package: &str,
     timeout_secs: u64,
     poll: Duration,
-    alive: impl Fn() -> BoxFuture<'a, Result<(), Error>>,
+    ready: impl Fn() -> BoxFuture<'a, Result<bool, Error>>,
 ) -> Result<(), Error> {
     let deadline = std::time::Instant::now() + Duration::from_secs(timeout_secs);
     loop {
         if ctx.cancel().is_cancelled() {
             return Err(Error::Cancelled);
         }
-        alive().await?;
-        if let Ok((200, body)) = http_get(probe, "/ready").await
-            && serde_json::from_str::<serde_json::Value>(&body)
-                .is_ok_and(|v| v["package"] == package)
-        {
+        if ready().await? {
             return Ok(());
         }
         if std::time::Instant::now() >= deadline {
@@ -325,6 +359,56 @@ pub(crate) async fn wait_ready<'a>(
         }
         tokio::time::sleep(poll).await;
     }
+}
+
+/// Whether `GET /ready` reports `package`.
+pub(crate) async fn http_ready(addr: &str, package: &str) -> bool {
+    matches!(http_get(addr, "/ready").await, Ok((200, body))
+        if serde_json::from_str::<serde_json::Value>(&body)
+            .is_ok_and(|v| v["package"] == package))
+}
+
+/// What a probe finds on the address of a deployment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Probe {
+    /// Nothing answers in time.
+    NoAnswer,
+    /// Something answers that is not the expected server.
+    Other,
+    /// The expected server, ready or still loading.
+    Ours { ready: bool },
+}
+
+/// Asks the gRPC health service at `addr` for `service`, 2 s overall. A name given as `absent`
+/// is asked first and must be `NOT_FOUND`, so a server that knows every name is not ours.
+pub(crate) async fn grpc_probe(addr: &str, service: &str, absent: Option<&str>) -> Probe {
+    let request = |name: &str| tonic_health::pb::HealthCheckRequest {
+        service: name.into(),
+    };
+    let work = async {
+        let Ok(endpoint) = tonic::transport::Endpoint::from_shared(format!("http://{addr}")) else {
+            return Probe::NoAnswer;
+        };
+        let Ok(channel) = endpoint.connect().await else {
+            return Probe::NoAnswer;
+        };
+        let mut client = HealthClient::new(channel);
+        if let Some(name) = absent {
+            match client.check(request(name)).await {
+                Err(s) if s.code() == tonic::Code::NotFound => {}
+                _ => return Probe::Other,
+            }
+        }
+        match client.check(request(service)).await {
+            Ok(r) => Probe::Ours {
+                ready: r.into_inner().status() == ServingStatus::Serving,
+            },
+            Err(_) => Probe::Other,
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(2), work)
+        .await
+        .unwrap_or(Probe::NoAnswer)
 }
 
 /// `<state_dir>/<name>.<ext>`.
@@ -370,6 +454,7 @@ pub(crate) async fn http_get(addr: &str, path: &str) -> Result<(u16, String), Er
 }
 
 /// `GET /health` as JSON; `None` when nothing answers.
+#[cfg(any(all(unix, feature = "deploy-local"), test))]
 pub(crate) async fn health(addr: &str) -> Option<serde_json::Value> {
     let (200, body) = http_get(addr, "/health").await.ok()? else {
         return None;
@@ -379,10 +464,11 @@ pub(crate) async fn health(addr: &str) -> Option<serde_json::Value> {
 
 /// Stops deployment `name` recorded in `state_dir` and removes its record.
 ///
-/// Local: SIGTERM to the server's process group only if `/health` shows the recorded pid still
-/// serving that package (a recycled pid is never signalled), SIGKILL after 10 s. A server that
-/// no longer answers is gone: only the record is removed. Docker: `docker rm -f` of the
-/// container, only if it carries this state directory's ownership label.
+/// Local: SIGTERM to the server's process group only if the server on the endpoint is confirmed to
+/// be the recorded pid (HTTP: `/health` also shows that package; gRPC: the health service
+/// `mallops.pid.<pid>`), so a recycled pid is never signalled; SIGKILL after 10 s, only while it
+/// is still confirmed. A server that no longer answers is gone: only the record is removed.
+/// Docker: `docker rm -f` of the container, only if it carries this state directory's ownership label.
 ///
 /// # Errors
 ///
@@ -443,6 +529,8 @@ pub struct Deployment {
     pub package: String,
     /// Address the server answers on.
     pub endpoint: String,
+    /// Wire protocol, from the scheme of `endpoint`.
+    pub transport: Transport,
     /// Process id of the server (`local`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -490,6 +578,7 @@ pub async fn list(state_dir: &Path) -> Result<Vec<Deployment>, Error> {
             block: format!("std/deploy.{}", r.target),
             name: r.name,
             package: r.package,
+            transport: Transport::of_endpoint(&r.endpoint),
             endpoint: r.endpoint,
             pid: r.pid,
             container: r.container,
@@ -511,12 +600,24 @@ mod tests {
             name: name.into(),
             host: default_host(),
             port,
+            transport: None,
             trust_unsafe_flavors: false,
             auth_token_secret: None,
             ready_timeout_secs: 1,
             image: None,
             mallops_bin: None,
         }
+    }
+
+    pub(super) fn context(dir: &Path) -> Context {
+        Context::new(
+            RunId::new(),
+            dir.to_path_buf(),
+            Arc::new(MemoryStore::new()),
+            serde_json::Value::Null,
+            CancelSource::new().token(),
+            Arc::new(MemorySecretProvider::default()),
+        )
     }
 
     #[test]
@@ -558,14 +659,7 @@ mod tests {
     #[test]
     fn preflight_needs_a_state_dir() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = Context::new(
-            RunId::new(),
-            dir.path().to_path_buf(),
-            Arc::new(MemoryStore::new()),
-            serde_json::Value::Null,
-            CancelSource::new().token(),
-            Arc::new(MemorySecretProvider::default()),
-        );
+        let ctx = context(dir.path());
         let cfg = common("a", 80);
         let launcher = |state_dir| Launcher::new("p".into(), vec![], state_dir, None);
         let none = launcher(None);
@@ -619,6 +713,12 @@ mod tests {
         c.trust_unsafe_flavors = false;
         c.host = "::1".into();
         assert_eq!(c.endpoint(), "http://[::1]:80");
+        c.host = default_host();
+        c.transport = Some(Transport::Grpc);
+        assert_eq!(c.endpoint(), "grpc://127.0.0.1:80");
+        assert!(!old.same_config(&c.record("local", "P")));
+        assert_eq!(Transport::of_endpoint(&c.endpoint()), Transport::Grpc);
+        assert_eq!(Transport::of_endpoint(&old.endpoint), Transport::Http);
     }
 
     #[test]
@@ -652,5 +752,52 @@ mod tests {
             stop(dir.path(), "../nope").await,
             Err(Error::Config(m)) if m.contains("`name`")
         ));
+    }
+
+    #[tokio::test]
+    async fn grpc_probe_without_an_answer_is_bounded() {
+        // Accepts in the backlog and never speaks.
+        let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = mute.local_addr().unwrap().to_string();
+        let start = std::time::Instant::now();
+        assert_eq!(grpc_probe(&addr, "x", None).await, Probe::NoAnswer);
+        assert!(start.elapsed() < Duration::from_secs(5));
+        drop(mute);
+        assert_eq!(grpc_probe(&addr, "x", None).await, Probe::NoAnswer);
+    }
+
+    #[cfg(feature = "serve-grpc")]
+    #[tokio::test]
+    async fn grpc_probe_tells_our_server_from_another() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let server = crate::serve::Server::new(crate::serve::ServeOptions::default()).unwrap();
+        tokio::spawn(server.run_grpc(l, std::future::pending()));
+        let absent = crate::pid_service(0);
+        let probe = async |pid| grpc_probe(&addr, &crate::pid_service(pid), Some(&absent)).await;
+        // No package loaded: ours, not ready.
+        assert_eq!(
+            probe(std::process::id()).await,
+            Probe::Ours { ready: false }
+        );
+        assert_eq!(probe(std::process::id() + 1).await, Probe::Other);
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let (reporter, health) = tonic_health::server::health_reporter();
+        let up = tonic_health::ServingStatus::Serving;
+        reporter.set_service_status("x", up).await;
+        tokio::spawn(
+            tonic::transport::Server::builder()
+                .add_service(health)
+                .serve_with_incoming(tonic::transport::server::TcpIncoming::from(l)),
+        );
+        assert_eq!(
+            grpc_probe(&addr, "x", Some(&absent)).await,
+            Probe::Ours { ready: true }
+        );
+        // It also knows the impossible name (as a server saying SERVING to anything would).
+        reporter.set_service_status(&absent, up).await;
+        assert_eq!(grpc_probe(&addr, "x", Some(&absent)).await, Probe::Other);
     }
 }

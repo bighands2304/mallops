@@ -3,8 +3,8 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Context as _;
-use mallops_core::config::PipelineConfig;
-use mallops_std::deploy::{Deployment, Launcher};
+use mallops_core::config::{PipelineConfig, Transport as ServeTransport};
+use mallops_std::deploy::{Deployment, Launcher, Transport};
 use serde::Serialize;
 
 use crate::inspect::print_json;
@@ -42,12 +42,21 @@ pub(crate) fn launcher(pipeline: Option<(&Path, &PipelineConfig)>) -> anyhow::Re
     let store_dir = (cfg.store.kind == "local")
         .then(|| std::path::absolute(base_dir(&file).join(&cfg.store.path)))
         .transpose()?;
-    Ok(Launcher::new(
+    let mut launcher = Launcher::new(
         program,
         vec!["-f".into(), file.to_string_lossy().into_owned()],
         Some(state_dir(&file)?),
         store_dir,
-    ))
+    );
+    // `mqtt` has no deployable server: deploys stay on HTTP.
+    if cfg
+        .serve
+        .as_ref()
+        .is_some_and(|s| s.transport == ServeTransport::Grpc)
+    {
+        launcher.transport = Transport::Grpc;
+    }
+    Ok(launcher)
 }
 
 /// `mallops deploy list --json`.

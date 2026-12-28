@@ -225,7 +225,8 @@ recorded server still answers (local) or its container runs (docker), and `stale
 over, so `deploy stop` removes it. `PID` shows the container name for docker. With no deployments it prints
 `no deployments`. Like `deploy stop`, it reads only the folder of `--file`, not the YAML.
 
-`--json` prints `{"deployments": [{name, block, package, endpoint, pid?, container?, status}]}`, sorted by name.
+`--json` prints `{"deployments": [{name, block, package, endpoint, transport, pid?, container?, status}]}`, sorted by name.
+`transport` <!-- md:since 0.3.0 --> is `http` or `grpc`.
 
 ## `mallops api`
 
@@ -292,8 +293,8 @@ mallops blocks list [--json]
 ```text
 ID                           VERSION  STAGE       INPUTS                                              OUTPUTS
 core/noop                    1.0.0    custom      in?:blob                                            out:blob
-std/deploy.docker            0.1.0    deploy      package:package                                     deployment:blob
-std/deploy.local             0.1.0    deploy      package:package                                     deployment:blob
+std/deploy.docker            0.2.0    deploy      package:package                                     deployment:blob
+std/deploy.local             0.2.0    deploy      package:package                                     deployment:blob
 std/evaluate.classification  0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/evaluate.clustering      0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/evaluate.regression      0.1.0    evaluate    model:model,test:features                           metrics:metrics

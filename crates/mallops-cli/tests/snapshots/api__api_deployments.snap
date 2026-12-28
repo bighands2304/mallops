@@ -10,7 +10,8 @@ expression: pretty(&d)
       "name": "d",
       "package": "p",
       "pid": 2147483000,
-      "status": "stale"
+      "status": "stale",
+      "transport": "http"
     }
   ]
 }

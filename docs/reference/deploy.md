@@ -7,6 +7,7 @@ since: 0.2.0
 <!-- md:feature deploy-local -->
 <!-- md:feature deploy-docker -->
 <!-- md:experimental -->
+<!-- md:changed 0.3.0 --> block version `0.2.0`
 
 Start [`mallops serve`](serve.md) as the last step of a pipeline, so `mallops run` ends with a live endpoint.
 The block waits until the server is ready, then the run ends and the server keeps running.
@@ -36,6 +37,18 @@ deploy:
     auth_token_secret: SERVE_TOKEN
 ```
 
+To serve over [gRPC](serve.md#grpc) instead of HTTP <!-- md:since 0.3.0 -->:
+
+```yaml
+deploy:
+  use: std/deploy.local
+  in: { package: package.package }
+  with: { name: churn, port: 8080, transport: grpc }   # endpoint: grpc://127.0.0.1:8080
+```
+
+If your pipeline already has `serve.transport: grpc`, the deploy blocks now start a gRPC server, not an HTTP one
+<!-- md:changed 0.3.0 -->. To stay on HTTP, set `with: { transport: http }`.
+
 ## `with:`
 
 | Field | Blocks | Default | Description |
@@ -43,6 +56,7 @@ deploy:
 | `name` | both | required | deployment name (`a-z`, `0-9`, `_`, `-`, up to 63): used to redeploy and to stop |
 | `host` | both | `127.0.0.1` | address to listen on |
 | `port` | both | `8080` | port (not `0`) |
+| `transport` <!-- md:since 0.3.0 --> | both | `serve.transport` if `http` or `grpc`, else `http` | `http` or `grpc` |
 | `auth_token_secret` | both | none | as `mallops serve --auth-token-secret`: the token comes from `MALLOPS_SECRET_<NAME>` |
 | `trust_unsafe_flavors` | both | `false` | as `mallops serve --trust-unsafe-flavors` |
 | `ready_timeout_secs` | both | `60` | how long to wait for the server to be ready |
@@ -55,7 +69,7 @@ Output: `deployment`, a JSON record also saved as `.mallops-deploy/<name>.json` 
 { "target": "local", "name": "churn", "package": "<artifact-id>", "endpoint": "http://127.0.0.1:8080", "pid": 12345 }
 ```
 
-For Docker the record has `container` and `image` instead of `pid`.
+With gRPC, `endpoint` is `grpc://host:port` <!-- md:since 0.3.0 -->. For Docker the record has `container` and `image` instead of `pid`.
 
 ## How it behaves
 
@@ -86,7 +100,7 @@ and, for Docker, `<name>.pipeline.yaml`. It belongs to this machine: add it to `
 
 ## Limits
 
-- HTTP only: the deploy blocks always start `--transport http`, even with `serve.transport: grpc` or `mqtt` (gRPC deploy in v0.3).
+- No MQTT deploy: with `serve.transport: mqtt`, the deploy blocks still start an HTTP server.
 - The deploy blocks do not require [signed packages](package.md#signing): to require them, start `mallops serve` yourself.
 - `std/deploy.docker` mounts the local store read-only into the container, so it needs `store: { kind: local }`.
 - [`mallops gc`](cli.md#mallops-gc) keeps the packages deployed from this pipeline folder only. Packages deployed from

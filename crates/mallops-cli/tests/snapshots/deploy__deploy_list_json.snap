@@ -9,6 +9,7 @@ expression: "common::ok(&wd, &[\"deploy\", \"list\", \"--json\"])"
       "block": "std/deploy.local",
       "package": "abababababababababababababababababababababababababababababababab",
       "endpoint": "http://127.0.0.1:1",
+      "transport": "http",
       "pid": 999999,
       "status": "stale"
     }

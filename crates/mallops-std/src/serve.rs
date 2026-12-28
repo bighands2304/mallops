@@ -2931,7 +2931,17 @@ mod tests {
             let load = tokio::spawn(async move { handle.swap(st.as_ref(), &id, &reg).await });
             tokio::time::sleep(Duration::from_millis(50)).await;
             assert!(!load.is_finished());
-            for svc in SERVICES {
+            let own = crate::pid_service(std::process::id());
+            let services = [SERVICES[0], SERVICES[1], &own];
+            let other = HealthCheckRequest {
+                service: crate::pid_service(0),
+            };
+            let status = HealthClient::new(channel(s.addr).await)
+                .check(other)
+                .await
+                .unwrap_err();
+            assert_eq!(status.code(), Code::NotFound);
+            for svc in services {
                 assert_eq!(
                     health(s.addr, svc).await,
                     ServingStatus::NotServing,
@@ -2945,7 +2955,7 @@ mod tests {
 
             gate.notify_one();
             assert!(load.await.unwrap().unwrap());
-            for svc in SERVICES {
+            for svc in services {
                 // set by a task woken by the swap: allow it a moment
                 let mut tries = 0;
                 while health(s.addr, svc).await != ServingStatus::Serving {
@@ -2958,6 +2968,28 @@ mod tests {
                 predict(s.addr, None, "{}").await,
                 Ok(json!({"answer": "G"}))
             );
+        }
+
+        #[tokio::test]
+        async fn serve_grpc_shutdown_ends_health_watch() {
+            let s = start_grpc(Server::new(ServeOptions::default()).unwrap()).await;
+            let req = HealthCheckRequest {
+                service: crate::pid_service(std::process::id()),
+            };
+            let mut watch = HealthClient::new(channel(s.addr).await)
+                .watch(req)
+                .await
+                .unwrap()
+                .into_inner();
+            assert!(watch.message().await.unwrap().is_some());
+
+            s.stop.send(()).unwrap();
+            tokio::time::timeout(Duration::from_secs(5), s.task)
+                .await
+                .expect("an open Watch stream held the shutdown")
+                .unwrap()
+                .unwrap();
+            assert!(watch.message().await.unwrap().is_none());
         }
 
         // current_thread runtime: the thread-local subscriber also sees the server's tasks.

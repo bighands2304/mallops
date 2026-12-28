@@ -15,10 +15,14 @@ use common::{
 };
 use serde_json::Value;
 
-/// `serve.transport: grpc` must not leak into the deployed server: its readiness probe is HTTP.
+/// `with.transport` wins over `serve.transport: grpc`.
 fn pipeline(port: u16) -> String {
+    with_transport(port, ", transport: http")
+}
+
+fn with_transport(port: u16, with: &str) -> String {
     deploy_pipeline(&format!(
-        "use: std/deploy.local\n    with: {{ name: t, port: {port}, ready_timeout_secs: 90 }}"
+        "use: std/deploy.local\n    with: {{ name: t, port: {port}, ready_timeout_secs: 90{with} }}"
     )) + "serve: { package: package.package, transport: grpc }\n"
 }
 
@@ -126,6 +130,62 @@ fn deploy_local_run_redeploy_stop() {
         "{}",
         stderr(&out)
     );
+}
+
+/// Without `with.transport` the deploy follows `serve.transport: grpc`.
+#[test]
+fn deploy_local_grpc_run_redeploy_stop() {
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    wd.write("mallops.yaml", &with_transport(port, ""));
+    let _stop = Stop(wd.path());
+    let run = || {
+        let out = run_cli(wd.path(), &["run"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    };
+    let listed = || {
+        let out = run_cli(wd.path(), &["deploy", "list", "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+        let v: Value = serde_json::from_str(&stdout(&out)).unwrap();
+        v["deployments"][0].clone()
+    };
+
+    run();
+    let rec = record(&wd);
+    let pid = rec["pid"].as_u64().unwrap();
+    assert_eq!(rec["endpoint"], format!("grpc://{addr}"));
+    let d = listed();
+    assert_eq!(
+        (d["status"].as_str(), d["transport"].as_str()),
+        (Some("running"), Some("grpc"))
+    );
+    let log = std::fs::read_to_string(wd.path().join(".mallops-deploy/t.log")).unwrap();
+    assert!(log.contains("grpc://"), "{log}");
+
+    run();
+    assert_eq!(record(&wd)["pid"].as_u64(), Some(pid));
+
+    wd.write("d.csv", &csv(true));
+    run();
+    let pid2 = record(&wd)["pid"].as_u64().unwrap();
+    assert_ne!(pid2, pid);
+    assert!(
+        wait_until(Duration::from_secs(15), || !alive(pid)),
+        "timed out: old server exit"
+    );
+    assert_eq!(listed()["status"], "running");
+
+    let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stdout(&out).contains("stopped"), "{}", stdout(&out));
+    assert!(
+        wait_until(Duration::from_secs(15), || TcpStream::connect(&addr)
+            .is_err()),
+        "timed out: port closed"
+    );
+    assert!(!wd.path().join(".mallops-deploy/t.json").exists());
 }
 
 /// A server that cannot start (port taken) fails the run and leaves no record.

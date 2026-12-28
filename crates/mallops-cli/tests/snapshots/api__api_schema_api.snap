@@ -246,6 +246,10 @@ expression: pretty(&doc)
         "status": {
           "$ref": "#/$defs/Status",
           "description": "Whether it is still up."
+        },
+        "transport": {
+          "$ref": "#/$defs/Transport",
+          "description": "Wire protocol, from the scheme of `endpoint`."
         }
       },
       "required": [
@@ -253,6 +257,7 @@ expression: pretty(&doc)
         "block",
         "package",
         "endpoint",
+        "transport",
         "status"
       ],
       "type": "object"
@@ -914,6 +919,21 @@ expression: pretty(&doc)
         "note"
       ],
       "type": "object"
+    },
+    "Transport": {
+      "description": "Wire protocol of a deployed server.",
+      "oneOf": [
+        {
+          "const": "http",
+          "description": "HTTP/1.1 with JSON bodies (`POST /predict`).",
+          "type": "string"
+        },
+        {
+          "const": "grpc",
+          "description": "gRPC (`mallops.v1.Predictor`) with the `grpc.health.v1.Health` service.",
+          "type": "string"
+        }
+      ]
     },
     "ValidateError": {
       "properties": {

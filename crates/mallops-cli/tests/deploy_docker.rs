@@ -188,6 +188,7 @@ fn deploy_docker_grpc_run_list_stop() {
     cleanup.1.borrow_mut().push(name.clone());
     assert_eq!(rec["endpoint"], format!("grpc://127.0.0.1:{port}"));
     let out = run_cli(wd.path(), &["deploy", "list", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let list: serde_json::Value = serde_json::from_str(&stdout(&out)).unwrap();
     let d = &list["deployments"][0];
     assert_eq!(

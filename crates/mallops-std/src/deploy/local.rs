@@ -370,30 +370,117 @@ mod tests {
         )
     }
 
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port()
+    }
+
+    /// A "server" that writes its pid to `pid_file` and sleeps, never opening the port.
+    fn sleeper(pid_file: &Path) -> Launcher {
+        let script = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
+        Launcher::new("sh".into(), vec!["-c".into(), script], None, None)
+    }
+
+    fn grpc_config(port: u16, ready_timeout_secs: u64) -> Common {
+        Common::parse(&json!({
+            "name": "a", "port": port, "transport": "grpc",
+            "ready_timeout_secs": ready_timeout_secs
+        }))
+        .unwrap()
+    }
+
+    fn assert_gone(pid_file: &Path) {
+        let pid = std::fs::read_to_string(pid_file).unwrap();
+        let pid = nix::unistd::Pid::from_raw(pid.trim().parse().unwrap());
+        assert!(nix::sys::signal::kill(pid, None).is_err(), "still alive");
+    }
+
+    /// Serves only the health service of `health` on `l`.
+    #[cfg(feature = "serve-grpc")]
+    async fn serve_health<S: tonic_health::pb::health_server::Health>(
+        l: tokio::net::TcpListener,
+        health: tonic_health::pb::health_server::HealthServer<S>,
+    ) {
+        tonic::transport::Server::builder()
+            .add_service(health)
+            .serve_with_incoming(tonic::transport::server::TcpIncoming::from(l))
+            .await
+            .unwrap();
+    }
+
     /// A gRPC server that never answers: no record, and the started process is gone.
     #[tokio::test]
     async fn never_ready_leaves_no_record_and_no_process() {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
-        let script = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
-        let l = Launcher::new("sh".into(), vec!["-c".into(), script], None, None);
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let cfg = Common::parse(&json!({
-            "name": "a", "port": port, "transport": "grpc", "ready_timeout_secs": 1
-        }))
-        .unwrap();
+        let l = sleeper(&pid_file);
+        let cfg = grpc_config(free_port(), 1);
         let e = deploy(&l, dir.path(), &cfg, "P", &context(dir.path()))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("not ready after 1s"), "{e}");
         assert!(read_record(dir.path(), "a").unwrap().is_none());
-        let pid = std::fs::read_to_string(pid_file).unwrap();
-        let pid = nix::unistd::Pid::from_raw(pid.trim().parse().unwrap());
-        assert!(nix::sys::signal::kill(pid, None).is_err(), "still alive");
+        assert_gone(&pid_file);
+    }
+
+    /// The started server answers `NOT_SERVING` (still loading) until the timeout.
+    #[cfg(feature = "serve-grpc")]
+    #[tokio::test]
+    async fn not_serving_is_not_ready() {
+        let dir = tempfile::tempdir().unwrap();
+        let pid_file = dir.path().join("pid");
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let file = pid_file.clone();
+        // Probes wait in the backlog until the pid is known and registered.
+        tokio::spawn(async move {
+            let pid = loop {
+                match std::fs::read_to_string(&file) {
+                    Ok(s) if s.ends_with('\n') => break s.trim().parse().unwrap(),
+                    _ => tokio::time::sleep(Duration::from_millis(10)).await,
+                }
+            };
+            let (reporter, health) = tonic_health::server::health_reporter();
+            let loading = tonic_health::ServingStatus::NotServing;
+            reporter
+                .set_service_status(crate::pid_service(pid), loading)
+                .await;
+            serve_health(l, health).await;
+        });
+        let cfg = grpc_config(port, 1);
+        let e = deploy(
+            &sleeper(&pid_file),
+            dir.path(),
+            &cfg,
+            "P",
+            &context(dir.path()),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("not ready after 1s"), "{e}");
+        assert!(read_record(dir.path(), "a").unwrap().is_none());
+        assert_gone(&pid_file);
+    }
+
+    /// Another gRPC server holds the port: an error at once, not after the timeout.
+    #[cfg(feature = "serve-grpc")]
+    #[tokio::test]
+    async fn foreign_server_on_the_port_fails_the_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (_reporter, health) = tonic_health::server::health_reporter();
+        tokio::spawn(serve_health(l, health));
+        let launcher = sleeper(&dir.path().join("pid"));
+        let cfg = grpc_config(port, 5);
+        let e = deploy(&launcher, dir.path(), &cfg, "P", &context(dir.path()))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("served by another process"), "{e}");
+        assert!(read_record(dir.path(), "a").unwrap().is_none());
     }
 
     /// The recorded pid was recycled by a process that is not the server on the port.
@@ -423,6 +510,43 @@ mod tests {
         sleep.wait().unwrap();
         assert!(note.contains("nothing killed"), "{note}");
         assert!(alive, "a foreign process was signalled");
+    }
+
+    /// A server that also knows the impossible name is not believed about the recorded pid.
+    #[cfg(feature = "serve-grpc")]
+    #[tokio::test]
+    async fn stop_ignores_a_server_that_knows_every_pid() {
+        use std::os::unix::process::CommandExt as _;
+
+        let mut sleep = std::process::Command::new("sleep")
+            .arg("60")
+            .process_group(0)
+            .spawn()
+            .unwrap();
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        let (reporter, health) = tonic_health::server::health_reporter();
+        for pid in [0, sleep.id()] {
+            let up = tonic_health::ServingStatus::Serving;
+            reporter
+                .set_service_status(crate::pid_service(pid), up)
+                .await;
+        }
+        tokio::spawn(serve_health(l, health));
+        let record: Record = serde_json::from_value(json!({
+            "target": "local", "name": "a", "package": "P",
+            "endpoint": format!("grpc://{addr}"), "pid": sleep.id()
+        }))
+        .unwrap();
+        let running = is_running(&record).await;
+        let note = stop(&record).await;
+        let alive = sleep.try_wait().unwrap().is_none();
+        let _ = sleep.kill();
+        sleep.wait().unwrap();
+        assert!(!running);
+        assert!(alive, "a foreign process was signalled");
+        let note = note.unwrap();
+        assert!(note.contains("nothing killed"), "{note}");
     }
 
     /// A record as written by 0.2.0 (HTTP, no other fields) is read and can be stopped.

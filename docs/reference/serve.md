@@ -111,7 +111,8 @@ its own answer and its own errors; a request larger than N rows runs alone.
   [`proto/mallops/v1/predictor.proto`](https://github.com/bighands2304/mallops/blob/dev/proto/mallops/v1/predictor.proto).
   Request and response have a single field `bytes json`, holding the same JSON as `POST /predict`.
 - **Health**: the standard `grpc.health.v1.Health` service, `NOT_SERVING` while loading, then `SERVING`,
-  for both `""` and `mallops.v1.Predictor`.
+  under three names: `""`, `mallops.v1.Predictor`, and `mallops.pid.<pid>` <!-- md:since 0.3.0 -->
+  (lets the [deploy blocks](deploy.md) recognize the server they started).
 - **Errors**: `INVALID_ARGUMENT` (400), `UNAUTHENTICATED` (401), `OUT_OF_RANGE` (413), `UNAVAILABLE` (503),
   `DEADLINE_EXCEEDED` (504), `INTERNAL` (500).
 

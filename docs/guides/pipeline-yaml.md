@@ -108,6 +108,7 @@ serve:
 `serve:` is not a block: `mallops run` builds the package, `mallops serve` serves the one from the last fully successful run.
 Command-line flags override these values. `transport` <!-- md:since 0.2.0 -->: see [gRPC](../reference/serve.md#grpc) and
 [MQTT](../reference/serve.md#mqtt) <!-- md:since 0.3.0 -->.
+The [deploy blocks](../reference/deploy.md) use `transport` too <!-- md:changed 0.3.0 -->.
 
 ## `register`
 

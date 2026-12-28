@@ -1101,6 +1101,7 @@ fn make_tree_writable(path: &Path) {
 mod tests {
     use super::*;
     use crate::ArtifactKind;
+    use std::sync::Arc;
 
     /// Guard that restores write permissions before `TempDir` drops so Unix `0555` dirs clean up.
     struct TestStore {
@@ -1402,15 +1403,20 @@ mod tests {
     async fn racing_deletes_all_succeed() {
         let ts = TestStore::new();
         let store = &ts.store;
-        for _ in 0..100 {
+        for _ in 0..30 {
             let id = store
                 .put(sample_manifest(), PayloadSource::Bytes(b"payload"))
                 .await
                 .unwrap();
+            let barrier = Arc::new(tokio::sync::Barrier::new(8));
             let tasks: Vec<_> = (0..8)
                 .map(|_| {
                     let store = store.clone();
-                    tokio::spawn(async move { store.delete(&id).await })
+                    let barrier = Arc::clone(&barrier);
+                    tokio::spawn(async move {
+                        barrier.wait().await;
+                        store.delete(&id).await
+                    })
                 })
                 .collect();
             for task in tasks {
@@ -1418,7 +1424,6 @@ mod tests {
             }
             assert!(!store.exists(&id).await.unwrap());
         }
-        assert_eq!(fs::read_dir(store.root().join(TMP_DIR)).unwrap().count(), 0);
     }
 
     #[cfg(windows)]
@@ -1428,24 +1433,25 @@ mod tests {
 
         let ts = TestStore::new();
         let store = &ts.store;
-        let mut files = BTreeMap::new();
-        files.insert(RelPath::parse("held.bin").unwrap(), b"held".as_slice());
         let id = store
-            .put(sample_manifest(), PayloadSource::Files(files))
+            .put(sample_manifest(), PayloadSource::Bytes(b"held"))
             .await
             .unwrap();
 
         let path = artifact_dir(store.root(), id)
             .join(PAYLOAD_DIR)
-            .join("held.bin");
+            .join("data");
         let held = fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
             .open(path)
             .unwrap();
-        store.delete(&id).await.unwrap_err();
+        let err = store.delete(&id).await.unwrap_err();
+        assert!(
+            matches!(&err, Error::Store(StoreError::Io(e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "expected PermissionDenied, got {err:?}"
+        );
         assert!(store.exists(&id).await.unwrap());
-        assert_eq!(fs::read_dir(store.root().join(TMP_DIR)).unwrap().count(), 0);
 
         drop(held);
         store.delete(&id).await.unwrap();

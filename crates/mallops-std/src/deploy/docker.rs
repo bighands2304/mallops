@@ -14,7 +14,7 @@ use mallops_core::{
 use serde_json::Value;
 
 use super::{
-    Common, Launcher, Probe, Record, Transport, bracket, grpc_probe, health, http_ready, outcome,
+    Common, Launcher, Probe, Record, Transport, bracket, grpc_probe, http_ready, outcome,
     preflight, probe_addr, read_record, state_file, wait_ready, write_record,
 };
 
@@ -266,12 +266,7 @@ async fn deploy(
     if let Some(old) = read_record(state_dir, &cfg.name)? {
         let same = old.same_config(&want)
             && matches!(inspect(&container).await?, Some((l, true)) if l == label)
-            && match cfg.transport.unwrap_or_default() {
-                Transport::Http => health(&probe)
-                    .await
-                    .is_some_and(|h| h["package"] == package),
-                Transport::Grpc => grpc_ready(&probe).await,
-            };
+            && ready(cfg.transport.unwrap_or_default(), &probe, package).await;
         if same {
             return Ok(old);
         }
@@ -315,10 +310,7 @@ async fn deploy(
                 return Err(Error::Runtime("container exited".into()));
             }
             // Not ready whatever else answers: docker's port proxy accepts before the server does.
-            Ok(match cfg.transport.unwrap_or_default() {
-                Transport::Http => http_ready(&probe, package).await,
-                Transport::Grpc => grpc_ready(&probe).await,
-            })
+            Ok(ready(cfg.transport.unwrap_or_default(), &probe, package).await)
         })
     })
     .await;
@@ -348,9 +340,14 @@ async fn deploy(
     Ok(record)
 }
 
-/// Whether the gRPC server at `addr` is SERVING.
-async fn grpc_ready(addr: &str) -> bool {
-    grpc_probe(addr, GRPC_SERVICE, None).await == (Probe::Ours { ready: true })
+/// Whether the server at `addr` is ready (HTTP: serving `package`; gRPC: SERVING).
+async fn ready(transport: Transport, addr: &str, package: &str) -> bool {
+    match transport {
+        Transport::Http => http_ready(addr, package).await,
+        Transport::Grpc => {
+            grpc_probe(addr, GRPC_SERVICE, None).await == (Probe::Ours { ready: true })
+        }
+    }
 }
 
 /// Whether an `inspect` result (`(label, running)`) is a running container of `label`.

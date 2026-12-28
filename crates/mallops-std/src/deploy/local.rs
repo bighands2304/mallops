@@ -12,8 +12,10 @@ use mallops_core::{
 };
 use serde_json::Value;
 
+#[cfg(unix)]
+use super::health;
 use super::{Common, Launcher, Probe, Record, Transport, outcome, preflight};
-use super::{grpc_probe, health, http_ready, probe_addr};
+use super::{grpc_probe, http_ready, probe_addr};
 use super::{read_record, state_file, wait_ready, write_record};
 
 const POLL: Duration = Duration::from_millis(200);
@@ -168,22 +170,24 @@ async fn deploy(
                 if let Some(status) = exited {
                     return Err(Error::Runtime(format!("server exited ({status})")));
                 }
-                match transport {
-                    Transport::Http => Ok(http_ready(probe, package).await),
+                // `None`: the port is served by another process.
+                let ready = match transport {
+                    // A foreign HTTP server also answers `/ready`: it must be our child.
+                    Transport::Http if http_ready(probe, package).await => health(probe)
+                        .await
+                        .is_some_and(|h| h["pid"] == pid)
+                        .then_some(true),
+                    Transport::Http => Some(false),
                     Transport::Grpc => match grpc_pid(probe, pid).await {
-                        Probe::Ours { ready } => Ok(ready),
-                        Probe::NoAnswer => Ok(false),
-                        Probe::Other => Err(foreign(probe)),
+                        Probe::Ours { ready } => Some(ready),
+                        Probe::NoAnswer => Some(false),
+                        Probe::Other => None,
                     },
-                }
+                };
+                ready.ok_or_else(|| Error::Runtime(format!("{probe} is served by another process")))
             })
         })
-        .await?;
-        // A foreign HTTP server on the port also answers `/ready`: it must be our child.
-        if transport == Transport::Http && !health(&probe).await.is_some_and(|h| h["pid"] == pid) {
-            return Err(foreign(&probe));
-        }
-        Ok(())
+        .await
     }
     .await;
     if let Err(e) = outcome {
@@ -207,11 +211,6 @@ async fn deploy(
     // The child stays running after this process exits; it is reaped by init.
     drop(child);
     Ok(record)
-}
-
-#[cfg(unix)]
-fn foreign(addr: &str) -> Error {
-    Error::Runtime(format!("{addr} is served by another process"))
 }
 
 #[cfg(not(unix))]
@@ -255,13 +254,11 @@ fn kill_group(pid: u32, sig: nix::sys::signal::Signal) {
 /// `host:port` to probe, from the endpoint of `record`.
 #[cfg(unix)]
 fn addr_of(record: &Record) -> Result<String, Error> {
-    let endpoint = &record.endpoint;
-    endpoint
-        .strip_prefix("http://")
-        .or_else(|| endpoint.strip_prefix("grpc://"))
-        .map(|hp| hp.rsplit_once(':'))
-        .and_then(|hp| hp.map(|(h, p)| (h, p.parse::<u16>().ok())))
-        .and_then(|(h, p)| p.map(|p| probe_addr(h, p)))
+    record
+        .endpoint
+        .split_once("://")
+        .and_then(|(_, hp)| hp.rsplit_once(':'))
+        .and_then(|(h, p)| Some(probe_addr(h, p.parse().ok()?)))
         .ok_or_else(|| Error::Runtime(format!("bad endpoint `{}`", record.endpoint)))
 }
 
@@ -356,19 +353,8 @@ pub(super) async fn stop(_: &Record) -> Result<String, Error> {
 mod tests {
     use serde_json::json;
 
-    use super::is_ours;
+    use super::super::tests::context;
     use super::*;
-
-    fn context(dir: &Path) -> Context {
-        Context::new(
-            mallops_core::RunId::new(),
-            dir.to_path_buf(),
-            std::sync::Arc::new(mallops_core::MemoryStore::new()),
-            Value::Null,
-            mallops_core::CancelSource::new().token(),
-            std::sync::Arc::new(mallops_core::MemorySecretProvider::default()),
-        )
-    }
 
     fn free_port() -> u16 {
         std::net::TcpListener::bind("127.0.0.1:0")

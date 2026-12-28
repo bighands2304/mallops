@@ -454,6 +454,7 @@ pub(crate) async fn http_get(addr: &str, path: &str) -> Result<(u16, String), Er
 }
 
 /// `GET /health` as JSON; `None` when nothing answers.
+#[cfg(any(all(unix, feature = "deploy-local"), test))]
 pub(crate) async fn health(addr: &str) -> Option<serde_json::Value> {
     let (200, body) = http_get(addr, "/health").await.ok()? else {
         return None;
@@ -608,6 +609,17 @@ mod tests {
         }
     }
 
+    pub(super) fn context(dir: &Path) -> Context {
+        Context::new(
+            RunId::new(),
+            dir.to_path_buf(),
+            Arc::new(MemoryStore::new()),
+            serde_json::Value::Null,
+            CancelSource::new().token(),
+            Arc::new(MemorySecretProvider::default()),
+        )
+    }
+
     #[test]
     fn record_write_is_atomic() {
         let dir = tempfile::tempdir().unwrap();
@@ -647,14 +659,7 @@ mod tests {
     #[test]
     fn preflight_needs_a_state_dir() {
         let dir = tempfile::tempdir().unwrap();
-        let ctx = Context::new(
-            RunId::new(),
-            dir.path().to_path_buf(),
-            Arc::new(MemoryStore::new()),
-            serde_json::Value::Null,
-            CancelSource::new().token(),
-            Arc::new(MemorySecretProvider::default()),
-        );
+        let ctx = context(dir.path());
         let cfg = common("a", 80);
         let launcher = |state_dir| Launcher::new("p".into(), vec![], state_dir, None);
         let none = launcher(None);

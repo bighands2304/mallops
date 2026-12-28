@@ -121,27 +121,26 @@ pub(super) async fn run(
     let (reporter, health) = tonic_health::server::health_reporter();
     // The reporter starts `""` as SERVING: all names follow the load state before serving.
     let mut loaded = handle.0.loaded.subscribe();
-    let up = *loaded.borrow_and_update();
+    let up = *loaded.borrow();
     set_health(&reporter, up).await;
-    let mut closing = reporter.clone();
-    let loading = (!up).then(|| {
-        tokio::spawn(async move {
-            // `wait_for` sees a load that finished before this task started; `Err` = server gone.
-            if loaded.wait_for(|l| *l).await.is_ok() {
-                set_health(&reporter, true).await;
-            }
-        })
-    });
     // Open `Health/Watch` streams would keep the server alive: removing the services ends them.
+    // The late load is followed inside this future, so it cannot register them again.
+    let mut reporter = reporter;
     let shutdown = async move {
-        shutdown.await;
-        // Ended before clearing, so a late load cannot register the services again.
-        if let Some(task) = loading {
-            task.abort();
-            let _ = task.await;
+        tokio::pin!(shutdown);
+        tokio::select! {
+            // `wait_for` also sees a load that already happened; `Err` = server gone. The inner
+            // block keeps its `Ref` out of the handler, which awaits.
+            ok = async { loaded.wait_for(|l| *l).await.is_ok() } => {
+                if ok {
+                    set_health(&reporter, true).await;
+                }
+                shutdown.await;
+            }
+            () = &mut shutdown => {}
         }
         for name in services() {
-            closing.clear_service_status(&name).await;
+            reporter.clear_service_status(&name).await;
         }
     };
     let predictor =

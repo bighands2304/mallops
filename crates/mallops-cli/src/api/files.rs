@@ -93,6 +93,8 @@ struct Resolved {
     path: PathBuf,
     /// `None` if nothing is there.
     meta: Option<Metadata>,
+    /// The deepest folder above `path` that exists (the root for the root itself).
+    dir: PathBuf,
 }
 
 impl Project {
@@ -185,15 +187,19 @@ impl Project {
     /// components may not exist.
     fn resolve(&self, rel: Option<&RelPath>) -> Result<Resolved, ApiError> {
         let mut path = self.root.clone();
+        let mut dir = path.clone();
         let mut meta = self.check(&path)?;
         for name in rel.into_iter().flat_map(|r| r.as_str().split('/')) {
             if hidden(name) || meta.as_ref().is_some_and(|m| !m.is_dir()) {
                 return Err(not_found());
             }
+            if meta.is_some() {
+                dir.clone_from(&path);
+            }
             path.push(name);
             meta = self.check(&path)?;
         }
-        Ok(Resolved { path, meta })
+        Ok(Resolved { path, meta, dir })
     }
 
     /// `409 use_pipeline_endpoint` for the pipeline file, whatever the name it is reached with.
@@ -578,9 +584,7 @@ fn check_new(file: &Path, rel: &RelPath) -> Result<(Project, PathBuf), ApiError>
     if target.meta.is_some() {
         return Err(file_exists());
     }
-    let dir = target.path.ancestors().skip(1).find(|p| p.is_dir());
-    let dir = dir.unwrap_or(&project.root).to_path_buf();
-    Ok((project, dir))
+    Ok((project, target.dir))
 }
 
 /// Gives the received file its name `rel`, unless something took it meanwhile.
@@ -742,14 +746,14 @@ mod tests {
         rel: &RelPath,
         want: Option<&str>,
         bytes: &[u8],
-    ) -> Result<(StatusCode, ()), ApiError> {
+    ) -> Result<StatusCode, ApiError> {
         if let Some(want) = want {
-            return replace_file(file, rel, want, bytes).map(|()| (StatusCode::OK, ()));
+            return replace_file(file, rel, want, bytes).map(|()| StatusCode::OK);
         }
         let dir = check_new(file, rel)?.1;
         let mut tmp = TempFile::create_in(&dir).map_err(|e| write_error(&e))?;
         tmp.file.write_all(bytes).map_err(|e| write_error(&e))?;
-        publish(file, rel, tmp).map(|()| (StatusCode::CREATED, ()))
+        publish(file, rel, tmp).map(|()| StatusCode::CREATED)
     }
 
     /// `receive` of `chunks` (`Err`: the connection broke), then, if `open`, nothing more.
@@ -825,6 +829,31 @@ mod tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
+    /// Excluded meanwhile: it must look missing, not taken.
+    #[test]
+    fn a_name_excluded_during_the_upload_looks_missing() {
+        let (dir, file) = project("store: { kind: memory }");
+        let tmp = TempFile::create_in(dir.path()).unwrap();
+        std::fs::write(dir.path().join("x"), "theirs").unwrap();
+        let yaml = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, yaml.replace("{ kind: memory }", "{ path: x }")).unwrap();
+        let got = code(publish(&file, &rel("x"), tmp));
+        assert_eq!(got, Err((404, "file_not_found")));
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
+    }
+
+    /// The same file system as the file to be, also when a folder of the project is a mount.
+    #[test]
+    fn the_temporary_file_goes_in_the_deepest_folder_that_exists() {
+        let (dir, file) = project("store: { kind: memory }");
+        std::fs::create_dir(dir.path().join("a")).unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        for (path, want) in [("x", ""), ("n/x", ""), ("a/x", "a"), ("a/b/c/x", "a")] {
+            let got = code(check_new(&file, &rel(path)).map(|(_, dir)| dir)).unwrap();
+            assert_eq!(got, root.join(want), "{path}");
+        }
+    }
+
     #[test]
     fn any_content_is_deleted_with_a_star() {
         let (dir, file) = project("store: { kind: memory }");
@@ -855,7 +884,7 @@ mod tests {
     }
 
     fn create_at(file: &Path, p: &str) -> Result<StatusCode, (u16, &'static str)> {
-        code(write_file(file, &rel(p), None, b"new")).map(|r| r.0)
+        code(write_file(file, &rel(p), None, b"new"))
     }
 
     const GONE: (u16, &str) = (404, "file_not_found");
@@ -912,7 +941,7 @@ mod tests {
         let stale = code(write_file(&file, &p, Some(&hash("old")), b"two"));
         assert_eq!(stale.map(drop), Err((409, "file_changed")));
         let done = code(write_file(&file, &p, Some(&hash("new")), b"two"));
-        assert_eq!(done.map(|r| r.0), Ok(StatusCode::OK));
+        assert_eq!(done, Ok(StatusCode::OK));
         assert_eq!(std::fs::read(dir.path().join("a/b/x.txt")).unwrap(), b"two");
         for (path, want, err) in [
             ("a/b", Some(hash("two")), (409, "not_a_file")),

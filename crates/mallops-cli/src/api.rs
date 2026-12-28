@@ -741,7 +741,7 @@ async fn pipeline_put(
     .await?
 }
 
-/// A hidden, random temporary file, removed on drop unless [`persist`](Self::persist) renamed it.
+/// A hidden, random temporary file; what is still at its path when dropped is removed.
 struct TempFile {
     // Before `path`: closed before the removal (Windows).
     file: std::fs::File,
@@ -772,10 +772,9 @@ impl TempFile {
         })
     }
 
-    /// Syncs the file and renames it to `to`, on the same file system.
+    /// Renames the file, already synced, to `to` on the same file system.
     fn persist(self, to: &Path) -> std::io::Result<()> {
         let Self { file, path } = self;
-        file.sync_all()?;
         drop(file); // Windows cannot rename an open file
         std::fs::rename(&path.0, to)?;
         // Persist the rename, like `LocalStore`.
@@ -803,6 +802,7 @@ fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
         Err(e) => return Err(e),
     }
     tmp.file.write_all(bytes)?;
+    tmp.file.sync_all()?;
     tmp.persist(file)
 }
 
@@ -1553,8 +1553,9 @@ fn payload_too_large() -> ApiError {
 }
 
 /// `413` on a declared `Content-Length` over [`MAX_BODY`], also on routes that never read the
-/// body, except on `PUT /v1/files/content`, which checks its own ([`files::write`]); the plain-text `413` of [`DefaultBodyLimit`] becomes an [`ApiError`], one that is already
-/// JSON (`file_too_large`) passes.
+/// body, except on `PUT /v1/files/content`, which checks its own ([`files::write`]); the plain-text
+/// `413` of [`DefaultBodyLimit`] becomes an [`ApiError`], one that is already JSON
+/// (`file_too_large`) passes.
 async fn body_limit(req: Request, next: Next) -> Response {
     if req.method() == Method::PUT && req.uri().path() == "/v1/files/content" {
         return next.run(req).await;

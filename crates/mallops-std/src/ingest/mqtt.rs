@@ -1202,6 +1202,16 @@ blocks:
         );
     }
 
+    #[test]
+    fn ingest_mqtt_typed_schema_without_messages_keeps_the_columns() {
+        let schema = serde_json::from_value(json!([{ "name": "v", "type": "int64" }])).unwrap();
+        let batch = RowBuffer::new(Some(schema)).into_batch().unwrap();
+        assert_eq!(batch.num_rows(), 0);
+        let schema = batch.schema();
+        let names: Vec<&str> = schema.fields().iter().map(|f| f.name().as_str()).collect();
+        assert_eq!(names, ["topic", "timestamp", "qos", "v"]);
+    }
+
     fn try_read_pkt(socket: &mut TcpStream) -> std::io::Result<(u8, Vec<u8>)> {
         let mut hdr = [0u8; 2];
         socket.read_exact(&mut hdr)?;
@@ -1242,9 +1252,7 @@ blocks:
         body.extend_from_slice(&pkid.to_be_bytes());
         body.push(0x00); // properties length
         body.extend_from_slice(payload);
-        let mut pkt = vec![0x32, body.len() as u8];
-        pkt.extend_from_slice(&body);
-        pkt
+        [vec![0x32, body.len() as u8], body].concat()
     }
 
     /// Serves one session with 3 QoS 1 messages, the second one `bad_payload`; returns the packet
@@ -1270,7 +1278,9 @@ blocks:
                     Err(e)
                         if matches!(
                             e.kind(),
-                            ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset
+                            ErrorKind::UnexpectedEof
+                                | ErrorKind::ConnectionReset
+                                | ErrorKind::ConnectionAborted
                         ) =>
                     {
                         return acked;
@@ -1306,7 +1316,11 @@ blocks:
             .await
             .unwrap_err();
         let err_msg = err.to_string();
-        assert!(matches!(err, Error::Runtime(_)), "{err_msg}");
+        // Also proves the client got the messages: otherwise `server.join()` could wait forever.
+        assert!(
+            matches!(err, Error::Runtime(_)) && err_msg.contains("expected int64"),
+            "{err_msg}"
+        );
         assert!(
             !err_msg.contains(secret_payload_marker),
             "payload leaked into error: {err_msg}"

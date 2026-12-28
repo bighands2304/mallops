@@ -18,7 +18,7 @@ pub(crate) fn global_sink() {
 }
 
 #[cfg(feature = "_mqtt")]
-pub(crate) struct SharedBuf(Arc<Mutex<Vec<u8>>>);
+struct SharedBuf(Arc<Mutex<Vec<u8>>>);
 
 #[cfg(feature = "_mqtt")]
 impl std::io::Write for SharedBuf {
@@ -47,7 +47,7 @@ pub(crate) fn capture_logs(
     (logs, tracing::subscriber::set_default(sub))
 }
 
-#[cfg(all(test, feature = "_mqtt"))]
+#[cfg(feature = "_mqtt")]
 mod tests {
     use super::capture_logs;
 

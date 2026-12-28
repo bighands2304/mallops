@@ -15,20 +15,25 @@ It does not change the contract: it reads `inputs.json` and `config.json`, check
 
 ## Install
 
-The package is **not published on PyPI yet** (tracked in [#141](https://github.com/bighands2304/mallops/issues/141)).
-Use one of:
+<!-- md:changed 0.3.0 -->
 
 ```bash
-# from a checkout of the repository, editable
-pip install -e python/
-
-# straight from GitHub
-pip install "git+https://github.com/bighands2304/mallops#subdirectory=python"
+pip install mallops
 ```
 
-Or, without installing, point `PYTHONPATH` at `python/src` with an **absolute** path. The child
-runs in a temporary working directory with a cleared environment, so a relative path would not
-resolve and the variable must be forwarded with `env:`:
+The interpreter in `command` must be the one where `mallops` is installed (for example
+`["./.venv/bin/python", "./make.py"]` with a virtual environment); see
+[Containers and virtual environments](../reference/external.md#containers-and-virtual-environments).
+
+From a checkout or for unreleased code:
+
+```bash
+pip install -e python/                                                      # editable checkout
+pip install "git+https://github.com/bighands2304/mallops#subdirectory=python"  # unreleased code
+```
+
+Or, without installing, set `PYTHONPATH` to the **absolute** path of `python/src` and forward it
+with `env:` (the child runs in a temporary working directory with a cleared environment):
 
 ```yaml
 with:
@@ -171,6 +176,8 @@ blocks:
 
 `make.py` is the block above; `stats.py` is in
 [`examples/python-sdk/stats.py`](https://github.com/bighands2304/mallops/blob/dev/examples/python-sdk/stats.py).
+If `mallops` is installed in the interpreter used by `command`, you can omit `env: [PYTHONPATH]`
+(it is kept in the repository example so it also runs from a checkout without installing).
 
 The runnable pipeline lives in
 [`examples/python-sdk/`](https://github.com/bighands2304/mallops/tree/dev/examples/python-sdk) and is

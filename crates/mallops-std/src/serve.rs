@@ -1103,9 +1103,10 @@ mod tests {
     }
 
     /// Answers `{"answer": <model payload>}`, read from disk at predict time (after sleeping the
-    /// row's `sleep_ms`, or computing for its `block_ms` on a blocking thread like a CPU-bound
-    /// predictor), so a removed package dir fails the request; `fail` makes it error. A row's `id`
-    /// is echoed back; `predict_batch` calls are counted.
+    /// row's `sleep_ms`, computing for its `block_ms` on a blocking thread like a CPU-bound
+    /// predictor, or waiting until `predict_batch` has been called `until_calls` times), so a
+    /// removed package dir fails the request; `fail` makes it error. A row's `id` is echoed back;
+    /// `predict_batch` calls are counted.
     struct MockLoaded(PathBuf, Arc<AtomicUsize>);
 
     impl LoadedPredictor for MockLoaded {
@@ -1120,6 +1121,11 @@ mod tests {
                 if let Some(ms) = row.get("block_ms").and_then(Value::as_u64) {
                     let block = move || std::thread::sleep(Duration::from_millis(ms));
                     tokio::task::spawn_blocking(block).await.unwrap();
+                }
+                if let Some(n) = row.get("until_calls").and_then(Value::as_u64) {
+                    while (self.1.load(Ordering::SeqCst) as u64) < n {
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
                 }
                 if row.get("fail").is_some() {
                     return Err(Error::Runtime("mock failure".into()));
@@ -1776,19 +1782,19 @@ mod tests {
         let store = new_store();
         let a = mock_package(&store, MOCK, "A").await;
         let b = mock_package(&store, MOCK, "B").await;
-        let s = serve(&store, &a, ServeOptions::default()).await;
+        let (reg, calls) = counting();
+        let s = serve_with(&store, &a, &reg, ServeOptions::default()).await;
         let a_dir = pkg_dir(&s.handle);
 
         let addr = s.addr;
-        // the mock reads its payload file after the sleep: the old dir must still exist
-        let slow = tokio::spawn(async move { answer(addr, r#"{"sleep_ms": 300}"#).await });
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(
-            s.handle
-                .swap(store.as_ref(), &b, &predictors())
-                .await
-                .unwrap()
-        );
+        // held until the second predictor call; the mock reads its payload file after the wait, so
+        // the old dir must still exist
+        let slow = tokio::spawn(async move { answer(addr, r#"{"until_calls": 2}"#).await });
+        while calls.load(Ordering::SeqCst) < 1 {
+            assert!(!slow.is_finished(), "ended before reaching the predictor");
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(s.handle.swap(store.as_ref(), &b, &reg).await.unwrap());
         assert!(a_dir.exists(), "in use by the slow request");
         assert_eq!(answer(s.addr, "{}").await, "B");
         assert_eq!(slow.await.unwrap(), "A");

@@ -265,7 +265,12 @@ pub(crate) fn check_url(url: &str) -> Result<UrlParts<'_>, &'static str> {
 
 /// Retry policy of the ingest sources: a total timeout wraps the download, and the default 10
 /// retries over 3 min would outlive it.
-#[cfg(feature = "ingest-remote")]
+#[cfg(any(
+    feature = "ingest-remote",
+    feature = "store-s3",
+    feature = "store-gcs",
+    feature = "store-azure"
+))]
 pub(crate) fn short_retry() -> object_store::RetryConfig {
     object_store::RetryConfig {
         max_retries: 2,

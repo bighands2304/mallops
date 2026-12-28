@@ -49,7 +49,7 @@ jobs:
       # mallops-std single-block builds: --all-features never compiles them.
       - name: mallops-std per-feature lint and test
         run: |
-          for f in "" ingest-csv ingest-parquet ingest-mqtt storage-mqtt preprocess-tabular join validate external train-smartcore predictor predict-smartcore predict-external predict-onnx evaluate explain explain,preprocess-tabular package predict-batch predict-forecast monitor-drift monitor-profile serve-http serve-grpc serve-mqtt serve-on-drift signing serve-http,signing deploy-local deploy-docker lineage-sqlite lineage-openlineage lineage-mlflow profile-edge profile-server; do
+          for f in "" ingest-csv ingest-parquet ingest-mqtt storage-mqtt preprocess-tabular join validate external train-smartcore predictor predict-smartcore predict-external predict-onnx evaluate explain explain,preprocess-tabular package predict-batch predict-forecast monitor-drift monitor-profile serve-http serve-grpc serve-mqtt serve-on-drift signing serve-http,signing deploy-local deploy-docker lineage-sqlite lineage-openlineage lineage-mlflow profile-edge profile-server store-s3 store-gcs store-azure; do
             cargo clippy -p mallops-std --all-targets --no-default-features --features "$f" -- -D warnings
             cargo test -p mallops-std --no-default-features --features "$f"
           done

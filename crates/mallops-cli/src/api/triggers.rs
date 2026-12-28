@@ -14,6 +14,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::runs::{ApiRun, Runs, StartBody, start_run};
 use super::{Api, ApiError, blocking, env_lookup, load_config, read_pipeline};
 use crate::cron::Cron;
+use crate::inspect::checked;
 use crate::load_str;
 use crate::probe::{Reading, Source};
 use crate::run::{
@@ -21,6 +22,9 @@ use crate::run::{
     try_lock_file,
 };
 use anyhow::Context as _;
+use axum::Json;
+use axum::extract::State;
+use mallops_core::lineage::Timestamp;
 use tokio::sync::watch;
 
 /// Longest sleep before the file and the wall clock are read again.
@@ -63,6 +67,51 @@ pub(super) fn warn_unused(file: &Path) {
     if scheduled {
         eprintln!("warning: `triggers:` is ignored without `--triggers`: nothing starts by itself");
     }
+}
+
+/// Answer of `GET /v1/triggers`.
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub(super) struct TriggersReport {
+    /// The API runs with `--triggers`: without it nothing starts by itself.
+    scheduler: bool,
+    /// `triggers.schedule` of the file: cron expressions, UTC.
+    schedule: Vec<String>,
+    /// `triggers.alerts` of the file.
+    alerts: bool,
+    /// `triggers.new_data` of the file.
+    new_data: bool,
+    /// The next fire of the schedule (RFC 3339, UTC); `null` when the scheduler is off or nothing
+    /// is scheduled. If a run is active at that moment, the scheduled one starts after it.
+    #[schemars(with = "Option<String>")]
+    next_fire: Option<Timestamp>,
+}
+
+/// `GET /v1/triggers`: the triggers of the file as it is now and whether they are on.
+pub(super) async fn status(State(api): State<Arc<Api>>) -> Result<Json<TriggersReport>, ApiError> {
+    let file = api.file.clone();
+    let scheduler = api.signals.is_some();
+    blocking(move || report(&file, scheduler, now()))
+        .await?
+        .map(Json)
+}
+
+/// The report on `file` at `now`, validated like the scheduler does.
+fn report(file: &Path, scheduler: bool, now: u64) -> Result<TriggersReport, ApiError> {
+    let bytes = read_pipeline(file)?;
+    let src = String::from_utf8_lossy(&bytes);
+    let pipeline = checked(load_str(&src, file, &env_lookup(None))).map_err(ApiError::invalid)?;
+    let crons = check_backends(pipeline.config()).map_err(ApiError::internal)?;
+    let triggers = pipeline.config().triggers.as_ref();
+    let next = scheduler
+        .then(|| crons.iter().filter_map(|c| c.next_after(now)).min())
+        .flatten();
+    Ok(TriggersReport {
+        scheduler,
+        schedule: triggers.map(|t| t.schedule.clone()).unwrap_or_default(),
+        alerts: triggers.is_some_and(|t| t.alerts),
+        new_data: triggers.is_some_and(|t| t.new_data),
+        next_fire: next.map(|n| Timestamp::new(UNIX_EPOCH + Duration::from_secs(n))),
+    })
 }
 
 /// Runs the scheduler until the API shuts down.
@@ -601,6 +650,33 @@ mod tests {
         // The minute 120 fell while the file was invalid.
         assert_eq!(clock.tick(crons(&file), 150), (Some(30), None));
         assert_eq!(clock.tick(crons(&file), 180), (None, None));
+    }
+
+    #[test]
+    fn the_next_fire_is_the_earliest_and_only_with_the_scheduler() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mallops.yaml");
+        let next = |schedule: &str, scheduler, now| {
+            let yaml = format!(
+                "version: 1\nname: p\ntriggers:\n  schedule: [{schedule}]\n\
+                 blocks:\n  a:\n    use: core/noop\n"
+            );
+            std::fs::write(&file, yaml).unwrap();
+            let report = report(&file, scheduler, now).ok().unwrap();
+            serde_json::to_value(report).unwrap()["next_fire"].clone()
+        };
+        let two = "\"0 3 * * *\", \"30 1 * * *\"";
+        assert_eq!(next(two, true, 0), "1970-01-01T01:30:00.000Z");
+        // Strictly after `now`.
+        assert_eq!(next(two, true, 5400), "1970-01-01T03:00:00.000Z");
+        assert!(next(two, false, 0).is_null());
+        assert!(next("", true, 0).is_null());
+
+        let yaml = "version: 1\nname: p\ntriggers:\n  new_data: true\n\
+                    blocks:\n  a:\n    use: core/noop\n";
+        std::fs::write(&file, yaml).unwrap();
+        let report = report(&file, false, 0).ok().unwrap();
+        assert!(report.new_data && !report.alerts);
     }
 
     #[test]

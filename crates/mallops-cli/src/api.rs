@@ -315,6 +315,7 @@ fn router(state: Arc<Api>) -> Router {
         .route("/v1/blocks", get(blocks))
         .route("/v1/pipeline", get(pipeline))
         .route("/v1/pipeline/validate", post(validate))
+        .route("/v1/triggers", get(triggers::status))
         .route("/v1/triggers/alert", post(alert))
         .route("/v1/artifacts/{id}", get(artifact))
         .route("/v1/runs", get(runs_list))
@@ -567,6 +568,11 @@ fn api_schema_doc() -> Value {
             g.subschema_for::<StopReport>(),
         ),
         ep("POST", "/v1/runs", g.subschema_for::<runs::RunRef>()),
+        ep(
+            "GET",
+            "/v1/triggers",
+            g.subschema_for::<triggers::TriggersReport>(),
+        ),
         ep(
             "POST",
             "/v1/triggers/alert",

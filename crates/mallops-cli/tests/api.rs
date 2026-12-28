@@ -563,7 +563,11 @@ fn env_references_never_read_secrets_or_variables_the_file_does_not_use() {
     let zeros = "0".repeat(64);
     for name in ["MALLOPS_SECRET_TOK", "mallops_secret_tok"] {
         wd.write("mallops.yaml", &join(name));
-        for path in ["/v1/pipeline".to_owned(), format!("/v1/artifacts/{zeros}")] {
+        for path in [
+            "/v1/pipeline".to_owned(),
+            "/v1/triggers".to_owned(),
+            format!("/v1/artifacts/{zeros}"),
+        ] {
             let (st, text) = api.call("GET", &path, "");
             assert!(st == 200 || st == 422, "{path}: {st} {text}");
             assert!(!leak(&text), "{name} {path}: {text}");

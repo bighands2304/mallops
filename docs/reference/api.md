@@ -52,6 +52,7 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | `/v1/blocks` | registered blocks: id, version, ports, `config_schema` (as `blocks list --json`) |
 | `/v1/pipeline` | the pipeline as written, plus the validated DAG |
 | `POST /v1/pipeline/validate` | validates a submitted config, saves nothing |
+| `/v1/triggers` | whether the scheduler is on, the triggers of the file and the next scheduled run ([Scheduled runs](#scheduled-runs)) <!-- md:since 0.3.0 --> |
 | `POST /v1/triggers/alert` | asks for a run; needs `--triggers` and `triggers.alerts: true` ([Alerts](#alerts)) |
 | `/v1/artifacts/{id}` | manifest and lineage parents (never the payload) |
 | `/v1/runs` | runs, as `runs list --json` |
@@ -216,6 +217,19 @@ mallops api -f mallops.yaml --triggers
   changing `name` or `store`.
 - Edits to `triggers:` apply within a minute, without a restart. While the file is invalid nothing fires. Fires missed
   while the API was not running are not recovered.
+
+`GET /v1/triggers` tells whether the scheduler is on and what starts a run. <!-- md:since 0.3.0 -->
+
+```bash
+curl -s localhost:7700/v1/triggers -H "$AUTH"
+# {"scheduler":true,"schedule":["0 3 * * *"],"alerts":false,"new_data":false,"next_fire":"2026-12-29T03:00:00.000Z"}
+```
+
+- `scheduler` is `true` with `--triggers`. The other triggers are read from the file at each request; without a
+  `triggers:` section they are `[]`, `false` and `false`.
+- `next_fire` is the earliest next fire of `schedule`, in UTC: `null` without `--triggers`, or without a schedule.
+  If a run is active at that moment, the scheduled one starts after it.
+- A missing file is `404 pipeline_not_found`, an invalid one `422 pipeline_invalid`. It needs no `--allow-write`.
 
 ## Alerts
 

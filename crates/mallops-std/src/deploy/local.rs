@@ -257,7 +257,9 @@ fn kill_group(pid: u32, sig: nix::sys::signal::Signal) {
 /// (`package: null`) still counts: serve was started for this package.
 #[cfg(unix)]
 fn is_ours(h: &Value, pid: u32, package: &str) -> bool {
-    h["pid"] == pid && (h["package"].is_null() || h["package"] == package)
+    h["pid"] == pid
+        && h.get("package")
+            .is_some_and(|p| p.is_null() || p == package)
 }
 
 /// The gRPC server of process `pid` at `addr`.
@@ -559,6 +561,7 @@ mod tests {
 
     #[test]
     fn ours_needs_same_pid_and_package_or_loading() {
+        assert!(!is_ours(&json!({"pid": 1}), 1, "P"));
         assert!(!is_ours(&json!({"pid": 2, "package": "P"}), 1, "P"));
         assert!(!is_ours(&json!({"pid": 1, "package": "Q"}), 1, "P"));
         assert!(is_ours(&json!({"pid": 1, "package": null}), 1, "P"));

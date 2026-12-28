@@ -303,3 +303,70 @@ pub fn deploy_record(wd: &WorkDir) -> Value {
     let b = std::fs::read(wd.path().join(".mallops-deploy/t.json")).unwrap();
     serde_json::from_slice(&b).unwrap()
 }
+
+#[cfg(unix)]
+#[allow(dead_code)] // used by deploy*.rs
+pub const SERVE_TOKEN: &str = "serve-t0ken-do-not-print";
+#[cfg(unix)]
+#[allow(dead_code)] // used by deploy*.rs
+pub const API_TOKEN: &str = "api-t0ken";
+
+#[cfg(unix)]
+#[allow(dead_code)] // used by deploy*.rs
+/// `(status, body)` of an authenticated `GET` on the control API.
+pub fn api_get(api: &Api, path: &str) -> (u16, String) {
+    let res = http(
+        &api.addr,
+        &format!(
+            "GET {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {API_TOKEN}\r\n\
+             Connection: close\r\n\r\n",
+            api.addr
+        ),
+    );
+    let (head, body) = res.split_once("\r\n\r\n").unwrap();
+    assert!(
+        !res.contains(SERVE_TOKEN),
+        "token in the response of {path}"
+    );
+    (
+        head.split(' ').nth(1).unwrap().parse().unwrap(),
+        body.to_owned(),
+    )
+}
+
+#[cfg(unix)]
+#[allow(dead_code)] // used by deploy*.rs
+/// The API with the server token secret set to `serve_token`, or not set at all.
+pub fn control_api(wd: &WorkDir, serve_token: Option<&str>) -> Api {
+    let mut env = vec![("MALLOPS_SECRET_API_TOKEN", API_TOKEN)];
+    if let Some(t) = serve_token {
+        env.push(("MALLOPS_SECRET_SERVE_TOKEN", t));
+    }
+    spawn_api(wd, &["--token-secret", "API_TOKEN"], &env)
+}
+
+#[cfg(unix)]
+#[allow(dead_code)] // used by deploy*.rs
+/// Kills the API and checks that it never printed the server token.
+pub fn finish(mut api: Api) {
+    use std::io::Read as _;
+
+    let _ = api.child.kill();
+    let mut text = String::new();
+    api.out.read_to_string(&mut text).unwrap();
+    let mut err = api.child.stderr.take().unwrap();
+    err.read_to_string(&mut text).unwrap();
+    assert!(!text.contains(SERVE_TOKEN), "token in the API output");
+}
+
+#[cfg(unix)]
+#[allow(dead_code)] // used by deploy*.rs
+pub fn assert_error(api: &Api, name: &str, status: u16, code: &str) {
+    let (st, body) = api_get(api, &format!("/v1/deployments/{name}/metrics"));
+    let v: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (status, Some(code)),
+        "{name}: {body}"
+    );
+}

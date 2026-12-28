@@ -12,8 +12,8 @@
 - **Endpoint.** `GET /v1/deployments/{name}/metrics`, read-only, returns the metrics and the input drift of a recorded deployment as typed JSON.
 - **One exception to D5.** When the record has `auth_token_secret`, the API resolves that secret (`MALLOPS_SECRET_<NAME>` in its own environment) and sends it to that server only. The value is never in a response, an error or a log. No other secret is resolved.
 - **Address.** It comes from the deployment record, never from the client. It is resolved once and used for every request.
-- **Identity, right before the request.** Local: the recorded pid is alive and `/health` reports that pid and package. Docker: the container carries our label and runs, and `/health` reports the package, or none yet. If this fails, no token is sent.
-- **Untrusted answers.** Bodies are limited to 1 MiB and parsed into fixed types; errors never quote them. A refused token is `409 token_rejected`, never `401`, which means the token of the API.
+- **Identity, right before the request.** Local: the recorded pid is alive and `/health` reports that pid, and the package or none yet. Docker: the container carries our label and runs, and `/health` reports the package, or none yet. If this fails, no token is sent.
+- **Untrusted answers.** An answer, headers included, is limited to 1 MiB and parsed into fixed types; errors never quote them. A refused token is `409 token_rejected`, never `401`, which means the token of the API.
 - **No gRPC.** A gRPC server exposes its metrics on a separate HTTP port (`--metrics-port`), which the deploy blocks do not open. Those deployments answer `409 metrics_unavailable`.
 
 ## Residual risk

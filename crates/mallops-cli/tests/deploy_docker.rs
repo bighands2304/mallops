@@ -11,8 +11,8 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use common::{
-    WorkDir, csv, deploy_pipeline, deploy_record as record, free_port, http, run_cli, stderr,
-    stdout,
+    BIN, SERVE_TOKEN, WorkDir, api_get, assert_error, control_api, csv, deploy_pipeline,
+    deploy_record as record, finish, free_port, http, run_cli, stderr, stdout,
 };
 
 /// Image of the host distro (`<ID>:<VERSION_ID>` from `/etc/os-release`): the test binary is
@@ -199,4 +199,46 @@ fn deploy_docker_grpc_run_list_stop() {
     let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     assert!(container_id(&name).is_none());
+}
+
+/// The control API reads a container's metrics with the deployment's token, and no longer once
+/// the container is stopped.
+#[test]
+fn deploy_docker_metrics_through_the_api() {
+    if !docker_ok() {
+        eprintln!("skipped: docker is not available");
+        return;
+    }
+    let image = std::env::var("MALLOPS_TEST_DOCKER_IMAGE").unwrap_or_else(|_| host_image());
+    let port = free_port();
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    let yaml = pipeline(port, &image).replace(
+        "with: { name: t,",
+        "with: { name: t, auth_token_secret: SERVE_TOKEN,",
+    );
+    assert!(yaml.contains("SERVE_TOKEN"));
+    wd.write("mallops.yaml", &yaml);
+    let cleanup = Cleanup(&wd, Default::default());
+    let out = Command::new(BIN)
+        .current_dir(wd.path())
+        .arg("run")
+        .env("MALLOPS_SECRET_SERVE_TOKEN", SERVE_TOKEN)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rec = record(&wd);
+    let name = rec["container"].as_str().unwrap().to_owned();
+    cleanup.1.borrow_mut().push(name.clone());
+
+    let api = control_api(&wd, Some(SERVE_TOKEN));
+    let (st, body) = api_get(&api, "/v1/deployments/t/metrics");
+    assert_eq!(st, 200, "{body}");
+    let m: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(m["package"]["id"], rec["package"]);
+
+    let out = docker(&["stop", &name]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_error(&api, "t", 409, "not_running");
+    finish(api);
 }

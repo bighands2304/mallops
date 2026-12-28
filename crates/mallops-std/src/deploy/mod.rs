@@ -466,7 +466,10 @@ pub(crate) async fn http_get(
         return Err(fail(&"response too large"));
     }
     let text = String::from_utf8_lossy(&raw);
-    let (head, body) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+    // No blank line: cut off before the end of the head, not an answer.
+    let (head, body) = text
+        .split_once("\r\n\r\n")
+        .ok_or_else(|| fail(&"malformed response"))?;
     let status = head
         .split_whitespace()
         .nth(1)
@@ -773,6 +776,16 @@ mod tests {
                 .unwrap();
         });
         assert_eq!(health(&addr).await.unwrap()["pid"], 123);
+
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        tokio::spawn(async move {
+            let (mut s, _) = l.accept().await.unwrap();
+            let mut buf = [0u8; 256];
+            let _ = s.read(&mut buf).await;
+            s.write_all(b"HTTP/1.0 404 Not Found").await.unwrap();
+        });
+        assert!(http_get(&addr, "/", None, PROBE_LIMIT).await.is_err());
 
         let dir = tempfile::tempdir().unwrap();
         assert!(matches!(

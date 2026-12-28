@@ -213,20 +213,20 @@ pub async fn metrics(
         None => None,
     };
 
-    let monitor = tokio::spawn(fetch(addr, "/monitor", token.clone()));
-    let (status, text) = fetch(addr, "/metrics", token)
+    let addr = addr.to_string();
+    let token = token.as_ref().map(Secret::expose);
+    let no_answer = |_| MetricsError::BadResponse { status: None };
+    let (status, text) = http_get(&addr, "/metrics", token, LIMIT)
         .await
-        .map_err(|_| MetricsError::BadResponse { status: None })?;
+        .map_err(no_answer)?;
     let scrape = match status {
         200 => parse(&text)?,
         404 => return Err(MetricsError::MetricsUnavailable),
         other => return Err(refused(other)),
     };
-    let (status, body) = monitor
+    let (status, body) = http_get(&addr, "/monitor", token, LIMIT)
         .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or(MetricsError::BadResponse { status: None })?;
+        .map_err(no_answer)?;
     let drift = match status {
         200 => Some(
             serde_json::from_str(&body).map_err(|_| MetricsError::BadResponse { status: None })?,
@@ -237,12 +237,8 @@ pub async fn metrics(
     };
     Ok(DeploymentMetrics {
         name: record.name,
-        package: scrape.package,
-        requests: scrape.requests,
-        duration_seconds: scrape.duration_seconds,
-        in_flight: scrape.in_flight,
-        swaps: scrape.swaps,
         drift,
+        ..scrape
     })
 }
 
@@ -254,15 +250,6 @@ fn refused(status: u16) -> MetricsError {
             status: Some(status),
         }
     }
-}
-
-async fn fetch(
-    addr: SocketAddr,
-    path: &'static str,
-    token: Option<Secret>,
-) -> Result<(u16, String), Error> {
-    let token = token.as_ref().map(Secret::expose);
-    http_get(&addr.to_string(), path, token, LIMIT).await
 }
 
 /// The token named `name`: set, not blank, and safe to put in a header (printable ASCII).
@@ -282,6 +269,11 @@ async fn confirmed_addr(record: &Record, state_dir: &Path) -> Option<SocketAddr>
     let addr = addr_of(record).ok()?;
     for a in tokio::net::lookup_host(addr).await.ok()? {
         let text = a.to_string();
+        // Windows with `deploy-local` only: neither arm below exists.
+        #[cfg_attr(
+            not(any(unix, feature = "deploy-docker")),
+            allow(clippy::match_single_binding)
+        )]
         let ours = match record.target.as_str() {
             #[cfg(all(unix, feature = "deploy-local"))]
             "local" => super::local::confirmed(record, &text).await,
@@ -299,23 +291,14 @@ async fn confirmed_addr(record: &Record, state_dir: &Path) -> Option<SocketAddr>
     None
 }
 
-/// The parts of [`DeploymentMetrics`] that come from `/metrics`.
-#[derive(Debug)]
-pub(crate) struct Scrape {
-    pub(crate) package: Option<ServedPackage>,
-    pub(crate) requests: Vec<RequestCount>,
-    pub(crate) duration_seconds: DurationHistogram,
-    pub(crate) in_flight: u64,
-    pub(crate) swaps: SwapCounts,
-}
-
-/// Parses the text of `mallops serve`'s `/metrics`. Unknown metrics and labels are ignored; a
+/// Parses the text of `mallops serve`'s `/metrics` into what it says: `name` is left empty and
+/// `drift` is `None`, for the caller to fill. Unknown metrics and labels are ignored; a
 /// malformed line, a non-finite number or a missing series is a [`MetricsError::BadResponse`].
-pub(crate) fn parse(text: &str) -> Result<Scrape, MetricsError> {
+pub(crate) fn parse(text: &str) -> Result<DeploymentMetrics, MetricsError> {
     read(text).ok_or(MetricsError::BadResponse { status: None })
 }
 
-fn read(text: &str) -> Option<Scrape> {
+fn read(text: &str) -> Option<DeploymentMetrics> {
     let finite = |v: &str| v.parse::<f64>().ok().filter(|v| v.is_finite());
     let mut package = None;
     let mut requests = Vec::new();
@@ -358,6 +341,7 @@ fn read(text: &str) -> Option<Scrape> {
             "request_duration_seconds_count" => count = Some(value.parse().ok()?),
             "requests_in_flight" => in_flight = Some(value.parse().ok()?),
             "package_info" => {
+                finite(value)?;
                 package = Some(ServedPackage {
                     id: label("package")?,
                     flavor: label("flavor")?,
@@ -366,7 +350,9 @@ fn read(text: &str) -> Option<Scrape> {
             "swaps_total" => match label("result")?.as_str() {
                 "ok" => ok = Some(value.parse().ok()?),
                 "error" => error = Some(value.parse().ok()?),
-                _ => {}
+                _ => {
+                    finite(value)?;
+                }
             },
             _ => {
                 finite(value)?;
@@ -378,7 +364,9 @@ fn read(text: &str) -> Option<Scrape> {
     }
     requests.sort_by(|a, b| (&a.route, &a.status).cmp(&(&b.route, &b.status)));
     buckets.sort_by(|a, b| a.le.total_cmp(&b.le));
-    Some(Scrape {
+    Some(DeploymentMetrics {
+        name: String::new(),
+        drift: None,
         package,
         requests,
         duration_seconds: DurationHistogram {
@@ -417,7 +405,9 @@ fn sample(line: &str) -> Option<(&str, Vec<(&str, String)>, &str)> {
             };
             labels.push((key, value));
             inner = &quoted[close + 1..];
-            inner = inner.strip_prefix(',').unwrap_or(inner);
+            if !inner.starts_with('}') {
+                inner = inner.strip_prefix(',')?;
+            }
         }
         rest = &inner[1..];
     }
@@ -457,6 +447,9 @@ mod tests {
             TEXT.replace("mallops_serve_requests_in_flight 0\n", ""),
             TEXT.replace("status=\"200\"} 2", "status=\"200"),
             format!("{TEXT}other{{a=\"b\"}} inf\n"),
+            TEXT.replace("flavor=\"a\\\"b\"} 1", "flavor=\"f\"} NaN"),
+            format!("{TEXT}mallops_serve_swaps_total{{result=\"new\"}} x\n"),
+            TEXT.replace("\",status=", "\"status="),
         ] {
             assert!(parse(&bad).is_err(), "{bad}");
         }
@@ -507,16 +500,30 @@ mod tests {
             }
         }
 
-        /// Runs [`metrics`] against a fake server; returns the result and the requests received.
+        /// [`ask_as`] a record of this process, with the secret `TOK` set to `secret` or unset.
         async fn ask(
             a: Answers,
             secret: Option<&str>,
+        ) -> (Result<DeploymentMetrics, MetricsError>, Vec<String>) {
+            let secrets = match secret {
+                Some(v) => MemorySecretProvider::default().with_secret("TOK", v),
+                None => MemorySecretProvider::default(),
+            };
+            ask_as(std::process::id(), a, &secrets).await
+        }
+
+        /// Runs [`metrics`] against a fake server, on a record of `pid`; returns the result and
+        /// the requests received.
+        async fn ask_as(
+            pid: u32,
+            a: Answers,
+            secrets: &dyn SecretProvider,
         ) -> (Result<DeploymentMetrics, MetricsError>, Vec<String>) {
             let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = l.local_addr().unwrap();
             let seen = Arc::new(Mutex::new(Vec::new()));
             let log = Arc::clone(&seen);
-            tokio::spawn(async move {
+            let server = tokio::spawn(async move {
                 loop {
                     let (mut s, _) = l.accept().await.unwrap();
                     let mut request = Vec::new();
@@ -541,15 +548,12 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let record = serde_json::json!({
                 "target": "local", "name": "a", "package": "P",
-                "endpoint": format!("http://{addr}"), "pid": std::process::id(),
+                "endpoint": format!("http://{addr}"), "pid": pid,
                 "auth_token_secret": "TOK"
             });
             std::fs::write(dir.path().join("a.json"), record.to_string()).unwrap();
-            let secrets = match secret {
-                Some(v) => MemorySecretProvider::default().with_secret("TOK", v),
-                None => MemorySecretProvider::default(),
-            };
-            let result = metrics(dir.path(), "a", &secrets).await;
+            let result = metrics(dir.path(), "a", secrets).await;
+            server.abort();
             if let Err(e) = &result {
                 let text = format!("{e} {e:?}");
                 assert!(!text.contains(TOKEN), "{text}");
@@ -635,6 +639,38 @@ mod tests {
                 assert!(matches!(result, Err(MetricsError::NotRunning)));
                 assert!(!seen.is_empty() && !sent_token(&seen), "{seen:?}");
             }
+        }
+
+        /// Counts the secrets asked for, and has none.
+        #[derive(Default)]
+        struct Asked(std::sync::atomic::AtomicUsize);
+
+        impl SecretProvider for Asked {
+            fn get(&self, name: &str) -> Result<Secret, Error> {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                Err(Error::Secret(name.into()))
+            }
+        }
+
+        /// The recorded process is gone, and what took its port repeats its `/health`: nothing
+        /// is sent, and the secret is not even looked up.
+        #[tokio::test]
+        async fn a_dead_pid_is_not_running_and_no_secret_is_read() {
+            let mut child = std::process::Command::new("true").spawn().unwrap();
+            let pid = child.id();
+            child.wait().unwrap();
+            let a = Answers {
+                health: format!("{{\"pid\":{pid},\"package\":\"P\"}}"),
+                ..answers()
+            };
+            let asked = Asked::default();
+            let (result, seen) = ask_as(pid, a, &asked).await;
+            assert!(
+                matches!(result, Err(MetricsError::NotRunning)),
+                "{result:?}"
+            );
+            assert!(!seen.is_empty() && !sent_token(&seen), "{seen:?}");
+            assert_eq!(asked.0.into_inner(), 0);
         }
 
         #[tokio::test]

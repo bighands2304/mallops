@@ -889,6 +889,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#deployment-metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deployment metrics
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#get-v1schemaapi" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1896,6 +1907,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#deployment-metrics" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Deployment metrics
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#get-v1schemaapi" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2024,7 +2046,7 @@ the command is in <a href="../cli/#mallops-api"><code>mallops commands</code></a
 
 curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/runs<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Authorization: Bearer 3f9a0c4e8b1d27f65a0e9c3b7d4f1a28'</span>
 </code></pre></div>
-<p>One process serves one pipeline file. Responses are the same documents as the matching <code>--json</code> CLI commands.</p>
+<p>One process serves one pipeline file. Responses are the same documents as the matching <code>--json</code> CLI commands, where there is one.</p>
 <h2 id="options">Options<a class="headerlink" href="#options" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2079,7 +2101,8 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <li><strong>Host check:</strong> the <code>Host</code> header must be <code>localhost</code>, a loopback address or the bound host (against DNS
   rebinding); otherwise <code>400 host_not_allowed</code>.</li>
 <li><strong>CORS</strong> is off unless <code>--cors-origin</code> is given. There is no TLS: put a reverse proxy in front of a non-loopback bind.</li>
-<li>Request bodies are limited to 1 MiB. Secrets are never resolved: <code>${secret:…}</code> stays literal in responses.</li>
+<li>Request bodies are limited to 1 MiB. Secrets are never in a response: <code>${secret:…}</code> stays literal. The one secret the API
+  reads besides its own token is the token of a deployment, to ask it for its <a href="#deployment-metrics">metrics</a>.</li>
 </ul>
 <h2 id="endpoints">Endpoints<a class="headerlink" href="#endpoints" title="Permanent link">&para;</a></h2>
 <p>All <code>GET</code> unless noted (writes below), JSON in and out, under <code>/v1</code>.</p>
@@ -2152,6 +2175,10 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 <td>deployment records</td>
 </tr>
 <tr>
+<td><code>/v1/deployments/{name}/metrics</code></td>
+<td>requests, latency and input drift of one deployment (<a href="#deployment-metrics">Deployment metrics</a>)</td>
+</tr>
+<tr>
 <td><code>/v1/secrets</code></td>
 <td>the secrets the pipeline refers to: name, <code>set</code>, where used (never a value)</td>
 </tr>
@@ -2165,6 +2192,35 @@ reference is a <code>${secret:NAME}</code> in any string of <code>blocks.*.with<
 when <code>MALLOPS_SECRET_&lt;NAME&gt;</code> exists and is not empty. The response never has a value, a length or a hash.</p>
 <div class="highlight"><pre><span></span><code><span class="p">[{</span><span class="w"> </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"TOK"</span><span class="p">,</span><span class="w"> </span><span class="nt">"set"</span><span class="p">:</span><span class="w"> </span><span class="kc">true</span><span class="p">,</span><span class="w"> </span><span class="nt">"used_by"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"blocks.train.with.token"</span><span class="p">,</span><span class="w"> </span><span class="s2">"lineage.1.with.api_key_secret"</span><span class="p">]</span><span class="w"> </span><span class="p">}]</span>
 </code></pre></div>
+<h3 id="deployment-metrics">Deployment metrics<a class="headerlink" href="#deployment-metrics" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-s<span class="w"> </span>localhost:7700/v1/deployments/churn/metrics<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"package"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"smartcore-logistic"</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"requests"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"route"</span><span class="p">:</span><span class="w"> </span><span class="s2">"/predict"</span><span class="p">,</span><span class="w"> </span><span class="nt">"status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"200"</span><span class="p">,</span><span class="w"> </span><span class="nt">"count"</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="w"> </span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"duration_seconds"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"count"</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="p">,</span><span class="w"> </span><span class="nt">"sum"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.034</span><span class="p">,</span><span class="w"> </span><span class="nt">"buckets"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="w"> </span><span class="nt">"le"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.001</span><span class="p">,</span><span class="w"> </span><span class="nt">"count"</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="w"> </span><span class="p">},</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"le"</span><span class="p">:</span><span class="w"> </span><span class="mf">10.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"count"</span><span class="p">:</span><span class="w"> </span><span class="mi">12</span><span class="w"> </span><span class="p">}]</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"in_flight"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"swaps"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"ok"</span><span class="p">:</span><span class="w"> </span><span class="mi">1</span><span class="p">,</span><span class="w"> </span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="w"> </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"drift"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"package"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span><span class="w"> </span><span class="nt">"window"</span><span class="p">:</span><span class="w"> </span><span class="mi">100</span><span class="p">,</span><span class="w"> </span><span class="nt">"rows"</span><span class="p">:</span><span class="w"> </span><span class="mi">37</span><span class="p">,</span>
+<span class="w">    </span><span class="nt">"columns"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"age"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"out"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.02</span><span class="p">,</span><span class="w"> </span><span class="nt">"missing"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"consecutive"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"drifting"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<ul>
+<li>The counters start when the server starts. <code>buckets</code> are cumulative (only two are shown); above the last one the value
+  is <code>count</code>.</li>
+<li><code>package</code> is <code>null</code> while the server loads it.</li>
+<li><code>drift</code> is the document of <a href="../serve/#input-drift"><code>GET /monitor</code></a>: <code>null</code> when the package has no input profile or is
+  not loaded yet.</li>
+</ul>
+<p>The API asks the server at the recorded address, after checking that it is the recorded one. If the deployment has
+<code>auth_token_secret</code>, set the same <code>MALLOPS_SECRET_&lt;NAME&gt;</code> in the environment of <code>mallops api</code>: it is sent to that server
+only (<a href="../../adr/0021-deployment-metrics-in-the-api/">ADR-0021</a>).</p>
+<p>Only deployments made by the <a href="../deploy/">deploy blocks</a> over HTTP: not servers started by hand, and not MQTT. A gRPC
+deployment, or a server older than 0.3, answers <code>409 metrics_unavailable</code>.</p>
 <h3 id="get-v1schemaapi"><code>GET /v1/schema/api</code><a class="headerlink" href="#get-v1schemaapi" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"version"</span><span class="p">:</span><span class="w"> </span><span class="s2">"v1"</span><span class="p">,</span>
@@ -2390,7 +2446,7 @@ same run manager, pipeline lock and coalescing as <code>schedule</code> and <cod
 </tr>
 <tr>
 <td><code>409</code></td>
-<td><code>run_active</code>, <code>run_not_active</code>, <code>pipeline_changed</code>, <code>version_exists</code> (another register took the number: retry)</td>
+<td><code>run_active</code>, <code>run_not_active</code>, <code>pipeline_changed</code>, <code>version_exists</code> (another register took the number: retry), and for <a href="#deployment-metrics">deployment metrics</a>: <code>not_running</code> (stopped, or not confirmed to be the recorded server), <code>metrics_unavailable</code>, <code>secret_missing</code>, <code>token_rejected</code> (the server refused the token)</td>
 </tr>
 <tr>
 <td><code>413</code></td>
@@ -2403,6 +2459,10 @@ same run manager, pipeline lock and coalescing as <code>schedule</code> and <cod
 <tr>
 <td><code>500</code></td>
 <td><code>internal</code></td>
+</tr>
+<tr>
+<td><code>502</code></td>
+<td><code>bad_server_response</code> (the deployed server gave no usable answer)</td>
 </tr>
 <tr>
 <td><code>503</code></td>

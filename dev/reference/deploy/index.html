@@ -1937,7 +1937,7 @@ The block waits until the server is ready, then the run ends and the server keep
 <td><code>auth_token_secret</code></td>
 <td>both</td>
 <td>none</td>
-<td>as <code>mallops serve --auth-token-secret</code>: the token comes from <code>MALLOPS_SECRET_&lt;NAME&gt;</code></td>
+<td>as <code>mallops serve --auth-token-secret</code>: the token comes from <code>MALLOPS_SECRET_&lt;NAME&gt;</code> (set it for <code>mallops api</code> too, to read <a href="../api/#deployment-metrics">metrics</a>)</td>
 </tr>
 <tr>
 <td><code>trust_unsafe_flavors</code></td>
@@ -1982,7 +1982,8 @@ The block waits until the server is ready, then the run ends and the server keep
 <li>Secrets reach the server through the environment: never on the command line or in the record.</li>
 </ul>
 <h2 id="listing-and-stopping">Listing and stopping<a class="headerlink" href="#listing-and-stopping" title="Permanent link">&para;</a></h2>
-<p>See what is deployed, and whether each server is still up, with <a href="../cli/#mallops-deploy-list"><code>mallops deploy list</code></a>.</p>
+<p>See what is deployed, and whether each server is still up, with <a href="../cli/#mallops-deploy-list"><code>mallops deploy list</code></a>.
+The control API also reads the <a href="../api/#deployment-metrics">requests and drift</a> of a deployment <span class="md-badge md-badge--new">New in v0.3.0</span>.</p>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>deploy<span class="w"> </span>stop<span class="w"> </span>churn
 </code></pre></div>
 <p>Stops the server (local: <code>SIGTERM</code>, then <code>SIGKILL</code> after 10 s) or removes the container, and deletes the record.</p>

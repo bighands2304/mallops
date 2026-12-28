@@ -2355,6 +2355,7 @@
 </ul>
 <h3 id="72-http-control-api">7.2 HTTP control API<a class="headerlink" href="#72-http-control-api" title="Permanent link">&para;</a></h3>
 <p><code>mallops api</code> (<a href="../adr/0014-http-control-api/">ADR-0014</a>, <a href="../reference/api/">reference</a>) exposes the control plane (pipeline, blocks, runs, models, deployments, the status of secrets by name) as JSON. It is a separate process from <code>mallops serve</code> and never shares its port, so the exposed data plane gains no control-plane powers. With <code>--allow-write</code> it also edits the pipeline file (atomic replace guarded by <code>If-Match</code> on the file hash), registers and promotes model versions and stops deployments, reusing the code of the CLI commands.</p>
+<p><code>GET /v1/deployments/{name}/metrics</code> is the one endpoint that talks to another server (<a href="../adr/0021-deployment-metrics-in-the-api/">ADR-0021</a>). <code>mallops_std::deploy::metrics</code> takes the address from the deployment record, checks that the server there is the recorded one (local: live pid and <code>/health</code>; Docker: owned running container and <code>/health</code>), then reads <code>/metrics</code> and <code>/monitor</code> with the deployment's own token, if any, and parses them into typed structures. gRPC deployments have no such port.</p>
 <p>Runs started through it are child processes of the same binary, never in-process (D4), one at a time:</p>
 <ul>
 <li>The API generates the run id and starts <code>mallops run --run-id &lt;id&gt; --cancel-on-stdin-close</code> (hidden flags) with piped stdio.</li>
@@ -2368,7 +2369,8 @@
     A --&gt; L[(store, lineage, registry)]
     A --&gt;|stdin EOF = cancel| R[mallops run]
     R --&gt;|stdout, stderr| A
-    R --&gt; L</code></pre>
+    R --&gt; L
+    A --&gt;|metrics, drift| S[mallops serve]</code></pre>
 <h3 id="73-retrain-triggers">7.3 Retrain triggers<a class="headerlink" href="#73-retrain-triggers" title="Permanent link">&para;</a></h3>
 <p>A trigger waits indefinitely, so like <code>serve</code> it is not a DAG node (<a href="../adr/0015-retrain-triggers/">ADR-0015</a>). The core only carries the <code>triggers</code> section of <code>mallops.yaml</code> (<code>schedule</code> strings, <code>alerts</code> flag, <code>new_data</code> flag); the CLI validates them in <code>check_backends</code> and parses the <code>schedule</code> strings (<code>crates/mallops-cli/src/cron.rs</code>); <code>alerts</code> and <code>new_data</code> are plain flags.</p>
 <ul>

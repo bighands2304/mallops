@@ -173,6 +173,30 @@ impl Digest {
     }
 }
 
+/// Computes the [`Digest`] of data given piece by piece: the same as [`Digest::hash`] of the
+/// pieces put together.
+#[derive(Debug, Clone, Default)]
+pub struct Hasher(blake3::Hasher);
+
+impl Hasher {
+    /// A hasher that has seen no data.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds `data` after what was added before.
+    pub fn update(&mut self, data: &[u8]) {
+        self.0.update(data);
+    }
+
+    /// The digest of everything added so far.
+    #[must_use]
+    pub fn finalize(&self) -> Digest {
+        Digest(*self.0.finalize().as_bytes())
+    }
+}
+
 impl fmt::Display for Digest {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt_lowercase_hex(&self.0, f)
@@ -844,6 +868,17 @@ impl Artifact {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hasher_in_pieces_matches_the_one_shot_hash() {
+        let data: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let mut hasher = Hasher::new();
+        assert_eq!(hasher.finalize(), Digest::hash(b""));
+        for piece in data.chunks(1000) {
+            hasher.update(piece);
+        }
+        assert_eq!(hasher.finalize(), Digest::hash(&data));
+    }
     use serde_json::json;
 
     fn parent_a() -> ArtifactId {

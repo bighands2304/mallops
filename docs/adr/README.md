@@ -26,3 +26,4 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0020](0020-package-signing.md) | Package signing | Accepted |
 | [0021](0021-deployment-metrics-in-the-api.md) | Deployment metrics in the control API | Accepted |
 | [0022](0022-project-files-in-the-api.md) | Project files in the control API | Accepted |
+| [0023](0023-large-project-files.md) | Project files of any type and size | Accepted |

@@ -29,8 +29,8 @@ use axum::{Json, Router};
 use mallops_core::config::{LineageConfig, PipelineConfig};
 use mallops_core::models::ModelStage;
 use mallops_core::{
-    Artifact, ArtifactId, ArtifactStore, CancelSource, Digest, EnvSecretProvider, RunId,
-    SecretProvider as _,
+    Artifact, ArtifactId, ArtifactStore, CancelSource, CancelToken, Digest, EnvSecretProvider,
+    RunId, SecretProvider as _,
 };
 use mallops_std::deploy::{DeploymentMetrics, MetricsError};
 use serde_json::{Value, json};
@@ -112,6 +112,8 @@ struct Api {
     files: bool,
     /// Serializes `PUT /v1/pipeline` and the writes of the project files.
     write_lock: Arc<tokio::sync::Mutex<()>>,
+    /// Cancelled when the server is told to stop: an upload in progress ends at once.
+    stopping: CancelToken,
     /// The runs started by this process.
     runs: runs::Runs,
     /// Alert signals to the scheduler: `None` without `--triggers`.
@@ -261,6 +263,8 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             println!("token: {t}");
         }
         let (signals, mut scheduler_signals) = tokio::sync::watch::channel(());
+        let stop = CancelSource::new();
+        let stopping = stop.token();
         let state = Arc::new(Api {
             file: file.to_owned(),
             token,
@@ -271,22 +275,21 @@ pub(crate) fn api(file: &Path, args: &Args) -> anyhow::Result<()> {
             allow_write: args.allow_write,
             files: args.files,
             write_lock: Arc::default(),
+            stopping: stopping.clone(),
             runs: runs::Runs::default(),
             signals: args.triggers.then_some(signals),
         });
-        let stop = CancelSource::new();
-        let token = stop.token();
         tokio::spawn(async move {
             shutdown.await;
             stop.cancel();
         });
-        let stopping = token.clone();
+        let stopped = stopping.clone();
         let server = axum::serve(listener, router(Arc::clone(&state)))
-            .with_graceful_shutdown(async move { stopping.cancelled().await });
+            .with_graceful_shutdown(async move { stopped.cancelled().await });
         // Graceful shutdown waits for the open event streams, which end with their run; a client
         // that stopped reading must not keep the process alive.
         let run_over = async {
-            token.cancelled().await;
+            stopping.cancelled().await;
             state.runs.shutdown().await;
             tokio::time::sleep(SHUTDOWN_GRACE).await;
         };
@@ -738,43 +741,69 @@ async fn pipeline_put(
     .await?
 }
 
-/// Creates or replaces `file` with `bytes` through a synced temporary file in the same directory
-/// and a rename, keeping the permissions of a replaced file on Unix; the temporary file never
-/// outlives an error.
-fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    // Hidden, so never served, and random: an orphan of a crash blocks no later write.
-    let mut random = [0u8; 16];
-    getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
-    let tmp = file.with_file_name(format!(".mallops-{:032x}.tmp", u128::from_ne_bytes(random)));
-    // `create_new`: never follows or truncates what is already there, nor removes it on error.
-    let mut f = std::fs::File::create_new(&tmp)?;
-    let res = (|| {
-        // Unix only: on Windows a read-only temporary file could not be removed.
-        #[cfg(unix)]
-        match std::fs::metadata(file) {
-            Ok(meta) => f.set_permissions(meta.permissions())?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e),
-        }
-        f.write_all(bytes)?;
-        f.sync_all()?;
-        drop(f); // Windows cannot rename an open file
-        std::fs::rename(&tmp, file)?;
+/// A hidden, random temporary file, removed on drop unless [`persist`](Self::persist) renamed it.
+struct TempFile {
+    // Before `path`: closed before the removal (Windows).
+    file: std::fs::File,
+    path: TempPath,
+}
+
+/// Removes the path when dropped.
+struct TempPath(PathBuf);
+
+impl Drop for TempPath {
+    fn drop(&mut self) {
+        // Already gone once renamed.
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+impl TempFile {
+    fn create_in(dir: &Path) -> std::io::Result<Self> {
+        // Hidden, so never served, and random: an orphan of a crash blocks no later write.
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let path = dir.join(format!(".mallops-{:032x}.tmp", u128::from_ne_bytes(random)));
+        // `create_new`: never follows or truncates what is already there, nor removes it on error.
+        let file = std::fs::File::create_new(&path)?;
+        Ok(Self {
+            file,
+            path: TempPath(path),
+        })
+    }
+
+    /// Syncs the file and renames it to `to`, on the same file system.
+    fn persist(self, to: &Path) -> std::io::Result<()> {
+        let Self { file, path } = self;
+        file.sync_all()?;
+        drop(file); // Windows cannot rename an open file
+        std::fs::rename(&path.0, to)?;
         // Persist the rename, like `LocalStore`.
         #[cfg(unix)]
         std::fs::File::open(
-            file.parent()
+            to.parent()
                 .filter(|p| !p.as_os_str().is_empty())
                 .unwrap_or(Path::new(".")),
         )
         .and_then(|d| d.sync_all())?;
         Ok(())
-    })();
-    if res.is_err() {
-        let _ = std::fs::remove_file(&tmp);
     }
-    res
+}
+
+/// Creates or replaces `file` with `bytes` through a [`TempFile`] in the same directory, keeping
+/// the permissions of a replaced file on Unix.
+fn write_atomic(file: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut tmp = TempFile::create_in(file.parent().unwrap_or(Path::new("")))?;
+    // Unix only: on Windows a read-only temporary file could not be removed.
+    #[cfg(unix)]
+    match std::fs::metadata(file) {
+        Ok(meta) => tmp.file.set_permissions(meta.permissions())?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e),
+    }
+    tmp.file.write_all(bytes)?;
+    tmp.persist(file)
 }
 
 /// `POST /v1/pipeline/validate`: validates the JSON or YAML body like `mallops validate`,
@@ -1509,16 +1538,28 @@ async fn auth(State(api): State<Arc<Api>>, req: Request, next: Next) -> Response
     next.run(req).await
 }
 
-/// `413` on a declared `Content-Length` over [`MAX_BODY`], also on routes that never read the
-/// body; the plain-text `413` of [`DefaultBodyLimit`] becomes an [`ApiError`], one that is already
-/// JSON (`file_too_large`) passes.
-async fn body_limit(req: Request, next: Next) -> Response {
-    let too_big = req
-        .headers()
+/// Whether the declared `Content-Length` is over [`MAX_BODY`].
+fn declares_too_much(headers: &HeaderMap) -> bool {
+    headers
         .get(header::CONTENT_LENGTH)
         .and_then(|v| v.to_str().ok()?.parse::<u64>().ok())
-        .is_some_and(|n| n > MAX_BODY as u64);
-    let resp = if too_big {
+        .is_some_and(|n| n > MAX_BODY as u64)
+}
+
+/// `413 payload_too_large`.
+fn payload_too_large() -> ApiError {
+    let msg = format!("request body larger than {MAX_BODY} bytes");
+    ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", msg)
+}
+
+/// `413` on a declared `Content-Length` over [`MAX_BODY`], also on routes that never read the
+/// body, except on `PUT /v1/files/content`, which checks its own ([`files::write`]); the plain-text `413` of [`DefaultBodyLimit`] becomes an [`ApiError`], one that is already
+/// JSON (`file_too_large`) passes.
+async fn body_limit(req: Request, next: Next) -> Response {
+    if req.method() == Method::PUT && req.uri().path() == "/v1/files/content" {
+        return next.run(req).await;
+    }
+    let resp = if declares_too_much(req.headers()) {
         None
     } else {
         Some(next.run(req).await)
@@ -1532,10 +1573,7 @@ async fn body_limit(req: Request, next: Next) -> Response {
         {
             r
         }
-        _ => {
-            let msg = format!("request body larger than {MAX_BODY} bytes");
-            ApiError::new(StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large", msg).into_response()
-        }
+        _ => payload_too_large().into_response(),
     }
 }
 

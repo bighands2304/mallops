@@ -14,7 +14,9 @@ mod registry;
 mod runtime;
 pub mod store;
 
-pub use artifact::{Artifact, ArtifactId, ArtifactKind, Digest, Manifest, PayloadFile, RelPath};
+pub use artifact::{
+    Artifact, ArtifactId, ArtifactKind, Digest, Hasher, Manifest, PayloadFile, RelPath,
+};
 pub use block::{
     Block, BlockOutcome, BlockSpec, CachePolicy, DraftPayload, Inputs, OutputDraft, OutputDrafts,
     Port, ResolvedPorts, Stage,

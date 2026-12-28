@@ -257,14 +257,14 @@ also cancel the run it started, if one is active.
   (repeatable; `*`, `null` and a trailing `/` are refused). Preflight requests from an allowed origin get `204`
   without the token.
 - **`--files`** enables [`/v1/files` and `/v1/files/content`](api.md#project-files), which list and read the text files
-  of the project; without it they answer `403` (`files_disabled`). With `--allow-write` they also create, replace and
-  delete files, so the token gives code execution. <!-- md:since 0.3.0 -->
+  of the project; without it they answer `403` (`files_disabled`). With `--allow-write` they also create (any type and size),
+  replace and delete files, so the token gives code execution. <!-- md:since 0.3.0 -->
 - **`--triggers`** starts the runs of `triggers`: [`schedule`](api.md#scheduled-runs), [`alerts`](api.md#alerts)
   received on `POST /v1/triggers/alert`, and [`new_data`](api.md#new-data) <!-- md:since 0.3.0 -->.
 - **`--static-dir DIR`** serves the files of `DIR` at `/` from the same origin, so a browser client needs no CORS.
   `GET`/`HEAD` outside `/v1` need no token (the client asks the user for it); a missing file or a directory gets
   `index.html`, and a path that leaves `DIR` (`..`, a symlink out) gets `404`. `/v1` keeps every rule above.
-- Request bodies over 1 MiB get `413`. Errors are JSON: `{"error": {"code", "message", "details"}}`.
+- Request bodies over 1 MiB get `413`, except when creating a project file. Errors are JSON: `{"error": {"code", "message", "details"}}`.
 
 ## `mallops graph`
 

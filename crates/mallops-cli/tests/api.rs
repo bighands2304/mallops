@@ -294,6 +294,9 @@ impl Api {
         req.extend_from_slice(body);
         let mut s = std::net::TcpStream::connect(&self.addr).unwrap();
         s.write_all(&req).unwrap();
+        // A write that waits for something fails instead of hanging the test.
+        s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+            .unwrap();
         let mut res = Vec::new();
         s.read_to_end(&mut res).unwrap();
         let res = String::from_utf8(res).unwrap();
@@ -1664,29 +1667,9 @@ fn project_files_are_created_replaced_and_deleted() {
     }
     let got = change(&api, "PUT", "a", &if_match("x"), b"x");
     expect(got, 409, "not_a_file", "a");
-    expect(
-        change(&api, "PUT", "bin", CREATE, &[0xff]),
-        415,
-        "not_text",
-        "bin",
-    );
+    let max = vec![b'a'; 1 << 20];
+    expect(change(&api, "PUT", "max", CREATE, &max), 201, "", "max");
     let big = vec![b'a'; (1 << 20) + 1];
-    // Refused on the declared length: the body is not sent.
-    let headers = format!(
-        "Authorization: Bearer {TOKEN}\r\n{CREATE}Content-Length: {}\r\n",
-        big.len()
-    );
-    let res = api.req("PUT", "/v1/files/content?path=big", &headers);
-    assert_eq!(
-        (status(&res), error_code(&res).as_str()),
-        ("413", "payload_too_large")
-    );
-    expect(
-        change(&api, "PUT", "max", CREATE, &big[1..]),
-        201,
-        "",
-        "max",
-    );
 
     // What has no hash stays: not text, or too large.
     std::fs::write(wd.path().join("bin"), [0xff]).unwrap();
@@ -1796,5 +1779,276 @@ fn excluded_files_links_and_the_pipeline_are_never_written() {
         "secret"
     );
     assert_eq!(tree(outside.path()), ["secret.txt"]);
+    api.stop();
+}
+
+/// A `PUT` of the content of `path` of which only the head is sent: the open connection.
+fn open_put(api: &Api, path: &str, headers: &str) -> std::net::TcpStream {
+    use std::io::Write as _;
+
+    let mut s = std::net::TcpStream::connect(&api.addr).unwrap();
+    s.set_read_timeout(Some(std::time::Duration::from_secs(10)))
+        .unwrap();
+    let head = format!(
+        "PUT /v1/files/content?path={path} HTTP/1.1\r\nHost: {}\r\n{headers}\
+         Connection: close\r\n\r\n",
+        api.addr
+    );
+    s.write_all(head.as_bytes()).unwrap();
+    s
+}
+
+/// `open_put` with the token, of a creation of `len` declared bytes.
+fn open_create(api: &Api, path: &str, len: usize) -> std::net::TcpStream {
+    let headers = format!("Authorization: Bearer {TOKEN}\r\n{CREATE}Content-Length: {len}\r\n");
+    open_put(api, path, &headers)
+}
+
+/// `(status, body)` of the answer on `s`.
+fn answer(mut s: std::net::TcpStream) -> (u16, Value) {
+    let mut res = String::new();
+    s.read_to_string(&mut res).unwrap();
+    let (head, body) = res.split_once("\r\n\r\n").unwrap();
+    let st = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (st, serde_json::from_str(body).unwrap())
+}
+
+/// Binary data of 1.5 MiB.
+fn blob() -> Vec<u8> {
+    (0..3u32 << 19).map(|i| (i % 253) as u8 | 0x80).collect()
+}
+
+/// Waits until the server has `len` bytes in a temporary file: nothing is left unread, so its
+/// answer is not lost to a reset.
+fn wait_for_upload(dir: &std::path::Path, len: usize) {
+    let started = common::wait_until(std::time::Duration::from_secs(2), || {
+        tree(dir).iter().any(|p| {
+            p.ends_with(".tmp")
+                && std::fs::metadata(dir.join(p)).is_ok_and(|m| m.len() == len as u64)
+        })
+    });
+    assert!(started, "{:?}", tree(dir));
+}
+
+#[test]
+fn binary_and_large_files_are_created_with_their_bytes_and_hash() {
+    use std::io::Write as _;
+
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let api = spawn_file_writes(&wd);
+    let data = blob();
+    let hash = mallops_core::Digest::hash(&data).to_hex();
+
+    let mut declared = open_create(&api, "a/b/declared.bin", data.len());
+    declared.write_all(&data).unwrap();
+    let headers =
+        format!("Authorization: Bearer {TOKEN}\r\n{CREATE}Transfer-Encoding: chunked\r\n");
+    let mut chunked = open_put(&api, "a/chunked.bin", &headers);
+    for piece in data.chunks(100_000) {
+        write!(chunked, "{:x}\r\n", piece.len()).unwrap();
+        chunked.write_all(piece).unwrap();
+        chunked.write_all(b"\r\n").unwrap();
+    }
+    chunked.write_all(b"0\r\n\r\n").unwrap();
+    for (s, path) in [(declared, "a/b/declared.bin"), (chunked, "a/chunked.bin")] {
+        let (st, v) = answer(s);
+        assert_eq!((st, v["hash"].as_str()), (201, Some(hash.as_str())), "{v}");
+        assert!(
+            std::fs::read(wd.path().join(path)).unwrap() == data,
+            "{path}"
+        );
+    }
+    assert_eq!(
+        tree(wd.path()),
+        [
+            "a",
+            "a/b",
+            "a/b/declared.bin",
+            "a/chunked.bin",
+            "mallops.yaml"
+        ]
+    );
+
+    // Both are deleted whatever their content; `*` never overwrites.
+    std::fs::write(wd.path().join("a/bin"), [0xff]).unwrap();
+    let star = "If-Match: *\r\n";
+    wd.write("a/text", "mine");
+    expect(
+        change(&api, "PUT", "a/text", star, b"x"),
+        409,
+        "file_changed",
+        "text",
+    );
+    assert_eq!(std::fs::read(wd.path().join("a/text")).unwrap(), b"mine");
+    expect(
+        change(&api, "DELETE", "a/b", star, b""),
+        409,
+        "not_a_file",
+        "folder",
+    );
+    for path in ["a/bin", "a/chunked.bin"] {
+        expect(change(&api, "DELETE", path, star, b""), 204, "", path);
+        assert!(!wd.path().join(path).exists(), "{path}");
+    }
+    for (path, st, code) in [
+        ("nope", 404, "file_not_found"),
+        (".env", 404, "file_not_found"),
+        ("mallops.yaml", 409, "use_pipeline_endpoint"),
+    ] {
+        expect(change(&api, "DELETE", path, star, b""), st, code, path);
+    }
+    api.stop();
+}
+
+#[test]
+fn an_upload_cut_or_stopped_half_way_leaves_nothing() {
+    use std::io::Write as _;
+
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let api = spawn_file_writes(&wd);
+    let data = blob();
+
+    let mut cut = open_create(&api, "new/dir/x", data.len());
+    cut.write_all(&data[..data.len() / 2]).unwrap();
+    wait_for_upload(wd.path(), data.len() / 2);
+    drop(cut);
+    let gone = common::wait_until(std::time::Duration::from_secs(2), || {
+        tree(wd.path()) == ["mallops.yaml"]
+    });
+    assert!(gone, "{:?}", tree(wd.path()));
+
+    let mut stopped = open_create(&api, "new/dir/x", data.len());
+    stopped.write_all(&data[..data.len() / 2]).unwrap();
+    wait_for_upload(wd.path(), data.len() / 2);
+    let started = std::time::Instant::now();
+    assert!(api.stop().0);
+    // At once, not after the grace time.
+    assert!(started.elapsed() < std::time::Duration::from_secs(2));
+    let (st, v) = answer(stopped);
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (503, Some("shutting_down"))
+    );
+    assert_eq!(tree(wd.path()), ["mallops.yaml"]);
+}
+
+#[test]
+fn an_upload_blocks_no_other_write_and_overwrites_no_file_created_meanwhile() {
+    use std::io::Write as _;
+
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    let api = spawn_file_writes(&wd);
+    let data = blob();
+    let mut slow = open_create(&api, "x", data.len());
+    slow.write_all(&data[..data.len() / 2]).unwrap();
+    wait_for_upload(wd.path(), data.len() / 2);
+    expect(change(&api, "PUT", "x", CREATE, b"first"), 201, "", "x");
+    slow.write_all(&data[data.len() / 2..]).unwrap();
+    let (st, v) = answer(slow);
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (409, Some("file_exists"))
+    );
+    assert_eq!(std::fs::read(wd.path().join("x")).unwrap(), b"first");
+    assert_eq!(tree(wd.path()), ["mallops.yaml", "x"]);
+    api.stop();
+}
+
+/// The answer comes although not one byte of the declared body was sent.
+#[test]
+fn what_can_be_refused_is_refused_before_the_body() {
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    wd.write("there", "x");
+    let big = 1 << 30;
+    let refused = |api: &Api, path: &str, token: &str, st: u16, code: &str| {
+        let headers = format!("{token}{CREATE}Content-Length: {big}\r\n");
+        let (got, v) = answer(open_put(api, path, &headers));
+        assert_eq!(
+            (got, v["error"]["code"].as_str()),
+            (st, Some(code)),
+            "{path}"
+        );
+    };
+    let token = format!("Authorization: Bearer {TOKEN}\r\n");
+
+    for (spawn, code) in [
+        (
+            spawn_read as fn(&WorkDir, &[(&str, &str)]) -> Api,
+            "files_disabled",
+        ),
+        (|wd, _| spawn_files(wd), "write_disabled"),
+    ] {
+        let api = spawn(&wd, &[]);
+        refused(&api, "y", &token, 403, code);
+        refused(&api, "y", "", 401, "unauthorized");
+        api.stop();
+    }
+    let api = spawn_file_writes(&wd);
+    refused(&api, "y", "", 401, "unauthorized");
+    for (path, st, code) in [
+        ("there", 409, "file_exists"),
+        (".env", 404, "file_not_found"),
+        ("mallops.yaml", 409, "use_pipeline_endpoint"),
+        ("..%2Fx", 400, "invalid_path"),
+    ] {
+        refused(&api, path, &token, st, code);
+    }
+    assert_eq!(tree(wd.path()), ["mallops.yaml", "there"]);
+    api.stop();
+}
+
+#[test]
+fn only_a_creation_is_over_the_body_limit() {
+    use std::io::Write as _;
+
+    let wd = WorkDir::new();
+    wd.write("mallops.yaml", VALID);
+    wd.write("x", "x");
+    let api = spawn_file_writes(&wd);
+    let big = (1 << 20) + 1;
+    let token = format!("Authorization: Bearer {TOKEN}\r\n");
+
+    let declared = format!("Host: {}\r\n{token}Content-Length: {big}\r\n", api.addr);
+    for (method, path, headers) in [
+        ("PUT", "/v1/pipeline", String::new()),
+        ("POST", "/v1/pipeline/validate", String::new()),
+        ("PUT", "/v1/files/content?path=x", if_match("x")),
+        ("PUT", "/v1/files/content?path=y", String::new()),
+        (
+            "PUT",
+            "/v1/files/content?path=y",
+            format!("{CREATE}{}", if_match("x")),
+        ),
+        ("DELETE", "/v1/files/content?path=x", if_match("x")),
+    ] {
+        let res = api.req(method, path, &format!("{declared}{headers}"));
+        assert_eq!(
+            (status(&res), error_code(&res).as_str()),
+            ("413", "payload_too_large"),
+            "{method} {path}"
+        );
+    }
+
+    // Not declared: counted as it arrives (the last chunk is not sent, so nothing is unread).
+    let headers = format!("{token}{}Transfer-Encoding: chunked\r\n", if_match("x"));
+    let mut s = open_put(&api, "x", &headers);
+    write!(s, "{big:x}\r\n").unwrap();
+    s.write_all(&vec![b'a'; big]).unwrap();
+    let (st, v) = answer(s);
+    assert_eq!(
+        (st, v["error"]["code"].as_str()),
+        (413, Some("payload_too_large"))
+    );
+    expect(
+        change(&api, "PUT", "x", &if_match("x"), &[0xff]),
+        415,
+        "not_text",
+        "binary",
+    );
+    assert_eq!(std::fs::read(wd.path().join("x")).unwrap(), b"x");
     api.stop();
 }

@@ -1964,7 +1964,7 @@ gitGraph
 <ul>
 <li><code>main</code> contains only released versions; <code>dev</code> is the default branch.</li>
 <li>Each push on <code>release/*</code> publishes a pre-release <code>vX.Y.Z-beta.N</code>.</li>
-<li>A <code>hotfix/*</code> branch must bump the patch version in <code>Cargo.toml</code> and update <code>CHANGELOG.md</code>.</li>
+<li>A <code>hotfix/*</code> branch must bump the patch version (<code>Cargo.toml</code>, the internal dependency versions in <code>crates/*/Cargo.toml</code>, <code>Cargo.lock</code>, <code>python/pyproject.toml</code> and the <code>mallops-py</code> entry of <code>python/uv.lock</code>) and update <code>CHANGELOG.md</code>.</li>
 </ul>
 <h2 id="commits-and-pr-titles">Commits and PR titles<a class="headerlink" href="#commits-and-pr-titles" title="Permanent link">&para;</a></h2>
 <p>PRs are squash-merged, so the <strong>PR title</strong> becomes the commit and must follow <a href="https://www.conventionalcommits.org">Conventional Commits</a>:
@@ -2059,12 +2059,12 @@ mkdocs<span class="w"> </span>build<span class="w"> </span>--strict<span class="
    before 1.0 a breaking change (<code>!</code>) bumps the minor and everything else the patch; from 1.0 <code>!</code> → major, <code>feat</code> → minor, others → patch.
    Choose <code>patch|minor|major</code> only to override it (e.g. <code>major</code> to go to 1.0.0).</li>
 <li>Test the beta; push fixes to the release branch (each push = new beta, and <code>/beta/</code> is redeployed).</li>
-<li>Merge the PR with <strong>Create a merge commit</strong>. The tag, GitHub Release, binaries, docs (<code>/X.Y/</code> + <code>latest</code>, <code>/beta/</code> removed) and crates.io publish happen automatically.</li>
+<li>Merge the PR with <strong>Create a merge commit</strong>. The tag, GitHub Release, binaries, docs (<code>/X.Y/</code> + <code>latest</code>, <code>/beta/</code> removed), crates.io, and PyPI (<code>mallops-py</code>, same version) publish automatically.</li>
 <li>Merge the auto-opened back-merge PR into <code>dev</code> (merge commit).</li>
 </ol>
 <p>Published releases are immutable (assets cannot be added, replaced or deleted). If a release run fails, use <strong>Re-run failed jobs</strong>:
 <em>Re-run all jobs</em> would stop on the existing tag (tags <code>v*</code> cannot be deleted) or, for a beta, cut the next beta number.</p>
-<p>Required secret: <code>RELEASE_TOKEN</code> (repository secret, fine-grained PAT or GitHub App token with contents + pull-requests write, so bot-created branches/PRs trigger CI); crates.io publishing uses Trusted Publishing (OIDC) from the <code>publish</code> job in the <code>release</code> environment, so no crates.io token is needed.</p>
+<p>Required secret: <code>RELEASE_TOKEN</code> (repository secret, fine-grained PAT or GitHub App token with contents + pull-requests write, so bot-created branches/PRs trigger CI); crates.io and PyPI publishing use Trusted Publishing (OIDC) from the <code>publish</code> and <code>publish-pypi</code> jobs in the <code>release</code> environment, so no crates.io or PyPI token is needed.</p>
 <h2 id="architecture-changes">Architecture changes<a class="headerlink" href="#architecture-changes" title="Permanent link">&para;</a></h2>
 <p>Significant design changes need an ADR in <a href="https://bighands2304.github.io/mallops/latest/adr/">docs/adr/</a> submitted with or before the implementation.</p>
 <h2 id="license">License<a class="headerlink" href="#license" title="Permanent link">&para;</a></h2>

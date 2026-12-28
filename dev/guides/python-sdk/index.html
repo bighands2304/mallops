@@ -1977,17 +1977,19 @@ optional, for the table helpers). It supports Python 3.9 and later.</p>
 <code>protocol_version</code>, and writes <code>outputs.json</code>. You can still write a block by hand, see
 <a href="../write-external-block/">Write an external block</a>.</p>
 <h2 id="install">Install<a class="headerlink" href="#install" title="Permanent link">&para;</a></h2>
-<p>The package is <strong>not published on PyPI yet</strong> (tracked in <a href="https://github.com/bighands2304/mallops/issues/141">#141</a>).
-Use one of:</p>
-<div class="highlight"><pre><span></span><code><span class="c1"># from a checkout of the repository, editable</span>
-pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>python/
-
-<span class="c1"># straight from GitHub</span>
-pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"git+https://github.com/bighands2304/mallops#subdirectory=python"</span>
+<p><span class="md-badge md-badge--changed">Changed in v0.3.0</span></p>
+<div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>mallops-py
 </code></pre></div>
-<p>Or, without installing, point <code>PYTHONPATH</code> at <code>python/src</code> with an <strong>absolute</strong> path. The child
-runs in a temporary working directory with a cleared environment, so a relative path would not
-resolve and the variable must be forwarded with <code>env:</code>:</p>
+<p>The package is called <code>mallops-py</code> on PyPI and imported as <code>mallops</code>.</p>
+<p>The interpreter in <code>command</code> must be the one where <code>mallops-py</code> is installed (for example
+<code>["./.venv/bin/python", "./make.py"]</code> with a virtual environment); see
+<a href="../../reference/external/#containers-and-virtual-environments">Containers and virtual environments</a>.</p>
+<p>From a checkout or for unreleased code:</p>
+<div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span>-e<span class="w"> </span>python/<span class="w">                                                      </span><span class="c1"># editable checkout</span>
+pip<span class="w"> </span>install<span class="w"> </span><span class="s2">"git+https://github.com/bighands2304/mallops#subdirectory=python"</span><span class="w">  </span><span class="c1"># unreleased code</span>
+</code></pre></div>
+<p>Or, without installing, set <code>PYTHONPATH</code> to the <strong>absolute</strong> path of <code>python/src</code> and forward it
+with <code>env:</code> (the child runs in a temporary working directory with a cleared environment):</p>
 <div class="highlight"><pre><span></span><code><span class="nt">with</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"python3"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"./make.py"</span><span class="p p-Indicator">]</span>
 <span class="w">  </span><span class="nt">env</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">PYTHONPATH</span><span class="p p-Indicator">]</span>
@@ -2141,7 +2143,7 @@ exercised by the Rust test matrix: it runs the pipeline, then runs it again and 
 <h2 id="caching">Caching<a class="headerlink" href="#caching" title="Permanent link">&para;</a></h2>
 <p>The block is cacheable only because of <code>watch_files</code>. The cache key hashes those files and
 nothing else of the Python side: <strong>the SDK itself and your installed dependencies are not seen</strong>.
-After upgrading <code>mallops</code>, <code>pyarrow</code> or any other package, either add a lock file to <code>watch_files</code>
+After upgrading <code>mallops-py</code>, <code>pyarrow</code> or any other package, either add a lock file to <code>watch_files</code>
 or change a value in <code>params</code>. See <a href="../../reference/external/#cache">Cache</a>.</p>
 <div class="admonition tip">
 <p class="admonition-title">One file per block</p>

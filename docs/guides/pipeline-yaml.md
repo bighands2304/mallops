@@ -4,7 +4,7 @@ A `mallops.yaml` describes a pipeline: the blocks to run and how they connect, w
 optionally which model to serve and register, and when to run by itself.
 
 ```yaml
-version: 1                      # or 2: see Build and inference
+version: 1                      # always 1
 name: churn                     # pipeline name
 store: { path: .mallops }       # where artifacts go (optional)
 lineage: [{ sink: json }]       # run history (optional)

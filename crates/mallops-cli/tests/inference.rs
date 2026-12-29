@@ -114,8 +114,6 @@ fn package_is_refused_by_the_commands_that_cannot_run_it() {
 }
 
 #[test]
-#[ignore = "bug: both blocks resolve the predictor before `Package::load`, so they say \
-            `no predictor for flavor`"]
 fn package_is_refused_by_the_batch_blocks() {
     let wd = project(PIPELINE);
     ok(&wd, &["run"]);

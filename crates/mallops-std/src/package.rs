@@ -173,12 +173,7 @@ impl Package {
     ) -> Result<Self, Error> {
         let artifact = find(store, id).await?;
         let manifest = artifact.manifest();
-        if manifest.flavor.as_deref() == Some(crate::inference::FLAVOR) {
-            return Err(Error::Config(format!(
-                "package {id} holds the graph of the section `inference`, which this command \
-                 cannot run yet"
-            )));
-        }
+        crate::refuse_graph(&artifact)?;
         let dir = fetch_verified(store, &artifact, dest).await?;
 
         let bytes = std::fs::read(dir.join(DESCRIPTOR))

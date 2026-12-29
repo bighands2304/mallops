@@ -163,6 +163,7 @@ pub(crate) fn resolve_for_block(
     registry: &PredictorRegistry,
     artifact: &Artifact,
 ) -> Result<Arc<dyn Predictor>, Error> {
+    crate::refuse_graph(artifact)?;
     let flavor = artifact.manifest().flavor.as_deref().ok_or_else(|| {
         Error::Runtime(format!(
             "{} artifact has no `flavor`",

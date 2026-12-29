@@ -101,6 +101,19 @@ use mallops_core::{BlockRegistry, Error};
 /// Flavor of a package made from the section `inference` of the pipeline file.
 pub const GRAPH_FLAVOR: &str = "mallops-graph";
 
+/// Refuses a package with [`GRAPH_FLAVOR`], for the readers of the packages of 0.2.
+#[cfg(any(feature = "package", feature = "evaluate"))]
+pub(crate) fn refuse_graph(artifact: &mallops_core::Artifact) -> Result<(), Error> {
+    if artifact.manifest().flavor.as_deref() == Some(GRAPH_FLAVOR) {
+        return Err(Error::Config(format!(
+            "package {} holds the graph of the section `inference`, which this command cannot \
+             run yet",
+            artifact.id()
+        )));
+    }
+    Ok(())
+}
+
 /// Payload file of an input profile artifact (`std/monitor.profile`).
 #[cfg(any(
     feature = "package",

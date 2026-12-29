@@ -26,10 +26,7 @@ pub const TRANSFORM_FILE: &str = "transform.json";
 const VERSION: u32 = 1;
 
 /// Why [`FittedTransform::apply_rows`] refused its rows.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the inference graph executor (#285)")
-)]
+#[cfg(any(test, feature = "package"))]
 #[derive(Debug)]
 pub(crate) struct Refusal {
     /// The refused row; `None` when a step refused the batch as a whole.
@@ -169,10 +166,7 @@ impl FittedTransform {
 
     /// [`Self::apply_json`] on rows that are already JSON objects, with a refusal that keeps the
     /// row index apart from the message.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the inference graph executor (#285)")
-    )]
+    #[cfg(any(test, feature = "package"))]
     pub(crate) fn apply_rows(&self, rows: &[Map<String, Value>]) -> Result<RecordBatch, Refusal> {
         let objs: Vec<_> = rows.iter().collect();
         self.input_batch(&objs)

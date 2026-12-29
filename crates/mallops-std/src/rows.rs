@@ -1,4 +1,4 @@
-//! Arrow `RecordBatch` → JSON feature rows for predictors (shared by `evaluate`, `explain`, `predict.batch`, `predict.forecast` and `serve`).
+//! Arrow `RecordBatch` → JSON feature rows for predictors (shared by `evaluate`, `explain`, `predict.batch`, `predict.forecast`, `serve` and the inference graph).
 
 use arrow_array::temporal_conversions::{as_date, as_datetime};
 use arrow_array::types::{Date32Type, TimestampMillisecondType};
@@ -24,15 +24,6 @@ use crate::preprocess::transform::FittedTransform;
 
 /// A typed view over one Arrow column.
 // ponytail: `ColumnView` of `storage_mqtt.rs` is now the same thing; merge them when either changes.
-#[cfg_attr(
-    not(any(
-        test,
-        feature = "evaluate",
-        feature = "predict-batch",
-        feature = "serve-http"
-    )),
-    expect(dead_code, reason = "used by the inference graph executor (#285)")
-)]
 pub(crate) enum Col<'a> {
     I(&'a Int64Array),
     F(&'a Float64Array),
@@ -139,15 +130,6 @@ pub(crate) fn feature_rows(
 }
 
 /// One JSON object per row of `batch`, keyed by `names`.
-#[cfg_attr(
-    not(any(
-        test,
-        feature = "evaluate",
-        feature = "predict-batch",
-        feature = "serve-http"
-    )),
-    expect(dead_code, reason = "used by the inference graph executor (#285)")
-)]
 pub(crate) fn rows(batch: &RecordBatch, names: &[String]) -> Result<Vec<Value>, Error> {
     let cols = names
         .iter()

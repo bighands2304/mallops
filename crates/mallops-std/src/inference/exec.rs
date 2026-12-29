@@ -1,0 +1,909 @@
+//! The executor of a packaged graph (ADR-0024 D4, D7), for `serve` and batch: the rows of a request
+//! go through the nodes, one after the other, and come out as each sink would get them.
+//!
+//! It has no side effects: nothing is counted, sent or written. What must happen only once the
+//! sinks have accepted the rows comes with the monitoring nodes (#290).
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use mallops_core::{Artifact, CancelToken, Error};
+use serde_json::{Map, Value};
+
+use super::{Carried, DATA, InferencePackage, Step, is_sink, is_source, upstream};
+#[cfg(feature = "preprocess-tabular")]
+use crate::FittedTransform;
+use crate::predictor::{LoadedPredictor, PredictInput, Predictor, PredictorRegistry};
+
+pub(crate) type Row = Map<String, Value>;
+
+/// The rows that leave a node, shared by the branches that read them.
+pub(crate) type Rows = Arc<Vec<Row>>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum FailureKind {
+    /// The request is wrong (400).
+    Refused,
+    /// The node did not do its job (500).
+    Failed,
+    /// The caller cancelled.
+    Stopped,
+}
+
+/// Why [`Graph::process`] gave no rows.
+///
+/// Only the message of [`FailureKind::Refused`] is for the client: it never has a value of the
+/// request. The one of [`FailureKind::Failed`] may quote the stderr of a script: it is only for the
+/// log.
+#[derive(Debug)]
+pub(crate) struct Failure {
+    /// The node that refused or failed; for [`FailureKind::Stopped`], the next one or, after the
+    /// last, the last one.
+    pub(crate) node: String,
+    /// The refused row, if it is a single one.
+    pub(crate) index: Option<usize>,
+    pub(crate) message: String,
+    pub(crate) kind: FailureKind,
+}
+
+impl Failure {
+    fn refused(node: &str, index: Option<usize>, why: &str) -> Self {
+        let row = index.map(|i| format!("row {i} ")).unwrap_or_default();
+        Self {
+            node: node.to_owned(),
+            index,
+            message: format!("{row}refused by `{node}`: {why}"),
+            kind: FailureKind::Refused,
+        }
+    }
+
+    fn failed(node: &str, why: impl std::fmt::Display) -> Self {
+        Self {
+            node: node.to_owned(),
+            index: None,
+            message: format!("node `{node}`: {why}"),
+            kind: FailureKind::Failed,
+        }
+    }
+
+    fn stopped(node: &str) -> Self {
+        Self {
+            node: node.to_owned(),
+            index: None,
+            message: format!("stopped at `{node}`"),
+            kind: FailureKind::Stopped,
+        }
+    }
+}
+
+#[cfg(test)]
+type Fake = dyn Fn(&BTreeMap<&str, Rows>) -> Vec<Value> + Send + Sync;
+
+/// What a node does to the rows.
+enum Work {
+    #[cfg(feature = "preprocess-tabular")]
+    Tabular(Arc<FittedTransform>),
+    Model {
+        /// The columns it reads; all of them if it does not say.
+        columns: Option<Arc<[String]>>,
+        model: Box<dyn LoadedPredictor>,
+    },
+    /// Stands for the nodes with own code (#288, #289).
+    #[cfg(test)]
+    Fake(Box<Fake>),
+}
+
+impl Work {
+    /// The answer of node `id` to the rows of its input ports, not checked yet.
+    async fn run(&self, id: &str, inputs: &BTreeMap<&str, Rows>) -> Result<Vec<Value>, Failure> {
+        match self {
+            #[cfg(feature = "preprocess-tabular")]
+            Self::Tabular(transform) => {
+                let (t, rows) = (Arc::clone(transform), Arc::clone(&inputs[DATA]));
+                blocking(id, move |id| transformed(id, &t, &rows)).await
+            }
+            Self::Model { columns, model } => {
+                let (columns, rows) = (columns.clone(), Arc::clone(&inputs[DATA]));
+                let rows = blocking(id, move |id| pick(id, &rows, columns.as_deref())).await?;
+                let rows = rows.into_iter().map(PredictInput::Json).collect();
+                let out = model.predict_batch(rows).await;
+                let out = out.map_err(|e| Failure::failed(id, e))?.into_iter();
+                Ok(out
+                    .map(|o| match o {
+                        PredictInput::Json(v) => v,
+                        // Not an object either: `objects` fails the node.
+                        PredictInput::Bytes { .. } => Value::Null,
+                    })
+                    .collect())
+            }
+            #[cfg(test)]
+            Self::Fake(f) => Ok(f(inputs)),
+        }
+    }
+}
+
+/// Runs the CPU-bound `f` on a blocking thread, so probes and timeouts keep running.
+async fn blocking(
+    id: &str,
+    f: impl FnOnce(&str) -> Result<Vec<Value>, Failure> + Send + 'static,
+) -> Result<Vec<Value>, Failure> {
+    let node = id.to_owned();
+    tokio::task::spawn_blocking(move || f(&node))
+        .await
+        .unwrap_or_else(|e| Err(Failure::failed(id, e)))
+}
+
+/// The transformed columns of `rows`, without the target.
+#[cfg(feature = "preprocess-tabular")]
+fn transformed(id: &str, t: &FittedTransform, rows: &[Row]) -> Result<Vec<Value>, Failure> {
+    let batch = t
+        .apply_rows(rows)
+        .map_err(|r| Failure::refused(id, r.index, &r.message))?;
+    let schema = batch.schema();
+    let names = schema.fields().iter().map(|f| f.name().clone());
+    let names: Vec<_> = names.filter(|n| n != t.target()).collect();
+    crate::rows::rows(&batch, &names).map_err(|e| Failure::failed(id, e))
+}
+
+/// Only the `columns` of `rows`: a predictor may refuse the others.
+fn pick(id: &str, rows: &[Row], columns: Option<&[String]>) -> Result<Vec<Value>, Failure> {
+    let Some(columns) = columns else {
+        return Ok(rows.iter().cloned().map(Value::Object).collect());
+    };
+    let row = |(i, row): (usize, &Row)| {
+        let cells = columns.iter().map(|c| match row.get(c) {
+            Some(v) => Ok((c.clone(), v.clone())),
+            None => Err(Failure::refused(
+                id,
+                Some(i),
+                &format!("missing column '{c}'"),
+            )),
+        });
+        cells.collect::<Result<_, _>>().map(Value::Object)
+    };
+    rows.iter().enumerate().map(row).collect()
+}
+
+/// The answer of node `id` to `n` rows: one object per row, or a row would be lost.
+fn objects(id: &str, out: Vec<Value>, n: usize) -> Result<Rows, Failure> {
+    if out.len() != n {
+        let why = format!("answered {} rows for {n}", out.len());
+        return Err(Failure::failed(id, why));
+    }
+    let row = |(i, v)| match v {
+        Value::Object(row) => Ok(row),
+        _ => Err(Failure::failed(
+            id,
+            format!("answer {i} is not a JSON object"),
+        )),
+    };
+    let rows = out.into_iter().enumerate().map(row);
+    rows.collect::<Result<_, _>>().map(Arc::new)
+}
+
+struct GraphNode {
+    id: String,
+    /// The node that feeds each input port.
+    inputs: BTreeMap<String, String>,
+    work: Work,
+}
+
+/// A packaged graph, with its models in memory.
+pub(crate) struct Graph {
+    source: String,
+    /// In topological order, without source and sinks.
+    nodes: Vec<GraphNode>,
+    /// The node that feeds each sink.
+    sinks: BTreeMap<String, String>,
+}
+
+/// A node that was checked; a model is loaded only when all of them are.
+enum Checked {
+    #[cfg(feature = "preprocess-tabular")]
+    Ready(Work),
+    Model {
+        predictor: Arc<dyn Predictor>,
+        columns: Option<Arc<[String]>>,
+        artifact: Artifact,
+        dir: PathBuf,
+    },
+}
+
+impl Graph {
+    /// Loads the nodes of `pkg`. The directory of the package belongs to the caller, who must keep
+    /// it as long as the graph: a predictor may work in it.
+    ///
+    /// # Errors
+    ///
+    /// Before any model is loaded: [`Error::Config`] if this build cannot run a node, or if a
+    /// flavor has no predictor or executes code without `trust_unsafe_flavors`; [`Error::Runtime`]
+    /// if a model declares that it reads no columns. Then any [`Error`] of a predictor.
+    pub(crate) async fn load(
+        pkg: InferencePackage,
+        predictors: &PredictorRegistry,
+        trust_unsafe_flavors: bool,
+    ) -> Result<Self, Error> {
+        let InferencePackage {
+            nodes,
+            order,
+            mut steps,
+            mut artifacts,
+            ..
+        } = pkg;
+        let (mut source, mut sinks) = (String::new(), BTreeMap::new());
+        let mut checked = Vec::new();
+        for id in order {
+            let node = &nodes[&id];
+            let inputs = node.r#in.iter();
+            let mut inputs: BTreeMap<_, _> = inputs
+                .filter_map(|(port, r)| Some((port.clone(), upstream(r)?.to_owned())))
+                .collect();
+            if is_source(&node.r#use) {
+                source = id;
+                continue;
+            }
+            if is_sink(&node.r#use) {
+                sinks.extend(inputs.remove(DATA).map(|up| (id, up)));
+                continue;
+            }
+            let ready = match (steps.remove(&id), artifacts.remove(&id)) {
+                (
+                    Some(Carried {
+                        flavor: Some(flavor),
+                        step: Step::Model { input, .. },
+                    }),
+                    Some((artifact, dir)),
+                ) => {
+                    if input.as_ref().is_some_and(Vec::is_empty) {
+                        return Err(Error::Runtime(format!(
+                            "node `{id}`: model `io_schema.input` is empty: nothing to send to the predictor"
+                        )));
+                    }
+                    Checked::Model {
+                        predictor: predictors.get(&flavor, trust_unsafe_flavors)?,
+                        columns: input.map(|c| c.into_iter().map(|(name, _)| name).collect()),
+                        artifact,
+                        dir,
+                    }
+                }
+                #[cfg(feature = "preprocess-tabular")]
+                (
+                    Some(Carried {
+                        step: Step::Tabular { .. },
+                        ..
+                    }),
+                    Some((_, dir)),
+                ) => Checked::Ready(Work::Tabular(Arc::new(FittedTransform::from_dir(&dir)?))),
+                // Rules (#287), own code (#289) and profiles (#290).
+                _ => {
+                    return Err(Error::Config(format!(
+                        "this build cannot run `{}` (node `{id}`)",
+                        node.r#use
+                    )));
+                }
+            };
+            checked.push((id, inputs, ready));
+        }
+
+        let mut nodes = Vec::with_capacity(checked.len());
+        for (id, inputs, ready) in checked {
+            let work = match ready {
+                #[cfg(feature = "preprocess-tabular")]
+                Checked::Ready(work) => work,
+                Checked::Model {
+                    predictor,
+                    columns,
+                    artifact,
+                    dir,
+                } => Work::Model {
+                    columns,
+                    model: predictor.load(&artifact, &dir).await?,
+                },
+            };
+            nodes.push(GraphNode { id, inputs, work });
+        }
+        Ok(Self {
+            source,
+            nodes,
+            sinks,
+        })
+    }
+
+    /// Passes the rows of a request through every node and returns those for each sink, by id: as
+    /// many as `rows`, in the same order. No rows run no node.
+    ///
+    /// `cancel` is checked before each node and after the last: the work of a node is not
+    /// interrupted.
+    ///
+    /// # Errors
+    ///
+    /// The [`Failure`] of the first node that refuses the rows or fails, or the stop.
+    pub(crate) async fn process(
+        &self,
+        rows: Vec<Row>,
+        cancel: &CancelToken,
+    ) -> Result<BTreeMap<String, Rows>, Failure> {
+        let n = rows.len();
+        let rows = Arc::new(rows);
+        if n == 0 {
+            let sinks = self.sinks.keys();
+            return Ok(sinks.map(|id| (id.clone(), Arc::clone(&rows))).collect());
+        }
+        // ponytail: the rows of every node stay in memory until the end; drop them after their last
+        // reader if the datasets of a batch (#293) need it.
+        let mut done = BTreeMap::from([(self.source.as_str(), rows)]);
+        for node in &self.nodes {
+            if cancel.is_cancelled() {
+                return Err(Failure::stopped(&node.id));
+            }
+            let inputs = node.inputs.iter();
+            let inputs = inputs
+                .map(|(port, up)| (port.as_str(), Arc::clone(&done[up.as_str()])))
+                .collect();
+            let out = node.work.run(&node.id, &inputs).await?;
+            done.insert(&node.id, objects(&node.id, out, n)?);
+        }
+        if cancel.is_cancelled() {
+            let last = self.nodes.last().map_or(&self.source, |n| &n.id);
+            return Err(Failure::stopped(last));
+        }
+        let sinks = self.sinks.iter();
+        Ok(sinks
+            .map(|(id, up)| (id.clone(), Arc::clone(&done[up.as_str()])))
+            .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use mallops_core::{ArtifactKind, BoxFuture, CancelSource, Manifest};
+    use serde_json::json;
+
+    use super::super::block::fixture::{Fixture, col, model};
+    use super::*;
+
+    /// Models of one flavor that answer `<payload>:<row received>`; a null is an error, as in the
+    /// standard predictors. Counts the loaded models.
+    struct Mock {
+        flavor: &'static str,
+        unsafe_flavor: bool,
+        loads: Arc<AtomicUsize>,
+    }
+
+    impl Predictor for Mock {
+        fn flavors(&self) -> &[&str] {
+            std::slice::from_ref(&self.flavor)
+        }
+        fn executes_code(&self) -> bool {
+            self.unsafe_flavor
+        }
+        fn load<'a>(
+            &'a self,
+            _: &'a Artifact,
+            dir: &'a Path,
+        ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
+            self.loads.fetch_add(1, Ordering::SeqCst);
+            let file = std::fs::read_dir(dir).unwrap().next().unwrap().unwrap();
+            let name = std::fs::read_to_string(file.path()).unwrap();
+            Box::pin(async { Ok(Box::new(MockModel(name)) as Box<dyn LoadedPredictor>) })
+        }
+    }
+
+    struct MockModel(String);
+
+    impl LoadedPredictor for MockModel {
+        fn predict(&self, _: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
+            unreachable!("the executor sends batches")
+        }
+        fn predict_batch(
+            &self,
+            inputs: Vec<PredictInput>,
+        ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
+            let answer = |input| match input {
+                PredictInput::Json(Value::Object(row)) if !row.values().any(Value::is_null) => {
+                    let text = format!("{}:{}", self.0, Value::Object(row));
+                    Ok(PredictInput::Json(json!({"prediction": text})))
+                }
+                _ => Err(Error::Runtime("null feature".into())),
+            };
+            let out = inputs.into_iter().map(answer).collect();
+            Box::pin(async { out })
+        }
+    }
+
+    /// The flavors `mock` and `mock-unsafe`, and how many models they have loaded.
+    fn predictors() -> (PredictorRegistry, Arc<AtomicUsize>) {
+        let loads = Arc::new(AtomicUsize::new(0));
+        let mut registry = PredictorRegistry::new();
+        for (flavor, unsafe_flavor) in [("mock", false), ("mock-unsafe", true)] {
+            let loads = Arc::clone(&loads);
+            let mock = Mock {
+                flavor,
+                unsafe_flavor,
+                loads,
+            };
+            registry.register(Arc::new(mock)).unwrap();
+        }
+        (registry, loads)
+    }
+
+    fn rows(rows: Value) -> Vec<Row> {
+        serde_json::from_value(rows).unwrap()
+    }
+
+    fn node(id: &str, inputs: &[(&str, &str)], work: Work) -> GraphNode {
+        let inputs = inputs.iter();
+        GraphNode {
+            id: id.into(),
+            inputs: inputs.map(|(p, up)| ((*p).into(), (*up).into())).collect(),
+            work,
+        }
+    }
+
+    fn mock_model(name: &str, columns: &[&str]) -> Work {
+        Work::Model {
+            columns: Some(columns.iter().map(|c| (*c).to_owned()).collect()),
+            model: Box::new(MockModel(name.into())),
+        }
+    }
+
+    fn fake(f: impl Fn(&BTreeMap<&str, Rows>) -> Vec<Value> + Send + Sync + 'static) -> Work {
+        Work::Fake(Box::new(f))
+    }
+
+    /// `http` → `nodes` → `out`, which reads the last one.
+    fn graph(nodes: Vec<GraphNode>) -> Graph {
+        let last = nodes.last().unwrap().id.clone();
+        Graph {
+            source: "http".into(),
+            nodes,
+            sinks: BTreeMap::from([("out".into(), last)]),
+        }
+    }
+
+    /// The rows that reach the sink `out`.
+    async fn process(g: &Graph, input: Value) -> Result<Value, Failure> {
+        let mut out = g.process(rows(input), &CancelSource::new().token()).await?;
+        assert_eq!(out.len(), 1);
+        Ok(json!(*out.remove("out").unwrap()))
+    }
+
+    /// The `with` of `std/inference` for a chain `http` → `nodes` (id, `use`, `with`) → `out`.
+    fn chain(nodes: &[(&str, &str, Option<Value>)]) -> Value {
+        let mut all = json!({"http": {"use": "std/source.http", "in": {}, "with": null}});
+        let mut up = "http";
+        for (id, r#use, with) in nodes {
+            all[id] = json!({"use": r#use, "in": {"data": format!("{up}.rows")}});
+            if let Some(with) = with {
+                all[id]["with"] = with.clone();
+            }
+            up = id;
+        }
+        let out = json!({"data": format!("{up}.rows")});
+        all["out"] = json!({"use": "std/sink.reply", "in": out, "with": {}});
+        json!({"nodes": all})
+    }
+
+    /// Packs the graph and loads it back; the directory must outlive the graph.
+    async fn load(
+        f: &Fixture,
+        with: Value,
+        predictors: &PredictorRegistry,
+        trust: bool,
+    ) -> (Result<Graph, Error>, tempfile::TempDir) {
+        let id = f.package(with).await.unwrap().id();
+        let dir = tempfile::tempdir().unwrap();
+        let dest = dir.path().join("p");
+        let pkg = InferencePackage::load(&*f.store, &id, &dest).await;
+        let graph = Graph::load(pkg.unwrap(), predictors, trust).await;
+        (graph, dir)
+    }
+
+    #[tokio::test]
+    async fn two_models_rejoin_by_position() {
+        let join = fake(|inputs| {
+            let pairs = inputs["a"].iter().zip(inputs["b"].iter());
+            pairs
+                .map(|(a, b)| json!({"a": a["prediction"], "b": b["prediction"]}))
+                .collect()
+        });
+        let g = graph(vec![
+            node("model_a", &[(DATA, "http")], mock_model("A", &["x"])),
+            node("model_b", &[(DATA, "http")], mock_model("B", &["z"])),
+            node("media", &[("a", "model_a"), ("b", "model_b")], join),
+        ]);
+        let input = json!([{"x": 3, "z": 30}, {"x": 1, "z": 10}, {"x": 2, "z": 20, "w": 0}]);
+        assert_eq!(
+            process(&g, input).await.unwrap(),
+            json!([
+                {"a": "A:{\"x\":3}", "b": "B:{\"z\":30}"},
+                {"a": "A:{\"x\":1}", "b": "B:{\"z\":10}"},
+                {"a": "A:{\"x\":2}", "b": "B:{\"z\":20}"},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_package_is_loaded_and_run() {
+        let mut f = Fixture::new().await;
+        let second = model(json!([col("prediction", "string")]));
+        f.put("step.model_b", second, &[("b.json", b"b")]).await;
+        let with = chain(&[("model_a", "t/model", None), ("model_b", "t/model", None)]);
+        let (predictors, loads) = predictors();
+        let (g, _dir) = load(&f, with, &predictors, false).await;
+        let g = g.unwrap();
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+        let input = json!([{"x": 2.5, "z": 1, "extra": 0}, {"x": 0.5, "z": 2}]);
+        assert_eq!(
+            process(&g, input).await.unwrap(),
+            json!([
+                {"prediction": r#"b:{"prediction":"a:{\"x\":2.5,\"z\":1}"}"#},
+                {"prediction": r#"b:{"prediction":"a:{\"x\":0.5,\"z\":2}"}"#},
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_is_not_one_object_per_row_fails_the_node() {
+        for (answer, why) in [
+            (json!([{}]), "answered 1 rows for 2"),
+            (json!([{}, {}, {}]), "answered 3 rows for 2"),
+            (json!([{}, 1]), "answer 1 is not a JSON object"),
+        ] {
+            let answer = answer.as_array().unwrap().clone();
+            let g = graph(vec![
+                node("bad", &[(DATA, "http")], fake(move |_| answer.clone())),
+                node("next", &[(DATA, "bad")], fake(|_| panic!("must not run"))),
+            ]);
+            let e = process(&g, json!([{}, {}])).await.unwrap_err();
+            assert_eq!((e.kind, &*e.node), (FailureKind::Failed, "bad"));
+            assert_eq!(e.message, format!("node `bad`: {why}"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_missing_column_is_refused_and_a_null_fails_the_model() {
+        let g = graph(vec![node("m", &[(DATA, "http")], mock_model("m", &["x"]))]);
+        let e = process(&g, json!([{"x": 1}, {"z": "secret"}]))
+            .await
+            .unwrap_err();
+        assert_eq!((e.kind, e.index), (FailureKind::Refused, Some(1)));
+        assert_eq!(e.node, "m");
+        assert_eq!(e.message, "row 1 refused by `m`: missing column 'x'");
+
+        let e = process(&g, json!([{"x": null}])).await.unwrap_err();
+        assert_eq!((e.kind, e.index), (FailureKind::Failed, None));
+        assert!(e.message.contains("null feature"), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn a_model_that_declares_no_columns_gets_them_all() {
+        let mut work = mock_model("m", &[]);
+        if let Work::Model { columns, .. } = &mut work {
+            *columns = None;
+        }
+        let g = graph(vec![node("m", &[(DATA, "http")], work)]);
+        assert_eq!(
+            process(&g, json!([{"x": 1, "z": 2}])).await.unwrap(),
+            json!([{"prediction": "m:{\"x\":1,\"z\":2}"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_stop_is_seen_between_two_nodes_and_after_the_last() {
+        let cancel = CancelSource::new();
+        let token = cancel.token();
+        let last = node("last", &[(DATA, "http")], fake(|_| panic!("must not run")));
+        let first = fake(move |_| {
+            cancel.cancel();
+            vec![json!({})]
+        });
+        let mut g = graph(vec![node("first", &[(DATA, "http")], first), last]);
+        let e = g.process(rows(json!([{}])), &token).await.unwrap_err();
+        assert_eq!((e.kind, &*e.node), (FailureKind::Stopped, "last"));
+
+        let cancel = CancelSource::new();
+        let token = cancel.token();
+        g.nodes.truncate(1);
+        g.nodes[0].work = fake(move |_| {
+            cancel.cancel();
+            vec![json!({})]
+        });
+        let e = g.process(rows(json!([{}])), &token).await.unwrap_err();
+        assert_eq!((e.kind, &*e.node), (FailureKind::Stopped, "first"));
+    }
+
+    #[tokio::test]
+    async fn no_rows_run_no_node() {
+        let never = fake(|_| panic!("must not run"));
+        let g = graph(vec![node("never", &[(DATA, "http")], never)]);
+        assert_eq!(process(&g, json!([])).await.unwrap(), json!([]));
+    }
+
+    #[tokio::test]
+    async fn what_cannot_run_is_refused_before_any_model_is_loaded() {
+        let mut f = Fixture::new().await;
+        let reads = json!([col("prediction", "string")]);
+        let of = |flavor| model(reads.clone()).with_flavor(flavor);
+        f.put("step.code", of("mock-unsafe"), &[("m", b"m")]).await;
+        f.put("step.unknown", of("acme"), &[("m", b"m")]).await;
+        f.put("step.blind", model(json!([])), &[("m", b"m")]).await;
+        let rules = Manifest::new(ArtifactKind::Transform, "json").with_flavor("mallops-rules");
+        f.put("step.rules", rules, &[("rules.json", b"{}")]).await;
+        let script = json!({"command": ["python3"], "columns": ["prediction"]});
+
+        let (predictors, loads) = predictors();
+        // Each comes after `model_a`, which can run.
+        for (id, r#use, with, needle) in [
+            ("code", "t/model", None, "--trust-unsafe-flavors"),
+            ("unknown", "t/model", None, "no predictor for flavor `acme`"),
+            (
+                "blind",
+                "t/model",
+                None,
+                "node `blind`: model `io_schema.input` is empty",
+            ),
+            (
+                "rules",
+                "std/validate.tabular",
+                None,
+                "this build cannot run `std/validate.tabular` (node `rules`)",
+            ),
+            (
+                "clean",
+                "std/external.rows",
+                Some(script),
+                "this build cannot run `std/external.rows` (node `clean`)",
+            ),
+        ] {
+            let with = chain(&[("model_a", "t/model", None), (id, r#use, with)]);
+            let err = load(&f, with, &predictors, false).await.0.err().unwrap();
+            assert!(err.to_string().contains(needle), "{needle}: {err}");
+            assert_eq!(loads.load(Ordering::SeqCst), 0, "{id}");
+        }
+
+        let with = chain(&[("model_a", "t/model", None), ("code", "t/model", None)]);
+        assert!(load(&f, with, &predictors, true).await.0.is_ok());
+        assert_eq!(loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(feature = "preprocess-tabular")]
+    mod tabular {
+        use arrow_array::{ArrayRef, Int64Array, RecordBatch, RecordBatchIterator, StringArray};
+        use mallops_core::{Block, BlockOutcome, DraftPayload, Inputs, PayloadSource};
+
+        use super::*;
+        use crate::ingest::{read_parquet_batch, write_parquet};
+        use crate::preprocess::PreprocessTabular;
+
+        const ROWS: i64 = 8;
+
+        /// `(series, t, y)`: not in order, and the series are mixed.
+        fn data() -> Vec<(&'static str, i64, i64)> {
+            let t = [5, 0, 7, 2, 6, 1, 4, 3];
+            let row = |t| [("a", t, t * t), ("b", 7 - t, 100 - t)];
+            t.into_iter().flat_map(row).collect()
+        }
+
+        /// Runs `std/preprocess.tabular` on [`data`] and puts its transform (`features`) and a
+        /// model that reads its columns (`model_a`) in the fixture. Returns what `build` computed
+        /// for each `(series, t)`: the row that the model must receive.
+        async fn build(f: &mut Fixture) -> BTreeMap<(String, i64), Value> {
+            let dir = tempfile::tempdir().unwrap();
+            let file = dir.path().join("data.parquet");
+            let data = data();
+            let batch = RecordBatch::try_from_iter([
+                (
+                    "s",
+                    Arc::new(StringArray::from_iter_values(data.iter().map(|r| r.0))) as ArrayRef,
+                ),
+                (
+                    "t",
+                    Arc::new(Int64Array::from_iter_values(data.iter().map(|r| r.1))) as _,
+                ),
+                (
+                    "y",
+                    Arc::new(Int64Array::from_iter_values(data.iter().map(|r| r.2))) as _,
+                ),
+            ])
+            .unwrap();
+            let cancel = CancelSource::new().token();
+            let batches = RecordBatchIterator::new([Ok(batch.clone())], batch.schema());
+            write_parquet(batches, &file, &file, &cancel).unwrap();
+            let manifest = Manifest::new(ArtifactKind::Dataset, "parquet");
+            let id = f.store.put(manifest.clone(), PayloadSource::File(&file));
+            let input = Artifact::new(id.await.unwrap(), manifest);
+
+            let series = json!({"column": "y", "order_by": "t", "group_by": ["s"]});
+            let (mut lag, mut window) = (series.clone(), series);
+            lag["lags"] = json!([1, 2]);
+            window["size"] = json!(3);
+            window["aggs"] = json!(["mean"]);
+            let steps = json!([
+                {"lag": lag}, {"window": window}, {"split": {"test": 0.25, "by": "t"}},
+                {"impute": {"strategy": "mean", "columns": ["y_lag1", "y_lag2", "y_mean3"]}},
+            ]);
+            let ctx = f.ctx(dir.path(), json!({"target": "y", "steps": steps}));
+            let inputs = Inputs::new().with("data", input);
+            let out = PreprocessTabular::new().run(&ctx, inputs).await.unwrap();
+            let BlockOutcome::Produced(drafts) = out else {
+                panic!("skipped");
+            };
+            let file = |port| match &drafts.get(port).unwrap().payload {
+                DraftPayload::File(path) => path.clone(),
+                _ => panic!("not a file"),
+            };
+
+            let names = ["s", "t", "y_lag1", "y_lag2", "y_mean3"].map(String::from);
+            let mut expected = BTreeMap::new();
+            for port in ["train", "test"] {
+                let batch = read_parquet_batch(&file(port), &cancel).unwrap();
+                for row in crate::rows::rows(&batch, &names).unwrap() {
+                    let series = row["s"].as_str().unwrap().to_owned();
+                    expected.insert((series, row["t"].as_i64().unwrap()), row);
+                }
+            }
+            let transform = std::fs::read(file("transform")).unwrap();
+            let manifest = drafts.get("transform").unwrap().manifest.clone();
+            let files: [(&str, &[u8]); 1] = [("transform.json", &transform)];
+            f.put("step.features", manifest, &files).await;
+            let reads = names.map(|n| {
+                let ty = match &*n {
+                    "s" => "string",
+                    "t" => "int64",
+                    _ => "float64",
+                };
+                col(&n, ty)
+            });
+            f.put("step.model_a", model(json!(reads)), &[("a", b"a")])
+                .await;
+            expected
+        }
+
+        /// All of [`data`]; the target of the last row of each series is what is asked.
+        fn request() -> Value {
+            let row = |(s, t, y)| {
+                let y = if t == ROWS - 1 { Value::Null } else { json!(y) };
+                json!({"s": s, "t": t, "y": y, "extra": true})
+            };
+            data().into_iter().map(row).collect()
+        }
+
+        fn features_and_model() -> Value {
+            chain(&[
+                ("features", "std/preprocess.tabular", None),
+                ("model_a", "t/model", None),
+            ])
+        }
+
+        #[tokio::test]
+        async fn past_rows_in_the_request_give_the_values_of_build() {
+            let mut f = Fixture::new().await;
+            let expected = build(&mut f).await;
+            assert_eq!(expected.len(), data().len());
+            let (g, _dir) = load(&f, features_and_model(), &predictors().0, false).await;
+            let g = g.unwrap();
+            let expected: Vec<_> = data()
+                .into_iter()
+                .map(|(s, t, _)| {
+                    json!({"prediction": format!("a:{}", expected[&(s.to_owned(), t)])})
+                })
+                .collect();
+            assert_eq!(process(&g, request()).await.unwrap(), json!(expected));
+
+            // Without the history nothing can be computed, whatever the row.
+            let e = process(&g, json!([{"s": "a", "t": 8}])).await.unwrap_err();
+            assert_eq!((e.kind, e.index), (FailureKind::Refused, None));
+            assert_eq!(e.node, "features");
+            let start = "refused by `features`: lag on target `y` needs history rows";
+            assert!(e.message.starts_with(start), "{e:?}");
+
+            let e = process(
+                &g,
+                json!([{"s": "a", "t": 8, "y": 1}, {"s": "a", "t": "secret"}]),
+            );
+            let e = e.await.unwrap_err();
+            assert_eq!((e.kind, e.index), (FailureKind::Refused, Some(1)));
+            assert_eq!(
+                e.message,
+                "row 1 refused by `features`: column 't': expected int64"
+            );
+        }
+
+        #[tokio::test]
+        async fn preprocessing_answers_every_column_but_the_target() {
+            let mut f = Fixture::new().await;
+            build(&mut f).await;
+            let with = chain(&[("features", "std/preprocess.tabular", None)]);
+            let (g, _dir) = load(&f, with, &predictors().0, false).await;
+            let out = process(&g.unwrap(), request()).await.unwrap();
+            let columns: Vec<_> = out[0].as_object().unwrap().keys().collect();
+            assert_eq!(columns, ["s", "t", "y_lag1", "y_lag2", "y_mean3"]);
+        }
+
+        /// With the only blocking thread busy, neither node can finish on the calling task.
+        #[test]
+        fn rows_are_converted_off_the_runtime() {
+            use std::task::{Context, Poll, Waker};
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .max_blocking_threads(1)
+                .build()
+                .unwrap();
+            rt.block_on(async {
+                let mut f = Fixture::new().await;
+                build(&mut f).await;
+                let with = chain(&[("features", "std/preprocess.tabular", None)]);
+                let (features, _dir) = load(&f, with, &predictors().0, false).await;
+                let model = mock_model("m", &["t"]);
+                let model = graph(vec![node("m", &[(DATA, "http")], model)]);
+                for g in [features.unwrap(), model] {
+                    let (tx, rx) = std::sync::mpsc::channel::<()>();
+                    let gate = tokio::task::spawn_blocking(move || rx.recv());
+                    let mut fut: BoxFuture<'_, _> = Box::pin(process(&g, request()));
+                    let first = fut.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+                    let node = &g.nodes[0].id;
+                    assert!(matches!(first, Poll::Pending), "{node}: ran on the caller");
+                    tx.send(()).unwrap();
+                    gate.await.unwrap().unwrap();
+                    fut.await.unwrap();
+                }
+            });
+        }
+
+        /// The same transform and model in a package of 0.2, behind the real server.
+        #[cfg(feature = "serve-http")]
+        #[tokio::test]
+        async fn same_predictions_as_the_package_of_0_2() {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+            use crate::package::PackageBlock;
+            use crate::serve::{ServeOptions, Server};
+
+            let mut f = Fixture::new().await;
+            build(&mut f).await;
+            let predictors = predictors().0;
+            let (g, _dir) = load(&f, features_and_model(), &predictors, false).await;
+
+            let wd = tempfile::tempdir().unwrap();
+            let step = |id| f.inputs.get(id).unwrap().clone();
+            let inputs = Inputs::new()
+                .with("model", step("step.model_a"))
+                .with("preprocess", step("step.features"));
+            let ctx = f.ctx(wd.path(), Value::Null);
+            let out = PackageBlock::new().run(&ctx, inputs).await.unwrap();
+            let BlockOutcome::Produced(drafts) = out else {
+                panic!("skipped");
+            };
+            let draft = drafts.get("package").unwrap();
+            let id = f
+                .store
+                .put(draft.manifest.clone(), draft.payload.as_source());
+            let id = id.await.unwrap();
+            let server = Server::load(&*f.store, &id, &predictors, ServeOptions::default());
+            let server = server.await.unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let mut client = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let server = tokio::spawn(server.run(listener, std::future::pending()));
+            let body = request().to_string();
+            let http = format!(
+                "POST /predict HTTP/1.1\r\nHost: test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            );
+            client.write_all(http.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            client.read_to_string(&mut answer).await.unwrap();
+            server.abort();
+            let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+            assert!(head.starts_with("HTTP/1.1 200"), "{answer}");
+            let old: Value = serde_json::from_str(body).unwrap();
+            assert_eq!(old.as_array().unwrap().len(), data().len());
+            assert_eq!(process(&g.unwrap(), request()).await.unwrap(), old);
+        }
+    }
+}

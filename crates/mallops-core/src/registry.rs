@@ -5,6 +5,7 @@ use std::fmt;
 use std::str::FromStr;
 use std::sync::Arc;
 
+use crate::pipeline::INFERENCE_BLOCK;
 use crate::{Block, BlockSpec, Error};
 
 /// Validated reference to a block: `namespace/stage[.variant]` (e.g. `std/ingest.csv`).
@@ -98,10 +99,15 @@ impl BlockRegistry {
         self.0.contains_key(r)
     }
 
-    /// Specs of all registered blocks, sorted by id.
+    /// Specs of all registered blocks, sorted by id. The internal block `std/inference`, which
+    /// only the section `inference` uses, is left out.
     #[must_use]
     pub fn list(&self) -> Vec<&BlockSpec> {
-        self.0.values().map(|b| b.spec()).collect()
+        self.0
+            .iter()
+            .filter(|(id, _)| id.0 != INFERENCE_BLOCK)
+            .map(|(_, b)| b.spec())
+            .collect()
     }
 }
 
@@ -171,6 +177,15 @@ mod tests {
         }
         let ids: Vec<_> = reg.list().iter().map(|s| s.id.to_string()).collect();
         assert_eq!(ids, ["core/noop", "std/ingest.csv", "std/train"]);
+    }
+
+    #[test]
+    fn list_hides_the_internal_inference_block() {
+        let mut reg = BlockRegistry::new();
+        reg.register(dummy("std/inference", "1")).unwrap();
+        assert!(reg.list().is_empty());
+        assert!(reg.contains(&r("std/inference")));
+        assert!(reg.get(&r("std/inference")).is_some());
     }
 
     #[test]

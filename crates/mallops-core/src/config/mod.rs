@@ -436,6 +436,16 @@ impl PipelineConfig {
         self.build.is_some() || self.inference.is_some()
     }
 
+    /// The package of this pipeline as `<node>.<output>`: `inference.package` with the section
+    /// `inference`, else `serve.package` (form of 0.2), else none.
+    #[must_use]
+    pub fn package_ref(&self) -> Option<&str> {
+        if self.inference.is_some() {
+            return Some("inference.package");
+        }
+        self.serve.as_ref().map(|s| s.package.as_str())
+    }
+
     pub(crate) fn check_version(&self) -> Result<(), String> {
         match self.version {
             1 => Ok(()),
@@ -605,6 +615,19 @@ serve:
             Err(Error::Config(m)) => m,
             other => panic!("expected Error::Config, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn package_ref_prefers_the_inference_section() {
+        let of = |tail: &str| {
+            let yaml = format!("version: 1\nname: p\nblocks: {{}}\n{tail}");
+            let cfg = PipelineConfig::from_yaml_str(&yaml, "t", &|_| None).unwrap();
+            cfg.package_ref().map(str::to_owned)
+        };
+        assert_eq!(of("inference: {}\n").as_deref(), Some("inference.package"));
+        assert_eq!(of("serve: { package: a.b }\n").as_deref(), Some("a.b"));
+        assert_eq!(of("build: {}\n"), None);
+        assert_eq!(of(""), None);
     }
 
     #[test]

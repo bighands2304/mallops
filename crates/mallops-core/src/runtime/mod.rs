@@ -590,7 +590,8 @@ async fn execute(
         node.config.with.clone(),
         env.cancel.clone(),
         Arc::clone(&env.secrets),
-    );
+    )
+    .with_node_id(&node.id);
     // `cache_policy` is only asked when the cache may be used.
     let key = if node.config.cache == Some(false) || env.no_cache {
         None
@@ -1235,6 +1236,52 @@ mod tests {
         let median = per_block[RUNS / 2];
         eprintln!("NFR-1 median overhead per block: {median:?} ({N} blocks, {RUNS} runs)");
         assert!(median < Duration::from_millis(5), "median {median:?}");
+    }
+
+    /// Records `ctx.node_id()` of every call into the log.
+    struct IdBlock(BlockSpec, Arc<std::sync::Mutex<Vec<String>>>);
+
+    impl Block for IdBlock {
+        fn spec(&self) -> &BlockSpec {
+            &self.0
+        }
+
+        fn cache_policy<'a>(
+            &'a self,
+            ctx: &'a Context,
+        ) -> BoxFuture<'a, Result<crate::CachePolicy, Error>> {
+            let line = format!("policy {:?}", ctx.node_id());
+            self.1.lock().unwrap().push(line);
+            Box::pin(async { Ok(crate::CachePolicy::Uncacheable) })
+        }
+
+        fn run<'a>(
+            &'a self,
+            ctx: &'a Context,
+            _: Inputs,
+        ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+            let line = format!("run {:?}", ctx.node_id());
+            self.1.lock().unwrap().push(line);
+            Box::pin(async { Ok(BlockOutcome::Produced(OutputDrafts::new())) })
+        }
+    }
+
+    #[tokio::test]
+    async fn runtime_tells_each_block_its_node_id() {
+        let log = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mut reg = BlockRegistry::new();
+        let spec = BlockSpec::new("t/id", "1", Stage::Custom);
+        reg.register(Arc::new(IdBlock(spec, Arc::clone(&log))))
+            .unwrap();
+        let mut b = PipelineBuilder::new("t");
+        b.block("mine", "t/id".parse().unwrap());
+        let p = b.build(&reg).unwrap();
+        let s = run(&runtime(Arc::new(MemoryStore::new()), 1), &p).await;
+        assert!(s.is_success());
+        assert_eq!(
+            *log.lock().unwrap(),
+            [r#"policy Some("mine")"#, r#"run Some("mine")"#]
+        );
     }
 
     // ---- cache (#8): scenarios run on `MemoryStore` and `LocalStore` ----

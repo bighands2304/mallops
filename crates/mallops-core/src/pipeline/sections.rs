@@ -19,7 +19,7 @@ use crate::{
 /// Id of the automatic node and name of the section it packs.
 pub(super) const NODE: &str = "inference";
 /// Block of the automatic node.
-pub(super) const BLOCK: &str = "std/inference";
+pub(crate) const BLOCK: &str = "std/inference";
 /// The only output of an inference node.
 const ROWS: &str = "rows";
 /// `std/explain.*` names this way an output of kind `metrics` that is not a gate (ADR-0024 D5).

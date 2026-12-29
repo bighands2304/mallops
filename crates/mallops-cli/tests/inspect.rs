@@ -410,3 +410,40 @@ fn inspect_validate_checks_trigger_schedules() {
         "{stderr}"
     );
 }
+
+/// A `version: 2` file with only `build`: it validates and runs; a block that is not used is a
+/// warning, which does not change the exit code.
+#[test]
+fn inspect_version_2_validates_and_runs_and_warns_about_an_unused_block() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(
+        dir.path().join("mallops.yaml"),
+        "version: 2\nname: v2\nblocks:\n  a: { use: core/noop }\n  spare: { use: core/noop }\n\
+         build:\n  a: {}\n",
+    )
+    .unwrap();
+    let warning = "warning: blocks.spare: defined but not used in `build` or `inference`";
+
+    let validate = run_cli(dir.path(), &["validate"]);
+    let stderr = String::from_utf8_lossy(&validate.stderr);
+    assert!(validate.status.success(), "{stderr}");
+    assert!(stderr.lines().any(|l| l == warning), "{stderr}");
+
+    let json = run_cli(dir.path(), &["validate", "--json"]);
+    let report: serde_json::Value = serde_json::from_slice(&json.stdout).unwrap();
+    assert!(json.status.success(), "{report}");
+    assert_eq!(report["warnings"][0]["path"], "blocks.spare", "{report}");
+
+    let run = run_cli(dir.path(), &["run"]);
+    let stderr = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{stderr}");
+    let runs = dir.path().join(".mallops/meta/runs");
+    let config = fs::read_dir(&runs)
+        .unwrap()
+        .map(|e| e.unwrap().path().join("config.json"))
+        .find(|p| p.exists())
+        .unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(config).unwrap()).unwrap();
+    assert_eq!(doc["build"], serde_json::json!({ "a": {} }), "{doc}");
+    assert!(doc["inference"].is_null(), "{doc}");
+}

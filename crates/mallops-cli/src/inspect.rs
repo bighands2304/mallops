@@ -59,14 +59,25 @@ pub(crate) struct BlockReport {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ValidateError {
-    path: String,
-    message: String,
+    pub(crate) path: String,
+    pub(crate) message: String,
+}
+
+impl From<&mallops_core::ValidationError> for ValidateError {
+    fn from(e: &mallops_core::ValidationError) -> Self {
+        Self {
+            path: e.path.clone(),
+            message: e.message.clone(),
+        }
+    }
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ValidateReport {
     pub(crate) valid: bool,
     pub(crate) errors: Vec<ValidateError>,
+    /// Problems that do not make the pipeline invalid; empty for an invalid one.
+    pub(crate) warnings: Vec<ValidateError>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -110,13 +121,7 @@ fn port_reports(ports: &[Port]) -> Vec<PortReport> {
 /// The report errors of a failed load or check: every validation error, or the whole chain.
 fn validate_errors(e: &anyhow::Error) -> Vec<ValidateError> {
     match e.downcast_ref::<mallops_core::Error>() {
-        Some(mallops_core::Error::Validation(errs)) => errs
-            .iter()
-            .map(|v| ValidateError {
-                path: v.path.clone(),
-                message: v.message.clone(),
-            })
-            .collect(),
+        Some(mallops_core::Error::Validation(errs)) => errs.iter().map(Into::into).collect(),
         _ => vec![ValidateError {
             path: String::new(),
             message: crate::format_error_chain(e),
@@ -137,22 +142,24 @@ pub(crate) fn checked(
 }
 
 /// The `validate --json` document of a check outcome.
-pub(crate) fn report(res: Result<(), Vec<ValidateError>>) -> ValidateReport {
+pub(crate) fn report(res: Result<ValidatedPipeline, Vec<ValidateError>>) -> ValidateReport {
     match res {
-        Ok(()) => ValidateReport {
+        Ok(p) => ValidateReport {
             valid: true,
             errors: Vec::new(),
+            warnings: p.warnings().iter().map(Into::into).collect(),
         },
         Err(errors) => ValidateReport {
             valid: false,
             errors,
+            warnings: Vec::new(),
         },
     }
 }
 
 /// Loads and checks `file`; every failure becomes a report error.
 pub(crate) fn validate_report(file: &Path) -> ValidateReport {
-    report(checked(crate::load(file)).map(drop))
+    report(checked(crate::load(file)))
 }
 
 /// Builds the serializable DAG of `pipeline`, nodes in topological order.
@@ -223,6 +230,9 @@ pub(crate) fn validate(file: &Path, json: bool) -> anyhow::Result<bool> {
     }
     let pipeline = crate::load(file)?;
     crate::run::check_backends(pipeline.config())?;
+    for w in pipeline.warnings() {
+        eprintln!("warning: {w}");
+    }
     println!(
         "ok: {} ({} blocks)",
         pipeline.config().name,

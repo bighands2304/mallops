@@ -2,46 +2,99 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use super::sections::{self, Expanded};
 use super::{ValidatedNode, ValidatedPipeline};
-use crate::config::{PipelineConfig, Transport};
+use crate::config::{BlockConfig, PipelineConfig, Transport};
 use crate::{
     ArtifactKind, Block, BlockRegistry, Error, Port, ResolvedPorts, Stage, ValidationError,
 };
 use std::sync::Arc;
 
 /// A node whose block is known, is not a serve block, and whose config and ports validated.
-struct Resolved {
-    block: Arc<dyn Block>,
-    ports: ResolvedPorts,
+pub(super) struct Resolved {
+    pub block: Arc<dyn Block>,
+    pub ports: ResolvedPorts,
+}
+
+/// The errors in `e`, returned by `validate_config`/`resolve_ports`: paths are relative to `with`.
+///
+/// An empty `Error::Validation` still yields one error: a failing block never passes.
+pub(super) fn block_errors(e: Error) -> Vec<ValidationError> {
+    match e {
+        Error::Validation(v) if !v.is_empty() => v,
+        Error::Validation(_) => vec![ValidationError::new(
+            "",
+            "block reported a validation failure without details",
+        )],
+        other => vec![ValidationError::new("", other.to_string())],
+    }
+}
+
+/// `blocks.<id>.with`, or `blocks.<id>.with.<path>` if `path` is not empty.
+pub(super) fn with_path(id: &str, path: &str) -> String {
+    let dot = if path.is_empty() { "" } else { "." };
+    format!("blocks.{id}.with{dot}{path}")
 }
 
 /// Maps an error from `validate_config`/`resolve_ports` to paths under `blocks.<id>.with`.
-///
-/// An empty `Error::Validation` still yields one error: a failing block never passes.
-fn with_errors(id: &str, e: Error) -> Vec<ValidationError> {
-    let base = format!("blocks.{id}.with");
-    match e {
-        Error::Validation(v) if !v.is_empty() => v
-            .into_iter()
-            .map(|ve| {
-                let path = if ve.path.is_empty() {
-                    base.clone()
-                } else {
-                    format!("{base}.{}", ve.path)
-                };
-                ValidationError::new(path, ve.message)
-            })
-            .collect(),
-        Error::Validation(_) => vec![ValidationError::new(
-            base,
-            "block reported a validation failure without details",
-        )],
-        other => vec![ValidationError::new(base, other.to_string())],
+fn with_errors(id: &str, e: Error) -> impl Iterator<Item = ValidationError> {
+    block_errors(e)
+        .into_iter()
+        .map(move |e| ValidationError::new(with_path(id, &e.path), e.message))
+}
+
+/// Whether `id` is a valid node id; reports it if not.
+pub(super) fn check_id(id: &str, errs: &mut Vec<ValidationError>) -> bool {
+    let valid = is_valid_id(id);
+    if !valid {
+        errs.push(ValidationError::new(
+            format!("blocks.{id}"),
+            format!("invalid node id `{id}`: use only letters, digits, `_` and `-`"),
+        ));
+    }
+    valid
+}
+
+/// The block of the definition `id`; reports it if the file cannot use it.
+pub(super) fn lookup(
+    id: &str,
+    cfg: &BlockConfig,
+    registry: &BlockRegistry,
+    errs: &mut Vec<ValidationError>,
+) -> Option<Arc<dyn Block>> {
+    let name = cfg.r#use.to_string();
+    let message = if name == sections::BLOCK {
+        format!("`{name}` cannot be used directly: write the section `inference`")
+    } else if let Some(block) = registry.get(&cfg.r#use) {
+        return Some(block);
+    } else {
+        format!("unknown block `{name}`")
+    };
+    errs.push(ValidationError::new(format!("blocks.{id}.use"), message));
+    None
+}
+
+/// Checks the configuration of the node `id` and resolves its ports.
+pub(super) fn resolve(
+    id: &str,
+    with: &serde_json::Value,
+    block: Arc<dyn Block>,
+    errs: &mut Vec<ValidationError>,
+) -> Option<Resolved> {
+    let ports = block
+        .validate_config(with)
+        .and_then(|()| block.resolve_ports(with));
+    match ports {
+        Ok(ports) => Some(Resolved { block, ports }),
+        Err(e) => {
+            errs.extend(with_errors(id, e));
+            None
+        }
     }
 }
 
 /// Splits `<node>.<output>` at the first dot; both parts must be non-empty.
-fn split_ref(r: &str) -> Option<(&str, &str)> {
+pub(super) fn split_ref(r: &str) -> Option<(&str, &str)> {
     r.split_once('.')
         .filter(|(n, p)| !n.is_empty() && !p.is_empty())
 }
@@ -63,85 +116,172 @@ fn describe(p: &Port) -> String {
     )
 }
 
-/// Returns the strongly connected component of `n` (reachable both ways) in `adj`.
-fn scc<'a>(
-    n: &'a str,
-    fwd: &BTreeMap<&'a str, BTreeSet<&'a str>>,
-    bwd: &BTreeMap<&'a str, BTreeSet<&'a str>>,
-) -> BTreeSet<&'a str> {
-    let reach = |adj: &BTreeMap<&'a str, BTreeSet<&'a str>>| {
-        let mut seen = BTreeSet::from([n]);
-        let mut stack = vec![n];
-        while let Some(x) = stack.pop() {
-            for &y in adj.get(x).into_iter().flatten() {
-                if seen.insert(y) {
-                    stack.push(y);
+type Adjacency<'a> = BTreeMap<&'a str, BTreeSet<&'a str>>;
+
+/// The edges of a graph of nodes, in both directions.
+#[derive(Default)]
+pub(super) struct Edges<'a> {
+    pub fwd: Adjacency<'a>,
+    pub bwd: Adjacency<'a>,
+}
+
+impl<'a> Edges<'a> {
+    pub fn add(&mut self, up: &'a str, down: &'a str) {
+        self.fwd.entry(up).or_default().insert(down);
+        self.bwd.entry(down).or_default().insert(up);
+    }
+}
+
+/// `n` and the nodes reachable from it in `adj`.
+pub(super) fn reach<'a>(n: &'a str, adj: &Adjacency<'a>) -> BTreeSet<&'a str> {
+    let mut seen = BTreeSet::from([n]);
+    let mut stack = vec![n];
+    while let Some(x) = stack.pop() {
+        for &y in adj.get(x).into_iter().flatten() {
+            if seen.insert(y) {
+                stack.push(y);
+            }
+        }
+    }
+    seen
+}
+
+/// Returns the strongly connected component of `n` (reachable both ways).
+fn scc<'a>(n: &'a str, edges: &Edges<'a>) -> BTreeSet<&'a str> {
+    reach(n, &edges.fwd)
+        .intersection(&reach(n, &edges.bwd))
+        .copied()
+        .collect()
+}
+
+/// Topological order of `ids` (Kahn, ties by id) and the cycles that keep nodes out of it. Every
+/// node of `edges` must be in `ids`.
+pub(super) fn sort<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    edges: &Edges<'a>,
+) -> (Vec<&'a str>, Vec<BTreeSet<&'a str>>) {
+    let Edges { fwd, bwd } = edges;
+    let mut indeg: BTreeMap<&str, usize> = ids
+        .map(|k| (k, bwd.get(k).map_or(0, BTreeSet::len)))
+        .collect();
+    let mut ready: BTreeSet<&str> = indeg
+        .iter()
+        .filter(|(_, d)| **d == 0)
+        .map(|(k, _)| *k)
+        .collect();
+    let mut order: Vec<&str> = Vec::new();
+    while let Some(n) = ready.pop_first() {
+        order.push(n);
+        for &m in fwd.get(n).into_iter().flatten() {
+            if let Some(d) = indeg.get_mut(m) {
+                *d -= 1;
+                if *d == 0 {
+                    ready.insert(m);
                 }
             }
         }
-        seen
-    };
-    reach(fwd).intersection(&reach(bwd)).copied().collect()
+    }
+    let mut cycles = Vec::new();
+    let mut seen: BTreeSet<&str> = order.iter().copied().collect();
+    for &n in indeg.keys() {
+        if seen.contains(n) {
+            continue;
+        }
+        let comp = scc(n, edges);
+        seen.extend(&comp);
+        let self_loop = fwd.get(n).is_some_and(|s| s.contains(n));
+        if comp.len() > 1 || self_loop {
+            cycles.push(comp);
+        }
+    }
+    (order, cycles)
+}
+
+fn cycle_message(cycle: &BTreeSet<&str>) -> String {
+    let list: Vec<_> = cycle.iter().map(|c| format!("`{c}`")).collect();
+    if let [n] = &list[..] {
+        format!("dependency cycle: node {n} depends on itself")
+    } else {
+        format!("dependency cycle between nodes {}", list.join(", "))
+    }
+}
+
+/// The error for `cycle`, at the first connection of `section` that is part of it. `ins` gives
+/// the connections that the user wrote for a node.
+pub(super) fn cycle_error<'c>(
+    section: &str,
+    cycle: &BTreeSet<&str>,
+    ins: impl Fn(&str) -> Option<&'c BTreeMap<String, String>>,
+) -> ValidationError {
+    let path = cycle.iter().find_map(|id| {
+        let (port, _) = ins(id)?
+            .iter()
+            .find(|(_, r)| split_ref(r).is_some_and(|(up, _)| cycle.contains(up)))?;
+        Some(format!("{section}.{id}.{port}"))
+    });
+    ValidationError::new(
+        path.unwrap_or_else(|| section.to_owned()),
+        cycle_message(cycle),
+    )
 }
 
 impl PipelineConfig {
     /// Validates this pipeline against `registry` without running any block.
     ///
     /// One pass, all errors aggregated; nodes of the result are in topological order
-    /// (Kahn, ties broken by node id).
+    /// (Kahn, ties broken by node id). With the section `inference` they include the automatic
+    /// node `inference`, which makes the package.
     ///
     /// # Errors
     ///
     /// [`Error::Validation`] with every problem found, each with a dotted path
-    /// (e.g. `blocks.eval.in.test`, `blocks.eval.with.gate.min`, `serve.package`).
+    /// (e.g. `build.eval.test`, `blocks.eval.with.gate.min`, `inference.model.data`; with
+    /// `version: 1`, `blocks.eval.in.test` and `serve.package`).
     pub fn validate(&self, registry: &BlockRegistry) -> Result<ValidatedPipeline, Error> {
         let mut errs: Vec<ValidationError> = Vec::new();
 
-        // 1. blocks, `with:` config and ports.
-        let mut ok: BTreeMap<&str, Resolved> = BTreeMap::new();
-        for (id, cfg) in &self.blocks {
-            if !is_valid_id(id) {
-                errs.push(ValidationError::new(
-                    format!("blocks.{id}"),
-                    format!("invalid node id `{id}`: use only letters, digits, `_` and `-`"),
-                ));
-                continue;
-            }
-            let Some(block) = registry.get(&cfg.r#use) else {
-                errs.push(ValidationError::new(
-                    format!("blocks.{id}.use"),
-                    format!("unknown block `{}`", cfg.r#use),
-                ));
-                continue;
-            };
-            if block.spec().stage == Stage::Serve {
-                errs.push(ValidationError::new(
-                    format!("blocks.{id}.use"),
-                    format!(
-                        "`{}` is a serve block: serve is not a DAG node, use the top-level `serve:`",
-                        cfg.r#use
-                    ),
-                ));
-                continue;
-            }
-            if let Err(e) = block.validate_config(&cfg.with) {
-                errs.extend(with_errors(id, e));
-                continue;
-            }
-            match block.resolve_ports(&cfg.with) {
-                Ok(ports) => {
-                    ok.insert(id, Resolved { block, ports });
+        if let Err(m) = self.check_version() {
+            return Err(Error::validation("version", m));
+        }
+        let v1 = self.version == 1;
+        if v1 {
+            for (section, set) in [
+                ("build", self.build.is_some()),
+                (sections::NODE, self.inference.is_some()),
+            ] {
+                if set {
+                    errs.push(ValidationError::new(section, "needs `version: 2`"));
                 }
-                Err(e) => errs.extend(with_errors(id, e)),
+            }
+            // The rest would be about connections that are in the wrong place.
+            if !errs.is_empty() {
+                return Err(Error::Validation(errs));
             }
         }
 
+        // 1. blocks, `with:` config and ports.
+        let Expanded {
+            nodes,
+            mut ok,
+            warnings,
+        } = if v1 {
+            self.blocks_as_nodes(registry, &mut errs)
+        } else {
+            sections::expand(self, registry, &mut errs)?
+        };
+        let wire_path = |id: &str, port: &str| {
+            if v1 {
+                format!("blocks.{id}.in.{port}")
+            } else {
+                format!("build.{id}.{port}")
+            }
+        };
+
         // 2. wiring.
-        let mut fwd: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        let mut bwd: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-        for (id, cfg) in &self.blocks {
+        let mut edges = Edges::default();
+        for (id, cfg) in &nodes {
             for (port, r) in &cfg.r#in {
-                let path = format!("blocks.{id}.in.{port}");
+                let path = wire_path(id, port);
                 let Some((up, out)) = split_ref(r) else {
                     errs.push(ValidationError::new(
                         path,
@@ -149,15 +289,17 @@ impl PipelineConfig {
                     ));
                     continue;
                 };
-                let Some((up_id, _)) = self.blocks.get_key_value(up) else {
+                if !nodes.contains_key(up) {
+                    if self.build.as_ref().is_some_and(|s| s.contains_key(up)) {
+                        continue; // reported at `build.<up>`
+                    }
                     errs.push(ValidationError::new(
                         path,
                         format!("unknown upstream node `{up}`"),
                     ));
                     continue;
-                };
-                fwd.entry(up_id.as_str()).or_default().insert(id);
-                bwd.entry(id).or_default().insert(up_id.as_str());
+                }
+                edges.add(up, id);
                 // no cascading errors: nodes absent from `ok` (unknown block, serve block, failed
                 // `validate_config`/`resolve_ports`) skip every check that needs their ports.
                 let input = ok
@@ -196,7 +338,7 @@ impl PipelineConfig {
                 for p in n.ports.inputs.iter().filter(|p| p.required) {
                     if !cfg.r#in.contains_key(&*p.name) {
                         errs.push(ValidationError::new(
-                            format!("blocks.{id}.in.{}", p.name),
+                            wire_path(id, &p.name),
                             "required input is not connected",
                         ));
                     }
@@ -205,60 +347,22 @@ impl PipelineConfig {
         }
 
         // 3. topological order (Kahn, ties by id) and cycles.
-        let mut indeg: BTreeMap<&str, usize> = self
-            .blocks
-            .keys()
-            .map(|k| (k.as_str(), bwd.get(k.as_str()).map_or(0, BTreeSet::len)))
-            .collect();
-        let mut ready: BTreeSet<&str> = indeg
-            .iter()
-            .filter(|(_, d)| **d == 0)
-            .map(|(k, _)| *k)
-            .collect();
-        let mut order: Vec<&str> = Vec::new();
-        while let Some(n) = ready.pop_first() {
-            order.push(n);
-            for &m in fwd.get(n).into_iter().flatten() {
-                if let Some(d) = indeg.get_mut(m) {
-                    *d -= 1;
-                    if *d == 0 {
-                        ready.insert(m);
-                    }
-                }
-            }
-        }
-        if order.len() < self.blocks.len() {
-            let done: BTreeSet<&str> = order.iter().copied().collect();
-            let mut seen: BTreeSet<&str> = BTreeSet::new();
-            for n in self
-                .blocks
-                .keys()
-                .map(String::as_str)
-                .filter(|n| !done.contains(n))
-            {
-                if seen.contains(n) {
-                    continue;
-                }
-                let comp = scc(n, &fwd, &bwd);
-                seen.extend(&comp);
-                let self_loop = fwd.get(n).is_some_and(|s| s.contains(n));
-                if comp.len() > 1 {
-                    let list = comp.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>();
-                    errs.push(ValidationError::new(
-                        format!("blocks.{n}"),
-                        format!("dependency cycle between nodes {}", list.join(", ")),
-                    ));
-                } else if self_loop {
-                    errs.push(ValidationError::new(
-                        format!("blocks.{n}"),
-                        format!("dependency cycle: node `{n}` depends on itself"),
-                    ));
-                }
-            }
+        let (order, cycles) = sort(nodes.keys().map(String::as_str), &edges);
+        for cycle in &cycles {
+            errs.push(if v1 {
+                let first = cycle.first().copied().unwrap_or_default();
+                ValidationError::new(format!("blocks.{first}"), cycle_message(cycle))
+            } else {
+                // Never at the automatic node, which is not in the file.
+                let automatic = |id: &str| self.inference.is_some() && id == sections::NODE;
+                cycle_error("build", cycle, |id| {
+                    nodes.get(id).filter(|_| !automatic(id)).map(|n| &n.r#in)
+                })
+            });
         }
 
         // 4. serve.package.
-        if let Some(serve) = &self.serve {
+        if let Some(serve) = self.serve.as_ref().filter(|_| v1) {
             let path = "serve.package";
             match split_ref(&serve.package) {
                 None => errs.push(ValidationError::new(
@@ -303,10 +407,16 @@ impl PipelineConfig {
 
         // 5. register.
         if let Some(reg) = &self.register {
-            if self.serve.is_none() {
+            if v1 && self.serve.is_none() {
                 errs.push(ValidationError::new(
                     "register",
                     "needs a `serve:` section (its package is the one registered)",
+                ));
+            }
+            if !v1 && self.inference.is_none() {
+                errs.push(ValidationError::new(
+                    "register",
+                    "needs the section `inference` (its package is the one registered)",
                 ));
             }
             if let Err(e) = crate::models::validate_name(&reg.model) {
@@ -325,7 +435,7 @@ impl PipelineConfig {
                 Some(ValidatedNode {
                     id: id.to_owned(),
                     block: r.block,
-                    config: self.blocks.get(id)?.clone(),
+                    config: nodes.get(id)?.clone(),
                     ports: r.ports,
                 })
             })
@@ -333,7 +443,42 @@ impl PipelineConfig {
         Ok(ValidatedPipeline {
             config: self.clone(),
             nodes,
+            warnings,
         })
+    }
+
+    /// The nodes of a `version: 1` file: every block is one, with its connections.
+    fn blocks_as_nodes(
+        &self,
+        registry: &BlockRegistry,
+        errs: &mut Vec<ValidationError>,
+    ) -> Expanded {
+        let mut out = Expanded {
+            nodes: self.blocks.clone(),
+            ..Expanded::default()
+        };
+        for (id, cfg) in &self.blocks {
+            if !check_id(id, errs) {
+                continue;
+            }
+            let Some(block) = lookup(id, cfg, registry, errs) else {
+                continue;
+            };
+            if block.spec().stage == Stage::Serve {
+                errs.push(ValidationError::new(
+                    format!("blocks.{id}.use"),
+                    format!(
+                        "`{}` is a serve block: serve is not a DAG node, use the top-level `serve:`",
+                        cfg.r#use
+                    ),
+                ));
+                continue;
+            }
+            if let Some(r) = resolve(id, &cfg.with, block, errs) {
+                out.ok.insert(id.clone(), r);
+            }
+        }
+        out
     }
 }
 
@@ -532,6 +677,9 @@ mod tests {
                 transport: Default::default(),
                 mqtt: None,
             }),
+            build: None,
+            inference: None,
+            resolved_with: Default::default(),
             register: None,
             triggers: None,
         }

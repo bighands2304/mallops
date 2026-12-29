@@ -6,7 +6,7 @@ expression: pretty(&schema)
   "$defs": {
     "BlockConfig": {
       "additionalProperties": false,
-      "description": "One block of the batch DAG (`blocks.<id>`).",
+      "description": "One block definition (`blocks.<id>`).",
       "properties": {
         "cache": {
           "default": null,
@@ -21,7 +21,7 @@ expression: pretty(&schema)
             "type": "string"
           },
           "default": {},
-          "description": "Input wiring: port name to `<block>.<output>` (`in:`).",
+          "description": "Input wiring: port name to `<block>.<output>` (`in:`). Only in `version: 1`: in\n`version: 2` the connections are in the section `build`.",
           "type": "object"
         },
         "seed": {
@@ -350,7 +350,7 @@ expression: pretty(&schema)
     },
     "RegisterConfig": {
       "additionalProperties": false,
-      "description": "Registration of the `serve.package` package in the model registry after a successful run.",
+      "description": "Registration of the package of the pipeline in the model registry after a successful run.",
       "properties": {
         "model": {
           "description": "Registry model name the package is registered under.",
@@ -491,8 +491,36 @@ expression: pretty(&schema)
       "additionalProperties": {
         "$ref": "#/$defs/BlockConfig"
       },
-      "description": "Blocks of the batch DAG, by id.",
+      "description": "Block definitions, by id.",
       "type": "object"
+    },
+    "build": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "default": null,
+      "description": "The DAG that makes the model: `<block>: { <port>: <block>.<output> }` (`version: 2`).",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "inference": {
+      "additionalProperties": {
+        "additionalProperties": {
+          "type": "string"
+        },
+        "type": "object"
+      },
+      "default": null,
+      "description": "What happens to each request: `<block>: { <port>: <block>.rows }` (`version: 2`).",
+      "type": [
+        "object",
+        "null"
+      ]
     },
     "lineage": {
       "$ref": "#/$defs/LineageConfig",
@@ -518,7 +546,7 @@ expression: pretty(&schema)
         }
       ],
       "default": null,
-      "description": "Optional post-run registration of the served package (needs `serve:`)."
+      "description": "Optional post-run registration of the package (needs `inference`, or `serve` in\n`version: 1`)."
     },
     "serve": {
       "anyOf": [
@@ -530,7 +558,7 @@ expression: pretty(&schema)
         }
       ],
       "default": null,
-      "description": "Optional serving section."
+      "description": "Optional serving section (`version: 1`)."
     },
     "store": {
       "$ref": "#/$defs/StoreConfig",
@@ -553,7 +581,7 @@ expression: pretty(&schema)
       "description": "Optional automatic launches."
     },
     "version": {
-      "description": "Schema version.",
+      "description": "Schema version: `2`, or `1` for a file with `blocks.<id>.in` and `serve`.",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"

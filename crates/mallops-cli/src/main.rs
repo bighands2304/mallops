@@ -47,7 +47,7 @@ enum Cmd {
     Init { dir: Option<PathBuf> },
     /// Parse and validate the pipeline without executing anything.
     Validate {
-        /// Print `{"valid", "errors"}` as JSON on stdout.
+        /// Print `{"valid", "errors", "warnings"}` as JSON on stdout.
         #[arg(long)]
         json: bool,
     },

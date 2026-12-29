@@ -194,6 +194,24 @@ where
     d.deserialize_map(M(std::marker::PhantomData))
 }
 
+/// The connections of a section: block id to input port to `<block>.<output>`.
+pub type Connections = BTreeMap<String, BTreeMap<String, String>>;
+
+/// Deserializes a section, rejecting duplicate block ids and duplicate ports.
+fn section<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Connections>, D::Error> {
+    #[derive(Deserialize)]
+    struct Ports(#[serde(deserialize_with = "unique_map")] BTreeMap<String, String>);
+    #[derive(Deserialize)]
+    struct Section(#[serde(deserialize_with = "unique_map")] BTreeMap<String, Ports>);
+    let section = Option::<Section>::deserialize(d)?;
+    Ok(section.map(|s| s.0.into_iter().map(|(id, p)| (id, p.0)).collect()))
+}
+
+/// Whether `${env:NAME}` would read a secret (`MALLOPS_SECRET_*`, in any case).
+pub(crate) fn is_secret_env(name: &str) -> bool {
+    name.to_ascii_uppercase().starts_with("MALLOPS_SECRET_")
+}
+
 /// Serde adapter reusing `BlockRef`'s `FromStr`, so reserved prefixes keep their error.
 mod block_ref {
     use super::*;
@@ -211,7 +229,7 @@ mod block_ref {
     }
 }
 
-/// One block of the batch DAG (`blocks.<id>`).
+/// One block definition (`blocks.<id>`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -221,7 +239,8 @@ pub struct BlockConfig {
     #[serde(rename = "use", with = "block_ref")]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub r#use: BlockRef,
-    /// Input wiring: port name to `<block>.<output>` (`in:`).
+    /// Input wiring: port name to `<block>.<output>` (`in:`). Only in `version: 1`: in
+    /// `version: 2` the connections are in the section `build`.
     #[serde(rename = "in", default, deserialize_with = "unique_map")]
     pub r#in: BTreeMap<String, String>,
     /// Block-specific configuration (`with:`).
@@ -341,7 +360,7 @@ pub struct MqttTls {
     pub key_secret: Option<String>,
 }
 
-/// Registration of the `serve.package` package in the model registry after a successful run.
+/// Registration of the package of the pipeline in the model registry after a successful run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
@@ -374,7 +393,7 @@ pub struct TriggersConfig {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PipelineConfig {
-    /// Schema version.
+    /// Schema version: `2`, or `1` for a file with `blocks.<id>.in` and `serve`.
     pub version: u32,
     /// Pipeline name.
     pub name: String,
@@ -384,13 +403,24 @@ pub struct PipelineConfig {
     /// Lineage sinks.
     #[serde(default)]
     pub lineage: LineageConfig,
-    /// Blocks of the batch DAG, by id.
+    /// Block definitions, by id.
     #[serde(deserialize_with = "unique_map")]
     pub blocks: BTreeMap<String, BlockConfig>,
-    /// Optional serving section.
+    /// The DAG that makes the model: `<block>: { <port>: <block>.<output> }` (`version: 2`).
+    #[serde(default, deserialize_with = "section")]
+    pub build: Option<Connections>,
+    /// What happens to each request: `<block>: { <port>: <block>.rows }` (`version: 2`).
+    #[serde(default, deserialize_with = "section")]
+    pub inference: Option<Connections>,
+    /// The `with` of the blocks that are not in `build`, with the `${env:NAME}` that are set
+    /// resolved: only to check them, the literal text is what goes on.
+    #[serde(skip)]
+    pub(crate) resolved_with: BTreeMap<String, serde_json::Value>,
+    /// Optional serving section (`version: 1`).
     #[serde(default)]
     pub serve: Option<ServeConfig>,
-    /// Optional post-run registration of the served package (needs `serve:`).
+    /// Optional post-run registration of the package (needs `inference`, or `serve` in
+    /// `version: 1`).
     #[serde(default)]
     pub register: Option<RegisterConfig>,
     /// Optional automatic launches.
@@ -398,11 +428,21 @@ pub struct PipelineConfig {
     pub triggers: Option<TriggersConfig>,
 }
 
+impl PipelineConfig {
+    pub(crate) fn check_version(&self) -> Result<(), String> {
+        match self.version {
+            1 | 2 => Ok(()),
+            v => Err(format!("unsupported version {v} (expected 1 or 2)")),
+        }
+    }
+}
+
 #[cfg(feature = "yaml")]
 impl PipelineConfig {
     /// Parses a `mallops.yaml` document; `origin` names the source in error messages.
     ///
-    /// `env` is the lookup for `${env:NAME}` interpolation.
+    /// `env` is the lookup for `${env:NAME}` interpolation. In `version: 2` the `with` of a block
+    /// that is not in `build` stays as written: `${env:NAME}` is resolved when the server starts.
     ///
     /// # Errors
     ///
@@ -418,12 +458,8 @@ impl PipelineConfig {
                 None => format!("{origin}: {e}"),
             })
         })?;
-        if cfg.version != 1 {
-            return Err(Error::Config(format!(
-                "{origin}: unsupported version {} (expected 1)",
-                cfg.version
-            )));
-        }
+        cfg.check_version()
+            .map_err(|m| Error::Config(format!("{origin}: {m}")))?;
         cfg.interpolate_env(origin, env)?;
         Ok(cfg)
     }
@@ -446,8 +482,22 @@ impl PipelineConfig {
                     .map_err(|e| ctx(format!("lineage sink `{}`", sink.sink), e))?;
             }
         }
+        // An unset variable stays literal, and one that holds a secret is never read.
+        let if_set = |n: &str| {
+            let value = if is_secret_env(n) { None } else { env(n) };
+            Some(value.unwrap_or_else(|| format!("${{env:{n}}}")))
+        };
         for (id, b) in &mut self.blocks {
-            interp::interpolate(&mut b.with, env).map_err(|e| ctx(format!("block `{id}`"), e))?;
+            let in_build = self.build.as_ref().is_some_and(|s| s.contains_key(id));
+            if self.version == 1 || in_build {
+                interp::interpolate(&mut b.with, env)
+            } else {
+                let mut with = b.with.clone();
+                let done = interp::interpolate(&mut with, &if_set);
+                self.resolved_with.insert(id.clone(), with);
+                done
+            }
+            .map_err(|e| ctx(format!("block `{id}`"), e))?;
         }
         if let Some(mqtt) = self.serve.as_mut().and_then(|s| s.mqtt.as_mut()) {
             let err = |e| ctx("serve.mqtt".into(), e);
@@ -682,11 +732,65 @@ serve:
 
     #[test]
     fn version_and_duplicates_rejected() {
-        assert!(err("version: 2\nname: p\nblocks: {}\n").contains("version"));
+        for v in [0, 3] {
+            let e = err(&format!("version: {v}\nname: p\nblocks: {{}}\n"));
+            assert!(e.contains("expected 1 or 2"), "{e}");
+        }
         let e = err("version: 1\nname: p\nblocks:\n  a: { use: std/x }\n  a: { use: std/y }\n");
         assert!(e.contains("duplicate"), "{e}");
         let e = err("version: 1\nname: p\nblocks:\n  a: { use: std/x, in: { i: b.c, i: b.d } }\n");
         assert!(e.contains("duplicate"), "{e}");
+    }
+
+    #[test]
+    fn sections_parse_and_reject_duplicates_at_both_levels() {
+        let src = |s: &str| format!("version: 2\nname: p\nblocks: {{}}\n{s}\n");
+        let c = parse(&src("build: { a: {}, b: { i: a.out } }")).unwrap();
+        assert_eq!(c.build.as_ref().unwrap()["b"]["i"], "a.out");
+        assert!(c.build.as_ref().unwrap()["a"].is_empty() && c.inference.is_none());
+        // The JSON form reads back, absent sections included.
+        let json = serde_json::to_string(&c).unwrap();
+        assert_eq!(serde_json::from_str::<PipelineConfig>(&json).unwrap(), c);
+        for section in ["build", "inference"] {
+            for dup in ["{ a: {}, a: {} }", "{ a: { i: x.y, i: x.z } }"] {
+                let e = err(&src(&format!("{section}: {dup}")));
+                assert!(e.contains("duplicate key"), "{e}");
+                assert_located(&e);
+            }
+        }
+    }
+
+    #[test]
+    fn env_of_a_block_outside_build_stays_literal() {
+        let src = r#"
+version: 2
+name: p
+blocks:
+  a: { use: std/x, with: { p: "${env:SET}" } }
+  s: { use: std/x, with: { p: "${env:SET}", q: "${env:UNSET}", r: "${env:Mallops_Secret_X}" } }
+build: { a: {} }
+inference: { s: {} }
+"#;
+        let env = |n: &str| {
+            assert!(!is_secret_env(n), "{n} was read");
+            (n == "SET").then(|| "v".to_owned())
+        };
+        let c = PipelineConfig::from_yaml_str(src, "t", &env).unwrap();
+        assert_eq!(c.blocks["a"].with["p"], "v");
+        assert_eq!(c.blocks["s"].with["p"], "${env:SET}");
+        assert_eq!(
+            c.resolved_with["s"],
+            serde_json::json!({ "p": "v", "q": "${env:UNSET}", "r": "${env:Mallops_Secret_X}" })
+        );
+        assert!(!c.resolved_with.contains_key("a"));
+        // Never written out.
+        let json = serde_json::to_value(&c).unwrap();
+        assert!(json.get("resolved_with").is_none());
+        // A block of `build` still needs its variables.
+        let e = PipelineConfig::from_yaml_str(&src.replace("a: {}", "a: {}, s: {}"), "t", &env)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("block `s`") && e.contains("UNSET"), "{e}");
     }
 
     #[test]
@@ -1008,5 +1112,11 @@ mod schema_tests {
             assert!(req.contains(&k), "{req:?}");
         }
         assert_eq!(s["additionalProperties"], false);
+        for k in ["build", "inference"] {
+            let port = &s["properties"][k]["additionalProperties"]["additionalProperties"];
+            assert_eq!(port["type"], "string", "{k}");
+            assert!(!req.contains(&k));
+        }
+        assert!(s["properties"].get("resolved_with").is_none());
     }
 }

@@ -27,7 +27,9 @@ pub use context::{
 };
 pub use error::{Error, ValidationError};
 pub use lineage::{HostInfo, JsonSink, LineageEvent, LineageSink, Timestamp};
-pub use pipeline::{NodeBuilder, PipelineBuilder, ValidatedNode, ValidatedPipeline};
+pub use pipeline::{
+    InferenceNodeBuilder, NodeBuilder, PipelineBuilder, ValidatedNode, ValidatedPipeline,
+};
 pub use registry::{BlockRef, BlockRegistry};
 pub use runtime::{NodeSummary, RunSummary, Runtime, RuntimeConfig, Status};
 pub use store::{ArtifactStore, BoxFuture, LocalStore, MemoryStore, PayloadSource, StoreError};

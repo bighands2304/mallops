@@ -519,10 +519,36 @@ fn env_names_of(bytes: &[u8]) -> BTreeSet<String> {
     let names = RefCell::new(BTreeSet::new());
     let record = |n: &str| {
         names.borrow_mut().insert(n.to_owned());
-        Some(String::new())
+        Some(format!("${{env:{n}}}"))
     };
-    let _ = PipelineConfig::from_yaml_str(&String::from_utf8_lossy(bytes), "", &record);
-    names.into_inner()
+    let cfg = PipelineConfig::from_yaml_str(&String::from_utf8_lossy(bytes), "", &record);
+    let mut names = names.into_inner();
+    // The lookup is never called for a secret of a block outside `build`: read them as written.
+    if let Ok(cfg) = cfg {
+        cfg.blocks
+            .values()
+            .for_each(|b| crate::run::env_refs(&b.with, &mut names));
+    }
+    names
+}
+
+/// Validates `src`, a new text of `file`, whose `${env:…}` names are `allowed`. It must not name
+/// any other variable, not even in a block that is not used (ADR-0024 D14): that block could be
+/// used by a later write, when the name is already in the file.
+fn check_text(file: &Path, src: &str, allowed: &BTreeSet<String>) -> ValidateReport {
+    let loaded = checked(load_str(src, file, &env_lookup(Some(allowed))));
+    report(loaded.and_then(|p| {
+        let added: Vec<_> = env_names_of(src.as_bytes())
+            .difference(allowed)
+            .map(|n| ValidateError {
+                path: String::new(),
+                message: format!(
+                    "`${{env:{n}}}` is not in the pipeline file: the API cannot add it"
+                ),
+            })
+            .collect();
+        if added.is_empty() { Ok(p) } else { Err(added) }
+    }))
 }
 
 /// `GET /v1/schema`: the JSON Schema of `mallops.yaml`, with the backends this CLI supports.
@@ -729,8 +755,7 @@ async fn pipeline_put(
                 "the body is not UTF-8",
             )
         })?;
-        let allowed = env_names_of(&current);
-        let rep = report(checked(load_str(src, &file, &env_lookup(Some(&allowed)))).map(drop));
+        let rep = check_text(&file, src, &env_names_of(&current));
         if !rep.valid {
             return Err(ApiError::invalid(rep.errors));
         }
@@ -816,8 +841,7 @@ async fn validate(
     let rep = blocking(move || {
         let src = String::from_utf8_lossy(&body);
         // The body is client input: it may read only the variables the file already reads.
-        let allowed = file_env_names(&file);
-        report(checked(load_str(&src, &file, &env_lookup(Some(&allowed)))).map(drop))
+        check_text(&file, &src, &file_env_names(&file))
     })
     .await?;
     if rep.valid {

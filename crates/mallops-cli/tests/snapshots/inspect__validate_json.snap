@@ -4,7 +4,8 @@ expression: "format!(\"{ok}---\\n{bad}\")"
 ---
 {
   "valid": true,
-  "errors": []
+  "errors": [],
+  "warnings": []
 }
 ---
 {
@@ -18,5 +19,6 @@ expression: "format!(\"{ok}---\\n{bad}\")"
       "path": "blocks.bad_input.in.in",
       "message": "unknown upstream node `nonexistent`"
     }
-  ]
+  ],
+  "warnings": []
 }

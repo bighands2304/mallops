@@ -1339,11 +1339,19 @@ expression: pretty(&doc)
         },
         "valid": {
           "type": "boolean"
+        },
+        "warnings": {
+          "description": "Problems that do not make the pipeline invalid; empty for an invalid one.",
+          "items": {
+            "$ref": "#/$defs/ValidateError"
+          },
+          "type": "array"
         }
       },
       "required": [
         "valid",
-        "errors"
+        "errors",
+        "warnings"
       ],
       "type": "object"
     },

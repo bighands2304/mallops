@@ -582,7 +582,7 @@ fn raw_config(src: &str, origin: &str) -> anyhow::Result<PipelineConfig> {
 }
 
 /// Collects every `${env:NAME}` named in the string values of `v` (never in object keys).
-fn env_refs(v: &serde_json::Value, out: &mut BTreeSet<String>) {
+pub(crate) fn env_refs(v: &serde_json::Value, out: &mut BTreeSet<String>) {
     match v {
         serde_json::Value::String(s) => {
             let mut rest = s.as_str();
@@ -600,13 +600,16 @@ fn env_refs(v: &serde_json::Value, out: &mut BTreeSet<String>) {
     }
 }
 
-/// The `${env:…}` values the run read and the `with:` of a block uses, by name. `${env:…}` values
-/// are non-secret by contract; names with the secret prefix are dropped with a warning.
+/// The `${env:…}` values the run read and the `with:` of a block uses, by name; in `version: 2`
+/// only the blocks of `build` (the others are read by `serve`). `${env:…}` values are non-secret by
+/// contract; names with the secret prefix are dropped with a warning.
 fn used_env(raw: &PipelineConfig, read: BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut names = BTreeSet::new();
+    let v2 = raw.version == 2;
     raw.blocks
-        .values()
-        .for_each(|b| env_refs(&b.with, &mut names));
+        .iter()
+        .filter(|(id, _)| !v2 || raw.build.as_ref().is_some_and(|s| s.contains_key(*id)))
+        .for_each(|(_, b)| env_refs(&b.with, &mut names));
     read.into_iter()
         .filter(|(k, _)| {
             if !names.contains(k) {
@@ -621,15 +624,23 @@ fn used_env(raw: &PipelineConfig, read: BTreeMap<String, String>) -> BTreeMap<St
         .collect()
 }
 
-/// Writes `runs/<id>/config.json`: the blocks as written in the YAML (`${env:…}` and
-/// `${secret:…}` stay literal) plus the `${env:…}` values the `with:` sections used.
+/// Writes `runs/<id>/config.json`: the blocks and the sections `build` and
+/// `inference` as written in the YAML (`${env:…}` and `${secret:…}` stay literal) plus the
+/// `${env:…}` values of [`used_env`].
 async fn write_config(
     store: &dyn ArtifactStore,
     raw: &PipelineConfig,
     env: &BTreeMap<String, String>,
     summary: &RunSummary,
 ) -> anyhow::Result<()> {
-    let doc = serde_json::json!({"v": 1, "pipeline": raw.name, "blocks": raw.blocks, "env": env});
+    let doc = serde_json::json!({
+        "v": 1,
+        "pipeline": raw.name,
+        "blocks": raw.blocks,
+        "build": raw.build,
+        "inference": raw.inference,
+        "env": env,
+    });
     let key = RelPath::parse(&format!("runs/{}/config.json", summary.run_id))?;
     store.put_meta(&key, &serde_json::to_vec(&doc)?).await?;
     Ok(())
@@ -1117,6 +1128,22 @@ mallops_run_node_cached{pipeline="p\\\"\nq",node="e"} 0
         );
         let names: Vec<_> = names.into_iter().collect();
         assert_eq!(names, ["A", "B", "IN_ARRAY"]);
+    }
+
+    #[test]
+    fn used_env_of_version_2_skips_the_blocks_outside_build() {
+        let yaml = "version: 2\nname: p\nstore: { path: \"${env:SP}\" }\n\
+                    lineage: [{ sink: json, with: { x: \"${env:L}\" } }]\nblocks:\n  \
+                    b: { use: core/noop, with: { a: \"${env:B}\", s: \"${env:BOTH}\" } }\n  \
+                    i: { use: core/noop, with: { a: \"${env:I}\", s: \"${env:BOTH}\" } }\n  \
+                    u: { use: core/noop, with: { a: \"${env:U}\" } }\n\
+                    build:\n  b: {}\ninference:\n  i: {}\n";
+        let raw = raw_config(yaml, "t").unwrap();
+        let read = ["SP", "L", "B", "BOTH", "I", "U"]
+            .map(|k| (k.to_owned(), "v".to_owned()))
+            .into();
+        let env = used_env(&raw, read);
+        assert_eq!(env.keys().collect::<Vec<_>>(), ["B", "BOTH"]);
     }
 
     fn parse_cfg(yaml: &str) -> PipelineConfig {

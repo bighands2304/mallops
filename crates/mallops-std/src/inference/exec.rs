@@ -582,13 +582,15 @@ mod tests {
 
     #[tokio::test]
     async fn a_model_that_declares_no_columns_gets_them_all() {
-        let mut work = mock_model("m", &[]);
-        if let Work::Model { columns, .. } = &mut work {
-            *columns = None;
-        }
-        let g = graph(vec![node("m", &[(DATA, "http")], work)]);
+        let mut f = Fixture::new().await;
+        let silent = Manifest::new(ArtifactKind::Model, "json").with_flavor("mock");
+        f.put("step.model_a", silent, &[("m", b"m")]).await;
+        let with = chain(&[("model_a", "t/model", None)]);
+        let (g, _dir) = load(&f, with, &predictors().0, false).await;
         assert_eq!(
-            process(&g, json!([{"x": 1, "z": 2}])).await.unwrap(),
+            process(&g.unwrap(), json!([{"x": 1, "z": 2}]))
+                .await
+                .unwrap(),
             json!([{"prediction": "m:{\"x\":1,\"z\":2}"}])
         );
     }
@@ -609,6 +611,7 @@ mod tests {
         let cancel = CancelSource::new();
         let token = cancel.token();
         g.nodes.truncate(1);
+        g.sinks.insert("out".into(), "first".into());
         g.nodes[0].work = fake(move |_| {
             cancel.cancel();
             vec![json!({})]

@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::Field;
 use mallops_core::Error;
 use serde::{Deserialize, Serialize};
@@ -161,7 +161,8 @@ impl FittedTransform {
             objs.push(obj);
         }
 
-        self.apply_steps(&self.input_batch(&objs)??)
+        let (fields, arrays) = self.input_batch(&objs)?;
+        self.apply_steps(&steps::build_batch(fields, arrays, objs.len())?)
     }
 
     /// [`Self::apply_json`] on rows that are already JSON objects, with a refusal that keeps the
@@ -169,11 +170,11 @@ impl FittedTransform {
     #[cfg(any(test, feature = "package"))]
     pub(crate) fn apply_rows(&self, rows: &[Map<String, Value>]) -> Result<RecordBatch, Refusal> {
         let objs: Vec<_> = rows.iter().collect();
-        self.input_batch(&objs)
-            .map_err(|e| Refusal {
-                index: Some(e.row),
-                message: e.message,
-            })?
+        let (fields, arrays) = self.input_batch(&objs).map_err(|e| Refusal {
+            index: Some(e.row),
+            message: e.message,
+        })?;
+        steps::build_batch(fields, arrays, objs.len())
             .and_then(|batch| self.apply_steps(&batch))
             .map_err(|e| Refusal {
                 index: None,
@@ -184,12 +185,11 @@ impl FittedTransform {
             })
     }
 
-    /// The `input` columns of `objs` as a batch (the target only if some row has it). The outer
-    /// error is a refused row, the inner one a failure to assemble the batch.
+    /// The `input` columns of `objs` (the target only if some row has it).
     fn input_batch(
         &self,
         objs: &[&Map<String, Value>],
-    ) -> Result<Result<RecordBatch, Error>, RowError> {
+    ) -> Result<(Vec<Field>, Vec<ArrayRef>), RowError> {
         let has_target = objs.iter().any(|o| o.contains_key(&self.target));
         let mut fields = Vec::with_capacity(self.input.len());
         let mut arrays = Vec::with_capacity(self.input.len());
@@ -204,7 +204,7 @@ impl FittedTransform {
             arrays.push(array);
         }
 
-        Ok(steps::build_batch(fields, arrays, objs.len()))
+        Ok((fields, arrays))
     }
 
     /// Series keys and minimal history of a forecastable transform: `(order_by, group_by,

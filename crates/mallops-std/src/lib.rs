@@ -11,6 +11,8 @@ mod evaluate;
 mod explain;
 #[cfg(feature = "external")]
 mod external;
+#[cfg(feature = "package")]
+mod inference;
 #[cfg(feature = "_ingest")]
 // Without an ingest block only the shared Arrow/Parquet helpers are used (by preprocess / join / train.smartcore / evaluate / validate / predict.batch).
 #[cfg_attr(
@@ -79,6 +81,8 @@ mod train;
 #[cfg(feature = "validate")]
 mod validate;
 
+#[cfg(feature = "package")]
+pub use inference::InferencePackage;
 #[cfg(feature = "lineage-sqlite")]
 pub use lineage::{SqliteSink, read_events};
 #[cfg(feature = "lineage-mlflow")]
@@ -242,6 +246,7 @@ pub(crate) async fn enqueue_and_drain<M>(
     feature = "_ingest", // ingest-*, preprocess-tabular, join, validate, monitor-*, evaluate, predict-*, train-smartcore
     feature = "_mqtt",
     feature = "external",
+    feature = "package",
     feature = "deploy-local",
     feature = "deploy-docker"
 ))]
@@ -369,7 +374,12 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
         Arc::clone(&predictors),
     )))?;
     #[cfg(feature = "package")]
-    registry.register(Arc::new(package::PackageBlock::new()))?;
+    {
+        registry.register(Arc::new(package::PackageBlock::new()))?;
+        registry.register(Arc::new(inference::Inference::new()))?;
+        registry.register(Arc::new(inference::ServeBlock::source_http()))?;
+        registry.register(Arc::new(inference::ServeBlock::sink_reply()))?;
+    }
     #[cfg(feature = "validate")]
     registry.register(Arc::new(validate::ValidateTabular::new()))?;
     #[cfg(feature = "monitor-drift")]
@@ -531,6 +541,10 @@ mod tests {
             cfg!(feature = "explain")
         );
         assert_eq!(registry.contains(&package), cfg!(feature = "package"));
+        for id in ["std/inference", "std/source.http", "std/sink.reply"] {
+            let id: BlockRef = id.parse().unwrap();
+            assert_eq!(registry.contains(&id), cfg!(feature = "package"), "{id}");
+        }
         assert_eq!(registry.contains(&validate), cfg!(feature = "validate"));
         assert_eq!(registry.contains(&drift), cfg!(feature = "monitor-drift"));
         assert_eq!(

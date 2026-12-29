@@ -34,20 +34,20 @@ const PACKAGE: &str = "package";
 /// Subdirectory name inside the package (`path` and field in `package.json`, matching `ArtifactKind::Transform`).
 const TRANSFORM_DIR: &str = "transform";
 /// Descriptor file at the root of the package.
-const DESCRIPTOR: &str = "package.json";
-const SCHEMA_VERSION: u32 = 1;
+pub(crate) const DESCRIPTOR: &str = "package.json";
+pub(crate) const SCHEMA_VERSION: u32 = 1;
 
 /// One bundled source artifact. Fields in alphabetical order: that is the serialized order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+pub(crate) struct Entry {
     id: ArtifactId,
     manifest: Manifest,
     path: String,
 }
 
 impl Entry {
-    fn new(artifact: &Artifact, path: &str) -> Self {
+    pub(crate) fn new(artifact: &Artifact, path: &str) -> Self {
         Self {
             id: artifact.id(),
             manifest: artifact.manifest().clone(),
@@ -55,8 +55,13 @@ impl Entry {
         }
     }
 
+    /// The kind that the embedded manifest declares.
+    pub(crate) fn kind(&self) -> ArtifactKind {
+        self.manifest.kind
+    }
+
     /// Checks `path`, `kind` and manifest `schema_version`, then returns the artifact.
-    fn check(self, path: &str, kind: ArtifactKind) -> Result<Artifact, Error> {
+    pub(crate) fn check(self, path: &str, kind: ArtifactKind) -> Result<Artifact, Error> {
         if self.path != path {
             return Err(bad(format!("`{path}` entry has path `{}`", self.path)));
         }
@@ -90,8 +95,49 @@ struct Descriptor {
     transform: Option<Entry>,
 }
 
-fn bad(msg: impl std::fmt::Display) -> Error {
+pub(crate) fn bad(msg: impl std::fmt::Display) -> Error {
     Error::Runtime(format!("invalid package: {msg}"))
+}
+
+/// The `package`/`dir` artifact `id`, not downloaded yet.
+pub(crate) async fn find(store: &dyn ArtifactStore, id: &ArtifactId) -> Result<Artifact, Error> {
+    let artifact = store
+        .get(id)
+        .await?
+        .ok_or_else(|| Error::Config(format!("artifact {id} not found")))?;
+    let manifest = artifact.manifest();
+    if manifest.kind != ArtifactKind::Package || manifest.format != "dir" {
+        return Err(Error::Config(format!(
+            "artifact {id} is not a package (kind {}, format {})",
+            manifest.kind, manifest.format
+        )));
+    }
+    Ok(artifact)
+}
+
+/// Copies `package` into the (new or empty) directory `dest` and recomputes its id on that copy,
+/// so the bytes that were verified are the bytes that are used.
+pub(crate) async fn fetch_verified(
+    store: &dyn ArtifactStore,
+    package: &Artifact,
+    dest: &Path,
+) -> Result<PathBuf, Error> {
+    let id = package.id();
+    let dir = store.fetch(&id, dest).await?;
+    let computed = {
+        let (manifest, dir) = (package.manifest().clone(), dir.clone());
+        tokio::task::spawn_blocking(move || ArtifactId::compute_from_dir(&manifest, &dir))
+            .await
+            .map_err(|e| Error::Runtime(format!("hashing the package failed: {e}")))??
+    };
+    if computed != id {
+        return Err(StoreError::Corrupted {
+            id,
+            reason: format!("digest mismatch: expected {id}, computed {computed}"),
+        }
+        .into());
+    }
+    Ok(dir)
 }
 
 /// A package materialized on disk, ready to be served.
@@ -116,7 +162,8 @@ impl Package {
     ///
     /// # Errors
     ///
-    /// [`Error::Config`] if `id` is absent or is not a `package`/`dir` artifact; [`Error::Store`]
+    /// [`Error::Config`] if `id` is absent, is not a `package`/`dir` artifact or was made from the
+    /// section `inference` (see [`InferencePackage`](crate::InferencePackage)); [`Error::Store`]
     /// if the fetch fails or the copy does not match `id` ([`StoreError::Corrupted`]); [`Error::Runtime`] if the descriptor is malformed,
     /// has an unsupported version or contradicts the manifest.
     pub async fn load(
@@ -124,31 +171,15 @@ impl Package {
         id: &ArtifactId,
         dest: &Path,
     ) -> Result<Self, Error> {
-        let artifact = store
-            .get(id)
-            .await?
-            .ok_or_else(|| Error::Config(format!("artifact {id} not found")))?;
+        let artifact = find(store, id).await?;
         let manifest = artifact.manifest();
-        if manifest.kind != ArtifactKind::Package || manifest.format != "dir" {
+        if manifest.flavor.as_deref() == Some(crate::inference::FLAVOR) {
             return Err(Error::Config(format!(
-                "artifact {id} is not a package (kind {}, format {})",
-                manifest.kind, manifest.format
+                "package {id} holds the graph of the section `inference`, which this command \
+                 cannot run yet"
             )));
         }
-        let dir = store.fetch(id, dest).await?;
-        let computed = {
-            let (manifest, dir) = (manifest.clone(), dir.clone());
-            tokio::task::spawn_blocking(move || ArtifactId::compute_from_dir(&manifest, &dir))
-                .await
-                .map_err(|e| Error::Runtime(format!("hashing the package failed: {e}")))??
-        };
-        if computed != *id {
-            return Err(StoreError::Corrupted {
-                id: *id,
-                reason: format!("digest mismatch: expected {id}, computed {computed}"),
-            }
-            .into());
-        }
+        let dir = fetch_verified(store, &artifact, dest).await?;
 
         let bytes = std::fs::read(dir.join(DESCRIPTOR))
             .map_err(|e| bad(format!("cannot read {DESCRIPTOR}: {e}")))?;
@@ -317,24 +348,36 @@ impl PackageBlock {
                     .optional(),
             )
             .with_output(Port::new(PACKAGE, ArtifactKind::Package).with_format("dir"));
-        // No config struct to derive from: see `check_config`.
-        #[cfg(feature = "schema")]
-        let spec = spec.with_config_schema(serde_json::json!({
-            "$schema": "https://json-schema.org/draft/2020-12/schema",
-            "type": ["object", "null"],
-            "additionalProperties": false,
-        }));
-        Self { spec }
+        Self {
+            spec: without_config(spec),
+        }
     }
 }
 
-/// `with:` must be absent, `null` or `{}`.
-fn check_config(config: &Value) -> Result<(), Error> {
+/// Publishes the schema of a block whose `with:` is checked by [`check_config`].
+pub(crate) fn without_config(spec: BlockSpec) -> BlockSpec {
+    #[cfg(feature = "schema")]
+    let spec = spec.with_config_schema(serde_json::json!({
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": ["object", "null"],
+        "additionalProperties": false,
+    }));
+    spec
+}
+
+/// `with:` of `block` must be absent, `null` or `{}`.
+pub(crate) fn check_config(block: &str, config: &Value) -> Result<(), Error> {
     if config.is_null() || config.as_object().is_some_and(|o| o.is_empty()) {
         Ok(())
     } else {
-        Err(Error::Config("`std/package` takes no configuration".into()))
+        Err(Error::Config(format!("`{block}` takes no configuration")))
     }
+}
+
+/// Whether this `metrics` artifact records a failed quality gate.
+pub(crate) fn gate_failed(metrics: &Artifact) -> bool {
+    let gate = metrics.manifest().metadata.get("gate");
+    gate.and_then(|g| g.get("passed")) == Some(&Value::Bool(false))
 }
 
 impl Block for PackageBlock {
@@ -343,7 +386,7 @@ impl Block for PackageBlock {
     }
 
     fn validate_config(&self, config: &Value) -> Result<(), Error> {
-        check_config(config)
+        check_config(&self.spec.id, config)
     }
 
     fn run<'a>(
@@ -355,7 +398,7 @@ impl Block for PackageBlock {
             if ctx.cancel().is_cancelled() {
                 return Err(Error::Cancelled);
             }
-            check_config(ctx.config())?;
+            check_config(&self.spec.id, ctx.config())?;
             let model = inputs.get(MODEL)?;
             let transform = inputs.try_get(PREPROCESS);
             let metrics = inputs.try_get(METRICS);
@@ -371,14 +414,7 @@ impl Block for PackageBlock {
             }
 
             // An optional `metrics` from a skipped evaluate still arrives: honour its gate here.
-            let failed = metrics.is_some_and(|m| {
-                m.manifest()
-                    .metadata
-                    .get("gate")
-                    .and_then(|g| g.get("passed"))
-                    == Some(&Value::Bool(false))
-            });
-            if failed {
+            if metrics.is_some_and(gate_failed) {
                 return Ok(BlockOutcome::Skipped {
                     reason: "metrics gate failed".into(),
                     outputs: OutputDrafts::new(),
@@ -433,7 +469,7 @@ impl Block for PackageBlock {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::sync::Arc;
 
     use mallops_core::{
@@ -732,8 +768,9 @@ mod tests {
         );
     }
 
-    /// A store whose content changes between `verify` and `fetch`: only the fetched copy is bad.
-    struct SwappedOnFetch(Arc<dyn ArtifactStore>);
+    /// A store whose content changes between `verify` and `fetch`: only the fetched copy of the
+    /// given file is bad.
+    pub(crate) struct SwappedOnFetch(pub(crate) Arc<dyn ArtifactStore>, pub(crate) &'static str);
 
     impl ArtifactStore for SwappedOnFetch {
         fn put<'a>(
@@ -753,7 +790,7 @@ mod tests {
         ) -> BoxFuture<'a, Result<PathBuf, Error>> {
             Box::pin(async move {
                 let dir = self.0.fetch(id, dest).await?;
-                std::fs::write(dir.join("model/data"), b"evil").unwrap();
+                std::fs::write(dir.join(self.1), b"evil").unwrap();
                 Ok(dir)
             })
         }
@@ -797,7 +834,7 @@ mod tests {
             .await
             .unwrap();
 
-        let swapped = SwappedOnFetch(store);
+        let swapped = SwappedOnFetch(store, "model/data");
         swapped.verify(&id).await.unwrap();
         let err = Package::load(&swapped, &id, &dest.path().join("evil"))
             .await

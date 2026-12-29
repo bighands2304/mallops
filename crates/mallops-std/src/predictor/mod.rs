@@ -333,8 +333,7 @@ pub(crate) fn assert_predicts_off_the_runtime(
     feature = "predict-external",
     feature = "predict-onnx",
     feature = "evaluate",
-    feature = "predict-batch",
-    all(feature = "serve-http", feature = "preprocess-tabular")
+    feature = "package"
 ))]
 pub(crate) fn feature_names(
     io_schema: Option<&serde_json::Value>,

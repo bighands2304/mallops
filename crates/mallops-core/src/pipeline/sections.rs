@@ -1,4 +1,4 @@
-//! The sections `build` and `inference` of `version: 2` (ADR-0024): from the two graphs of the
+//! The sections `build` and `inference` (ADR-0024): from the two graphs of the
 //! file to the nodes of the DAG, with the automatic node `inference`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -25,7 +25,7 @@ const ROWS: &str = "rows";
 /// `std/explain.*` names this way an output of kind `metrics` that is not a gate (ADR-0024 D5).
 const EXPLANATION: &str = "explanation";
 
-/// The DAG of a `version: 2` file.
+/// The DAG of a file with the sections.
 #[derive(Default)]
 pub(super) struct Expanded {
     /// The nodes of `build`, with `in` taken from there, and the automatic node.
@@ -102,7 +102,8 @@ pub(super) fn expand(
     if cfg.serve.is_some() {
         errs.push(ValidationError::new(
             "serve",
-            "`serve` is only for `version: 1`: use the section `inference`",
+            "cannot be used with `build` or `inference`: put the source and the sinks in \
+             `inference`",
         ));
     }
     for (id, ins) in build {
@@ -179,7 +180,7 @@ fn check_definitions<'a>(
         if !b.r#in.is_empty() {
             errs.push(ValidationError::new(
                 format!("{path}.in"),
-                format!("`in` is only for `version: 1`: use `build.{id}`"),
+                format!("connections go in `build.{id}`"),
             ));
         }
         if is_reserved {
@@ -744,7 +745,7 @@ mod tests {
     fn file(blocks: &str, sections: &str) -> String {
         format!(
             r#"
-version: 2
+version: 1
 name: p
 blocks:
   raw: {{ use: std/ingest.csv }}
@@ -772,7 +773,7 @@ blocks:
 
     /// The example of ADR-0024.
     const EXAMPLE: &str = r#"
-version: 2
+version: 1
 name: churn
 blocks:
   raw: { use: std/ingest.csv, with: { path: data/customers.csv } }
@@ -1015,35 +1016,37 @@ inference: { in: {}, prep: { data: in.rows }, m: { data: prep.rows }, out: { dat
     }
 
     #[test]
-    fn version_and_sections_must_agree() {
-        let mut cfg = parse(&file("", BUILD));
-        cfg.version = 3;
-        assert_eq!(
-            errors(&cfg, &registry(true)),
-            ["version: unsupported version 3 (expected 1 or 2)"]
-        );
-        cfg.version = 1;
-        assert_eq!(errors(&cfg, &registry(true)), ["build: needs `version: 2`"]);
-        let v1 = file("", INFERENCE).replace("version: 2", "version: 1");
-        assert_eq!(
-            errors(&parse(&v1), &registry(true)),
-            ["inference: needs `version: 2`"]
-        );
-        check(
-            "  x: { use: std/preprocess.tabular, in: { data: raw.dataset } }",
-            &format!("{BUILD}\nserve: {{ package: x.package }}"),
-            &["serve", "blocks.x.in"],
-            "version: 1",
-        );
+    fn only_version_1_is_accepted() {
+        for sections in ["", BUILD, INFERENCE] {
+            let mut cfg = parse(&file("", sections));
+            cfg.version = 2;
+            assert_eq!(
+                errors(&cfg, &registry(true)),
+                ["version: unsupported version 2 (expected 1)"]
+            );
+        }
+    }
+
+    #[test]
+    fn in_and_serve_are_refused_with_a_section() {
+        let x = "  x: { use: std/preprocess.tabular, in: { data: raw.dataset } }";
+        for sections in [BUILD, "build: {}", INFERENCE, "inference: {}"] {
+            let serve = format!("{sections}\nserve: {{ package: x.package }}");
+            let errs = errors(&parse(&file(x, &serve)), &registry(true));
+            for expected in [
+                "serve: cannot be used with `build` or `inference`: put the source",
+                "blocks.x.in: connections go in `build.x`",
+            ] {
+                assert!(errs.iter().any(|e| e.starts_with(expected)), "{errs:#?}");
+            }
+        }
     }
 
     // From here, one test for each row **C** of the table of ADR-0024 D18.
 
     #[test]
     fn nothing_to_run() {
-        for sections in ["", "build: {}"] {
-            check("", sections, &["build"], "nothing to run");
-        }
+        check("", "build: {}", &["build"], "nothing to run");
     }
 
     #[test]

@@ -2021,7 +2021,7 @@ mod tests {
         ));
     }
 
-    /// `pipeline_hash` of the pipeline of [`pinned_nodes`], computed before `version: 2` existed.
+    /// `pipeline_hash` of the pipeline of [`pinned_nodes`], computed before the sections existed.
     const PINNED_PIPELINE_HASH: &str =
         "38a9d97052b841e72a438fae9d40c5e55e135d298f72b363bf09f93dc09b5b5e";
 
@@ -2039,7 +2039,7 @@ mod tests {
 
     /// The hash is stored in lineage: a change of the pipeline format must not change it.
     #[test]
-    fn lineage_pipeline_hash_of_a_v1_pipeline_is_pinned() {
+    fn lineage_pipeline_hash_of_the_form_of_0_2_is_pinned() {
         let mut b = PipelineBuilder::new("t");
         pinned_nodes(&mut b);
         let p = b.build(&registry(&Arc::default())).unwrap();
@@ -2049,12 +2049,11 @@ mod tests {
 
     /// The connections in `build` instead of `blocks.<id>.in` are the same pipeline.
     #[test]
-    fn lineage_pipeline_hash_is_the_same_in_v1_and_v2() {
+    fn lineage_pipeline_hash_is_the_same_with_the_sections() {
         let reg = registry(&Arc::default());
         let mut b = PipelineBuilder::new("t");
         pinned_nodes(&mut b);
         let mut config = b.build(&reg).unwrap().config().clone();
-        config.version = 2;
         config.build = Some(
             config
                 .blocks

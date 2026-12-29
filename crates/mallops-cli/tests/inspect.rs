@@ -411,14 +411,14 @@ fn inspect_validate_checks_trigger_schedules() {
     );
 }
 
-/// A `version: 2` file with only `build`: it validates and runs; a block that is not used is a
+/// A file with only `build`: it validates and runs; a block that is not used is a
 /// warning, which does not change the exit code.
 #[test]
-fn inspect_version_2_validates_and_runs_and_warns_about_an_unused_block() {
+fn inspect_build_only_validates_and_runs_and_warns_about_an_unused_block() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(
         dir.path().join("mallops.yaml"),
-        "version: 2\nname: v2\nblocks:\n  a: { use: core/noop }\n  spare: { use: core/noop }\n\
+        "version: 1\nname: build\nblocks:\n  a: { use: core/noop }\n  spare: { use: core/noop }\n\
          build:\n  a: {}\n",
     )
     .unwrap();

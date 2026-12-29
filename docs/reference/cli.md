@@ -117,7 +117,7 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
   adds the package to the model registry (`churn: registered version 3`).
 - **Run record** <!-- md:since 0.2.0 -->: every run saves its configuration in the store (`runs/<run-id>/config.json`),
   including the values of `${env:…}` variables, for [`mallops runs`](#mallops-runs). Secrets are never saved.
-  With `version: 2` it has `build` and `inference` too, and no values for blocks outside `build` <!-- md:changed 0.3.0 -->.
+  With the sections it has `build` and `inference` too, and no values for blocks outside `build` <!-- md:changed 0.3.0 -->.
 - **Stopping**: `Ctrl-C` (or `SIGTERM`/`SIGHUP` on Unix) cancels the run cleanly, also stopping external programs;
   a second `Ctrl-C` exits at once with code `130`.
 - The current git commit, if any, is recorded in the lineage.

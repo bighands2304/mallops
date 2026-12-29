@@ -600,15 +600,15 @@ pub(crate) fn env_refs(v: &serde_json::Value, out: &mut BTreeSet<String>) {
     }
 }
 
-/// The `${env:…}` values the run read and the `with:` of a block uses, by name; in `version: 2`
+/// The `${env:…}` values the run read and the `with:` of a block uses, by name; with the sections
 /// only the blocks of `build` (the others are read by `serve`). `${env:…}` values are non-secret by
 /// contract; names with the secret prefix are dropped with a warning.
 fn used_env(raw: &PipelineConfig, read: BTreeMap<String, String>) -> BTreeMap<String, String> {
     let mut names = BTreeSet::new();
-    let v2 = raw.version == 2;
+    let sections = raw.has_sections();
     raw.blocks
         .iter()
-        .filter(|(id, _)| !v2 || raw.build.as_ref().is_some_and(|s| s.contains_key(*id)))
+        .filter(|(id, _)| !sections || raw.build.as_ref().is_some_and(|s| s.contains_key(*id)))
         .for_each(|(_, b)| env_refs(&b.with, &mut names));
     read.into_iter()
         .filter(|(k, _)| {
@@ -1131,8 +1131,8 @@ mallops_run_node_cached{pipeline="p\\\"\nq",node="e"} 0
     }
 
     #[test]
-    fn used_env_of_version_2_skips_the_blocks_outside_build() {
-        let yaml = "version: 2\nname: p\nstore: { path: \"${env:SP}\" }\n\
+    fn used_env_with_the_sections_skips_the_blocks_outside_build() {
+        let yaml = "version: 1\nname: p\nstore: { path: \"${env:SP}\" }\n\
                     lineage: [{ sink: json, with: { x: \"${env:L}\" } }]\nblocks:\n  \
                     b: { use: core/noop, with: { a: \"${env:B}\", s: \"${env:BOTH}\" } }\n  \
                     i: { use: core/noop, with: { a: \"${env:I}\", s: \"${env:BOTH}\" } }\n  \

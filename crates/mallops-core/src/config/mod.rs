@@ -239,8 +239,8 @@ pub struct BlockConfig {
     #[serde(rename = "use", with = "block_ref")]
     #[cfg_attr(feature = "schema", schemars(with = "String"))]
     pub r#use: BlockRef,
-    /// Input wiring: port name to `<block>.<output>` (`in:`). Only in `version: 1`: in
-    /// `version: 2` the connections are in the section `build`.
+    /// Input wiring: port name to `<block>.<output>` (`in:`). Only in the form of 0.2:
+    /// with the sections the connections are in `build`.
     #[serde(rename = "in", default, deserialize_with = "unique_map")]
     pub r#in: BTreeMap<String, String>,
     /// Block-specific configuration (`with:`).
@@ -393,7 +393,7 @@ pub struct TriggersConfig {
 #[serde(deny_unknown_fields)]
 #[non_exhaustive]
 pub struct PipelineConfig {
-    /// Schema version: `2`, or `1` for a file with `blocks.<id>.in` and `serve`.
+    /// Schema version: `1`.
     pub version: u32,
     /// Pipeline name.
     pub name: String,
@@ -406,21 +406,21 @@ pub struct PipelineConfig {
     /// Block definitions, by id.
     #[serde(deserialize_with = "unique_map")]
     pub blocks: BTreeMap<String, BlockConfig>,
-    /// The DAG that makes the model: `<block>: { <port>: <block>.<output> }` (`version: 2`).
+    /// The DAG that makes the model: `<block>: { <port>: <block>.<output> }`.
     #[serde(default, deserialize_with = "section")]
     pub build: Option<Connections>,
-    /// What happens to each request: `<block>: { <port>: <block>.rows }` (`version: 2`).
+    /// What happens to each request: `<block>: { <port>: <block>.rows }`.
     #[serde(default, deserialize_with = "section")]
     pub inference: Option<Connections>,
     /// The `with` of the blocks that are not in `build`, with the `${env:NAME}` that are set
     /// resolved: only to check them, the literal text is what goes on.
     #[serde(skip)]
     pub(crate) resolved_with: BTreeMap<String, serde_json::Value>,
-    /// Optional serving section (`version: 1`).
+    /// Optional serving section (form of 0.2).
     #[serde(default)]
     pub serve: Option<ServeConfig>,
     /// Optional post-run registration of the package (needs `inference`, or `serve` in
-    /// `version: 1`).
+    /// the form of 0.2).
     #[serde(default)]
     pub register: Option<RegisterConfig>,
     /// Optional automatic launches.
@@ -429,10 +429,17 @@ pub struct PipelineConfig {
 }
 
 impl PipelineConfig {
+    /// Whether the file has the form with the sections: `build` or `inference` is there, even
+    /// if empty. A file with neither has the form of 0.2.
+    #[must_use]
+    pub fn has_sections(&self) -> bool {
+        self.build.is_some() || self.inference.is_some()
+    }
+
     pub(crate) fn check_version(&self) -> Result<(), String> {
         match self.version {
-            1 | 2 => Ok(()),
-            v => Err(format!("unsupported version {v} (expected 1 or 2)")),
+            1 => Ok(()),
+            v => Err(format!("unsupported version {v} (expected 1)")),
         }
     }
 }
@@ -441,7 +448,7 @@ impl PipelineConfig {
 impl PipelineConfig {
     /// Parses a `mallops.yaml` document; `origin` names the source in error messages.
     ///
-    /// `env` is the lookup for `${env:NAME}` interpolation. In `version: 2` the `with` of a block
+    /// `env` is the lookup for `${env:NAME}` interpolation. With the sections, the `with` of a block
     /// that is not in `build` stays as written: `${env:NAME}` is resolved when the server starts.
     ///
     /// # Errors
@@ -487,9 +494,10 @@ impl PipelineConfig {
             let value = if is_secret_env(n) { None } else { env(n) };
             Some(value.unwrap_or_else(|| format!("${{env:{n}}}")))
         };
+        let old_form = !self.has_sections();
         for (id, b) in &mut self.blocks {
             let in_build = self.build.as_ref().is_some_and(|s| s.contains_key(id));
-            if self.version == 1 || in_build {
+            if old_form || in_build {
                 interp::interpolate(&mut b.with, env)
             } else {
                 let mut with = b.with.clone();
@@ -732,9 +740,16 @@ serve:
 
     #[test]
     fn version_and_duplicates_rejected() {
-        for v in [0, 3] {
-            let e = err(&format!("version: {v}\nname: p\nblocks: {{}}\n"));
-            assert!(e.contains("expected 1 or 2"), "{e}");
+        for v in [0, 2, 3] {
+            for sections in ["", "build: {}", "inference: {}"] {
+                let e = err(&format!(
+                    "version: {v}\nname: p\nblocks: {{}}\n{sections}\n"
+                ));
+                assert!(
+                    e.contains(&format!("unsupported version {v} (expected 1)")),
+                    "{e}"
+                );
+            }
         }
         let e = err("version: 1\nname: p\nblocks:\n  a: { use: std/x }\n  a: { use: std/y }\n");
         assert!(e.contains("duplicate"), "{e}");
@@ -744,7 +759,7 @@ serve:
 
     #[test]
     fn sections_parse_and_reject_duplicates_at_both_levels() {
-        let src = |s: &str| format!("version: 2\nname: p\nblocks: {{}}\n{s}\n");
+        let src = |s: &str| format!("version: 1\nname: p\nblocks: {{}}\n{s}\n");
         let c = parse(&src("build: { a: {}, b: { i: a.out } }")).unwrap();
         assert_eq!(c.build.as_ref().unwrap()["b"]["i"], "a.out");
         assert!(c.build.as_ref().unwrap()["a"].is_empty() && c.inference.is_none());
@@ -763,7 +778,7 @@ serve:
     #[test]
     fn env_of_a_block_outside_build_stays_literal() {
         let src = r#"
-version: 2
+version: 1
 name: p
 blocks:
   a: { use: std/x, with: { p: "${env:SET}" } }

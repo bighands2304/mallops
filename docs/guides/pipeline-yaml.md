@@ -4,7 +4,7 @@ A `mallops.yaml` describes a pipeline: the blocks to run and how they connect, w
 optionally which model to serve and register, and when to run by itself.
 
 ```yaml
-version: 1                      # or 2: see Build and inference
+version: 1                      # always 1
 name: churn                     # pipeline name
 store: { path: .mallops }       # where artifacts go (optional)
 lineage: [{ sink: json }]       # run history (optional)
@@ -26,13 +26,13 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 
 | Key | Required | Default | Purpose |
 |---|:---:|---|---|
-| `version` <!-- md:changed 0.3.0 --> | yes | | `1`, or `2` for [`build` and `inference`](#build-and-inference) |
+| `version` | yes | | `1` |
 | `name` | yes | | pipeline name, matched by `mallops serve` |
 | `store` | | `{ kind: local, path: ./.mallops }` | [where artifacts are stored](#store) |
 | `lineage` | | `[{ sink: json }]` | [where run history goes](#lineage) |
 | `blocks` | yes | | [the pipeline steps](#blocks) |
-| `build` <!-- md:since 0.3.0 --> | | | [connections of the run](#build-and-inference) (`version: 2`) |
-| `inference` <!-- md:since 0.3.0 --> | | | [what happens to each request](#inference) (`version: 2`) |
+| `build` <!-- md:since 0.3.0 --> | | | [connections of the run](#build-and-inference) |
+| `inference` <!-- md:since 0.3.0 --> | | | [what happens to each request](#inference) |
 | `serve` | | | [what `mallops serve` exposes](#serve) |
 | `register` <!-- md:since 0.2.0 --> | | | [register the served package in the model registry](#register) |
 | `triggers` <!-- md:since 0.3.0 --> | | | [run the pipeline on a schedule, an alert, or new data](#triggers) |
@@ -41,10 +41,10 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 
 <!-- md:since 0.3.0 -->
 
-With `version: 2`, `blocks` only says what each block is, and `build` says how they connect:
+A file with `build` or `inference` has the form with the sections: `blocks` only says what each block is, and `build` says how they connect:
 
 ```yaml
-version: 2
+version: 1
 name: churn
 blocks:                      # definitions: no `in:`
   raw: { use: std/ingest.csv, with: { path: data/customers.csv } }
@@ -63,14 +63,14 @@ warning: blocks.old_model: defined but not used in `build` or `inference`
 ok: churn (2 blocks)
 ```
 
-| Rule | `version: 1` | `version: 2` |
+| Rule | Form of 0.2 (no sections) | With the sections |
 |---|---|---|
 | Connections | `blocks.<id>.in` | `build.<id>` |
 | Blocks that run | all of `blocks` | those listed in `build` |
 | `serve:` | allowed | not allowed |
 | `register:` | needs `serve:` | needs `inference` |
 
-`version: 1` still works. To serve or register a model, keep using it for now.
+The form of 0.2 still works. To serve or register a model, keep using it for now.
 
 ### `inference`
 
@@ -124,7 +124,7 @@ Each key is a node id (letters, digits, `_`, `-`).
 | Field | Description |
 |---|---|
 | `use` | block to run, e.g. `std/ingest.csv`. `mallops blocks list` shows them all with their ports |
-| `in` | inputs: `port: <node>.<output>` (`version: 1`; in `version: 2` use [`build`](#build-and-inference)) |
+| `in` | inputs: `port: <node>.<output>` (form of 0.2; with the sections use [`build`](#build-and-inference)) |
 | `with` | block settings, documented on each block's page |
 | `cache` | `false` always re-runs this node |
 | `seed` | number added to the cache key and lineage; blocks that use randomness read their own `seed` from `with:` |
@@ -151,7 +151,7 @@ Inside `with:`, `store.path` and lineage `with:` strings:
     `${env:…}` values become part of the configuration: they are saved with the run (`runs/<id>/config.json`),
     shown by `mallops runs`, and sent to MLflow. `${secret:…}` values are never stored or logged. See [Security](../security.md#secrets).
 
-<!-- md:since 0.3.0 --> With `version: 2`, only blocks listed in `build` need their variables when the file is loaded.
+<!-- md:since 0.3.0 --> With the sections, only blocks listed in `build` need their variables when the file is loaded.
 In the `with:` of any other block `${env:NAME}` stays as written, and an unset one is a [warning](#warnings).
 A block that is only in `inference` cannot use `${env:MALLOPS_SECRET_…}`: name the secret in the block's secret setting.
 
@@ -381,8 +381,9 @@ If the quality gate fails, `package` and `score` are skipped and `mallops serve`
 | `missing environment variable` | `${env:NAME}` not set | export it |
 | `invalid node id` | node name with `.` or other symbols | use letters, digits, `_`, `-` |
 | `required input is not connected` | an input port without a connection | wire it in `in:` or `build` |
-| ``is only for `version: 1` `` | `in:` or `serve:` in a `version: 2` file | move connections to `build`; remove `serve:` |
-| ``needs `version: 2` `` | `build` or `inference` in a `version: 1` file | set `version: 2` |
+| ``connections go in `build. `` | `in:` in a file with `build` or `inference` | move the connections to `build` |
+| ``cannot be used with `build` or `inference` `` | `serve:` in a file with `build` or `inference` | remove `serve:` |
+| `unsupported version` | `version` is not `1` | set `version: 1` |
 | ``is not defined in `blocks` `` | a name in `build` or `inference` with no definition | add it to `blocks` |
 | `kind mismatch` | wrong kind of data on an input (e.g. a dataset into `model`) | connect a matching output |
 | `dependency cycle` | blocks depend on each other in a loop | remove the loop |

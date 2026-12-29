@@ -21,7 +21,7 @@ expression: pretty(&schema)
             "type": "string"
           },
           "default": {},
-          "description": "Input wiring: port name to `<block>.<output>` (`in:`). Only in `version: 1`: in\n`version: 2` the connections are in the section `build`.",
+          "description": "Input wiring: port name to `<block>.<output>` (`in:`). Only in the form of 0.2:\nwith the sections the connections are in `build`.",
           "type": "object"
         },
         "seed": {
@@ -502,7 +502,7 @@ expression: pretty(&schema)
         "type": "object"
       },
       "default": null,
-      "description": "The DAG that makes the model: `<block>: { <port>: <block>.<output> }` (`version: 2`).",
+      "description": "The DAG that makes the model: `<block>: { <port>: <block>.<output> }`.",
       "type": [
         "object",
         "null"
@@ -516,7 +516,7 @@ expression: pretty(&schema)
         "type": "object"
       },
       "default": null,
-      "description": "What happens to each request: `<block>: { <port>: <block>.rows }` (`version: 2`).",
+      "description": "What happens to each request: `<block>: { <port>: <block>.rows }`.",
       "type": [
         "object",
         "null"
@@ -546,7 +546,7 @@ expression: pretty(&schema)
         }
       ],
       "default": null,
-      "description": "Optional post-run registration of the package (needs `inference`, or `serve` in\n`version: 1`)."
+      "description": "Optional post-run registration of the package (needs `inference`, or `serve` in\nthe form of 0.2)."
     },
     "serve": {
       "anyOf": [
@@ -558,7 +558,7 @@ expression: pretty(&schema)
         }
       ],
       "default": null,
-      "description": "Optional serving section (`version: 1`)."
+      "description": "Optional serving section (form of 0.2)."
     },
     "store": {
       "$ref": "#/$defs/StoreConfig",
@@ -581,7 +581,7 @@ expression: pretty(&schema)
       "description": "Optional automatic launches."
     },
     "version": {
-      "description": "Schema version: `2`, or `1` for a file with `blocks.<id>.in` and `serve`.",
+      "description": "Schema version: `1`.",
       "format": "uint32",
       "minimum": 0,
       "type": "integer"

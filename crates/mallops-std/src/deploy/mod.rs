@@ -21,8 +21,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use mallops_core::{
-    ArtifactKind, BlockOutcome, BlockRegistry, BoxFuture, Context, DraftPayload, Error, Manifest,
-    OutputDraft, OutputDrafts,
+    Artifact, ArtifactKind, BlockOutcome, BlockRegistry, BoxFuture, Context, DraftPayload, Error,
+    Manifest, OutputDraft, OutputDrafts,
 };
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -311,6 +311,18 @@ pub(crate) fn preflight<'a>(
         ctx.secret(name)?;
     }
     Ok(state_dir)
+}
+
+/// Refuses a package that `mallops serve` cannot run yet, before the old server is touched.
+pub(crate) fn refuse_graph(package: &Artifact, block: &str) -> Result<(), Error> {
+    if package.manifest().flavor.as_deref() == Some("mallops-graph") {
+        return Err(Error::Runtime(format!(
+            "{block}: package {} was built from the `inference:` section (flavor `mallops-graph`), \
+             which this version cannot serve yet; the running server was left as it is",
+            package.id()
+        )));
+    }
+    Ok(())
 }
 
 /// The `deployment` output (the record as JSON).

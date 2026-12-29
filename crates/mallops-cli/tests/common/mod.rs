@@ -297,6 +297,11 @@ blocks:
     )
 }
 
+/// `sh` script of a `std/external` step that emits a hand-made `mallops-graph` package.
+#[cfg(unix)]
+#[allow(dead_code)] // used by deploy.rs and serve.rs
+pub const GRAPH_PACKAGE: &str = r#"mkdir p && echo "{\"schema_version\":2,\"flavor\":\"mallops-graph\"}" > p/package.json && echo "{\"protocol_version\":1,\"status\":\"produced\",\"outputs\":{\"package\":{\"path\":\"p\",\"kind\":\"package\",\"format\":\"dir\",\"flavor\":\"mallops-graph\"}}}" > outputs.json"#;
+
 /// The record of deployment `t` in `wd`.
 #[allow(dead_code)] // used by deploy*.rs
 pub fn deploy_record(wd: &WorkDir) -> Value {

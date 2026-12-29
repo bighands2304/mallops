@@ -376,3 +376,36 @@ fn api_reads_metrics_and_drift_of_a_deployment() {
     let log = std::fs::read_to_string(wd.path().join(".mallops-deploy/t.log")).unwrap();
     assert!(!log.contains(SERVE_TOKEN), "token in the deployment log");
 }
+
+/// A package of the `inference:` section cannot be served yet: the redeploy fails before the
+/// running server is stopped.
+#[test]
+fn deploy_local_refuses_a_graph_package_and_keeps_the_old_server() {
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    wd.write("mallops.yaml", &pipeline(port));
+    let _stop = Stop(wd.path());
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rec = record(&wd);
+
+    // Same deployment name, but the package is hand-made with the new flavor.
+    wd.write(
+        "mallops.yaml",
+        &format!(
+            "version: 1\nname: deploy-e2e\nblocks:\n  package:\n    use: std/external\n    \
+             with:\n      command: [sh, -c, '{}']\n      inputs: {{}}\n      \
+             outputs: {{ package: package }}\n  deploy:\n    use: std/deploy.local\n    \
+             in: {{ package: package.package }}\n    with: {{ name: t, port: {port} }}\n",
+            common::GRAPH_PACKAGE
+        ),
+    );
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    let text = stdout(&out) + &stderr(&out);
+    assert!(text.contains("flavor `mallops-graph`"), "{text}");
+    assert_eq!(record(&wd), rec);
+    assert_eq!(get(&addr, "/health")["pid"], rec["pid"]);
+}

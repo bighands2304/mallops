@@ -1739,10 +1739,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#d6-package-v2" class="md-nav__link">
+  <a href="#d6-package" class="md-nav__link">
     <span class="md-ellipsis">
       
-        D6 — Package v2
+        D6 — Package
       
     </span>
   </a>
@@ -1882,10 +1882,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#d19-compatibility" class="md-nav__link">
+  <a href="#d19-what-changes-from-02" class="md-nav__link">
     <span class="md-ellipsis">
       
-        D19 — Compatibility
+        D19 — What changes from 0.2
       
     </span>
   </a>
@@ -1957,15 +1957,16 @@
 
 <h1 id="0024-build-and-inference-pipelines">0024 — Build and inference pipelines<a class="headerlink" href="#0024-build-and-inference-pipelines" title="Permanent link">&para;</a></h1>
 <ul>
-<li>Status: Accepted · 2026-12-29</li>
+<li>Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19)</li>
 <li>Refines: <a href="../0004-agnostic-artifacts-and-flavors/">0004</a> (package contents), <a href="../0007-core-contracts-revision/">0007</a> (D5, D7), <a href="../0011-model-registry/">0011</a> (<code>register</code>), <a href="../0015-retrain-triggers/">0015</a> (<code>new_data</code>), <a href="../0009-mqtt-blocks-and-serve-transport/">0009</a> and <a href="../0018-mqtt-serving-transport/">0018</a> (MQTT settings and delivery), <a href="../0014-http-control-api/">0014</a> (additive fields), <a href="../0016-drift-trigger-by-push/">0016</a> (drift at a node), <a href="../0019-shared-serve-command-in-mallops-edge/">0019</a> (start order, flags), <a href="../0020-package-signing/">0020</a> (what a signature allows), <a href="../0021-deployment-metrics-in-the-api/">0021</a> (drift by node)</li>
 </ul>
 <h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
 <p>A package holds one model and at most one transform. Validation rules, a second model, the code that joins two models, the input topic and the output topic all stay outside of it, so what runs in production is not what was built and checked (<a href="https://github.com/bighands2304/mallops/issues/281">#281</a>).</p>
-<p>This ADR lets one <code>mallops.yaml</code> describe two graphs over the same blocks: <strong><code>build</code></strong>, the DAG of today, and <strong><code>inference</code></strong>, what happens to each request. <code>mallops run</code> runs the first and packs the second; <code>mallops serve</code> runs the package. It is the contract for the issues #282 to #295.</p>
+<p>This ADR lets one <code>mallops.yaml</code> describe two graphs over the same blocks: <strong><code>build</code></strong>, the DAG that makes the model, and <strong><code>inference</code></strong>, what happens to each request. <code>mallops run</code> runs the first and packs the second; <code>mallops serve</code> runs the package. It is the contract for the issues #282 to #295.</p>
+<p>The two sections <strong>replace</strong> the connections inside <code>blocks</code> (<code>in:</code>), the block <code>std/package</code> and the section <code>serve:</code>. Before 1.0 the format may change: files and packages of 0.2 are not read (D19).</p>
 <p>Words used below: a <strong>node</strong> is a block placed in a section; a <strong>shared</strong> node is in both sections; an <strong>inference-only</strong> node is only in <code>inference</code>; a <strong>step</strong> is what a shared node carries from build to inference.</p>
 <h2 id="example">Example<a class="headerlink" href="#example" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
 <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
 <span class="nt">blocks</span><span class="p">:</span><span class="w">                         </span><span class="c1"># definitions: no `in:`</span>
 <span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/ingest.csv</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/customers.csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
@@ -2045,14 +2046,16 @@
 <h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
 <h3 id="d1-two-sections-one-automatic-node">D1 — Two sections, one automatic node<a class="headerlink" href="#d1-two-sections-one-automatic-node" title="Permanent link">&para;</a></h3>
 <ul>
-<li><code>blocks</code> holds the definitions, <code>build</code> and <code>inference</code> only the connections. Each is a map <code>&lt;block&gt;: { &lt;port&gt;: &lt;block&gt;.&lt;output&gt; }</code>.</li>
+<li><code>version</code> is <code>2</code>. It is read before the rest, so that a file of 0.2 gets one clear error (D19).</li>
+<li><code>blocks</code> holds the definitions, <code>build</code> and <code>inference</code> only the connections. Each is a map <code>&lt;block&gt;: { &lt;port&gt;: &lt;block&gt;.&lt;output&gt; }</code>; <code>{}</code> for a block without inputs. <code>blocks.&lt;id&gt;.in</code> and <code>serve</code> no longer exist.</li>
+<li>The connections name the <strong>input</strong> port, which is not its kind: <code>test: features.test</code> connects the port <code>test</code>, of kind <code>features</code>. The outputs are those of the block (<code>mallops blocks list</code>) and are never written in the file.</li>
 <li>With <code>inference</code>, the core adds <strong>one node</strong> to the build DAG: id <code>inference</code>, block <code>std/inference</code>, one output <code>package</code>. The runtime, cache and lineage treat it as any other node.</li>
 <li>It is added by <code>validate()</code>, which knows the ports from the registry, not by the parser: <code>mallops-edge</code> parses the file without a registry.</li>
 <li><code>build</code> may use the package: <code>score: { package: inference.package, data: raw.dataset }</code>.</li>
 <li><code>std/inference</code> is registered but internal: absent from <code>mallops blocks list</code> and <code>GET /v1/blocks</code>, refused in <code>blocks.&lt;id&gt;.use</code>.</li>
-<li><code>PipelineConfig::package_ref()</code> is the only answer to "which package is this pipeline's": <code>inference.package</code> if the section exists, else <code>serve.package</code>. <code>serve</code>, <code>register</code>, <code>deploy</code>, the API and <code>mallops-edge</code> use it.</li>
-<li><code>PipelineBuilder</code> gains <code>inference(id)</code>, which connects a node, and <code>inference_block(id, use)</code>, which defines an inference-only one. With them the inputs given to <code>block()</code> form <code>build</code>.</li>
-<li><code>build</code> without <code>inference</code> is the DAG of today in another notation (<code>serve:</code> allowed). <code>inference</code> without <code>build</code> is allowed: a graph of inference-only nodes.</li>
+<li><code>PipelineConfig::package_ref()</code> is the only answer to "which package is this pipeline's": <code>inference.package</code> if the section exists, else none, and <code>mallops serve</code> needs a package id or a <code>model:</code> reference. <code>serve</code>, <code>register</code>, <code>deploy</code>, the API and <code>mallops-edge</code> use it.</li>
+<li><code>PipelineBuilder</code>: the inputs given to <code>block()</code> form <code>build</code>; <code>inference(id)</code> connects a node there, and <code>inference_block(id, use)</code> defines an inference-only one. <code>serve()</code> is removed.</li>
+<li><code>build</code> without <code>inference</code> is a pipeline that makes no package, such as a data pipeline. <code>inference</code> without <code>build</code> is allowed: a graph of inference-only nodes.</li>
 </ul>
 <p>The automatic node:</p>
 <table>
@@ -2123,8 +2126,7 @@
 <ul>
 <li>None or more than one such output: the block cannot be in <code>inference</code>.</li>
 <li>Only <code>std/source.*</code>, <code>std/sink.*</code> and <code>std/external.rows</code> may be inference-only.</li>
-<li><code>std/package</code> refuses a transform that has a flavor: a <code>step</code> is not a preprocessing transform.</li>
-<li>A transform with an unknown flavor, or without flavor and not loadable by <code>std/preprocess.tabular</code>, fails when the package is <strong>created</strong>. A model may have any flavor, as in <code>std/package</code>: custom predictors are known only to the server.</li>
+<li>A transform with an unknown flavor, or without flavor and not loadable by <code>std/preprocess.tabular</code>, fails when the package is <strong>created</strong>. A model may have any flavor: custom predictors are known only to the server.</li>
 </ul>
 <p>Contents of the steps (<code>kind: transform</code>):</p>
 <table>
@@ -2144,7 +2146,7 @@
 <tr>
 <td><code>mallops-profile</code></td>
 <td><code>json</code></td>
-<td><code>profile.json</code>, the same document as the <code>profile</code> output</td>
+<td><code>profile.json</code>, the document of the <code>profile</code> output of 0.2</td>
 </tr>
 <tr>
 <td><code>mallops-rows</code></td>
@@ -2225,13 +2227,19 @@
 <td><code>std/monitor.profile</code> 0.2.0</td>
 <td></td>
 <td><code>data</code>, required (<code>dataset</code>, or <code>features</code> with <code>with.input: features</code>; <code>parquet</code>)</td>
-<td>adds <code>step</code> (<code>transform</code>, <code>json</code>)</td>
+<td><code>step</code> (<code>transform</code>, <code>json</code>) in place of <code>profile</code></td>
 </tr>
 <tr>
 <td><code>std/evaluate.*</code> 0.2.0</td>
 <td></td>
 <td>as today</td>
 <td>adds <code>predictions</code> (<code>dataset</code>, <code>parquet</code>)</td>
+</tr>
+<tr>
+<td><code>std/predict.forecast</code> 0.2.0</td>
+<td></td>
+<td><code>model</code>, <code>preprocess</code> (<code>transform</code>) and <code>history</code>, all required, in place of <code>package</code> and <code>history</code></td>
+<td>as today</td>
 </tr>
 </tbody>
 </table>
@@ -2266,7 +2274,7 @@
 </tr>
 <tr>
 <td>preprocessing</td>
-<td>the transformed columns, without the target. Extra keys are ignored, as today</td>
+<td>the transformed columns, without the target. Extra keys are ignored, as today. It sees the rows of the request as one table: <code>lag</code>, <code>window</code> and <code>diff</code> work if the request also has the past rows, target included, as today</td>
 </tr>
 <tr>
 <td>model</td>
@@ -2362,13 +2370,13 @@
 <ul>
 <li>The automatic node requires every output of <code>kind: metrics</code> of the nodes of stage <code>evaluate</code> or <code>custom</code> that depend, directly or not, on a <strong>model used in <code>inference</code></strong> and do not depend on <code>inference.package</code>. If <code>inference</code> has no model, on any shared node.</li>
 <li>Outputs named <code>explanation</code> do not count: it is the name used by <code>std/explain.*</code>, and the core needs no block ids to exclude them. A metric with any other name counts, so a gate is never lost by accident.</li>
-<li>A failed gate (<code>metadata.gate.passed: false</code>) or a skipped evaluation gives no package, as with <code>std/package</code>.</li>
+<li>A failed gate (<code>metadata.gate.passed: false</code>) or a skipped evaluation gives no package.</li>
 <li>The gate judges each model, not their combination. To judge the combination, evaluate <code>media.data</code> with a block of your own.</li>
-<li><strong>Publishing.</strong> With <code>inference</code>, <code>runs/latest.json</code> and <code>register</code> are updated if and only if the node <code>inference</code> produced the package and no node failed. Other skipped nodes are ignored, so a model that is only compared does not stop the pipeline when its gate fails. Side effect: neither does any other skip, such as <code>std/monitor.drift</code> with <code>on_alert: skip</code> or a skipped node that uses the package. Without <code>inference</code> any skipped node still leaves both as they were.</li>
-<li><strong><code>gate.baseline</code></strong> with a v2 in production reads the metrics inside that package: the entry with the same <code>&lt;node&gt;.&lt;output&gt;</code>, else the only entry, else an error that lists the entries. A v1 is read as today. A block does not know its node today: <code>Context</code> gains <code>node_id()</code>, an <code>Option</code> that the runtime sets with a new <code>with_node_id()</code> (<code>Context::new</code> does not change), and with <code>baseline</code> the node id enters the cache key.</li>
+<li><strong>Publishing.</strong> With <code>inference</code>, <code>runs/latest.json</code> and <code>register</code> are updated if and only if the node <code>inference</code> produced the package and no node failed. Other skipped nodes are ignored, so a model that is only compared does not stop the pipeline when its gate fails. Side effect: neither does any other skip, such as <code>std/monitor.drift</code> with <code>on_alert: skip</code> or a skipped node that uses the package. Without <code>inference</code> any skipped node still leaves <code>latest.json</code> as it was.</li>
+<li><strong><code>gate.baseline</code></strong> reads the metrics inside the package in production: the entry with the same <code>&lt;node&gt;.&lt;output&gt;</code>, else the only entry, else an error that lists the entries. If that package was made by 0.2 the block fails, and says to run once without <code>baseline</code>: a gate is never passed by accident. A block does not know its node today: <code>Context</code> gains <code>node_id()</code>, an <code>Option</code> that the runtime sets with a new <code>with_node_id()</code> (<code>Context::new</code> does not change), and with <code>baseline</code> the node id enters the cache key.</li>
 </ul>
 <p>In the example: <code>eval_a.metrics</code> and <code>eval_b.metrics</code>.</p>
-<h3 id="d6-package-v2">D6 — Package v2<a class="headerlink" href="#d6-package-v2" title="Permanent link">&para;</a></h3>
+<h3 id="d6-package">D6 — Package<a class="headerlink" href="#d6-package" title="Permanent link">&para;</a></h3>
 <p>An artifact <code>kind: package</code>, <code>format: dir</code>, <code>flavor: mallops-graph</code>:</p>
 <div class="highlight"><pre><span></span><code>package.json
 nodes/000/…      payload of a step or model; `files/` of an inference-only script
@@ -2456,22 +2464,25 @@ metrics/000/…
 <li>it computes the summary again from <code>package.json</code> <strong>and every <code>step.json</code></strong>, where the <code>env</code> and <code>secrets</code> of shared scripts are, and refuses the package if they differ;</li>
 <li>it validates every node as <code>mallops validate</code> does: configuration, topics, reserved names, paths of <code>files</code>.</li>
 </ul>
-<p>The two versions:</p>
-<ul>
-<li><strong>v1 stays.</strong> <code>std/package</code> still writes v1, with the same id. The loader reads <code>schema_version</code> first, then the rest.</li>
-<li><strong>v1 runs as a graph</strong>: source and <code>sink.reply</code> of the chosen transport, then [profile] → [preprocessing] → model. Its answers, error bodies and status codes stay exactly those of today, also where D4 differs (500 for a missing or extra feature without a transform).</li>
-<li><strong>An older mallops</strong> refuses a v2 with an error about an unknown field, not about the version. This cannot be changed any more.</li>
-</ul>
+<p>The loader reads <code>schema_version</code> first, then the rest: <code>2</code> is the only one accepted. For a package of 0.2: <code>package &lt;id&gt; was made by mallops 0.2: run the pipeline again</code>. A mallops 0.2 refuses the new packages with an error about an unknown field.</p>
 <h3 id="d7-one-executor-for-serve-and-batch">D7 — One executor, for <code>serve</code> and batch<a class="headerlink" href="#d7-one-executor-for-serve-and-batch" title="Permanent link">&para;</a></h3>
 <p>Two phases. <strong>Process</strong>: the rows go through all nodes up to the sinks' inputs. A request past <code>--timeout</code> stops there: no other node, no sink, no count. <strong>Confirm</strong>: the sinks are called, and only when all accept are the drift windows updated and the source acknowledged. <code>sink.reply</code> is called last.</p>
-<p><code>std/predict.batch</code> on a v2:</p>
+<p><code>std/predict.batch</code>:</p>
 <ul>
-<li><code>data</code> replaces the source, and <strong>no sink and no source is started</strong>. Rows are processed in chunks of 1000.</li>
+<li><code>data</code> replaces the source, and <strong>no sink and no source is started</strong>. Every node receives the whole dataset, as <code>lag</code> and <code>window</code> need; only scripts get it in chunks (D9).</li>
 <li>The output is the row that would reach the sink, with all its fields, plus <code>keep_columns</code>; a name in both is an error. If the sinks read different nodes, <code>with.output: &lt;node&gt;</code> is required.</li>
 <li>Column types: the declared ones where known, else <code>bool</code>, <code>int64</code>, <code>float64</code> or <code>string</code>; nested values become JSON text. They are decided on all the rows before writing.</li>
 <li>Code runs without a flag: a pipeline is trusted code (<a href="../0007-core-contracts-revision/">ADR-0007</a> D7).</li>
 </ul>
-<p><code>std/predict.forecast</code> and <code>std/explain.package</code> accept a v2 only if, without rules and monitors, it is source → [preprocessing] → one model → sinks. Otherwise: <code>package &lt;id&gt;: std/explain.package needs one model and no other step, found: media, model_a, model_b</code>.</p>
+<p><code>std/explain.package</code> accepts a package only if, without rules and monitors, it is source → [preprocessing] → one model → sinks. Otherwise: <code>package &lt;id&gt;: std/explain.package needs one model and no other step, found: media, model_a, model_b</code>.</p>
+<p><code>std/predict.forecast</code> no longer takes a package but the model and the transform. It extends the history by itself, step after step, so source and sinks would have no use and a forecast needs only <code>build</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">build</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">forecast</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> preprocess</span><span class="p">:</span><span class="w"> </span><span class="nv">features.transform</span><span class="p p-Indicator">,</span><span class="nt"> history</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
+<p>Nothing connects it to a gate: with <code>on_fail: skip</code> the forecast is made anyway, with <code>on_fail: fail</code> the run fails. The same model can also be in <code>inference</code>, to be served or registered.</p>
 <h3 id="d8-sources-and-sinks">D8 — Sources and sinks<a class="headerlink" href="#d8-sources-and-sinks" title="Permanent link">&para;</a></h3>
 <p>One source per graph, one or more sinks. They are inside the package: a different topic is a different package.</p>
 <table>
@@ -2509,7 +2520,7 @@ metrics/000/…
 </tbody>
 </table>
 <ul>
-<li><code>connection</code> is the one of <code>serve.mqtt</code> (<a href="../0018-mqtt-serving-transport/">ADR-0018</a>), with the same checks and MQTT 5. Relative TLS paths start from the working directory of the server, as today.</li>
+<li><code>connection</code> has the fields that <code>serve.mqtt</code> had (<a href="../0018-mqtt-serving-transport/">ADR-0018</a>), with the same checks and MQTT 5. Relative TLS paths start from the working directory of the server, as today.</li>
 <li><code>sink.mqtt</code> publishes <strong>one message per row</strong>, a JSON object. <code>topic</code> accepts <code>{column}</code>, as <code>std/storage.mqtt</code>, and <code>{topic.N}</code> when the source is <code>source.mqtt</code>; for a repeated name <code>{topic.N}</code> wins. A value of <code>{column}</code> with a <code>/</code> is refused (400). <code>correlation_data</code>, <code>request_topic</code> and <code>request_packet_id</code> are copied from the request as in ADR-0018.</li>
 <li>Message to <code>error_topic</code>: <code>{"error":"…","status":400,"node":"validate","index":0}</code>; <code>node</code> and <code>index</code> only if known.</li>
 <li>A resolved <code>error_topic</code>, <code>drift_topic</code> or sink <code>topic</code> that can match the source <code>topic</code> on the same broker is refused, as in ADR-0018: in the configuration if it can be known there, else on the request (400). Two connections of a package to the same broker need different <code>client_id</code>s, or it would disconnect them in turn. Same broker means same host, port (default included) and TLS.</li>
@@ -2853,25 +2864,21 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <thead>
 <tr>
 <th>Where</th>
-<th>v1 package</th>
-<th>v2 package</th>
+<th>Content</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>GET /monitor</code></td>
-<td>unchanged</td>
 <td><code>{"package":"…","nodes":{"watch":{"window":100,"rows":12,"columns":{…}}}}</code></td>
 </tr>
 <tr>
 <td>webhook, <code>drift_topic</code></td>
-<td>unchanged</td>
-<td>adds <code>"node":"watch"</code>; one <code>POST</code> for each node that starts drifting</td>
+<td>the body of 0.2 with <code>"node":"watch"</code>; one <code>POST</code> for each node that starts drifting</td>
 </tr>
 <tr>
 <td>logs</td>
-<td>unchanged</td>
-<td>add <code>node</code></td>
+<td>those of 0.2 with <code>node</code></td>
 </tr>
 </tbody>
 </table>
@@ -2882,13 +2889,13 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <thead>
 <tr>
 <th>Option</th>
-<th>With a v2 package</th>
+<th>Meaning</th>
 </tr>
 </thead>
 <tbody>
 <tr>
 <td><code>--transport</code></td>
-<td>error: the source is in the package</td>
+<td>removed: the source is in the package</td>
 </tr>
 <tr>
 <td><code>--host</code>, <code>--port</code></td>
@@ -2908,30 +2915,30 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 <tr>
 <td><code>--sink-timeout SECS</code></td>
-<td>new; an error with a v1</td>
+<td>new</td>
 </tr>
 <tr>
 <td><code>--trust-package-io</code></td>
-<td>new; no effect with a v1</td>
+<td>new (D14)</td>
 </tr>
 </tbody>
 </table>
 <ul>
-<li>With <code>inference</code>, <code>serve:</code> is an error in the file: these options are the only settings. A v2 served by id from a file with <code>serve:</code> uses its <code>host</code> and <code>port</code> and ignores <code>transport</code> and <code>mqtt</code>.</li>
-<li>With <code>inference</code>, <code>serve</code> resolves only <code>store.path</code> and does not validate <code>build</code>: <code>mallops.yaml</code> can be copied to a device that has neither the variables nor the blocks of the training. Files of today behave as today.</li>
+<li>These options are the only settings of the server: nothing about it is in the file.</li>
+<li><code>serve</code> resolves only <code>store.path</code> and does not validate <code>build</code>: <code>mallops.yaml</code> can be copied to a device that has neither the variables nor the blocks of the training.</li>
 <li><strong>Start</strong>: package id → signature → manifest → permissions (D14) → options against the source → listener, with <code>/ready</code> at 503 → <code>Package::load</code> → variables and secrets → scripts and sinks → source.</li>
-<li><code>SIGHUP</code> swaps only the graph between source and sinks, which stay open: a second MQTT connection with the same <code>client_id</code> would close the first. It is refused, with the old package in service and a log line that says to restart, if source or sinks differ (id, <code>use</code>, literal <code>with</code>, hash of their <code>files</code>), if the new package breaks an option in use (<code>--max-batch-size</code> above 1 with more than one model), if the new package asks for <code>env</code>, secrets, TLS files or connections that the one in service does not, or between v1 and v2.</li>
+<li><code>SIGHUP</code> swaps only the graph between source and sinks, which stay open: a second MQTT connection with the same <code>client_id</code> would close the first. It is refused, with the old package in service and a log line that says to restart, if source or sinks differ (id, <code>use</code>, literal <code>with</code>, hash of their <code>files</code>), if the new package breaks an option in use (<code>--max-batch-size</code> above 1 with more than one model), if the new package asks for <code>env</code>, secrets, TLS files or connections that the one in service does not.</li>
 <li><code>mallops graph</code> draws <code>inference</code> as a node of <code>build</code> and as its own graph. JSON adds <code>"inference":{"nodes":[…],"edges":[…]}</code>.</li>
 <li><code>mallops api --triggers</code> never watches the node <code>inference</code> as a data source.</li>
 </ul>
 <p><code>std/deploy.local</code> and <code>std/deploy.docker</code>, in <code>build</code> with <code>package: inference.package</code>:</p>
 <ul>
-<li>They run <code>Package::load</code>, then use its summary: transport from <code>source</code> (<code>--transport</code> is not passed), and <code>env</code> and <code>secrets</code> to pass to the server by name.</li>
-<li>New field <code>trust_package_io</code>, next to <code>trust_unsafe_flavors</code>; it is also in the deployment record, and a change restarts the server. A missing permission, an unset variable or secret, <code>with.transport</code>, TLS files with docker, and any source but http and grpc are errors <strong>before</strong> the old server is stopped.</li>
+<li>They run <code>Package::load</code>, then use its summary: the transport to check from <code>source</code> (<code>with.transport</code> is removed), and <code>env</code> and <code>secrets</code> to pass to the server by name.</li>
+<li>New field <code>trust_package_io</code>, next to <code>trust_unsafe_flavors</code>; it is also in the deployment record, and a change restarts the server. A missing permission, an unset variable or secret, TLS files with docker, and any source but http and grpc are errors <strong>before</strong> the old server is stopped.</li>
 </ul>
 <p><code>mallops-edge</code> runs what is pure Rust: http and MQTT sources, <code>sink.reply</code>, <code>sink.mqtt</code>, rules, preprocessing, <code>smartcore-*</code> and <code>onnx</code> models, monitors. For the rest it exits at start: <code>this build cannot run `std/external.rows` (node `media`)</code>.</p>
 <h3 id="d17-serve-stays-a-command">D17 — <code>serve</code> stays a command<a class="headerlink" href="#d17-serve-stays-a-command" title="Permanent link">&para;</a></h3>
-<p>ADR-0007 D5 is refined, not reversed: <code>inference</code> is packed by the DAG and run by <code>mallops serve</code>. mallops does not become a streaming engine: no windows, no state between rows, no joins between messages.</p>
+<p>ADR-0007 D5 is refined, not reversed: <code>inference</code> is packed by the DAG and run by <code>mallops serve</code>. mallops does not become a streaming engine: no windows, no state between requests, no joins between messages.</p>
 <h3 id="d18-validation">D18 — Validation<a class="headerlink" href="#d18-validation" title="Permanent link">&para;</a></h3>
 <p>All errors are reported together, each with its path. <strong>C</strong> = core, during <code>validate()</code>, which knows sources and sinks as blocks of stage <code>serve</code> without inputs or without outputs; <strong>I</strong> = <code>std/inference</code>, whose paths the core rewrites from <code>blocks.inference.with.nodes.&lt;id&gt;…</code> to <code>inference.&lt;id&gt;…</code>; <strong>R</strong> = <code>mallops run</code>, before the package is created.</p>
 <table>
@@ -2944,8 +2951,13 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </thead>
 <tbody>
 <tr>
-<td><code>blocks.&lt;id&gt;.in</code></td>
-<td>not allowed with <code>build</code> or <code>inference</code></td>
+<td><code>version</code></td>
+<td>not <code>2</code> (D19)</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>build</code></td>
+<td>no <code>build</code> and no <code>inference</code>: nothing to run</td>
 <td>C</td>
 </tr>
 <tr>
@@ -2985,7 +2997,7 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 <tr>
 <td><code>build.&lt;id&gt;.&lt;port&gt;</code></td>
-<td>unknown port, missing required port, wrong kind or format, unknown node or output, cycle: the errors of <code>blocks.&lt;id&gt;.in.&lt;port&gt;</code> today</td>
+<td>unknown port, missing required port, wrong kind or format, unknown node or output, cycle: the errors that <code>blocks.&lt;id&gt;.in.&lt;port&gt;</code> had</td>
 <td>C</td>
 </tr>
 <tr>
@@ -3034,13 +3046,8 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <td>C</td>
 </tr>
 <tr>
-<td><code>serve</code></td>
-<td>not allowed with <code>inference</code></td>
-<td>C</td>
-</tr>
-<tr>
 <td><code>register</code></td>
-<td>needs <code>inference</code> or <code>serve</code></td>
+<td>needs <code>inference</code></td>
 <td>C</td>
 </tr>
 <tr>
@@ -3051,78 +3058,83 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tbody>
 </table>
 <p><strong>Warnings</strong> do not change the exit code: a block defined and never used (<code>blocks.&lt;id&gt;</code>); <code>std/external.rows</code> without <code>columns</code>; an unset <code>${env:…}</code> of an inference-only node. They need a new channel: <code>ValidatedPipeline::warnings()</code>, lines <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr, and <code>"warnings":[{"path","message"}]</code> in <code>mallops validate --json</code> and the API.</p>
-<h3 id="d19-compatibility">D19 — Compatibility<a class="headerlink" href="#d19-compatibility" title="Permanent link">&para;</a></h3>
+<h3 id="d19-what-changes-from-02">D19 — What changes from 0.2<a class="headerlink" href="#d19-what-changes-from-02" title="Permanent link">&para;</a></h3>
+<p><strong>No compatibility</strong>: 0.3 does not read the pipeline files and packages of 0.2, and has no conversion command. There is one error for each, and a migration page in the docs.</p>
+<div class="highlight"><pre><span></span><code>mallops.yaml: version 1 is the format of mallops 0.2: see &lt;docs&gt;/guides/migrate-0.3
+</code></pre></div>
 <table>
 <thead>
 <tr>
-<th></th>
-<th>Before</th>
-<th>After</th>
+<th>0.2</th>
+<th>0.3</th>
 </tr>
 </thead>
 <tbody>
 <tr>
-<td>YAML without <code>build</code> and <code>inference</code></td>
-<td>valid</td>
-<td>same meaning, same nodes. <code>blocks.&lt;id&gt;.in</code> stays, with no deprecation</td>
+<td><code>version: 1</code></td>
+<td><code>version: 2</code></td>
 </tr>
 <tr>
-<td>YAML with the new sections, older mallops</td>
-<td></td>
-<td>refused: unknown field</td>
+<td><code>blocks.&lt;id&gt;.in</code></td>
+<td>the same map, under <code>build.&lt;id&gt;</code></td>
 </tr>
 <tr>
-<td>Package v1, new mallops</td>
-<td></td>
-<td>same id, answers and options</td>
+<td><code>std/package</code></td>
+<td>removed: the section <code>inference</code></td>
 </tr>
 <tr>
-<td>Package v2, older mallops</td>
-<td></td>
-<td>refused (D6)</td>
+<td><code>serve.package</code></td>
+<td>removed: always <code>inference.package</code></td>
 </tr>
 <tr>
-<td>Cache of <code>std/validate.tabular</code>, <code>std/monitor.profile</code>, <code>std/evaluate.*</code></td>
-<td>valid</td>
-<td>runs again once: the version changes, since the cache does not check that an entry has all the outputs. Existing outputs keep their ids. Each needs a test that starts from an old entry</td>
+<td><code>serve.transport</code>, <code>serve.mqtt</code></td>
+<td><code>std/source.*</code> and <code>std/sink.*</code> in <code>inference</code></td>
 </tr>
 <tr>
-<td>Cache of <code>std/predict.batch</code></td>
-<td>valid</td>
-<td>valid: no new output, and a v2 has another id</td>
+<td><code>serve.host</code>, <code>serve.port</code></td>
+<td><code>--host</code>, <code>--port</code></td>
 </tr>
 <tr>
-<td><code>pipeline_hash</code> in lineage</td>
-<td></td>
-<td>changes for pipelines that use those blocks, since it includes their version</td>
+<td><code>std/predict.forecast</code> with <code>package</code></td>
+<td>with <code>model</code> and <code>preprocess</code></td>
 </tr>
 <tr>
-<td><code>runs/&lt;id&gt;/config.json</code></td>
-<td><code>blocks</code></td>
-<td>adds <code>build</code> and <code>inference</code> if present, <code>v</code> stays 1. <code>env</code> has only the variables read by <code>mallops run</code></td>
-</tr>
-<tr>
-<td><code>mallops runs compare</code></td>
-<td>compares <code>blocks</code></td>
-<td>also the two sections</td>
-</tr>
-<tr>
-<td>API <code>/v1</code></td>
-<td></td>
-<td>only new fields: <code>build</code>, <code>inference</code>, <code>warnings</code>; in the deployment metrics <code>drift_nodes</code>, a map <code>&lt;node&gt;</code> → <code>{window, rows, columns}</code>: <code>null</code> for a v1 or while loading, <code>{}</code> without monitors. <code>drift</code> is <code>null</code> for a v2</td>
-</tr>
-<tr>
-<td>Core API</td>
-<td></td>
-<td>additive</td>
-</tr>
-<tr>
-<td><code>runs/latest.json</code>, <code>register</code></td>
-<td>updated if no node failed or was skipped</td>
-<td>same without <code>inference</code>; with it, if <code>inference</code> produced the package and no node failed (D5)</td>
+<td><code>profile</code> of <code>std/monitor.profile</code> in <code>std/package</code></td>
+<td>the block itself in <code>inference</code></td>
 </tr>
 </tbody>
 </table>
+<table>
+<thead>
+<tr>
+<th>What is already on disk</th>
+<th>In 0.3</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Packages, also in the model registry</td>
+<td>listed, but <code>serve</code>, <code>deploy</code>, <code>sign</code> and <code>predict.batch</code> refuse them: run the pipeline again</td>
+</tr>
+<tr>
+<td>Other artifacts, lineage, runs</td>
+<td>still read. <code>runs compare</code> between a run of 0.2 and one of 0.3 shows the connections as changed</td>
+</tr>
+<tr>
+<td>Deployment records</td>
+<td>still read, so that a server started by 0.2 can be listed and stopped</td>
+</tr>
+<tr>
+<td>Cache</td>
+<td>entries of the blocks that changed are not used: their version changes, since the cache does not check that an entry has all the outputs. Each needs a test that starts from an old entry</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>runs/&lt;id&gt;/config.json</code> holds <code>blocks</code>, <code>build</code> and <code>inference</code>. <code>env</code> has only the variables read by <code>mallops run</code>.</li>
+<li>API <code>/v1</code>: <code>build</code>, <code>inference</code> and <code>warnings</code> are new, everything about <code>serve</code> is removed, and in the deployment metrics <code>drift</code> becomes a map <code>&lt;node&gt;</code> → <code>{window, rows, columns}</code>, <code>{}</code> without monitors and <code>null</code> while loading. A client of 0.2, the web UI included, must be updated.</li>
+<li>Core API: breaking, as a 0.x release allows (<code>BlockConfig</code>, <code>PipelineConfig</code>, <code>ServeConfig</code>, <code>PipelineBuilder::serve</code>).</li>
+</ul>
 <h2 id="the-example-against-the-rules">The example against the rules<a class="headerlink" href="#the-example-against-the-rules" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -3207,6 +3219,21 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </thead>
 <tbody>
 <tr>
+<td>Compatibility</td>
+<td>reading the files and packages of 0.2</td>
+<td>two forms in the server, API, UI, tests and docs until 1.0</td>
+</tr>
+<tr>
+<td></td>
+<td>a command that converts the files</td>
+<td>the change is small and done once; a page is enough</td>
+</tr>
+<tr>
+<td></td>
+<td>keeping <code>version: 1</code></td>
+<td>a file of 0.2 would fail with an unknown field instead of an explanation</td>
+</tr>
+<tr>
 <td>Sections</td>
 <td>a list of steps inside <code>std/package</code></td>
 <td>a second language for graphs, and no branches</td>
@@ -3268,8 +3295,13 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 <tr>
 <td>Package</td>
-<td>extending v1 with optional fields</td>
+<td>extending the package of 0.2 with optional fields</td>
 <td>an older mallops refuses unknown fields anyway</td>
+</tr>
+<tr>
+<td></td>
+<td>leaving host and port in a <code>serve:</code> section</td>
+<td>they belong to the machine, not to the pipeline</td>
 </tr>
 <tr>
 <td></td>
@@ -3355,6 +3387,8 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </table>
 <h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
 <ul>
+<li>Who uses 0.2 must rewrite the pipeline file and make the packages again.</li>
+<li>The simplest HTTP server needs two more blocks, <code>std/source.http</code> and <code>std/sink.reply</code>.</li>
 <li>One file describes how a model is made and how it is used, and the package holds all of it but the interpreter.</li>
 <li>The gate, signature and registry apply to the whole graph.</li>
 <li>A package can contain code and connections: <code>serve</code> needs explicit permissions that it did not need before, and only for those packages.</li>
@@ -3362,8 +3396,8 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <li>A changed source, sink or permission needs a restart, not a <code>SIGHUP</code>.</li>
 <li>Duplicates are possible with MQTT and external sources: consumers must accept them.</li>
 </ul>
-<p><strong>Not in 0.3</strong>: several sources; rows multiplied or dropped; memory between rows (<a href="https://github.com/bighands2304/mallops/issues/85">#85</a>); WASM and gRPC blocks (<a href="https://github.com/bighands2304/mallops/issues/122">#122</a>, <a href="https://github.com/bighands2304/mallops/issues/123">#123</a>); third-party Rust nodes; installing Python libraries; deploy blocks for sources other than http and grpc.</p>
-<p><strong>To update with the implementation</strong>: SPEC §3.7, §3.9, §3.10, §3.11, §3.13, §3.15, §4.1, §5 and §5.1; ARCHITECTURE §3, §4, §5, §7, §7.1, §7.2 and §8; the guides <code>pipeline-yaml</code>, <code>getting-started</code> and <code>python-sdk</code>; the references <code>package</code>, <code>serve</code>, <code>deploy</code>, <code>external</code>, <code>predictor</code>, <code>predict-batch</code>, <code>predict-forecast</code>, <code>explain</code>, <code>validate</code>, <code>profile</code>, <code>evaluate</code>, <code>edge</code>, <code>api</code>, <code>cli</code> and <code>lineage</code>, and new pages for sources, sinks and <code>external.rows</code>; the feature lists and the edge dependency check in CI.</p>
+<p><strong>Not in 0.3</strong>: several sources; rows multiplied or dropped; memory between requests (<a href="https://github.com/bighands2304/mallops/issues/85">#85</a>); WASM and gRPC blocks (<a href="https://github.com/bighands2304/mallops/issues/122">#122</a>, <a href="https://github.com/bighands2304/mallops/issues/123">#123</a>); third-party Rust nodes; installing Python libraries; deploy blocks for sources other than http and grpc.</p>
+<p><strong>To update with the implementation</strong>: SPEC §3.7, §3.9, §3.10, §3.11, §3.13, §3.15, §4.1, §5 and §5.1; ARCHITECTURE §3, §4, §5, §7, §7.1, §7.2 and §8; the guides <code>pipeline-yaml</code>, <code>getting-started</code> and <code>python-sdk</code>; the page <code>package</code> becomes the one of <code>inference</code>, and a new page explains the migration; the references <code>serve</code>, <code>deploy</code>, <code>external</code>, <code>predictor</code>, <code>predict-batch</code>, <code>predict-forecast</code>, <code>explain</code>, <code>validate</code>, <code>profile</code>, <code>evaluate</code>, <code>edge</code>, <code>api</code>, <code>cli</code> and <code>lineage</code>, and new pages for sources, sinks and <code>external.rows</code>; the feature lists and the edge dependency check in CI.</p>
 
 
 

@@ -33,7 +33,7 @@ pub(crate) fn sign(file: &Path, args: &Args) -> anyhow::Result<()> {
         let artifact = store.get(&id).await?.context("package vanished")?;
         // ponytail: refused until `sign` can show what such a package runs (#294).
         anyhow::ensure!(
-            artifact.manifest().flavor.as_deref() != Some("mallops-graph"),
+            artifact.manifest().flavor.as_deref() != Some(mallops_std::GRAPH_FLAVOR),
             "package {id} was built from the `inference:` section (flavor `mallops-graph`): \
              signing it is not supported yet"
         );

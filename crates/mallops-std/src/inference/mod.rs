@@ -16,8 +16,7 @@ use serde_json::{Value, json};
 pub(crate) use block::{Inference, ServeBlock};
 pub use package::InferencePackage;
 
-/// Flavor of a package made from the section `inference`.
-pub(crate) const FLAVOR: &str = "mallops-graph";
+pub(crate) use crate::GRAPH_FLAVOR as FLAVOR;
 
 const SOURCE_HTTP: &str = "std/source.http";
 const SINK_REPLY: &str = "std/sink.reply";

@@ -98,6 +98,9 @@ pub use store::ObjectArtifactStore;
 
 use mallops_core::{BlockRegistry, Error};
 
+/// Flavor of a package made from the section `inference` of the pipeline file.
+pub const GRAPH_FLAVOR: &str = "mallops-graph";
+
 /// Payload file of an input profile artifact (`std/monitor.profile`).
 #[cfg(any(
     feature = "package",

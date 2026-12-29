@@ -315,7 +315,7 @@ pub(crate) fn preflight<'a>(
 
 /// Refuses a package that `mallops serve` cannot run yet, before the old server is touched.
 pub(crate) fn refuse_graph(package: &Artifact, block: &str) -> Result<(), Error> {
-    if package.manifest().flavor.as_deref() == Some("mallops-graph") {
+    if package.manifest().flavor.as_deref() == Some(crate::GRAPH_FLAVOR) {
         return Err(Error::Runtime(format!(
             "{block}: package {} was built from the `inference:` section (flavor `mallops-graph`), \
              which this version cannot serve yet; the running server was left as it is",

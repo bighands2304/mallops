@@ -1957,7 +1957,7 @@
 
 <h1 id="0024-build-and-inference-pipelines">0024 — Build and inference pipelines<a class="headerlink" href="#0024-build-and-inference-pipelines" title="Permanent link">&para;</a></h1>
 <ul>
-<li>Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19)</li>
+<li>Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for <a href="https://github.com/bighands2304/mallops/issues/302">#302</a>: the file keeps <code>version: 1</code>)</li>
 <li>Refines: <a href="../0004-agnostic-artifacts-and-flavors/">0004</a> (package contents), <a href="../0007-core-contracts-revision/">0007</a> (D5, D7), <a href="../0011-model-registry/">0011</a> (<code>register</code>), <a href="../0015-retrain-triggers/">0015</a> (<code>new_data</code>), <a href="../0009-mqtt-blocks-and-serve-transport/">0009</a> and <a href="../0018-mqtt-serving-transport/">0018</a> (MQTT settings and delivery), <a href="../0014-http-control-api/">0014</a> (additive fields), <a href="../0016-drift-trigger-by-push/">0016</a> (drift at a node), <a href="../0019-shared-serve-command-in-mallops-edge/">0019</a> (start order, flags), <a href="../0020-package-signing/">0020</a> (what a signature allows), <a href="../0021-deployment-metrics-in-the-api/">0021</a> (drift by node)</li>
 </ul>
 <h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
@@ -1966,7 +1966,7 @@
 <p>The two sections <strong>replace</strong> the connections inside <code>blocks</code> (<code>in:</code>), the block <code>std/package</code> and the section <code>serve:</code>. Before 1.0 the format may change: files and packages of 0.2 are not read (D19).</p>
 <p>Words used below: a <strong>node</strong> is a block placed in a section; a <strong>shared</strong> node is in both sections; an <strong>inference-only</strong> node is only in <code>inference</code>; a <strong>step</strong> is what a shared node carries from build to inference.</p>
 <h2 id="example">Example<a class="headerlink" href="#example" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
 <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
 <span class="nt">blocks</span><span class="p">:</span><span class="w">                         </span><span class="c1"># definitions: no `in:`</span>
 <span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/ingest.csv</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/customers.csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
@@ -2046,7 +2046,7 @@
 <h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
 <h3 id="d1-two-sections-one-automatic-node">D1 — Two sections, one automatic node<a class="headerlink" href="#d1-two-sections-one-automatic-node" title="Permanent link">&para;</a></h3>
 <ul>
-<li><code>version</code> is <code>2</code>. It is read before the rest, so that a file of 0.2 gets one clear error (D19).</li>
+<li><code>version</code> stays <code>1</code>. The file is recognised by its content, not by a new number: mallops is still 0.x, and <code>2</code> stays free for a change after 1.0. A file of 0.2 gets one clear error (D19).</li>
 <li><code>blocks</code> holds the definitions, <code>build</code> and <code>inference</code> only the connections. Each is a map <code>&lt;block&gt;: { &lt;port&gt;: &lt;block&gt;.&lt;output&gt; }</code>; <code>{}</code> for a block without inputs. <code>blocks.&lt;id&gt;.in</code> and <code>serve</code> no longer exist.</li>
 <li>The connections name the <strong>input</strong> port, which is not its kind: <code>test: features.test</code> connects the port <code>test</code>, of kind <code>features</code>. The outputs are those of the block (<code>mallops blocks list</code>) and are never written in the file.</li>
 <li>With <code>inference</code>, the core adds <strong>one node</strong> to the build DAG: id <code>inference</code>, block <code>std/inference</code>, one output <code>package</code>. The runtime, cache and lineage treat it as any other node.</li>
@@ -2952,7 +2952,17 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <tbody>
 <tr>
 <td><code>version</code></td>
-<td>not <code>2</code> (D19)</td>
+<td>not <code>1</code></td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>blocks.&lt;id&gt;.in</code></td>
+<td>the connections go in <code>build.&lt;id&gt;</code> (D19)</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>serve</code></td>
+<td>the section does not exist: source and sinks go in <code>inference</code> (D19)</td>
 <td>C</td>
 </tr>
 <tr>
@@ -3059,8 +3069,8 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </table>
 <p><strong>Warnings</strong> do not change the exit code: a block defined and never used (<code>blocks.&lt;id&gt;</code>); <code>std/external.rows</code> without <code>columns</code>; an unset <code>${env:…}</code> of an inference-only node. They need a new channel: <code>ValidatedPipeline::warnings()</code>, lines <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr, and <code>"warnings":[{"path","message"}]</code> in <code>mallops validate --json</code> and the API.</p>
 <h3 id="d19-what-changes-from-02">D19 — What changes from 0.2<a class="headerlink" href="#d19-what-changes-from-02" title="Permanent link">&para;</a></h3>
-<p><strong>No compatibility</strong>: 0.3 does not read the pipeline files and packages of 0.2, and has no conversion command. There is one error for each, and a migration page in the docs.</p>
-<div class="highlight"><pre><span></span><code>mallops.yaml: version 1 is the format of mallops 0.2: see &lt;docs&gt;/guides/migrate-0.3
+<p><strong>No compatibility</strong>: 0.3 does not read the pipeline files and packages of 0.2, and has no conversion command. There is one error for each, and a migration page in the docs. A file of 0.2 is recognised by <code>in:</code>, <code>std/package</code> or <code>serve:</code>; this error comes with <a href="https://github.com/bighands2304/mallops/issues/300">#300</a>, until then 0.3 still reads it.</p>
+<div class="highlight"><pre><span></span><code>mallops.yaml: `blocks.&lt;id&gt;.in`, `std/package` and `serve:` are the format of mallops 0.2: see &lt;docs&gt;/guides/migrate-0.3
 </code></pre></div>
 <table>
 <thead>
@@ -3070,10 +3080,6 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 </thead>
 <tbody>
-<tr>
-<td><code>version: 1</code></td>
-<td><code>version: 2</code></td>
-</tr>
 <tr>
 <td><code>blocks.&lt;id&gt;.in</code></td>
 <td>the same map, under <code>build.&lt;id&gt;</code></td>
@@ -3230,8 +3236,8 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 <tr>
 <td></td>
-<td>keeping <code>version: 1</code></td>
-<td>a file of 0.2 would fail with an unknown field instead of an explanation</td>
+<td><code>version: 2</code></td>
+<td>mallops is 0.x and the content is enough to tell the two forms apart. Cost: a mallops 0.2 answers a new file with an unknown field error</td>
 </tr>
 <tr>
 <td>Sections</td>

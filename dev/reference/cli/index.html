@@ -2186,7 +2186,7 @@ node_exporter<span class="w"> </span>--collector.textfile.directory<span class="
   adds the package to the model registry (<code>churn: registered version 3</code>).</li>
 <li><strong>Run record</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: every run saves its configuration in the store (<code>runs/&lt;run-id&gt;/config.json</code>),
   including the values of <code>${env:…}</code> variables, for <a href="#mallops-runs"><code>mallops runs</code></a>. Secrets are never saved.
-  With <code>version: 2</code> it has <code>build</code> and <code>inference</code> too, and no values for blocks outside <code>build</code> <span class="md-badge md-badge--changed">Changed in v0.3.0</span>.</li>
+  With the sections it has <code>build</code> and <code>inference</code> too, and no values for blocks outside <code>build</code> <span class="md-badge md-badge--changed">Changed in v0.3.0</span>.</li>
 <li><strong>Stopping</strong>: <code>Ctrl-C</code> (or <code>SIGTERM</code>/<code>SIGHUP</code> on Unix) cancels the run cleanly, also stopping external programs;
   a second <code>Ctrl-C</code> exits at once with code <code>130</code>.</li>
 <li>The current git commit, if any, is recorded in the lineage.</li>

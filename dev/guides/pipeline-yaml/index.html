@@ -2106,7 +2106,7 @@
 <h1 id="pipeline-yaml-mallopsyaml">Pipeline YAML (<code>mallops.yaml</code>)<a class="headerlink" href="#pipeline-yaml-mallopsyaml" title="Permanent link">&para;</a></h1>
 <p>A <code>mallops.yaml</code> describes a pipeline: the blocks to run and how they connect, where results are stored,
 optionally which model to serve and register, and when to run by itself.</p>
-<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span><span class="w">                      </span><span class="c1"># or 2: see Build and inference</span>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span><span class="w">                      </span><span class="c1"># always 1</span>
 <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span><span class="w">                     </span><span class="c1"># pipeline name</span>
 <span class="nt">store</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">.mallops</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w">       </span><span class="c1"># where artifacts go (optional)</span>
 <span class="nt">lineage</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[{</span><span class="nt"> sink</span><span class="p">:</span><span class="w"> </span><span class="nv">json</span><span class="w"> </span><span class="p p-Indicator">}]</span><span class="w">       </span><span class="c1"># run history (optional)</span>
@@ -2135,10 +2135,10 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 </thead>
 <tbody>
 <tr>
-<td><code>version</code> <span class="md-badge md-badge--changed">Changed in v0.3.0</span></td>
+<td><code>version</code></td>
 <td style="text-align: center;">yes</td>
 <td></td>
-<td><code>1</code>, or <code>2</code> for <a href="#build-and-inference"><code>build</code> and <code>inference</code></a></td>
+<td><code>1</code></td>
 </tr>
 <tr>
 <td><code>name</code></td>
@@ -2168,13 +2168,13 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 <td><code>build</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td style="text-align: center;"></td>
 <td></td>
-<td><a href="#build-and-inference">connections of the run</a> (<code>version: 2</code>)</td>
+<td><a href="#build-and-inference">connections of the run</a></td>
 </tr>
 <tr>
 <td><code>inference</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td style="text-align: center;"></td>
 <td></td>
-<td><a href="#inference">what happens to each request</a> (<code>version: 2</code>)</td>
+<td><a href="#inference">what happens to each request</a></td>
 </tr>
 <tr>
 <td><code>serve</code></td>
@@ -2198,8 +2198,8 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 </table>
 <h2 id="build-and-inference">Build and inference<a class="headerlink" href="#build-and-inference" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
-<p>With <code>version: 2</code>, <code>blocks</code> only says what each block is, and <code>build</code> says how they connect:</p>
-<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">2</span>
+<p>A file with <code>build</code> or <code>inference</code> has the form with the sections: <code>blocks</code> only says what each block is, and <code>build</code> says how they connect:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
 <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
 <span class="nt">blocks</span><span class="p">:</span><span class="w">                      </span><span class="c1"># definitions: no `in:`</span>
 <span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/ingest.csv</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/customers.csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
@@ -2219,8 +2219,8 @@ ok: churn (2 blocks)
 <thead>
 <tr>
 <th>Rule</th>
-<th><code>version: 1</code></th>
-<th><code>version: 2</code></th>
+<th>Form of 0.2 (no sections)</th>
+<th>With the sections</th>
 </tr>
 </thead>
 <tbody>
@@ -2246,7 +2246,7 @@ ok: churn (2 blocks)
 </tr>
 </tbody>
 </table>
-<p><code>version: 1</code> still works. To serve or register a model, keep using it for now.</p>
+<p>The form of 0.2 still works. To serve or register a model, keep using it for now.</p>
 <h3 id="inference"><code>inference</code><a class="headerlink" href="#inference" title="Permanent link">&para;</a></h3>
 <p><code>inference</code> describes what happens to each request, with the blocks of the same file:
 <code>&lt;block&gt;: { &lt;port&gt;: &lt;block&gt;.rows }</code>. It needs one source, at least one sink and no cycles.
@@ -2333,7 +2333,7 @@ Their options are in <a href="../../reference/lineage/">Lineage sinks</a>.</p>
 </tr>
 <tr>
 <td><code>in</code></td>
-<td>inputs: <code>port: &lt;node&gt;.&lt;output&gt;</code> (<code>version: 1</code>; in <code>version: 2</code> use <a href="#build-and-inference"><code>build</code></a>)</td>
+<td>inputs: <code>port: &lt;node&gt;.&lt;output&gt;</code> (form of 0.2; with the sections use <a href="#build-and-inference"><code>build</code></a>)</td>
 </tr>
 <tr>
 <td><code>with</code></td>
@@ -2383,7 +2383,7 @@ Every block that needs its output is then skipped too.</p>
 <p><code>${env:…}</code> values become part of the configuration: they are saved with the run (<code>runs/&lt;id&gt;/config.json</code>),
 shown by <code>mallops runs</code>, and sent to MLflow. <code>${secret:…}</code> values are never stored or logged. See <a href="../../security/#secrets">Security</a>.</p>
 </div>
-<p><span class="md-badge md-badge--new">New in v0.3.0</span> With <code>version: 2</code>, only blocks listed in <code>build</code> need their variables when the file is loaded.
+<p><span class="md-badge md-badge--new">New in v0.3.0</span> With the sections, only blocks listed in <code>build</code> need their variables when the file is loaded.
 In the <code>with:</code> of any other block <code>${env:NAME}</code> stays as written, and an unset one is a <a href="#warnings">warning</a>.
 A block that is only in <code>inference</code> cannot use <code>${env:MALLOPS_SECRET_…}</code>: name the secret in the block's secret setting.</p>
 <p>Other <code>${...}</code> text (like <code>${HOME}</code>) is left as is. <code>use</code>, <code>in</code>, <code>register</code> and <code>triggers</code> are never interpolated; in <code>serve:</code>, only string fields of <code>serve.mqtt</code> interpolate <code>${env:…}</code>.</p>
@@ -2667,14 +2667,19 @@ mallops<span class="w"> </span>serve<span class="w"> </span>-f<span class="w"> <
 <td>wire it in <code>in:</code> or <code>build</code></td>
 </tr>
 <tr>
-<td><code>is only for `version: 1`</code></td>
-<td><code>in:</code> or <code>serve:</code> in a <code>version: 2</code> file</td>
-<td>move connections to <code>build</code>; remove <code>serve:</code></td>
+<td><code>connections go in `build.</code></td>
+<td><code>in:</code> in a file with <code>build</code> or <code>inference</code></td>
+<td>move the connections to <code>build</code></td>
 </tr>
 <tr>
-<td><code>needs `version: 2`</code></td>
-<td><code>build</code> or <code>inference</code> in a <code>version: 1</code> file</td>
-<td>set <code>version: 2</code></td>
+<td><code>cannot be used with `build` or `inference`</code></td>
+<td><code>serve:</code> in a file with <code>build</code> or <code>inference</code></td>
+<td>remove <code>serve:</code></td>
+</tr>
+<tr>
+<td><code>unsupported version</code></td>
+<td><code>version</code> is not <code>1</code></td>
+<td>set <code>version: 1</code></td>
 </tr>
 <tr>
 <td><code>is not defined in `blocks`</code></td>

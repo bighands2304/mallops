@@ -1,4 +1,5 @@
-//! Long-lived child process that exchanges NDJSON v1 lines on stdin/stdout.
+//! Long-lived child process that exchanges NDJSON v1 lines on stdin/stdout (protocol documented
+//! in `predictor/worker.py`).
 //!
 //! One request runs at a time. A request that times out, gets an invalid reply, finds the worker
 //! dead, or is dropped mid-flight kills the worker so the next request starts a new one; dropping
@@ -25,10 +26,11 @@ const MAX_LINE: u64 = 64 << 20;
 /// How long to wait for the stderr reader after the worker dies, to report its last words.
 const STDERR_DRAIN: Duration = Duration::from_secs(1);
 
-/// How to (re)start the worker of one loaded model.
+/// How to (re)start a worker.
 pub(crate) struct WorkerSpec {
     pub(crate) argv: Vec<String>,
     pub(crate) cwd: PathBuf,
+    /// The whole environment of the process: nothing is inherited, not even `PATH`.
     pub(crate) env: Vec<(String, String)>,
     pub(crate) timeout: Duration,
 }
@@ -154,7 +156,7 @@ async fn keep_tail(mut stderr: ChildStderr, tail: Arc<std::sync::Mutex<Vec<u8>>>
     }
 }
 
-/// A model served by a worker; restarted on the next request after a failure.
+/// A long-lived worker; restarted on the next request after a failure.
 pub(crate) struct RowsWorker {
     spec: WorkerSpec,
     // ponytail: one worker, requests serialized; a pool of workers if throughput matters.

@@ -1,0 +1,3439 @@
+
+<!doctype html>
+<html lang="en" class="no-js">
+  <head>
+    
+      <meta charset="utf-8">
+      <meta name="viewport" content="width=device-width,initial-scale=1">
+      
+        <meta name="description" content="Modular MLOps in Rust — from data ingestion to edge devices, one block at a time.">
+      
+      
+      
+        <link rel="canonical" href="https://bighands2304.github.io/mallops/dev/adr/0024-build-and-inference-pipelines/">
+      
+      
+      
+      
+        
+      
+      
+      <link rel="icon" href="../../assets/mallops-logo.svg">
+      <meta name="generator" content="mkdocs-1.6.1, mkdocs-material-9.8.2">
+    
+    
+      
+        <title>0024 — Build and inference pipelines - mallops</title>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/stylesheets/main.57a0d79d.min.css">
+      
+        
+        <link rel="stylesheet" href="../../assets/stylesheets/palette.fb2fffe2.min.css">
+      
+      
+
+
+    
+    
+      
+    
+    
+      
+        
+        
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+        <link rel="stylesheet" href="https://fonts.googleapis.com/css?family=Roboto:300,300i,400,400i,700,700i%7CRoboto+Mono:400,400i,700,700i&display=fallback">
+        <style>:root{--md-text-font:"Roboto";--md-code-font:"Roboto Mono"}</style>
+      
+    
+    
+      <link rel="stylesheet" href="../../assets/_mkdocstrings.css">
+    
+      <link rel="stylesheet" href="../../stylesheets/extra.css">
+    
+    <script>__md_scope=new URL("../..",location),__md_hash=e=>[...e].reduce(((e,_)=>(e<<5)-e+_.charCodeAt(0)),0),__md_get=(e,_=localStorage,t=__md_scope)=>JSON.parse(_.getItem(t.pathname+"."+e)),__md_set=(e,_,t=localStorage,a=__md_scope)=>{try{t.setItem(a.pathname+"."+e,JSON.stringify(_))}catch(e){}}</script>
+    
+      
+
+    
+    
+  <script>
+    // Material renders Mermaid inside a *closed* shadow root. Force it open so
+    // docs/javascripts/mermaid-zoom.js can copy the rendered diagram.
+    (() => {
+      const attach = Element.prototype.attachShadow;
+      Element.prototype.attachShadow = function (init) {
+        return attach.call(this, { ...init, mode: "open" });
+      };
+    })();
+  </script>
+
+  </head>
+  
+  
+    
+    
+      
+    
+    
+    
+    
+    <body dir="ltr" data-md-color-scheme="default" data-md-color-primary="brown" data-md-color-accent="deep-orange">
+  
+    
+    <input class="md-toggle" data-md-toggle="drawer" type="checkbox" id="__drawer" autocomplete="off">
+    <input class="md-toggle" data-md-toggle="search" type="checkbox" id="__search" autocomplete="off">
+    <label class="md-overlay" for="__drawer"></label>
+    <div data-md-component="skip">
+      
+        
+        <a href="#0024-build-and-inference-pipelines" class="md-skip">
+          Skip to content
+        </a>
+      
+    </div>
+    <div data-md-component="announce">
+      
+        <aside class="md-banner">
+          <div class="md-banner__inner md-grid md-typeset">
+            
+              <button class="md-banner__button md-icon" aria-label="Don't show this again">
+                
+                <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+              </button>
+            
+            🍡 mallops v0.2.0 is out.
+    <a href="https://github.com/bighands2304/mallops/releases/tag/v0.2.0">
+      <strong>Read the release notes.</strong>
+    </a>
+          </div>
+          
+            <script>var el=document.querySelector("[data-md-component=announce]");if(el){var content=el.querySelector(".md-typeset");__md_hash(content.innerHTML)===__md_get("__announce")&&(el.hidden=!0)}</script>
+          
+        </aside>
+      
+    </div>
+    
+      <div data-md-color-scheme="default" data-md-component="outdated" hidden>
+        
+          <aside class="md-banner md-banner--warning">
+            <div class="md-banner__inner md-grid md-typeset">
+              
+  You're viewing documentation for an unreleased or older version.
+  <a href="../../..">
+    <strong>Go to the latest release.</strong>
+  </a>
+
+            </div>
+            <script>var el=document.querySelector("[data-md-component=outdated]"),base=new URL("../.."),outdated=__md_get("__outdated",sessionStorage,base);!0===outdated&&el&&(el.hidden=!1)</script>
+          </aside>
+        
+      </div>
+    
+    
+      
+
+  
+
+<header class="md-header md-header--shadow" data-md-component="header">
+  <nav class="md-header__inner md-grid" aria-label="Header">
+    <a href="../.." title="mallops" class="md-header__button md-logo" aria-label="mallops" data-md-component="logo">
+      
+  <img src="../../assets/mallops-logo-dark.svg" alt="logo">
+
+    </a>
+    <label class="md-header__button md-icon" for="__drawer">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M3 6h18v2H3zm0 5h18v2H3zm0 5h18v2H3z"/></svg>
+    </label>
+    <div class="md-header__title" data-md-component="header-title">
+      <div class="md-header__ellipsis">
+        <div class="md-header__topic">
+          <span class="md-ellipsis">
+            mallops
+          </span>
+        </div>
+        <div class="md-header__topic" data-md-component="header-topic">
+          <span class="md-ellipsis">
+            
+              0024 — Build and inference pipelines
+            
+          </span>
+        </div>
+      </div>
+    </div>
+    
+      
+        <form class="md-header__option" data-md-component="palette">
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: light)" data-md-color-scheme="default" data-md-color-primary="brown" data-md-color-accent="deep-orange"  aria-label="Dark mode"  type="radio" name="__palette" id="__palette_0">
+    
+      <label class="md-header__button md-icon" title="Dark mode" for="__palette_1" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="m17.75 4.09-2.53 1.94.91 3.06-2.63-1.81-2.63 1.81.91-3.06-2.53-1.94L12.44 4l1.06-3 1.06 3zm3.5 6.91-1.64 1.25.59 1.98-1.7-1.17-1.7 1.17.59-1.98L15.75 11l2.06-.05L18.5 9l.69 1.95zm-2.28 4.95c.83-.08 1.72 1.1 1.19 1.85-.32.45-.66.87-1.08 1.27C15.17 23 8.84 23 4.94 19.07c-3.91-3.9-3.91-10.24 0-14.14.4-.4.82-.76 1.27-1.08.75-.53 1.93.36 1.85 1.19-.27 2.86.69 5.83 2.89 8.02a9.96 9.96 0 0 0 8.02 2.89m-1.64 2.02a12.08 12.08 0 0 1-7.8-3.47c-2.17-2.19-3.33-5-3.49-7.82-2.81 3.14-2.7 7.96.31 10.98 3.02 3.01 7.84 3.12 10.98.31"/></svg>
+      </label>
+    
+  
+    
+    
+    
+    <input class="md-option" data-md-color-media="(prefers-color-scheme: dark)" data-md-color-scheme="slate" data-md-color-primary="brown" data-md-color-accent="deep-orange"  aria-label="Light mode"  type="radio" name="__palette" id="__palette_1">
+    
+      <label class="md-header__button md-icon" title="Light mode" for="__palette_0" hidden>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M12 7a5 5 0 0 1 5 5 5 5 0 0 1-5 5 5 5 0 0 1-5-5 5 5 0 0 1 5-5m0 2a3 3 0 0 0-3 3 3 3 0 0 0 3 3 3 3 0 0 0 3-3 3 3 0 0 0-3-3m0-7 2.39 3.42C13.65 5.15 12.84 5 12 5s-1.65.15-2.39.42zM3.34 7l4.16-.35A7.2 7.2 0 0 0 5.94 8.5c-.44.74-.69 1.5-.83 2.29zm.02 10 1.76-3.77a7.131 7.131 0 0 0 2.38 4.14zM20.65 7l-1.77 3.79a7.02 7.02 0 0 0-2.38-4.15zm-.01 10-4.14.36c.59-.51 1.12-1.14 1.54-1.86.42-.73.69-1.5.83-2.29zM12 22l-2.41-3.44c.74.27 1.55.44 2.41.44.82 0 1.63-.17 2.37-.44z"/></svg>
+      </label>
+    
+  
+</form>
+      
+    
+    
+      <script>var palette=__md_get("__palette");if(palette&&palette.color){if("(prefers-color-scheme)"===palette.color.media){var media=matchMedia("(prefers-color-scheme: light)"),input=document.querySelector(media.matches?"[data-md-color-media='(prefers-color-scheme: light)']":"[data-md-color-media='(prefers-color-scheme: dark)']");palette.color.media=input.getAttribute("data-md-color-media"),palette.color.scheme=input.getAttribute("data-md-color-scheme"),palette.color.primary=input.getAttribute("data-md-color-primary"),palette.color.accent=input.getAttribute("data-md-color-accent")}for(var[key,value]of Object.entries(palette.color))document.body.setAttribute("data-md-color-"+key,value)}</script>
+    
+    
+    
+      
+      
+        <label class="md-header__button md-icon" for="__search">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        </label>
+        <div class="md-search" data-md-component="search" role="dialog">
+  <label class="md-search__overlay" for="__search"></label>
+  <div class="md-search__inner" role="search">
+    <form class="md-search__form" name="search">
+      <input type="text" class="md-search__input" name="query" aria-label="Search" placeholder="Search" autocapitalize="off" autocorrect="off" autocomplete="off" spellcheck="false" data-md-component="search-query" required>
+      <label class="md-search__icon md-icon" for="__search">
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M9.5 3A6.5 6.5 0 0 1 16 9.5c0 1.61-.59 3.09-1.56 4.23l.27.27h.79l5 5-1.5 1.5-5-5v-.79l-.27-.27A6.52 6.52 0 0 1 9.5 16 6.5 6.5 0 0 1 3 9.5 6.5 6.5 0 0 1 9.5 3m0 2C7 5 5 7 5 9.5S7 14 9.5 14 14 12 14 9.5 12 5 9.5 5"/></svg>
+        
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M20 11v2H8l5.5 5.5-1.42 1.42L4.16 12l7.92-7.92L13.5 5.5 8 11z"/></svg>
+      </label>
+      <nav class="md-search__options" aria-label="Search">
+        
+        <button type="reset" class="md-search__icon md-icon" title="Clear" aria-label="Clear" tabindex="-1">
+          
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M19 6.41 17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"/></svg>
+        </button>
+      </nav>
+      
+        <div class="md-search__suggest" data-md-component="search-suggest"></div>
+      
+    </form>
+    <div class="md-search__output">
+      <div class="md-search__scrollwrap" tabindex="0" data-md-scrollfix>
+        <div class="md-search-result" data-md-component="search-result">
+          <div class="md-search-result__meta">
+            Initializing search
+          </div>
+          <ol class="md-search-result__list" role="presentation"></ol>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+      
+    
+    
+      <div class="md-header__source">
+        <a href="https://github.com/bighands2304/mallops" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    bighands2304/mallops
+  </div>
+</a>
+      </div>
+    
+  </nav>
+  
+</header>
+    
+    <div class="md-container" data-md-component="container">
+      
+      
+        
+          
+        
+      
+      <main class="md-main" data-md-component="main">
+        <div class="md-main__inner md-grid">
+          
+            
+              
+              <div class="md-sidebar md-sidebar--primary" data-md-component="sidebar" data-md-type="navigation" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+
+
+<nav class="md-nav md-nav--primary" aria-label="Navigation" data-md-level="0">
+  <label class="md-nav__title" for="__drawer">
+    <a href="../.." title="mallops" class="md-nav__button md-logo" aria-label="mallops" data-md-component="logo">
+      
+  <img src="../../assets/mallops-logo-dark.svg" alt="logo">
+
+    </a>
+    mallops
+  </label>
+  
+    <div class="md-nav__source">
+      <a href="https://github.com/bighands2304/mallops" title="Go to repository" class="md-source" data-md-component="source">
+  <div class="md-source__icon md-icon">
+    
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 7.1.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2025 Fonticons, Inc.--><path d="M439.6 236.1 244 40.5c-5.4-5.5-12.8-8.5-20.4-8.5s-15 3-20.4 8.4L162.5 81l51.5 51.5c27.1-9.1 52.7 16.8 43.4 43.7l49.7 49.7c34.2-11.8 61.2 31 35.5 56.7-26.5 26.5-70.2-2.9-56-37.3L240.3 199v121.9c25.3 12.5 22.3 41.8 9.1 55-6.4 6.4-15.2 10.1-24.3 10.1s-17.8-3.6-24.3-10.1c-17.6-17.6-11.1-46.9 11.2-56v-123c-20.8-8.5-24.6-30.7-18.6-45L142.6 101 8.5 235.1C3 240.6 0 247.9 0 255.5s3 15 8.5 20.4l195.6 195.7c5.4 5.4 12.7 8.4 20.4 8.4s15-3 20.4-8.4l194.7-194.7c5.4-5.4 8.4-12.8 8.4-20.4s-3-15-8.4-20.4"/></svg>
+  </div>
+  <div class="md-source__repository">
+    bighands2304/mallops
+  </div>
+</a>
+    </div>
+  
+  <ul class="md-nav__list" data-md-scrollfix>
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../.." class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Home
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_2" id="__nav_2_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Guides
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Guides
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/installation/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Installation
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/getting-started/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Getting started
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/pipeline-yaml/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Pipeline YAML
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/write-rust-block/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write a Rust block
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/write-external-block/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Write an external block
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../guides/python-sdk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python SDK
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    
+    
+    
+    
+      
+        
+        
+      
+    
+    
+    <li class="md-nav__item md-nav__item--section md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3" id="__nav_3_label" tabindex="">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Reference
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Reference
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_1" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_1" id="__nav_3_1_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    CLI
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_1_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_1">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    CLI
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/cli/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops commands
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/serve/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops serve
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/edge/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops-edge
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/api/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops api
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/models/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    mallops models
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/store/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Artifact stores
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/lineage/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Lineage sinks
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_2" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_2" id="__nav_3_2_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Blocks
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_2_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_2">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Blocks
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/ingest/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/ingest
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/storage-mqtt/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/storage.mqtt
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/validate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/validate.tabular
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/preprocess/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/preprocess.tabular
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/join/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/join
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/train-smartcore/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/train.smartcore
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/external/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/external
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/evaluate/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/evaluate
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/explain/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/explain
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/drift/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/monitor.drift
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/profile/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/monitor.profile
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/package/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/package
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/deploy/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/deploy
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/predict-batch/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/predict.batch
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/predict-forecast/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    std/predict.forecast
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    
+    
+    
+    
+      
+    
+    
+    <li class="md-nav__item md-nav__item--nested">
+      
+        
+        
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_3_3" >
+        
+          
+          <label class="md-nav__link" for="__nav_3_3" id="__nav_3_3_label" tabindex="0">
+            
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contracts
+  
+
+    
+  </span>
+  
+  
+
+            <span class="md-nav__icon md-icon"></span>
+          </label>
+        
+        <nav class="md-nav" data-md-level="2" aria-labelledby="__nav_3_3_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_3_3">
+            <span class="md-nav__icon md-icon"></span>
+            
+  
+    Contracts
+  
+
+          </label>
+          <ul class="md-nav__list" data-md-scrollfix>
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/predictor/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Predictor contract
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../reference/python-sdk/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Python SDK (mallops.external)
+  
+
+    
+  </span>
+  
+  
+    
+  
+  
+    <span class="md-status md-status--new" title="Recently added">
+    </span>
+  
+
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+          </ul>
+        </nav>
+      
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../security/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Security
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../../contributing/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Contributing
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="https://docs.rs/mallops-core" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    API reference
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+  </ul>
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+            
+              
+              <div class="md-sidebar md-sidebar--secondary" data-md-component="sidebar" data-md-type="toc" >
+                <div class="md-sidebar__scrollwrap">
+                  <div class="md-sidebar__inner">
+                    
+
+<nav class="md-nav md-nav--secondary" aria-label="Table of contents">
+  
+  
+  
+    
+  
+  
+    <label class="md-nav__title" for="__toc">
+      <span class="md-nav__icon md-icon"></span>
+      Table of contents
+    </label>
+    <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
+      
+        <li class="md-nav__item">
+  <a href="#context" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Context
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#example" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Example
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#decision" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Decision
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Decision">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#d1-two-sections-one-automatic-node" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D1 — Two sections, one automatic node
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d2-what-a-shared-node-carries-and-who-may-work-on-rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D2 — What a shared node carries, and who may work on rows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d3-ports" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D3 — Ports
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d4-rows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D4 — Rows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d5-quality-gate" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D5 — Quality gate
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d6-package-v2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D6 — Package v2
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d7-one-executor-for-serve-and-batch" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D7 — One executor, for serve and batch
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d8-sources-and-sinks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D8 — Sources and sinks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d9-own-code-stdexternalrows" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D9 — Own code: std/external.rows
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d10-protocol-of-the-processes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D10 — Protocol of the processes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d11-delivery" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D11 — Delivery
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d12-failures" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D12 — Failures
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d13-limits-and-defaults" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D13 — Limits and defaults
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d14-trust" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D14 — Trust
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d15-monitoring" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D15 — Monitoring
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d16-command-line-deploy-edge" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D16 — Command line, deploy, edge
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d17-serve-stays-a-command" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D17 — serve stays a command
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d18-validation" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D18 — Validation
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#d19-compatibility" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        D19 — Compatibility
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#the-example-against-the-rules" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        The example against the rules
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#considered-options" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Considered options
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#consequences" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Consequences
+      
+    </span>
+  </a>
+  
+</li>
+      
+    </ul>
+  
+</nav>
+                  </div>
+                </div>
+              </div>
+            
+          
+          
+            <div class="md-content" data-md-component="content">
+              
+              <article class="md-content__inner md-typeset">
+                
+                  
+
+
+  
+    <a href="https://github.com/bighands2304/mallops/edit/dev/docs/adr/0024-build-and-inference-pipelines.md" title="Edit this page" class="md-content__button md-icon" rel="edit">
+      
+      <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M10 20H6V4h7v5h5v3.1l2-2V8l-6-6H6c-1.1 0-2 .9-2 2v16c0 1.1.9 2 2 2h4zm10.2-7c.1 0 .3.1.4.2l1.3 1.3c.2.2.2.6 0 .8l-1 1-2.1-2.1 1-1c.1-.1.2-.2.4-.2m0 3.9L14.1 23H12v-2.1l6.1-6.1z"/></svg>
+    </a>
+  
+  
+
+
+<h1 id="0024-build-and-inference-pipelines">0024 — Build and inference pipelines<a class="headerlink" href="#0024-build-and-inference-pipelines" title="Permanent link">&para;</a></h1>
+<ul>
+<li>Status: Accepted · 2026-12-29</li>
+<li>Refines: <a href="../0004-agnostic-artifacts-and-flavors/">0004</a> (package contents), <a href="../0007-core-contracts-revision/">0007</a> (D5, D7), <a href="../0011-model-registry/">0011</a> (<code>register</code>), <a href="../0015-retrain-triggers/">0015</a> (<code>new_data</code>), <a href="../0009-mqtt-blocks-and-serve-transport/">0009</a> and <a href="../0018-mqtt-serving-transport/">0018</a> (MQTT settings and delivery), <a href="../0014-http-control-api/">0014</a> (additive fields), <a href="../0016-drift-trigger-by-push/">0016</a> (drift at a node), <a href="../0019-shared-serve-command-in-mallops-edge/">0019</a> (start order, flags), <a href="../0020-package-signing/">0020</a> (what a signature allows), <a href="../0021-deployment-metrics-in-the-api/">0021</a> (drift by node)</li>
+</ul>
+<h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
+<p>A package holds one model and at most one transform. Validation rules, a second model, the code that joins two models, the input topic and the output topic all stay outside of it, so what runs in production is not what was built and checked (<a href="https://github.com/bighands2304/mallops/issues/281">#281</a>).</p>
+<p>This ADR lets one <code>mallops.yaml</code> describe two graphs over the same blocks: <strong><code>build</code></strong>, the DAG of today, and <strong><code>inference</code></strong>, what happens to each request. <code>mallops run</code> runs the first and packs the second; <code>mallops serve</code> runs the package. It is the contract for the issues #282 to #295.</p>
+<p>Words used below: a <strong>node</strong> is a block placed in a section; a <strong>shared</strong> node is in both sections; an <strong>inference-only</strong> node is only in <code>inference</code>; a <strong>step</strong> is what a shared node carries from build to inference.</p>
+<h2 id="example">Example<a class="headerlink" href="#example" title="Permanent link">&para;</a></h2>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
+<span class="nt">blocks</span><span class="p">:</span><span class="w">                         </span><span class="c1"># definitions: no `in:`</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/ingest.csv</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/customers.csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">mqtt</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/source.mqtt</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">connection</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> url</span><span class="p">:</span><span class="w"> </span><span class="s">"${env:BROKER_URL}"</span><span class="p p-Indicator">,</span><span class="nt"> client_id</span><span class="p">:</span><span class="w"> </span><span class="nv">churn-in</span><span class="p p-Indicator">,</span><span class="nt"> username</span><span class="p">:</span><span class="w"> </span><span class="nv">churn</span><span class="p p-Indicator">,</span><span class="nt"> password_secret</span><span class="p">:</span><span class="w"> </span><span class="nv">MQTT_PASSWORD</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">topic</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">customers/+</span>
+<span class="w">      </span><span class="nt">error_topic</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn/errors</span>
+<span class="w">  </span><span class="nt">validate</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/validate.tabular</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">min_rows</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">100</span>
+<span class="w">      </span><span class="nt">checks</span><span class="p">:</span>
+<span class="w">        </span><span class="nt">tenure_months</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0</span><span class="p p-Indicator">,</span><span class="nt"> max</span><span class="p">:</span><span class="w"> </span><span class="nv">120</span><span class="p p-Indicator">,</span><span class="nt"> max_null_fraction</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="nt">monthly_charges</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="p p-Indicator">,</span><span class="nt"> max_null_fraction</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="nt">support_calls</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0</span><span class="p p-Indicator">,</span><span class="nt"> max_null_fraction</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="nt">contract</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> allowed</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">month</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">year</span><span class="p p-Indicator">],</span><span class="nt"> max_null_fraction</span><span class="p">:</span><span class="w"> </span><span class="nv">0.0</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="nt">churned</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> allowed</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">0</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">1</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/preprocess.tabular</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churned</span>
+<span class="w">      </span><span class="nt">steps</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">tenure_months</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_charges</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">support_calls</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">contract</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">0.25</span><span class="p p-Indicator">,</span><span class="nt"> seed</span><span class="p">:</span><span class="w"> </span><span class="nv">42</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">scale</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> method</span><span class="p">:</span><span class="w"> </span><span class="nv">standard</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">encode</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> method</span><span class="p">:</span><span class="w"> </span><span class="nv">one_hot</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model_a</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/train.smartcore</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> algorithm</span><span class="p">:</span><span class="w"> </span><span class="nv">logistic_regression</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model_b</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/train.smartcore</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> algorithm</span><span class="p">:</span><span class="w"> </span><span class="nv">decision_tree_classifier</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">eval_a</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/evaluate.classification</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> gate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> metric</span><span class="p">:</span><span class="w"> </span><span class="nv">f1</span><span class="p p-Indicator">,</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.65</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">eval_b</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/evaluate.classification</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> gate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> metric</span><span class="p">:</span><span class="w"> </span><span class="nv">f1</span><span class="p p-Indicator">,</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.65</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">media</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/external.rows</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">a</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">b</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">python3</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">./media.py</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">files</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">media.py</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">schema</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">prediction</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">float64</span><span class="w"> </span><span class="p p-Indicator">}]</span>
+<span class="w">  </span><span class="nt">watch</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/monitor.profile</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">out</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/sink.mqtt</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">connection</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> url</span><span class="p">:</span><span class="w"> </span><span class="s">"${env:BROKER_URL}"</span><span class="p p-Indicator">,</span><span class="nt"> client_id</span><span class="p">:</span><span class="w"> </span><span class="nv">churn-out</span><span class="p p-Indicator">,</span><span class="nt"> username</span><span class="p">:</span><span class="w"> </span><span class="nv">churn</span><span class="p p-Indicator">,</span><span class="nt"> password_secret</span><span class="p">:</span><span class="w"> </span><span class="nv">MQTT_PASSWORD</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">topic</span><span class="p">:</span><span class="w"> </span><span class="s">"churn/predictions/{topic.1}"</span>
+<span class="nt">build</span><span class="p">:</span><span class="w">                          </span><span class="c1"># block: { port: &lt;block&gt;.&lt;output&gt; }</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<span class="w">  </span><span class="nt">validate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">validate.data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model_a</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model_b</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">eval_a</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model_a.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">eval_b</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model_b.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">media</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> a</span><span class="p">:</span><span class="w"> </span><span class="nv">eval_a.predictions</span><span class="p p-Indicator">,</span><span class="nt"> b</span><span class="p">:</span><span class="w"> </span><span class="nv">eval_b.predictions</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">media.data</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">inference</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">mqtt</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<span class="w">  </span><span class="nt">validate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">mqtt.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">validate.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model_a</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">features.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model_b</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">features.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">media</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> a</span><span class="p">:</span><span class="w"> </span><span class="nv">model_a.rows</span><span class="p p-Indicator">,</span><span class="nt"> b</span><span class="p">:</span><span class="w"> </span><span class="nv">model_b.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">media.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">out</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">watch.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">register</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">churn</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w">      </span><span class="c1"># the package is `inference.package`</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code><span class="gp">$ </span>mallops<span class="w"> </span>validate
+<span class="go">warning: blocks.media.with.columns: not set, so the columns `media` reads from `model_a` and `model_b` are not checked</span>
+<span class="go">warning: blocks.mqtt.with.connection.url: BROKER_URL is not set, checked when the server starts</span>
+<span class="go">warning: blocks.out.with.connection.url: BROKER_URL is not set, checked when the server starts</span>
+<span class="go">ok: churn (10 blocks)</span>
+<span class="gp">$ </span>mallops<span class="w"> </span>run
+<span class="gp">$ </span><span class="nv">BROKER_URL</span><span class="o">=</span>mqtt://broker.local<span class="w"> </span><span class="nv">MALLOPS_SECRET_MQTT_PASSWORD</span><span class="o">=</span>…<span class="w"> </span><span class="se">\</span>
+<span class="w">    </span>mallops<span class="w"> </span>serve<span class="w"> </span>--trust-unsafe-flavors<span class="w"> </span>--trust-package-io
+</code></pre></div>
+<p><code>10 blocks</code> are the 9 nodes of <code>build</code> and the automatic node of D1.</p>
+<h2 id="decision">Decision<a class="headerlink" href="#decision" title="Permanent link">&para;</a></h2>
+<h3 id="d1-two-sections-one-automatic-node">D1 — Two sections, one automatic node<a class="headerlink" href="#d1-two-sections-one-automatic-node" title="Permanent link">&para;</a></h3>
+<ul>
+<li><code>blocks</code> holds the definitions, <code>build</code> and <code>inference</code> only the connections. Each is a map <code>&lt;block&gt;: { &lt;port&gt;: &lt;block&gt;.&lt;output&gt; }</code>.</li>
+<li>With <code>inference</code>, the core adds <strong>one node</strong> to the build DAG: id <code>inference</code>, block <code>std/inference</code>, one output <code>package</code>. The runtime, cache and lineage treat it as any other node.</li>
+<li>It is added by <code>validate()</code>, which knows the ports from the registry, not by the parser: <code>mallops-edge</code> parses the file without a registry.</li>
+<li><code>build</code> may use the package: <code>score: { package: inference.package, data: raw.dataset }</code>.</li>
+<li><code>std/inference</code> is registered but internal: absent from <code>mallops blocks list</code> and <code>GET /v1/blocks</code>, refused in <code>blocks.&lt;id&gt;.use</code>.</li>
+<li><code>PipelineConfig::package_ref()</code> is the only answer to "which package is this pipeline's": <code>inference.package</code> if the section exists, else <code>serve.package</code>. <code>serve</code>, <code>register</code>, <code>deploy</code>, the API and <code>mallops-edge</code> use it.</li>
+<li><code>PipelineBuilder</code> gains <code>inference(id)</code>, which connects a node, and <code>inference_block(id, use)</code>, which defines an inference-only one. With them the inputs given to <code>block()</code> form <code>build</code>.</li>
+<li><code>build</code> without <code>inference</code> is the DAG of today in another notation (<code>serve:</code> allowed). <code>inference</code> without <code>build</code> is allowed: a graph of inference-only nodes.</li>
+</ul>
+<p>The automatic node:</p>
+<table>
+<thead>
+<tr>
+<th>Part</th>
+<th>Content</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>input <code>step.&lt;id&gt;</code> (required)</td>
+<td>the step of each shared node (D2)</td>
+</tr>
+<tr>
+<td>input <code>metrics.&lt;id&gt;.&lt;output&gt;</code> (required)</td>
+<td>the metrics that decide the gate (D5)</td>
+</tr>
+<tr>
+<td><code>with</code></td>
+<td><code>{"nodes":{"&lt;id&gt;":{"use","in","with"?}}}</code>; <code>with</code> only for inference-only nodes, <code>${env:…}</code> and <code>${secret:…}</code> literal</td>
+</tr>
+<tr>
+<td>cache</td>
+<td><code>with</code>, the input ids and a hash of the <code>files</code> of inference-only nodes: a changed script is a new package</td>
+</tr>
+</tbody>
+</table>
+<p>Ids cannot contain a dot, so these port names cannot collide.</p>
+<h3 id="d2-what-a-shared-node-carries-and-who-may-work-on-rows">D2 — What a shared node carries, and who may work on rows<a class="headerlink" href="#d2-what-a-shared-node-carries-and-who-may-work-on-rows" title="Permanent link">&para;</a></h3>
+<p>A shared node carries its <strong>only</strong> output of <code>kind: model</code> or <code>kind: transform</code>.</p>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th>Output used</th>
+<th>Flavor</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std/preprocess.tabular</code></td>
+<td><code>transform</code></td>
+<td>none (as today)</td>
+</tr>
+<tr>
+<td><code>std/train.*</code>, <code>std/external</code> and any block with one model output</td>
+<td>its model</td>
+<td>the model's</td>
+</tr>
+<tr>
+<td><code>std/validate.tabular</code></td>
+<td><code>step</code> (new)</td>
+<td><code>mallops-rules</code></td>
+</tr>
+<tr>
+<td><code>std/monitor.profile</code></td>
+<td><code>step</code> (new)</td>
+<td><code>mallops-profile</code></td>
+</tr>
+<tr>
+<td><code>std/external.rows</code></td>
+<td><code>step</code> (new)</td>
+<td><code>mallops-rows</code> (runs code)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>None or more than one such output: the block cannot be in <code>inference</code>.</li>
+<li>Only <code>std/source.*</code>, <code>std/sink.*</code> and <code>std/external.rows</code> may be inference-only.</li>
+<li><code>std/package</code> refuses a transform that has a flavor: a <code>step</code> is not a preprocessing transform.</li>
+<li>A transform with an unknown flavor, or without flavor and not loadable by <code>std/preprocess.tabular</code>, fails when the package is <strong>created</strong>. A model may have any flavor, as in <code>std/package</code>: custom predictors are known only to the server.</li>
+</ul>
+<p>Contents of the steps (<code>kind: transform</code>):</p>
+<table>
+<thead>
+<tr>
+<th>Flavor</th>
+<th>Format</th>
+<th>Payload</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mallops-rules</code></td>
+<td><code>json</code></td>
+<td><code>rules.json</code>: <code>{"v":1,"config":&lt;with&gt;,"columns":[{"name","type"}]}</code>, the types seen in <code>build</code></td>
+</tr>
+<tr>
+<td><code>mallops-profile</code></td>
+<td><code>json</code></td>
+<td><code>profile.json</code>, the same document as the <code>profile</code> output</td>
+</tr>
+<tr>
+<td><code>mallops-rows</code></td>
+<td><code>dir</code></td>
+<td><code>step.json</code>: <code>{"v":1,"config":&lt;with&gt;,"input_columns":{"&lt;port&gt;":[…]},"output_columns":[…]}</code> (never the <code>target</code>), and the scripts under <code>files/</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="d3-ports">D3 — Ports<a class="headerlink" href="#d3-ports" title="Permanent link">&para;</a></h3>
+<p>In <code>build</code>, ports are those of the block. In <code>inference</code> they are always these, whatever the block calls them in <code>build</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Node</th>
+<th>Inputs</th>
+<th>Output</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std/source.*</code></td>
+<td>none</td>
+<td><code>rows</code></td>
+</tr>
+<tr>
+<td><code>std/sink.*</code></td>
+<td><code>data</code></td>
+<td>none</td>
+</tr>
+<tr>
+<td><code>std/external.rows</code> with <code>inputs</code></td>
+<td>one per name in <code>inputs</code></td>
+<td><code>rows</code></td>
+</tr>
+<tr>
+<td>any other</td>
+<td><code>data</code></td>
+<td><code>rows</code></td>
+</tr>
+</tbody>
+</table>
+<p>New blocks and outputs, as declared in their <code>BlockSpec</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th>Stage</th>
+<th>Inputs</th>
+<th>Outputs</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std/source.http</code>, <code>.grpc</code>, <code>.mqtt</code>, <code>.external</code></td>
+<td><code>serve</code></td>
+<td>none</td>
+<td><code>rows</code> (<code>dataset</code>, format <code>rows</code>)</td>
+</tr>
+<tr>
+<td><code>std/sink.reply</code>, <code>.mqtt</code>, <code>.external</code></td>
+<td><code>serve</code></td>
+<td><code>data</code> (<code>dataset</code>, format <code>rows</code>)</td>
+<td>none</td>
+</tr>
+<tr>
+<td><code>std/external.rows</code></td>
+<td><code>custom</code></td>
+<td><code>data</code>, or the names in <code>inputs</code> (<code>dataset</code>, <code>parquet</code>)</td>
+<td><code>data</code> (<code>dataset</code>, <code>parquet</code>), <code>step</code> (<code>transform</code>, <code>dir</code>)</td>
+</tr>
+<tr>
+<td><code>std/validate.tabular</code> 0.3.0</td>
+<td></td>
+<td>as today</td>
+<td>adds <code>step</code> (<code>transform</code>, <code>json</code>)</td>
+</tr>
+<tr>
+<td><code>std/monitor.profile</code> 0.2.0</td>
+<td></td>
+<td><code>data</code>, required (<code>dataset</code>, or <code>features</code> with <code>with.input: features</code>; <code>parquet</code>)</td>
+<td>adds <code>step</code> (<code>transform</code>, <code>json</code>)</td>
+</tr>
+<tr>
+<td><code>std/evaluate.*</code> 0.2.0</td>
+<td></td>
+<td>as today</td>
+<td>adds <code>predictions</code> (<code>dataset</code>, <code>parquet</code>)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>Format <code>rows</code> exists only to describe the ports: no artifact has it, and blocks of stage <code>serve</code> stay refused in <code>build</code>.</li>
+<li><code>predictions</code> has the rows of <code>test</code>, in the same order, with the columns <code>prediction</code> (type of the target for classification, <code>float64</code> for regression, <code>int64</code> for clustering) and, for binary models that give it, <code>probability</code> (<code>float64</code>). With a failed gate and <code>on_fail: skip</code> it is stored like <code>metrics</code>, and the nodes that need it are skipped.</li>
+<li><code>predictions</code> never has <code>probabilities</code> or <code>scores</code>: a script after a multiclass model receives them in <code>inference</code> but not in <code>build</code>, so it must not rely on them.</li>
+<li><code>std/monitor.profile</code> gains <code>with.input: dataset | features</code> (default <code>dataset</code>), the kind that <code>data</code> accepts, set by <code>resolve_ports</code>. With <code>features</code> the target is left out. In <code>inference</code> it has no effect.</li>
+<li>In <code>build</code> the inputs of <code>std/external.rows</code> are datasets: <code>features.train</code> and <code>features.test</code> do not fit.</li>
+</ul>
+<h3 id="d4-rows">D4 — Rows<a class="headerlink" href="#d4-rows" title="Permanent link">&para;</a></h3>
+<ul>
+<li>Between inference nodes travel <strong>rows</strong>: JSON objects. A request is a list of rows; every node answers <strong>one row per row, in the same order</strong>, so branches rejoin by position.</li>
+<li>Types are written as in <code>/predict</code>: dates <code>YYYY-MM-DD</code>, timestamps RFC 3339, <code>NaN</code> and infinities as <code>null</code>.</li>
+<li>Nodes run one after the other, in topological order.</li>
+</ul>
+<table>
+<thead>
+<tr>
+<th>Node</th>
+<th>Row in → row out</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>source</td>
+<td>the body → its rows. An object is one row, an array is many, an empty array is answered <code>[]</code> (or acknowledged) without running the graph</td>
+</tr>
+<tr>
+<td><code>mallops-rules</code>, <code>mallops-profile</code></td>
+<td>unchanged</td>
+</tr>
+<tr>
+<td>preprocessing</td>
+<td>the transformed columns, without the target. Extra keys are ignored, as today</td>
+</tr>
+<tr>
+<td>model</td>
+<td>only what the predictor answers: <code>prediction</code>, and for some models <code>probability</code>, <code>probabilities</code> or <code>scores</code>. The node picks the model's input columns; the others are ignored</td>
+</tr>
+<tr>
+<td><code>std/external.rows</code></td>
+<td>the row answered by the script (D9)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Refused rows.</strong> A node that refuses one row refuses the <strong>whole request</strong>. The error carries the node, the index and a message, never the value:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">"row 3 refused by `validate`: checks.tenure_months.max: check failed"</span><span class="p">,</span><span class="w"> </span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"validate"</span><span class="p">,</span><span class="w"> </span><span class="nt">"index"</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="p">}</span>
+</code></pre></div>
+<p>In <code>build</code> and in batch the block fails with the same text. A row is never dropped silently.</p>
+<p><strong>Columns.</strong> <code>mallops validate</code> checks ports, names and cycles. <code>mallops run</code> checks the columns before it creates the package:</p>
+<table>
+<thead>
+<tr>
+<th>Node</th>
+<th>Columns it needs</th>
+<th>Columns it gives</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>source</td>
+<td></td>
+<td>unknown: any column may arrive</td>
+</tr>
+<tr>
+<td>rules, profile</td>
+<td>none</td>
+<td>those received</td>
+</tr>
+<tr>
+<td>preprocessing</td>
+<td><code>io_schema.input</code> without the target</td>
+<td><code>io_schema.output</code> without the target</td>
+</tr>
+<tr>
+<td>model</td>
+<td><code>io_schema.input</code></td>
+<td><code>prediction</code>. The manifest does not say if there are <code>probability</code>, <code>probabilities</code> or <code>scores</code>: needing one is accepted here and checked on the request</td>
+</tr>
+<tr>
+<td><code>external.rows</code>, shared, one input</td>
+<td><code>with.columns</code></td>
+<td>those seen in <code>build</code>, without the ones that did not arrive</td>
+</tr>
+<tr>
+<td><code>external.rows</code>, inference-only, one input</td>
+<td><code>with.columns</code></td>
+<td>those received plus <code>schema</code></td>
+</tr>
+<tr>
+<td><code>external.rows</code>, several inputs</td>
+<td><code>with.columns</code></td>
+<td>exactly <code>schema</code></td>
+</tr>
+</tbody>
+</table>
+<p>After a source, and after a node whose output is unknown, a missing column is found on the request (400). In <code>build</code>, <code>with.columns</code> is checked against the real datasets.</p>
+<p><strong>Rules on live rows.</strong> The rows become a table with the types of <code>rules.json</code>; a value of another type is refused (400) with node and index. The function of <code>std/validate.tabular</code> then checks the whole table, and only if something fails runs again row by row to find the first index.</p>
+<table>
+<thead>
+<tr>
+<th>Check</th>
+<th>On live rows</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>min</code>, <code>max</code>, <code>allowed</code>, <code>schema</code> types, <code>allow_extra_columns</code>, <code>max_null_fraction: 0</code></td>
+<td>applied</td>
+</tr>
+<tr>
+<td><code>unique</code>, <code>min_rows</code>, <code>max_null_fraction</code> above 0</td>
+<td>only in <code>build</code>; listed once in the log at start</td>
+</tr>
+<tr>
+<td>a missing column</td>
+<td>refused only if a node downstream declares it as needed (so not the target). If those needs are not known (a script without <code>columns</code>, or only sinks), the log lists at start the columns whose absence is not checked</td>
+</tr>
+<tr>
+<td>a column not needed downstream, but present</td>
+<td>its rules are applied</td>
+</tr>
+</tbody>
+</table>
+<p><code>on_fail</code> counts only in <code>build</code>.</p>
+<h3 id="d5-quality-gate">D5 — Quality gate<a class="headerlink" href="#d5-quality-gate" title="Permanent link">&para;</a></h3>
+<ul>
+<li>The automatic node requires every output of <code>kind: metrics</code> of the nodes of stage <code>evaluate</code> or <code>custom</code> that depend, directly or not, on a <strong>model used in <code>inference</code></strong> and do not depend on <code>inference.package</code>. If <code>inference</code> has no model, on any shared node.</li>
+<li>Outputs named <code>explanation</code> do not count: it is the name used by <code>std/explain.*</code>, and the core needs no block ids to exclude them. A metric with any other name counts, so a gate is never lost by accident.</li>
+<li>A failed gate (<code>metadata.gate.passed: false</code>) or a skipped evaluation gives no package, as with <code>std/package</code>.</li>
+<li>The gate judges each model, not their combination. To judge the combination, evaluate <code>media.data</code> with a block of your own.</li>
+<li><strong>Publishing.</strong> With <code>inference</code>, <code>runs/latest.json</code> and <code>register</code> are updated if and only if the node <code>inference</code> produced the package and no node failed. Other skipped nodes are ignored, so a model that is only compared does not stop the pipeline when its gate fails. Side effect: neither does any other skip, such as <code>std/monitor.drift</code> with <code>on_alert: skip</code> or a skipped node that uses the package. Without <code>inference</code> any skipped node still leaves both as they were.</li>
+<li><strong><code>gate.baseline</code></strong> with a v2 in production reads the metrics inside that package: the entry with the same <code>&lt;node&gt;.&lt;output&gt;</code>, else the only entry, else an error that lists the entries. A v1 is read as today. A block does not know its node today: <code>Context</code> gains <code>node_id()</code>, an <code>Option</code> that the runtime sets with a new <code>with_node_id()</code> (<code>Context::new</code> does not change), and with <code>baseline</code> the node id enters the cache key.</li>
+</ul>
+<p>In the example: <code>eval_a.metrics</code> and <code>eval_b.metrics</code>.</p>
+<h3 id="d6-package-v2">D6 — Package v2<a class="headerlink" href="#d6-package-v2" title="Permanent link">&para;</a></h3>
+<p>An artifact <code>kind: package</code>, <code>format: dir</code>, <code>flavor: mallops-graph</code>:</p>
+<div class="highlight"><pre><span></span><code>package.json
+nodes/000/…      payload of a step or model; `files/` of an inference-only script
+metrics/000/…
+</code></pre></div>
+<p>Directories are numbered in order of id, counting only the nodes that have files: names that differ only by case, or reserved on Windows, are not a problem. <code>package.json</code> of the example (ids and manifests shortened):</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span>
+<span class="w">  </span><span class="nt">"schema_version"</span><span class="p">:</span><span class="w"> </span><span class="mi">2</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mallops-graph"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"io_schema"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"input"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
+<span class="w">      </span><span class="p">{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"contract"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"string"</span><span class="p">},</span>
+<span class="w">      </span><span class="p">{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"monthly_charges"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float64"</span><span class="p">},</span>
+<span class="w">      </span><span class="p">{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"support_calls"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"int64"</span><span class="p">},</span>
+<span class="w">      </span><span class="p">{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"tenure_months"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"int64"</span><span class="p">}</span>
+<span class="w">    </span><span class="p">],</span>
+<span class="w">    </span><span class="nt">"output"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"name"</span><span class="p">:</span><span class="w"> </span><span class="s2">"prediction"</span><span class="p">,</span><span class="w"> </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"float64"</span><span class="p">}]</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"nodes"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"features"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/preprocess.tabular"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"validate.rows"</span><span class="p">},</span>
+<span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"07e6…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transform"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/000"</span><span class="p">}},</span>
+<span class="w">    </span><span class="nt">"media"</span><span class="p">:</span><span class="w">    </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/external.rows"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model_a.rows"</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model_b.rows"</span><span class="p">},</span>
+<span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"5c1d…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transform"</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mallops-rows"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/001"</span><span class="p">}},</span>
+<span class="w">    </span><span class="nt">"model_a"</span><span class="p">:</span><span class="w">  </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/train.smartcore"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"features.rows"</span><span class="p">},</span>
+<span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"39a3…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"smartcore-logistic"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/002"</span><span class="p">}},</span>
+<span class="w">    </span><span class="nt">"model_b"</span><span class="p">:</span><span class="w">  </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/train.smartcore"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"features.rows"</span><span class="p">},</span>
+<span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"c4a7…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"smartcore-decision-tree-classifier"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/003"</span><span class="p">}},</span>
+<span class="w">    </span><span class="nt">"mqtt"</span><span class="p">:</span><span class="w">     </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/source.mqtt"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{},</span>
+<span class="w">                 </span><span class="nt">"with"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"connection"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${env:BROKER_URL}"</span><span class="p">,</span><span class="w"> </span><span class="nt">"client_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn-in"</span><span class="p">,</span><span class="w"> </span><span class="nt">"username"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn"</span><span class="p">,</span><span class="w"> </span><span class="nt">"password_secret"</span><span class="p">:</span><span class="w"> </span><span class="s2">"MQTT_PASSWORD"</span><span class="p">},</span>
+<span class="w">                          </span><span class="nt">"topic"</span><span class="p">:</span><span class="w"> </span><span class="s2">"customers/+"</span><span class="p">,</span><span class="w"> </span><span class="nt">"error_topic"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn/errors"</span><span class="p">}},</span>
+<span class="w">    </span><span class="nt">"out"</span><span class="p">:</span><span class="w">      </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/sink.mqtt"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"watch.rows"</span><span class="p">},</span>
+<span class="w">                 </span><span class="nt">"with"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"connection"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${env:BROKER_URL}"</span><span class="p">,</span><span class="w"> </span><span class="nt">"client_id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn-out"</span><span class="p">,</span><span class="w"> </span><span class="nt">"username"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn"</span><span class="p">,</span><span class="w"> </span><span class="nt">"password_secret"</span><span class="p">:</span><span class="w"> </span><span class="s2">"MQTT_PASSWORD"</span><span class="p">},</span>
+<span class="w">                          </span><span class="nt">"topic"</span><span class="p">:</span><span class="w"> </span><span class="s2">"churn/predictions/{topic.1}"</span><span class="p">}},</span>
+<span class="w">    </span><span class="nt">"validate"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/validate.tabular"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mqtt.rows"</span><span class="p">},</span>
+<span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"e210…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transform"</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mallops-rules"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/004"</span><span class="p">}},</span>
+<span class="w">    </span><span class="nt">"watch"</span><span class="p">:</span><span class="w">    </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/monitor.profile"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"media.rows"</span><span class="p">},</span>
+<span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"91bf…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transform"</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mallops-profile"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/005"</span><span class="p">}}</span>
+<span class="w">  </span><span class="p">},</span>
+<span class="w">  </span><span class="nt">"metrics"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"eval_a.metrics"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"f6be…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"metrics"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"metrics/000"</span><span class="p">},</span>
+<span class="w">    </span><span class="nt">"eval_b.metrics"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"b5c7…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"metrics"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"metrics/001"</span><span class="p">}</span>
+<span class="w">  </span><span class="p">}</span>
+<span class="p">}</span>
+</code></pre></div>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Rule</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>all</td>
+<td>unknown fields refused; keys sorted; no timestamp, run id or machine path</td>
+</tr>
+<tr>
+<td><code>io_schema.input</code></td>
+<td>the columns needed by the nodes, for those that come from the source; <code>[]</code> if unknown</td>
+</tr>
+<tr>
+<td><code>io_schema.output</code></td>
+<td>the columns that reach the sinks; <code>[]</code> if unknown or different between sinks</td>
+</tr>
+<tr>
+<td><code>nodes.&lt;id&gt;</code></td>
+<td><code>artifact</code> for shared nodes; <code>with</code> for inference-only ones, plus <code>"path"</code> if they have <code>files</code></td>
+</tr>
+</tbody>
+</table>
+<p>The <strong>manifest</strong> of the package has the summary that deploy, signing and the API need without downloading it:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"metadata"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"inference"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">  </span><span class="nt">"source"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/source.mqtt"</span><span class="p">,</span>
+<span class="w">  </span><span class="nt">"sinks"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"std/sink.mqtt"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"flavors"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"mallops-profile"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mallops-rows"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mallops-rules"</span><span class="p">,</span><span class="w"> </span><span class="s2">"smartcore-logistic"</span><span class="p">,</span><span class="w"> </span><span class="s2">"smartcore-decision-tree-classifier"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"code"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"media"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"env"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"BROKER_URL"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"secrets"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span><span class="s2">"MQTT_PASSWORD"</span><span class="p">],</span>
+<span class="w">  </span><span class="nt">"connections"</span><span class="p">:</span><span class="w"> </span><span class="p">[{</span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mqtt"</span><span class="p">,</span><span class="w"> </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${env:BROKER_URL}"</span><span class="p">},</span><span class="w"> </span><span class="p">{</span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"out"</span><span class="p">,</span><span class="w"> </span><span class="nt">"url"</span><span class="p">:</span><span class="w"> </span><span class="s2">"${env:BROKER_URL}"</span><span class="p">}],</span>
+<span class="w">  </span><span class="nt">"tls_files"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
+<span class="p">}}}</span>
+</code></pre></div>
+<p><code>tls_files</code> has the literal strings of <code>tls.ca</code> and <code>tls.cert</code>. <code>Package::load</code> does not trust the package:</p>
+<ul>
+<li>it computes the summary again from <code>package.json</code> <strong>and every <code>step.json</code></strong>, where the <code>env</code> and <code>secrets</code> of shared scripts are, and refuses the package if they differ;</li>
+<li>it validates every node as <code>mallops validate</code> does: configuration, topics, reserved names, paths of <code>files</code>.</li>
+</ul>
+<p>The two versions:</p>
+<ul>
+<li><strong>v1 stays.</strong> <code>std/package</code> still writes v1, with the same id. The loader reads <code>schema_version</code> first, then the rest.</li>
+<li><strong>v1 runs as a graph</strong>: source and <code>sink.reply</code> of the chosen transport, then [profile] → [preprocessing] → model. Its answers, error bodies and status codes stay exactly those of today, also where D4 differs (500 for a missing or extra feature without a transform).</li>
+<li><strong>An older mallops</strong> refuses a v2 with an error about an unknown field, not about the version. This cannot be changed any more.</li>
+</ul>
+<h3 id="d7-one-executor-for-serve-and-batch">D7 — One executor, for <code>serve</code> and batch<a class="headerlink" href="#d7-one-executor-for-serve-and-batch" title="Permanent link">&para;</a></h3>
+<p>Two phases. <strong>Process</strong>: the rows go through all nodes up to the sinks' inputs. A request past <code>--timeout</code> stops there: no other node, no sink, no count. <strong>Confirm</strong>: the sinks are called, and only when all accept are the drift windows updated and the source acknowledged. <code>sink.reply</code> is called last.</p>
+<p><code>std/predict.batch</code> on a v2:</p>
+<ul>
+<li><code>data</code> replaces the source, and <strong>no sink and no source is started</strong>. Rows are processed in chunks of 1000.</li>
+<li>The output is the row that would reach the sink, with all its fields, plus <code>keep_columns</code>; a name in both is an error. If the sinks read different nodes, <code>with.output: &lt;node&gt;</code> is required.</li>
+<li>Column types: the declared ones where known, else <code>bool</code>, <code>int64</code>, <code>float64</code> or <code>string</code>; nested values become JSON text. They are decided on all the rows before writing.</li>
+<li>Code runs without a flag: a pipeline is trusted code (<a href="../0007-core-contracts-revision/">ADR-0007</a> D7).</li>
+</ul>
+<p><code>std/predict.forecast</code> and <code>std/explain.package</code> accept a v2 only if, without rules and monitors, it is source → [preprocessing] → one model → sinks. Otherwise: <code>package &lt;id&gt;: std/explain.package needs one model and no other step, found: media, model_a, model_b</code>.</p>
+<h3 id="d8-sources-and-sinks">D8 — Sources and sinks<a class="headerlink" href="#d8-sources-and-sinks" title="Permanent link">&para;</a></h3>
+<p>One source per graph, one or more sinks. They are inside the package: a different topic is a different package.</p>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th><code>with</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std/source.http</code>, <code>std/source.grpc</code></td>
+<td>none. Address from <code>--host</code> and <code>--port</code>; same routes, authentication and body as today</td>
+</tr>
+<tr>
+<td><code>std/source.mqtt</code></td>
+<td><code>connection</code>, <code>topic</code>, <code>error_topic</code> (all required), <code>qos</code> (0 or 1, default 1), <code>drift_topic</code></td>
+</tr>
+<tr>
+<td><code>std/source.external</code></td>
+<td><code>command</code> (required), <code>files</code>, <code>env</code>, <code>secrets</code>, with the rules of D9</td>
+</tr>
+<tr>
+<td><code>std/sink.reply</code></td>
+<td>none</td>
+</tr>
+<tr>
+<td><code>std/sink.mqtt</code></td>
+<td><code>connection</code>, <code>topic</code> (required), <code>qos</code> (0 or 1, default 1), <code>retain</code> (default <code>false</code>)</td>
+</tr>
+<tr>
+<td><code>std/sink.external</code></td>
+<td>the fields of <code>std/source.external</code>, and <code>timeout_secs</code> (default 30)</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li><code>connection</code> is the one of <code>serve.mqtt</code> (<a href="../0018-mqtt-serving-transport/">ADR-0018</a>), with the same checks and MQTT 5. Relative TLS paths start from the working directory of the server, as today.</li>
+<li><code>sink.mqtt</code> publishes <strong>one message per row</strong>, a JSON object. <code>topic</code> accepts <code>{column}</code>, as <code>std/storage.mqtt</code>, and <code>{topic.N}</code> when the source is <code>source.mqtt</code>; for a repeated name <code>{topic.N}</code> wins. A value of <code>{column}</code> with a <code>/</code> is refused (400). <code>correlation_data</code>, <code>request_topic</code> and <code>request_packet_id</code> are copied from the request as in ADR-0018.</li>
+<li>Message to <code>error_topic</code>: <code>{"error":"…","status":400,"node":"validate","index":0}</code>; <code>node</code> and <code>index</code> only if known.</li>
+<li>A resolved <code>error_topic</code>, <code>drift_topic</code> or sink <code>topic</code> that can match the source <code>topic</code> on the same broker is refused, as in ADR-0018: in the configuration if it can be known there, else on the request (400). Two connections of a package to the same broker need different <code>client_id</code>s, or it would disconnect them in turn. Same broker means same host, port (default included) and TLS.</li>
+<li><code>${env:NAME}</code> of an inference-only node stays literal in the package and is resolved when the server starts. Until then the checks on that value are skipped, those on the other fields are not; <code>serve</code> repeats them all. That of a shared or build-only node is resolved by <code>mallops run</code>, as today, and <strong>its value ends in the package</strong>.</li>
+</ul>
+<h3 id="d9-own-code-stdexternalrows">D9 — Own code: <code>std/external.rows</code><a class="headerlink" href="#d9-own-code-stdexternalrows" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th><code>with</code></th>
+<th>Default</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>command</code></td>
+<td>required</td>
+<td>list of arguments, never a shell</td>
+</tr>
+<tr>
+<td><code>files</code></td>
+<td><code>[]</code></td>
+<td>files next to <code>mallops.yaml</code> that go in the package: regular files, relative paths, no links. <code>./a.py</code> and <code>a.py</code> are the same; <code>..</code> is refused. <code>mallops run</code> checks that they exist</td>
+</tr>
+<tr>
+<td><code>inputs</code></td>
+<td>none: one input <code>data</code></td>
+<td>names <code>[a-z][a-z0-9_]*</code>, two or more</td>
+</tr>
+<tr>
+<td><code>columns</code></td>
+<td>none, with a warning</td>
+<td>columns the script reads: a list, or <code>{&lt;input&gt;: [names]}</code> with <code>inputs</code></td>
+</tr>
+<tr>
+<td><code>schema</code></td>
+<td><code>[]</code>; required with <code>inputs</code></td>
+<td><code>[{name, type}]</code> of the columns the script adds or changes</td>
+</tr>
+<tr>
+<td><code>target</code></td>
+<td>none</td>
+<td>column that exists only in <code>build</code>: the script never receives it</td>
+</tr>
+<tr>
+<td><code>env</code>, <code>secrets</code></td>
+<td><code>[]</code></td>
+<td>names, with the rules of <code>std/external</code>: no duplicates, no <code>PATH</code>, <code>SYSTEMROOT</code> or <code>MALLOPS_*</code></td>
+</tr>
+<tr>
+<td><code>timeout_secs</code></td>
+<td>30</td>
+<td>for each request to the script, and for its start</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>The script runs in a <strong>copy</strong> of <code>files</code>, which is also its working directory, already in <code>build</code>. Every argument that starts with <code>./</code> must be in <code>files</code>. The interpreter and its libraries come from the machine.</li>
+<li>The script answers the <strong>whole new row</strong>. A key it did not receive and that is not in <code>schema</code> is an error, and so is another type for a received column that is not in <code>schema</code>. A received column that is missing from the answer is removed; in <code>build</code>, if only some rows miss it, it is null there.</li>
+<li><strong>One input</strong>: <code>target</code> and, with <code>columns</code>, every column not listed are kept aside and put back after the answer. An answer that contains one of them is an error.</li>
+<li><strong>Several inputs</strong>: the script receives <code>{"&lt;input&gt;": row}</code> and only <code>schema</code> comes out. In <code>build</code> the inputs must have the same number of rows, else the block fails.</li>
+<li><code>build</code>, batch and <code>serve</code> behave in the same way. <code>build</code> and batch send chunks of 1000 rows.</li>
+</ul>
+<h3 id="d10-protocol-of-the-processes">D10 — Protocol of the processes<a class="headerlink" href="#d10-protocol-of-the-processes" title="Permanent link">&para;</a></h3>
+<p>One UTF-8 JSON object per line, stdin and stdout, logs on stderr: the protocol of the Python predictor (<a href="../../reference/predictor/">reference</a>), with the additions below. Every process first writes <code>{"v":1,"type":"ready"}</code>. Unknown fields are ignored, also in <code>ready</code> (the predictor of today refuses them there), another <code>v</code> or an unknown <code>type</code> is an error.</p>
+<p><strong>Step</strong> (<code>std/external.rows</code>), one request at a time, always <code>predict_batch</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"predict_batch"</span><span class="p">,</span><span class="nt">"inputs"</span><span class="p">:[{</span><span class="nt">"a"</span><span class="p">:{</span><span class="nt">"prediction"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"probability"</span><span class="p">:</span><span class="mf">0.9</span><span class="p">},</span><span class="nt">"b"</span><span class="p">:{</span><span class="nt">"prediction"</span><span class="p">:</span><span class="mi">0</span><span class="p">,</span><span class="nt">"probability"</span><span class="p">:</span><span class="mf">0.4</span><span class="p">}}]}</span>
+<span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">true</span><span class="p">,</span><span class="nt">"outputs"</span><span class="p">:[{</span><span class="nt">"prediction"</span><span class="p">:</span><span class="mf">0.65</span><span class="p">}]}</span>
+<span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">false</span><span class="p">,</span><span class="nt">"reject"</span><span class="p">:{</span><span class="nt">"index"</span><span class="p">:</span><span class="mi">0</span><span class="p">,</span><span class="nt">"message"</span><span class="p">:</span><span class="s2">"`a` has no probability"</span><span class="p">}}</span>
+<span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">false</span><span class="p">,</span><span class="nt">"error"</span><span class="p">:</span><span class="s2">"division by zero"</span><span class="p">}</span>
+</code></pre></div>
+<p>The first line is from mallops, the others are the three possible answers. With one input, each element of <code>inputs</code> is the row itself. <code>reject</code> refuses the data (400); <code>error</code> is a failure of the script (500). <code>ok: false</code> with both, with neither, or with an <code>index</code> out of range is an invalid answer.</p>
+<p><strong>Source</strong> (<code>std/source.external</code>): the process sends when it wants, mallops answers in any order.</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"message"</span><span class="p">,</span><span class="nt">"id"</span><span class="p">:</span><span class="s2">"42"</span><span class="p">,</span><span class="nt">"rows"</span><span class="p">:[{</span><span class="nt">"tenure_months"</span><span class="p">:</span><span class="mi">15</span><span class="p">,</span><span class="nt">"monthly_charges"</span><span class="p">:</span><span class="mf">87.84</span><span class="p">,</span><span class="nt">"support_calls"</span><span class="p">:</span><span class="mi">2</span><span class="p">,</span><span class="nt">"contract"</span><span class="p">:</span><span class="s2">"year"</span><span class="p">}]}</span>
+<span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"ack"</span><span class="p">,</span><span class="nt">"id"</span><span class="p">:</span><span class="s2">"42"</span><span class="p">}</span>
+<span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"reject"</span><span class="p">,</span><span class="nt">"id"</span><span class="p">:</span><span class="s2">"42"</span><span class="p">,</span><span class="nt">"status"</span><span class="p">:</span><span class="mi">400</span><span class="p">,</span><span class="nt">"node"</span><span class="p">:</span><span class="s2">"validate"</span><span class="p">,</span><span class="nt">"index"</span><span class="p">:</span><span class="mi">0</span><span class="p">,</span><span class="nt">"message"</span><span class="p">:</span><span class="s2">"checks.tenure_months.max: check failed"</span><span class="p">}</span>
+</code></pre></div>
+<ul>
+<li><code>id</code> is a non-empty string, unique among the messages not answered yet. If <code>id</code> is valid but <code>rows</code> is not an array of objects: <code>reject</code> 400.</li>
+<li>A missing or repeated <code>id</code>, a line that is not JSON or is longer than 64 MiB is a protocol error: the process is killed and started again. A message above 64 MiB can therefore stop the server (D12): the process must not send it.</li>
+<li>The process must restart from its last answered message. A <code>reject</code> is final: storing the message elsewhere is up to the process.</li>
+<li>Answers for a process that ended are discarded, never sent to the next one.</li>
+<li>When the window (<code>--max-concurrency</code>) is full mallops stops reading, so the process must read stdin also while it writes.</li>
+<li><strong>End of the data</strong>: the process closes stdout. mallops completes what it has, writes the answers, closes stdin and waits 5 s for the exit. Exit code 0 ends the server with 0; anything else is a crash.</li>
+</ul>
+<p><strong>Sink</strong> (<code>std/sink.external</code>), one request at a time:</p>
+<div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">7</span><span class="p">,</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"write"</span><span class="p">,</span><span class="nt">"rows"</span><span class="p">:[{</span><span class="nt">"prediction"</span><span class="p">:</span><span class="mf">0.65</span><span class="p">}]}</span>
+<span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">7</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">true</span><span class="p">}</span>
+<span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">7</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">false</span><span class="p">,</span><span class="nt">"reject"</span><span class="p">:{</span><span class="nt">"index"</span><span class="p">:</span><span class="mi">0</span><span class="p">,</span><span class="nt">"message"</span><span class="p">:</span><span class="s2">"unknown customer"</span><span class="p">}}</span>
+<span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">7</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">false</span><span class="p">,</span><span class="nt">"error"</span><span class="p">:</span><span class="s2">"connection refused"</span><span class="p">}</span>
+</code></pre></div>
+<p>Every attempt has a new, increasing <code>id</code>, also after a restart. A request that stops waiting leaves the write in progress: only its own <code>timeout_secs</code> kills the process.</p>
+<p>The text of <code>reject</code> and <code>error</code> comes from the script: the guide must say not to put values in it. mallops sends it to the client or source but does not log it.</p>
+<p><strong>Life of a process</strong></p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Step</th>
+<th>Source</th>
+<th>Sink</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Start</td>
+<td>when the package is loaded</td>
+<td>after steps and sinks are ready</td>
+<td>when the package is loaded</td>
+</tr>
+<tr>
+<td><code>ready</code> missing after 30 s (steps and sinks: <code>timeout_secs</code>)</td>
+<td>load fails</td>
+<td>load fails</td>
+<td>load fails</td>
+</tr>
+<tr>
+<td>Environment</td>
+<td>cleared: <code>PATH</code>, <code>SYSTEMROOT</code> on Windows, <code>env</code>, <code>secrets</code></td>
+<td>same</td>
+<td>same</td>
+</tr>
+<tr>
+<td>After a crash, timeout or invalid line</td>
+<td>killed; the next request starts it again</td>
+<td>started again</td>
+<td>started again for the same write</td>
+</tr>
+<tr>
+<td>Stop</td>
+<td>killed when idle</td>
+<td>new messages are read and discarded, so that it does not block; answers for what is in progress; stdin closed; killed after 5 s</td>
+<td>stdin closed; killed after 5 s</td>
+</tr>
+</tbody>
+</table>
+<p>Only the direct child is killed, as today.</p>
+<h3 id="d11-delivery">D11 — Delivery<a class="headerlink" href="#d11-delivery" title="Permanent link">&para;</a></h3>
+<p><strong>At least once</strong>: a message can be delivered twice, never lost without an error. The source is acknowledged only when all sinks accepted. With several sinks or rows, those already written are not undone.</p>
+<h3 id="d12-failures">D12 — Failures<a class="headerlink" href="#d12-failures" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>What happens</th>
+<th>http, grpc</th>
+<th><code>source.mqtt</code></th>
+<th><code>source.external</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Body not valid, or row refused by a node</td>
+<td>400</td>
+<td><code>error_topic</code> 400, then ack</td>
+<td><code>reject</code> 400</td>
+</tr>
+<tr>
+<td>Message larger than <code>--max-body-bytes</code></td>
+<td>413</td>
+<td><code>error_topic</code> 413, then ack</td>
+<td><code>reject</code> 413</td>
+</tr>
+<tr>
+<td>Too many requests</td>
+<td>503</td>
+<td>the broker waits (<code>receive_maximum</code>)</td>
+<td>mallops stops reading</td>
+</tr>
+<tr>
+<td>Step crashes, answers badly or exceeds <code>timeout_secs</code>; model error</td>
+<td>500, not retried</td>
+<td><code>error_topic</code> 500, then ack</td>
+<td><code>reject</code> 500</td>
+</tr>
+<tr>
+<td>Processing exceeds <code>--timeout</code></td>
+<td>504. The script completes its answer, which is discarded (D7)</td>
+<td><code>error_topic</code> 504, then ack</td>
+<td><code>reject</code> 504</td>
+</tr>
+<tr>
+<td>Sink refuses <strong>that row</strong> (<code>reject</code>, message too large for the broker, resolved topic with placeholders invalid or refused by the broker)</td>
+<td>400</td>
+<td><code>error_topic</code> 400, then ack</td>
+<td><code>reject</code> 400</td>
+</tr>
+<tr>
+<td>Sink down or in error</td>
+<td>wait at most the time left of <code>--timeout</code>, then 502; the server stays up</td>
+<td>wait <code>--sink-timeout</code>, then exit 1 without ack</td>
+<td>same</td>
+</tr>
+<tr>
+<td>Broker refuses a topic without placeholders (sink or <code>error_topic</code>)</td>
+<td>exit 1: the setting is wrong for every request</td>
+<td>same, without ack</td>
+<td>same</td>
+</tr>
+<tr>
+<td><code>error_topic</code> cannot be written</td>
+<td></td>
+<td>broker down: as a sink that is down. Message or resolved topic refused: logged and acknowledged (ADR-0018)</td>
+<td></td>
+</tr>
+<tr>
+<td>Source down at start</td>
+<td>exit 1</td>
+<td>exit 1</td>
+<td>exit 1</td>
+</tr>
+<tr>
+<td>Source down later</td>
+<td></td>
+<td>reconnects as in ADR-0018</td>
+<td>starts again after 1 s, doubled up to 30 s; exit 1 after 5 exits in a row without an <code>ack</code> written to the process that ended</td>
+</tr>
+<tr>
+<td><code>SIGTERM</code>, <code>Ctrl-C</code></td>
+<td>no new requests; what is in progress has 30 s</td>
+<td>same; the rest is not acknowledged</td>
+<td>same</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>While it waits, <code>sink.mqtt</code> reconnects as MQTT does today and <code>sink.external</code> repeats the same write every second.</li>
+<li>Every refusal increases <code>mallops_serve_rejected_total{node,status}</code> and logs node, index and status, without values; <code>node</code> is the source for what is refused before the graph. One bad message therefore cannot stop the server at every restart; the only exception is a line above 64 MiB (D10).</li>
+<li>gRPC codes: 400 <code>INVALID_ARGUMENT</code>, 502 and 503 <code>UNAVAILABLE</code>, 504 <code>DEADLINE_EXCEEDED</code>, 500 <code>INTERNAL</code>.</li>
+<li>A <code>null</code> that a model does not accept is a 500, as today. Use <code>max_null_fraction: 0</code> to make it a 400.</li>
+</ul>
+<h3 id="d13-limits-and-defaults">D13 — Limits and defaults<a class="headerlink" href="#d13-limits-and-defaults" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Limit</th>
+<th>Default</th>
+<th>Change it with</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Address (http, grpc)</td>
+<td><code>127.0.0.1:8080</code></td>
+<td><code>--host</code>, <code>--port</code></td>
+</tr>
+<tr>
+<td>Body or message</td>
+<td>10 MiB</td>
+<td><code>--max-body-bytes</code></td>
+</tr>
+<tr>
+<td>Processing of a request</td>
+<td>30 s</td>
+<td><code>--timeout</code></td>
+</tr>
+<tr>
+<td>Requests in progress</td>
+<td>64</td>
+<td><code>--max-concurrency</code></td>
+</tr>
+<tr>
+<td>Wait for a sink</td>
+<td>60 s</td>
+<td><code>--sink-timeout</code> (new)</td>
+</tr>
+<tr>
+<td>Start and request of a script</td>
+<td>30 s</td>
+<td><code>with.timeout_secs</code>; fixed for <code>source.external</code></td>
+</tr>
+<tr>
+<td>Line of the protocol</td>
+<td>64 MiB</td>
+<td>fixed</td>
+</tr>
+<tr>
+<td>stderr kept for the error of a crashed script</td>
+<td>last 4 KiB</td>
+<td>fixed</td>
+</tr>
+<tr>
+<td>Chunk in <code>build</code> and batch</td>
+<td>1000 rows</td>
+<td>fixed</td>
+</tr>
+<tr>
+<td>End of the requests in progress at stop</td>
+<td>30 s</td>
+<td>fixed</td>
+</tr>
+<tr>
+<td>Drift window</td>
+<td>as today</td>
+<td><code>with</code> of <code>std/monitor.profile</code></td>
+</tr>
+</tbody>
+</table>
+<h3 id="d14-trust">D14 — Trust<a class="headerlink" href="#d14-trust" title="Permanent link">&para;</a></h3>
+<p>Everything is refused by default, <strong>before</strong> resolving a variable, starting a process or opening a connection, and again at every <code>SIGHUP</code>. The check runs on the manifest before the download, and on the summary computed again by <code>Package::load</code>.</p>
+<table>
+<thead>
+<tr>
+<th>The package has</th>
+<th>Starts only with</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>code: <code>mallops-rows</code> nodes, <code>source.external</code>, <code>sink.external</code>, model flavors that run code</td>
+<td><code>--trust-unsafe-flavors</code>, also when signed (<a href="../0020-package-signing/">ADR-0020</a> D7)</td>
+</tr>
+<tr>
+<td><code>env</code>, <code>secrets</code>, <code>tls_files</code> or <code>connections</code> in its summary (D6)</td>
+<td><code>--require-signature FILE</code> with a valid signature, or <code>--trust-package-io</code> (new)</td>
+</tr>
+<tr>
+<td>both</td>
+<td>both</td>
+</tr>
+<tr>
+<td>neither (http or grpc, no code)</td>
+<td>no option, as today</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code>error: package 4f2a… uses the environment of this machine, which is not allowed by default:
+  env: BROKER_URL
+  secrets: MQTT_PASSWORD
+  connections: ${env:BROKER_URL} (mqtt), ${env:BROKER_URL} (out)
+Sign it and use --require-signature, or pass --trust-package-io.
+</code></pre></div>
+<ul>
+<li><code>${env:MALLOPS_SECRET_*}</code> is refused in an inference-only node: secrets are named with <code>secrets</code>, <code>password_secret</code> or <code>key_secret</code>.</li>
+<li><code>mallops sign</code> loads and checks the package before it signs, and prints source, sinks, flavors, code, <code>env</code>, secrets, connections and TLS files above the line <code>key:</code>.</li>
+<li>The control API still refuses (<code>422 pipeline_invalid</code>) a write that adds a new <code>${env:NAME}</code>. Since those of inference-only nodes are not resolved, it compares the names found in the two texts, in all the fields where <code>${env:…}</code> is allowed.</li>
+</ul>
+<h3 id="d15-monitoring">D15 — Monitoring<a class="headerlink" href="#d15-monitoring" title="Permanent link">&para;</a></h3>
+<p><code>std/monitor.profile</code> can be at any point of <code>inference</code>, more than once. It counts the columns of the profile that reach that node. If these are not known (after a source), those that are also in <code>io_schema.input</code> of the package, so not the target; if that is <code>[]</code>, all.</p>
+<table>
+<thead>
+<tr>
+<th>Where</th>
+<th>v1 package</th>
+<th>v2 package</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET /monitor</code></td>
+<td>unchanged</td>
+<td><code>{"package":"…","nodes":{"watch":{"window":100,"rows":12,"columns":{…}}}}</code></td>
+</tr>
+<tr>
+<td>webhook, <code>drift_topic</code></td>
+<td>unchanged</td>
+<td>adds <code>"node":"watch"</code>; one <code>POST</code> for each node that starts drifting</td>
+</tr>
+<tr>
+<td>logs</td>
+<td>unchanged</td>
+<td>add <code>node</code></td>
+</tr>
+</tbody>
+</table>
+<p>A graph without profiles answers with <code>"nodes":{}</code>. Requests that were refused or not delivered are not counted.</p>
+<h3 id="d16-command-line-deploy-edge">D16 — Command line, deploy, edge<a class="headerlink" href="#d16-command-line-deploy-edge" title="Permanent link">&para;</a></h3>
+<p><code>mallops serve</code> and <code>mallops-edge serve</code>:</p>
+<table>
+<thead>
+<tr>
+<th>Option</th>
+<th>With a v2 package</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>--transport</code></td>
+<td>error: the source is in the package</td>
+</tr>
+<tr>
+<td><code>--host</code>, <code>--port</code></td>
+<td>http and grpc; <code>--port</code> is an error with the others, <code>--host</code> then applies to <code>--metrics-port</code></td>
+</tr>
+<tr>
+<td><code>--metrics-port</code></td>
+<td>every source but http</td>
+</tr>
+<tr>
+<td><code>--max-batch-size</code> above 1</td>
+<td>only with exactly one model node, else error</td>
+</tr>
+<tr>
+<td><code>--auth-token-secret</code></td>
+<td>http and grpc; with the others needs <code>--metrics-port</code>, as MQTT today</td>
+</tr>
+<tr>
+<td><code>--sink-timeout SECS</code></td>
+<td>new; an error with a v1</td>
+</tr>
+<tr>
+<td><code>--trust-package-io</code></td>
+<td>new; no effect with a v1</td>
+</tr>
+</tbody>
+</table>
+<ul>
+<li>With <code>inference</code>, <code>serve:</code> is an error in the file: these options are the only settings. A v2 served by id from a file with <code>serve:</code> uses its <code>host</code> and <code>port</code> and ignores <code>transport</code> and <code>mqtt</code>.</li>
+<li>With <code>inference</code>, <code>serve</code> resolves only <code>store.path</code> and does not validate <code>build</code>: <code>mallops.yaml</code> can be copied to a device that has neither the variables nor the blocks of the training. Files of today behave as today.</li>
+<li><strong>Start</strong>: package id → signature → manifest → permissions (D14) → options against the source → listener, with <code>/ready</code> at 503 → <code>Package::load</code> → variables and secrets → scripts and sinks → source.</li>
+<li><code>SIGHUP</code> swaps only the graph between source and sinks, which stay open: a second MQTT connection with the same <code>client_id</code> would close the first. It is refused, with the old package in service and a log line that says to restart, if source or sinks differ (id, <code>use</code>, literal <code>with</code>, hash of their <code>files</code>), if the new package breaks an option in use (<code>--max-batch-size</code> above 1 with more than one model), if the new package asks for <code>env</code>, secrets, TLS files or connections that the one in service does not, or between v1 and v2.</li>
+<li><code>mallops graph</code> draws <code>inference</code> as a node of <code>build</code> and as its own graph. JSON adds <code>"inference":{"nodes":[…],"edges":[…]}</code>.</li>
+<li><code>mallops api --triggers</code> never watches the node <code>inference</code> as a data source.</li>
+</ul>
+<p><code>std/deploy.local</code> and <code>std/deploy.docker</code>, in <code>build</code> with <code>package: inference.package</code>:</p>
+<ul>
+<li>They run <code>Package::load</code>, then use its summary: transport from <code>source</code> (<code>--transport</code> is not passed), and <code>env</code> and <code>secrets</code> to pass to the server by name.</li>
+<li>New field <code>trust_package_io</code>, next to <code>trust_unsafe_flavors</code>; it is also in the deployment record, and a change restarts the server. A missing permission, an unset variable or secret, <code>with.transport</code>, TLS files with docker, and any source but http and grpc are errors <strong>before</strong> the old server is stopped.</li>
+</ul>
+<p><code>mallops-edge</code> runs what is pure Rust: http and MQTT sources, <code>sink.reply</code>, <code>sink.mqtt</code>, rules, preprocessing, <code>smartcore-*</code> and <code>onnx</code> models, monitors. For the rest it exits at start: <code>this build cannot run `std/external.rows` (node `media`)</code>.</p>
+<h3 id="d17-serve-stays-a-command">D17 — <code>serve</code> stays a command<a class="headerlink" href="#d17-serve-stays-a-command" title="Permanent link">&para;</a></h3>
+<p>ADR-0007 D5 is refined, not reversed: <code>inference</code> is packed by the DAG and run by <code>mallops serve</code>. mallops does not become a streaming engine: no windows, no state between rows, no joins between messages.</p>
+<h3 id="d18-validation">D18 — Validation<a class="headerlink" href="#d18-validation" title="Permanent link">&para;</a></h3>
+<p>All errors are reported together, each with its path. <strong>C</strong> = core, during <code>validate()</code>, which knows sources and sinks as blocks of stage <code>serve</code> without inputs or without outputs; <strong>I</strong> = <code>std/inference</code>, whose paths the core rewrites from <code>blocks.inference.with.nodes.&lt;id&gt;…</code> to <code>inference.&lt;id&gt;…</code>; <strong>R</strong> = <code>mallops run</code>, before the package is created.</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Error</th>
+<th>By</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>blocks.&lt;id&gt;.in</code></td>
+<td>not allowed with <code>build</code> or <code>inference</code></td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>blocks.&lt;id&gt;.use</code></td>
+<td><code>std/inference</code> cannot be used directly</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>blocks.inference</code>, <code>build.inference</code></td>
+<td>the id is reserved when the section <code>inference</code> exists</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>blocks.&lt;id&gt;.cache</code>, <code>.seed</code></td>
+<td>no effect on an inference-only node</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>blocks.&lt;id&gt;.with…</code></td>
+<td>error of the block's own configuration, also for inference-only nodes (on a copy with <code>${env:…}</code> resolved; checks on a value not set are left to <code>serve</code>)</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>blocks.&lt;id&gt;.with…</code></td>
+<td><code>${env:MALLOPS_SECRET_*}</code> in an inference-only node</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>build.&lt;id&gt;</code>, <code>inference.&lt;id&gt;</code></td>
+<td>not defined in <code>blocks</code></td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>build.&lt;id&gt;</code></td>
+<td>sources and sinks belong in <code>inference</code></td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>build.&lt;id&gt;.&lt;port&gt;</code></td>
+<td>unknown port, missing required port, wrong kind or format, unknown node or output, cycle: the errors of <code>blocks.&lt;id&gt;.in.&lt;port&gt;</code> today</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>inference.&lt;id&gt;</code></td>
+<td>must also be in <code>build</code></td>
+<td>I</td>
+</tr>
+<tr>
+<td><code>inference.&lt;id&gt;</code></td>
+<td>shared node with no output, or more than one, of kind <code>model</code> or <code>transform</code></td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>inference.&lt;id&gt;.&lt;port&gt;</code></td>
+<td>the reference is not <code>&lt;node&gt;.rows</code>, the node is not in <code>inference</code>, or is a sink; cycle</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>inference.&lt;id&gt;.&lt;port&gt;</code></td>
+<td>unknown or missing port (D3)</td>
+<td>I</td>
+</tr>
+<tr>
+<td><code>inference</code></td>
+<td>no source, more than one source, or no sink</td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>inference</code></td>
+<td>http and grpc need exactly one <code>std/sink.reply</code>; the others allow none</td>
+<td>I</td>
+</tr>
+<tr>
+<td><code>blocks.&lt;id&gt;.with.topic</code>, <code>.connection.client_id</code></td>
+<td>loop between topics; same <code>client_id</code> on the same broker</td>
+<td>I</td>
+</tr>
+<tr>
+<td><code>blocks.&lt;id&gt;.with.topic</code></td>
+<td><code>{topic.N}</code> without <code>std/source.mqtt</code>, or for a level its <code>topic</code> may not have</td>
+<td>I</td>
+</tr>
+<tr>
+<td><code>inference</code></td>
+<td>this build does not have <code>std/inference</code></td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>serve</code></td>
+<td>not allowed with <code>inference</code></td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>register</code></td>
+<td>needs <code>inference</code> or <code>serve</code></td>
+<td>C</td>
+</tr>
+<tr>
+<td><code>inference.&lt;id&gt;.&lt;port&gt;</code></td>
+<td><code>column `x` is needed by `model_a` but `features` does not give it</code></td>
+<td>R</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Warnings</strong> do not change the exit code: a block defined and never used (<code>blocks.&lt;id&gt;</code>); <code>std/external.rows</code> without <code>columns</code>; an unset <code>${env:…}</code> of an inference-only node. They need a new channel: <code>ValidatedPipeline::warnings()</code>, lines <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr, and <code>"warnings":[{"path","message"}]</code> in <code>mallops validate --json</code> and the API.</p>
+<h3 id="d19-compatibility">D19 — Compatibility<a class="headerlink" href="#d19-compatibility" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>Before</th>
+<th>After</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>YAML without <code>build</code> and <code>inference</code></td>
+<td>valid</td>
+<td>same meaning, same nodes. <code>blocks.&lt;id&gt;.in</code> stays, with no deprecation</td>
+</tr>
+<tr>
+<td>YAML with the new sections, older mallops</td>
+<td></td>
+<td>refused: unknown field</td>
+</tr>
+<tr>
+<td>Package v1, new mallops</td>
+<td></td>
+<td>same id, answers and options</td>
+</tr>
+<tr>
+<td>Package v2, older mallops</td>
+<td></td>
+<td>refused (D6)</td>
+</tr>
+<tr>
+<td>Cache of <code>std/validate.tabular</code>, <code>std/monitor.profile</code>, <code>std/evaluate.*</code></td>
+<td>valid</td>
+<td>runs again once: the version changes, since the cache does not check that an entry has all the outputs. Existing outputs keep their ids. Each needs a test that starts from an old entry</td>
+</tr>
+<tr>
+<td>Cache of <code>std/predict.batch</code></td>
+<td>valid</td>
+<td>valid: no new output, and a v2 has another id</td>
+</tr>
+<tr>
+<td><code>pipeline_hash</code> in lineage</td>
+<td></td>
+<td>changes for pipelines that use those blocks, since it includes their version</td>
+</tr>
+<tr>
+<td><code>runs/&lt;id&gt;/config.json</code></td>
+<td><code>blocks</code></td>
+<td>adds <code>build</code> and <code>inference</code> if present, <code>v</code> stays 1. <code>env</code> has only the variables read by <code>mallops run</code></td>
+</tr>
+<tr>
+<td><code>mallops runs compare</code></td>
+<td>compares <code>blocks</code></td>
+<td>also the two sections</td>
+</tr>
+<tr>
+<td>API <code>/v1</code></td>
+<td></td>
+<td>only new fields: <code>build</code>, <code>inference</code>, <code>warnings</code>; in the deployment metrics <code>drift_nodes</code>, a map <code>&lt;node&gt;</code> → <code>{window, rows, columns}</code>: <code>null</code> for a v1 or while loading, <code>{}</code> without monitors. <code>drift</code> is <code>null</code> for a v2</td>
+</tr>
+<tr>
+<td>Core API</td>
+<td></td>
+<td>additive</td>
+</tr>
+<tr>
+<td><code>runs/latest.json</code>, <code>register</code></td>
+<td>updated if no node failed or was skipped</td>
+<td>same without <code>inference</code>; with it, if <code>inference</code> produced the package and no node failed (D5)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="the-example-against-the-rules">The example against the rules<a class="headerlink" href="#the-example-against-the-rules" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Node</th>
+<th><code>build</code></th>
+<th><code>inference</code></th>
+<th>Carries</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>raw</code></td>
+<td>no inputs → <code>dataset</code></td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td><code>mqtt</code></td>
+<td></td>
+<td>source, <code>with</code> complete, no <code>sink.reply</code> in the graph</td>
+<td>its <code>with</code></td>
+</tr>
+<tr>
+<td><code>validate</code></td>
+<td><code>data</code> ← dataset</td>
+<td><code>data</code> ← <code>mqtt.rows</code>. <code>min_rows</code> only in <code>build</code>; <code>churned</code> missing is accepted, nobody downstream needs it</td>
+<td><code>step</code></td>
+</tr>
+<tr>
+<td><code>features</code></td>
+<td><code>data</code> ← dataset</td>
+<td><code>data</code> ← <code>validate.rows</code>; needs the 4 selected columns</td>
+<td><code>transform</code></td>
+</tr>
+<tr>
+<td><code>model_a</code>, <code>model_b</code></td>
+<td><code>train</code> ← features</td>
+<td><code>data</code> ← <code>features.rows</code>; the 5 columns that <code>features</code> gives. Both algorithms give <code>probability</code></td>
+<td><code>model</code></td>
+</tr>
+<tr>
+<td><code>eval_a</code>, <code>eval_b</code></td>
+<td><code>model</code>, <code>test</code> → <code>metrics</code>, <code>predictions</code></td>
+<td></td>
+<td>gate: each depends on a model used in <code>inference</code></td>
+</tr>
+<tr>
+<td><code>media</code></td>
+<td><code>a</code>, <code>b</code> ← predictions of the same <code>test</code>, so the same number of rows → <code>data</code></td>
+<td><code>a</code>, <code>b</code> ← rows of the two models</td>
+<td><code>step</code></td>
+</tr>
+<tr>
+<td><code>watch</code></td>
+<td><code>data</code> ← dataset with <code>prediction</code></td>
+<td><code>data</code> ← <code>media.rows</code> with <code>prediction</code></td>
+<td><code>step</code></td>
+</tr>
+<tr>
+<td><code>out</code></td>
+<td></td>
+<td>sink; <code>client_id</code> differs from <code>mqtt</code>; <code>churn/predictions/…</code> and <code>churn/errors</code> do not match <code>customers/+</code></td>
+<td>its <code>with</code></td>
+</tr>
+<tr>
+<td><code>inference</code></td>
+<td>6 steps and 2 metrics, all required → <code>package</code></td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+<h2 id="considered-options">Considered options<a class="headerlink" href="#considered-options" title="Permanent link">&para;</a></h2>
+<table>
+<thead>
+<tr>
+<th>Point</th>
+<th>Refused</th>
+<th>Why</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Sections</td>
+<td>a list of steps inside <code>std/package</code></td>
+<td>a second language for graphs, and no branches</td>
+</tr>
+<tr>
+<td></td>
+<td>a public <code>std/inference</code> written by hand</td>
+<td>the same connections written twice, and possibly different</td>
+</tr>
+<tr>
+<td></td>
+<td><code>inference</code> handled by the runtime as a second graph</td>
+<td>changes runtime, cache and lineage; one node does not</td>
+</tr>
+<tr>
+<td></td>
+<td>expanding the section in the parser</td>
+<td>needs the registry, which <code>mallops-edge</code> does not have there</td>
+</tr>
+<tr>
+<td>Steps</td>
+<td>a public Rust trait for steps and sources</td>
+<td>freezes an API before it is proven. Own code uses a process</td>
+</tr>
+<tr>
+<td></td>
+<td>copying the <code>with</code> of shared nodes in the graph</td>
+<td>two truths: the artifact already has what was fitted</td>
+</tr>
+<tr>
+<td>Rows</td>
+<td>Arrow between nodes</td>
+<td>a format in the core contract, and a conversion for each request</td>
+</tr>
+<tr>
+<td></td>
+<td>joining branches by a key</td>
+<td>needs a key in every row; the position is enough with one row per row</td>
+</tr>
+<tr>
+<td></td>
+<td>dropping bad rows</td>
+<td>the client would not know which answers are missing</td>
+</tr>
+<tr>
+<td></td>
+<td>a second rules engine for live rows</td>
+<td>the two would drift apart</td>
+</tr>
+<tr>
+<td>Gate</td>
+<td>optional metrics</td>
+<td>a skipped evaluation would give an unchecked package</td>
+</tr>
+<tr>
+<td></td>
+<td>every evaluation that shares a node with <code>inference</code></td>
+<td>a model that is only compared would block the package</td>
+</tr>
+<tr>
+<td>Package</td>
+<td>extending v1 with optional fields</td>
+<td>an older mallops refuses unknown fields anyway</td>
+</tr>
+<tr>
+<td></td>
+<td>source and sinks outside the package</td>
+<td>what is signed and tested would not be what runs</td>
+</tr>
+<tr>
+<td>Processes</td>
+<td>gRPC, or a container for each node</td>
+<td>a server to write and run; see <a href="https://github.com/bighands2304/mallops/issues/122">#122</a></td>
+</tr>
+<tr>
+<td></td>
+<td>one process for each request</td>
+<td>the start of an interpreter for every row</td>
+</tr>
+<tr>
+<td></td>
+<td>using the script of the machine</td>
+<td>not the one that was built; the package would not be complete</td>
+</tr>
+<tr>
+<td></td>
+<td>retrying a failed step</td>
+<td>hides errors and doubles side effects</td>
+</tr>
+<tr>
+<td>Delivery</td>
+<td>exactly once</td>
+<td>needs transactions with every destination</td>
+</tr>
+<tr>
+<td></td>
+<td>a single limit of 10 MiB for external sources</td>
+<td>a large message would restart the source instead of being refused with its <code>id</code></td>
+</tr>
+<tr>
+<td></td>
+<td>acknowledging on arrival</td>
+<td>a crash loses the message</td>
+</tr>
+<tr>
+<td></td>
+<td>a configurable retry engine</td>
+<td>one wait and an exit are enough: a supervisor restarts the server</td>
+</tr>
+<tr>
+<td></td>
+<td>stopping at a row the sink refuses</td>
+<td>the same message would stop every restart</td>
+</tr>
+<tr>
+<td>Trust</td>
+<td>a signature that also allows code</td>
+<td>ADR-0020 D7: it says who made the package, not that it is safe</td>
+</tr>
+<tr>
+<td></td>
+<td>one flag for everything</td>
+<td>a package that only needs a broker would also get to run code</td>
+</tr>
+<tr>
+<td>Monitoring</td>
+<td>only on the input</td>
+<td>the output of a combination is what changes when a model gets old</td>
+</tr>
+<tr>
+<td>Batch</td>
+<td>starting source and sinks</td>
+<td>a pipeline run would publish to production</td>
+</tr>
+<tr>
+<td>Deploy</td>
+<td>guessing how to check an MQTT server</td>
+<td>no health endpoint to ask; refused until there is one</td>
+</tr>
+<tr>
+<td>Streaming</td>
+<td>polling blocks inside the DAG</td>
+<td>a run would never end (ADR-0007 D5)</td>
+</tr>
+</tbody>
+</table>
+<h2 id="consequences">Consequences<a class="headerlink" href="#consequences" title="Permanent link">&para;</a></h2>
+<ul>
+<li>One file describes how a model is made and how it is used, and the package holds all of it but the interpreter.</li>
+<li>The gate, signature and registry apply to the whole graph.</li>
+<li>A package can contain code and connections: <code>serve</code> needs explicit permissions that it did not need before, and only for those packages.</li>
+<li>A branch adds its time to the request, since nodes run one after the other.</li>
+<li>A changed source, sink or permission needs a restart, not a <code>SIGHUP</code>.</li>
+<li>Duplicates are possible with MQTT and external sources: consumers must accept them.</li>
+</ul>
+<p><strong>Not in 0.3</strong>: several sources; rows multiplied or dropped; memory between rows (<a href="https://github.com/bighands2304/mallops/issues/85">#85</a>); WASM and gRPC blocks (<a href="https://github.com/bighands2304/mallops/issues/122">#122</a>, <a href="https://github.com/bighands2304/mallops/issues/123">#123</a>); third-party Rust nodes; installing Python libraries; deploy blocks for sources other than http and grpc.</p>
+<p><strong>To update with the implementation</strong>: SPEC §3.7, §3.9, §3.10, §3.11, §3.13, §3.15, §4.1, §5 and §5.1; ARCHITECTURE §3, §4, §5, §7, §7.1, §7.2 and §8; the guides <code>pipeline-yaml</code>, <code>getting-started</code> and <code>python-sdk</code>; the references <code>package</code>, <code>serve</code>, <code>deploy</code>, <code>external</code>, <code>predictor</code>, <code>predict-batch</code>, <code>predict-forecast</code>, <code>explain</code>, <code>validate</code>, <code>profile</code>, <code>evaluate</code>, <code>edge</code>, <code>api</code>, <code>cli</code> and <code>lineage</code>, and new pages for sources, sinks and <code>external.rows</code>; the feature lists and the edge dependency check in CI.</p>
+
+
+
+
+
+
+
+
+
+
+
+
+                
+              </article>
+            </div>
+          
+          
+<script>var target=document.getElementById(location.hash.slice(1));target&&target.name&&(target.checked=target.name.startsWith("__tabbed_"))</script>
+        </div>
+        
+          <button type="button" class="md-top md-icon" data-md-component="top" hidden>
+  
+  <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path d="M13 20h-2V8l-5.5 5.5-1.42-1.42L12 4.16l7.92 7.92-1.42 1.42L13 8z"/></svg>
+  Back to top
+</button>
+        
+      </main>
+      
+        <footer class="md-footer">
+  
+    
+  
+  <div class="md-footer-meta md-typeset">
+    <div class="md-footer-meta__inner md-grid">
+      <div class="md-copyright">
+  
+    <div class="md-copyright__highlight">
+      Copyright &copy; 2026 The mallops contributors — Apache-2.0
+    </div>
+  
+  
+    Made with
+    <a href="https://squidfunk.github.io/mkdocs-material/" target="_blank" rel="noopener">
+      Material for MkDocs
+    </a>
+  
+</div>
+      
+    </div>
+  </div>
+</footer>
+      
+    </div>
+    <div class="md-dialog" data-md-component="dialog">
+      <div class="md-dialog__inner md-typeset"></div>
+    </div>
+    
+    
+    
+      
+      
+      <script id="__config" type="application/json">{"annotate": null, "base": "../..", "features": ["navigation.sections", "navigation.top", "navigation.footer", "search.suggest", "search.highlight", "content.code.copy", "content.action.edit", "announce.dismiss"], "search": "../../assets/javascripts/workers/search.a7633da7.min.js", "tags": null, "translations": {"clipboard.copied": "Copied to clipboard", "clipboard.copy": "Copy to clipboard", "search.result.more.one": "1 more on this page", "search.result.more.other": "# more on this page", "search.result.none": "No matching documents", "search.result.one": "1 matching document", "search.result.other": "# matching documents", "search.result.placeholder": "Type to start searching", "search.result.term.missing": "Missing", "select.version": "Select version"}, "version": {"default": "latest", "provider": "mike"}}</script>
+    
+    
+      <script src="../../assets/javascripts/bundle.a5f9d56c.min.js"></script>
+      
+        <script src="https://cdn.jsdelivr.net/npm/svg-pan-zoom@3.6.2/dist/svg-pan-zoom.min.js"></script>
+      
+        <script src="../../javascripts/mermaid-zoom.js"></script>
+      
+    
+  </body>
+</html>

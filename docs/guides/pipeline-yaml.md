@@ -91,6 +91,7 @@ Warnings do not stop `validate`, which exits with `0`. Each is a line `warning: 
 |---|---|
 | ``defined but not used in `build` or `inference` `` | the block does not run |
 | `NAME is not set` | unset variable in a block that is in neither section; its `with:` is not checked |
+| `NAME is a secret and is not read` | `${env:MALLOPS_SECRET_…}` in a block that is in neither section; its `with:` is not checked |
 | `NAME is not set, checked when the server starts` | unset variable in a block that is only in `inference` |
 
 ## `store`

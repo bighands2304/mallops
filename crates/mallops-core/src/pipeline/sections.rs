@@ -189,7 +189,8 @@ fn check_definitions<'a>(
         if !check_id(id, errs) {
             continue;
         }
-        if cfg.inference.is_some() && id == NODE {
+        let is_reserved = cfg.inference.is_some() && id == NODE;
+        if is_reserved {
             errs.push(reserved(path.clone()));
         }
         if !b.r#in.is_empty() {
@@ -197,6 +198,9 @@ fn check_definitions<'a>(
                 format!("{path}.in"),
                 format!("`in` is only for `version: 1`: use `build.{id}`"),
             ));
+        }
+        if is_reserved {
+            continue; // the automatic node takes this id: no cascading errors
         }
         let in_build = build.contains_key(id);
         let in_inference = cfg.inference.as_ref().is_some_and(|s| s.contains_key(id));
@@ -230,6 +234,9 @@ fn check_definitions<'a>(
             continue;
         }
 
+        // ponytail: the resolved text is scanned again, so a value that itself contains `${env:`
+        // looks like an unset variable; telling them apart means repeating the check in
+        // `PipelineConfig::interpolate_env`, which knows what it did not resolve.
         let with = checked_with(cfg, id, b);
         let mut refs = Vec::new();
         env_refs(with, &with_path(id, ""), &mut refs);
@@ -249,6 +256,10 @@ fn check_definitions<'a>(
                 path,
                 "defined but not used in `build` or `inference`",
             ));
+            for (path, name) in secrets {
+                let message = format!("{name} is a secret and is not read");
+                out.warnings.push(ValidationError::new(path, message));
+            }
         }
         let when = if in_inference {
             ", checked when the server starts"
@@ -667,6 +678,15 @@ mod tests {
             ),
             (
                 spec(
+                    "t/judge",
+                    Stage::Custom,
+                    vec![ds("data")],
+                    vec![Port::new("metrics", Metrics), ds("data")],
+                ),
+                none,
+            ),
+            (
+                spec(
                     "t/twosteps",
                     Stage::Custom,
                     vec![],
@@ -871,8 +891,9 @@ register: { model: churn }
 
     #[test]
     fn metrics_follow_the_models_of_inference() {
-        // `eval_c` judges a model that is not in `inference`; `why` is an explanation; `score`
-        // and `after` depend on the package, so they are not gates and there is no cycle.
+        // `eval_c` judges a model that is not in `inference`; `why` is an explanation; `judge` is
+        // a custom block; `score` reads the package and `after` depends on it only through
+        // `score`, so they are not gates and there is no cycle.
         let src = file(
             "
   m: { use: std/train.smartcore }
@@ -880,8 +901,9 @@ register: { model: churn }
   eval_m: { use: std/evaluate.classification }
   eval_c: { use: std/evaluate.classification }
   why: { use: std/explain.permutation }
+  judge: { use: t/judge }
   score: { use: t/score }
-  after: { use: t/score }",
+  after: { use: t/judge }",
             "
 build:
   raw: {}
@@ -891,8 +913,9 @@ build:
   eval_m: { model: m.model, test: prep.test }
   eval_c: { model: c.model, test: prep.test }
   why: { model: m.model }
+  judge: { data: eval_m.predictions }
   score: { package: inference.package, data: eval_m.predictions }
-  after: { package: inference.package, data: score.data }
+  after: { data: score.data }
 inference: { in: {}, prep: { data: in.rows }, m: { data: prep.rows }, out: { data: m.rows } }",
         );
         let metrics = |src: &str| {
@@ -901,7 +924,10 @@ inference: { in: {}, prep: { data: in.rows }, m: { data: prep.rows }, out: { dat
             let ports = n.config.r#in.keys().filter(|p| p.starts_with("metrics."));
             ports.cloned().collect::<Vec<_>>()
         };
-        assert_eq!(metrics(&src), ["metrics.eval_m.metrics"]);
+        assert_eq!(
+            metrics(&src),
+            ["metrics.eval_m.metrics", "metrics.judge.metrics"]
+        );
         // Without a model in `inference`, any shared node counts.
         let src = src.replace(
             "m: { data: prep.rows }, out: { data: m.rows }",
@@ -909,7 +935,26 @@ inference: { in: {}, prep: { data: in.rows }, m: { data: prep.rows }, out: { dat
         );
         assert_eq!(
             metrics(&src),
-            ["metrics.eval_c.metrics", "metrics.eval_m.metrics"]
+            [
+                "metrics.eval_c.metrics",
+                "metrics.eval_m.metrics",
+                "metrics.judge.metrics"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_secret_variable_of_an_unused_block_is_a_warning() {
+        let p = ok(&file(
+            "  u: { use: std/source.mqtt, with: { url: \"${env:MALLOPS_SECRET_X}\" } }",
+            &format!("{BUILD}\n{INFERENCE}"),
+        ));
+        assert_eq!(
+            lines(p.warnings()),
+            [
+                "blocks.u: defined but not used in `build` or `inference`",
+                "blocks.u.with.url: MALLOPS_SECRET_X is a secret and is not read",
+            ]
         );
     }
 
@@ -1024,6 +1069,13 @@ inference: { in: {}, prep: { data: in.rows }, m: { data: prep.rows }, out: { dat
             "reserved",
         );
         assert_eq!(ok(&file(block, &build)).nodes().len(), 3);
+        // Nothing else is said about the reserved definition.
+        check(
+            "  inference: { use: std/missing, in: { a: b.c } }",
+            &format!("{build}\n{INFERENCE}"),
+            &["build.inference", "blocks.inference", "blocks.inference.in"],
+            "reserved",
+        );
     }
 
     #[test]

@@ -2047,6 +2047,111 @@ mod tests {
         assert_eq!(pipeline_hash(p.nodes()).to_hex(), PINNED_PIPELINE_HASH);
     }
 
+    /// The connections in `build` instead of `blocks.<id>.in` are the same pipeline.
+    #[test]
+    fn lineage_pipeline_hash_is_the_same_in_v1_and_v2() {
+        let reg = registry(&Arc::default());
+        let mut b = PipelineBuilder::new("t");
+        pinned_nodes(&mut b);
+        let mut config = b.build(&reg).unwrap().config().clone();
+        config.version = 2;
+        config.build = Some(
+            config
+                .blocks
+                .iter_mut()
+                .map(|(id, b)| (id.clone(), std::mem::take(&mut b.r#in)))
+                .collect(),
+        );
+        let p = config.validate(&reg).unwrap();
+        assert_eq!(pipeline_hash(p.nodes()).to_hex(), PINNED_PIPELINE_HASH);
+    }
+
+    /// Emits every output of its spec; with `skip: true` it is skipped but gives them anyway,
+    /// like an evaluation whose gate failed.
+    struct EmitAll(BlockSpec);
+
+    impl Block for EmitAll {
+        fn spec(&self) -> &BlockSpec {
+            &self.0
+        }
+
+        fn run<'a>(
+            &'a self,
+            ctx: &'a Context,
+            _: Inputs,
+        ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+            let outputs = self.0.outputs.iter().fold(OutputDrafts::new(), |d, p| {
+                let payload = DraftPayload::Bytes(p.name.as_bytes().to_vec());
+                let draft = OutputDraft::new(Manifest::new(p.kind, "text"), payload);
+                d.with(p.name.clone(), draft)
+            });
+            let skip = ctx.config()["skip"] == true;
+            Box::pin(async move {
+                Ok(if skip {
+                    BlockOutcome::Skipped {
+                        reason: "gate".into(),
+                        outputs,
+                    }
+                } else {
+                    BlockOutcome::Produced(outputs)
+                })
+            })
+        }
+    }
+
+    /// The automatic node runs like any other: port names with dots, its gate and the nodes
+    /// that use the package.
+    #[tokio::test]
+    async fn runtime_runs_the_automatic_inference_node() {
+        let port = Port::new;
+        let (model, package) = (ArtifactKind::Model, ArtifactKind::Package);
+        let rows = || port("rows", ArtifactKind::Dataset);
+        let mut reg = BlockRegistry::new();
+        for spec in [
+            BlockSpec::new("t/train", "1", Stage::Train).with_output(port("model", model)),
+            BlockSpec::new("t/eval", "1", Stage::Evaluate)
+                .with_input(port("model", model))
+                .with_output(port("metrics", ArtifactKind::Metrics)),
+            BlockSpec::new("std/inference", "1", Stage::Package)
+                .with_output(port("package", package)),
+            BlockSpec::new("t/deploy", "1", Stage::Deploy).with_input(port("package", package)),
+            BlockSpec::new("t/source", "1", Stage::Serve).with_output(rows()),
+            BlockSpec::new("t/sink", "1", Stage::Serve).with_input(rows()),
+        ] {
+            reg.register(Arc::new(EmitAll(spec))).unwrap();
+        }
+        for skip in [false, true] {
+            let mut b = PipelineBuilder::new("t");
+            b.block("m", "t/train".parse().unwrap());
+            b.block("eval", "t/eval".parse().unwrap())
+                .with(serde_json::json!({ "skip": skip }))
+                .input("model", "m.model");
+            b.block("deploy", "t/deploy".parse().unwrap())
+                .input("package", "inference.package");
+            b.inference_block("source", "t/source".parse().unwrap());
+            b.inference("m").input("data", "source.rows");
+            b.inference_block("sink", "t/sink".parse().unwrap())
+                .input("data", "m.rows");
+            let p = b.build(&reg).unwrap();
+            let store = Arc::new(MemoryStore::new());
+            let s = run(&runtime(Arc::clone(&store), 2), &p).await;
+            let want = if skip {
+                Status::Skipped
+            } else {
+                Status::Succeeded
+            };
+            assert_eq!(status(&s, "inference"), want);
+            assert_eq!(status(&s, "deploy"), want);
+            if skip {
+                assert!(reason(&s, "inference").contains("`metrics.eval.metrics`"));
+                continue;
+            }
+            let id = s.nodes["inference"].outputs["package"];
+            let artifact = store.get(&id).await.unwrap().unwrap();
+            assert_eq!(artifact.manifest().parents.len(), 2);
+        }
+    }
+
     #[test]
     fn lineage_pipeline_hash_covers_every_node_field() {
         let probe = Arc::new(Probe::default());

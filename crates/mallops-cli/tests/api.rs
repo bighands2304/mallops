@@ -1275,6 +1275,58 @@ fn put_pipeline_reads_only_the_variables_the_file_uses_and_never_secrets() {
     api.stop();
 }
 
+/// ADR-0024 D14: a variable of a block that is not in `build` is not resolved, so a first write
+/// could add it unused and a second one could move it to `build`.
+#[test]
+fn api_refuses_a_new_env_name_even_in_a_block_that_is_not_used() {
+    let wd = WorkDir::new();
+    let used = "version: 2\nname: p\nblocks:\n  a:\n    use: core/noop\n    with:\n      \
+                note: ${env:USED_282}\nbuild:\n  a: {}\n";
+    let file = wd.write("mallops.yaml", used);
+    let env = [
+        ("MALLOPS_SECRET_API_TOKEN", TOKEN),
+        ("USED_282", "uniq-282-used"),
+        ("OTHER_282", "uniq-282-other"),
+    ];
+    let api = spawn_api(&wd, &["--token-secret", "API_TOKEN", "--allow-write"], &env);
+    let put = |body: &str| {
+        let (_, p) = api.json("GET", "/v1/pipeline", "");
+        let h = format!("If-Match: {}\r\n", p["hash"].as_str().unwrap());
+        api.call_with("PUT", "/v1/pipeline", &h, body.as_bytes())
+    };
+    let add = |name: &str| {
+        used.replace(
+            "build:\n",
+            &format!("  b: {{ use: core/noop, with: {{ note: \"${{env:{name}}}\" }} }}\nbuild:\n"),
+        )
+    };
+    for name in ["OTHER_282", "UNSET_282", "MALLOPS_SECRET_282"] {
+        let unused = add(name);
+        for (st, text) in [
+            put(&unused),
+            put(&format!("{unused}  b: {{}}\n")),
+            api.call("POST", "/v1/pipeline/validate", &unused),
+        ] {
+            assert_eq!(st, 422, "{name}: {text}");
+            assert!(text.contains("pipeline_invalid"), "{name}: {text}");
+            assert!(!text.contains("uniq-282-other"), "{name}: {text}");
+        }
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), used);
+    }
+
+    // A name the file already has stays accepted, also in a block that is not used.
+    let same = add("USED_282");
+    let (st, text) = put(&same);
+    assert_eq!(st, 200, "{text}");
+    let (st, v) = api.json("POST", "/v1/pipeline/validate", &same);
+    assert_eq!(
+        (st, &v["warnings"][0]["path"]),
+        (200, &"blocks.b".into()),
+        "{v}"
+    );
+    api.stop();
+}
+
 #[test]
 fn stopping_a_stale_deployment_removes_its_record() {
     let wd = WorkDir::new();

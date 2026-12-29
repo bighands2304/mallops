@@ -59,14 +59,16 @@ pub(crate) struct BlockReport {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ValidateError {
-    path: String,
-    message: String,
+    pub(crate) path: String,
+    pub(crate) message: String,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ValidateReport {
     pub(crate) valid: bool,
     pub(crate) errors: Vec<ValidateError>,
+    /// Problems that do not make the pipeline invalid; empty for an invalid one.
+    pub(crate) warnings: Vec<ValidateError>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -137,22 +139,31 @@ pub(crate) fn checked(
 }
 
 /// The `validate --json` document of a check outcome.
-pub(crate) fn report(res: Result<(), Vec<ValidateError>>) -> ValidateReport {
+pub(crate) fn report(res: Result<ValidatedPipeline, Vec<ValidateError>>) -> ValidateReport {
     match res {
-        Ok(()) => ValidateReport {
+        Ok(p) => ValidateReport {
             valid: true,
             errors: Vec::new(),
+            warnings: p
+                .warnings()
+                .iter()
+                .map(|w| ValidateError {
+                    path: w.path.clone(),
+                    message: w.message.clone(),
+                })
+                .collect(),
         },
         Err(errors) => ValidateReport {
             valid: false,
             errors,
+            warnings: Vec::new(),
         },
     }
 }
 
 /// Loads and checks `file`; every failure becomes a report error.
 pub(crate) fn validate_report(file: &Path) -> ValidateReport {
-    report(checked(crate::load(file)).map(drop))
+    report(checked(crate::load(file)))
 }
 
 /// Builds the serializable DAG of `pipeline`, nodes in topological order.
@@ -223,6 +234,9 @@ pub(crate) fn validate(file: &Path, json: bool) -> anyhow::Result<bool> {
     }
     let pipeline = crate::load(file)?;
     crate::run::check_backends(pipeline.config())?;
+    for w in pipeline.warnings() {
+        eprintln!("warning: {w}");
+    }
     println!(
         "ok: {} ({} blocks)",
         pipeline.config().name,

@@ -63,6 +63,15 @@ pub(crate) struct ValidateError {
     pub(crate) message: String,
 }
 
+impl From<&mallops_core::ValidationError> for ValidateError {
+    fn from(e: &mallops_core::ValidationError) -> Self {
+        Self {
+            path: e.path.clone(),
+            message: e.message.clone(),
+        }
+    }
+}
+
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct ValidateReport {
     pub(crate) valid: bool,
@@ -112,13 +121,7 @@ fn port_reports(ports: &[Port]) -> Vec<PortReport> {
 /// The report errors of a failed load or check: every validation error, or the whole chain.
 fn validate_errors(e: &anyhow::Error) -> Vec<ValidateError> {
     match e.downcast_ref::<mallops_core::Error>() {
-        Some(mallops_core::Error::Validation(errs)) => errs
-            .iter()
-            .map(|v| ValidateError {
-                path: v.path.clone(),
-                message: v.message.clone(),
-            })
-            .collect(),
+        Some(mallops_core::Error::Validation(errs)) => errs.iter().map(Into::into).collect(),
         _ => vec![ValidateError {
             path: String::new(),
             message: crate::format_error_chain(e),
@@ -144,14 +147,7 @@ pub(crate) fn report(res: Result<ValidatedPipeline, Vec<ValidateError>>) -> Vali
         Ok(p) => ValidateReport {
             valid: true,
             errors: Vec::new(),
-            warnings: p
-                .warnings()
-                .iter()
-                .map(|w| ValidateError {
-                    path: w.path.clone(),
-                    message: w.message.clone(),
-                })
-                .collect(),
+            warnings: p.warnings().iter().map(Into::into).collect(),
         },
         Err(errors) => ValidateReport {
             valid: false,

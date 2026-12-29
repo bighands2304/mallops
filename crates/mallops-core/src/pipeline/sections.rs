@@ -36,23 +36,6 @@ pub(super) struct Expanded {
     pub warnings: Vec<ValidationError>,
 }
 
-/// What an inference node is, from its block.
-#[derive(Clone, Copy, PartialEq)]
-enum Role {
-    Source,
-    Sink,
-    Step,
-}
-
-fn role(block: &Arc<dyn Block>) -> Role {
-    let spec = block.spec();
-    match spec.stage {
-        Stage::Serve if spec.inputs.is_empty() => Role::Source,
-        Stage::Serve if spec.outputs.is_empty() => Role::Sink,
-        _ => Role::Step,
-    }
-}
-
 /// Collects `(path, name)` of every `${env:NAME}` in the strings of `v`; list items are `.<n>`.
 fn env_refs(v: &Value, path: &str, out: &mut Vec<(String, String)>) {
     match v {
@@ -295,14 +278,22 @@ fn check_graph(
     blocks: &BTreeMap<&str, Arc<dyn Block>>,
     errs: &mut Vec<ValidationError>,
 ) {
-    let with_role = |wanted: Role| {
+    // Stage `serve`: a source has no inputs; a sink has inputs and no outputs.
+    let serve = |source: bool| {
         section
             .keys()
-            .filter(|id| blocks.get(id.as_str()).is_some_and(|b| role(b) == wanted))
-            .map(|id| format!("`{id}`"))
+            .map(String::as_str)
+            .filter(|id| {
+                blocks.get(id).is_some_and(|b| {
+                    let spec = b.spec();
+                    spec.stage == Stage::Serve
+                        && spec.inputs.is_empty() == source
+                        && (source || spec.outputs.is_empty())
+                })
+            })
             .collect::<Vec<_>>()
     };
-    let (sources, sinks) = (with_role(Role::Source), with_role(Role::Sink));
+    let (sources, sinks) = (serve(true), serve(false));
 
     let mut edges = Edges::default();
     for (id, ins) in section {
@@ -315,7 +306,7 @@ fn check_graph(
                 Some((up, _)) if !section.contains_key(up) => {
                     format!("node `{up}` is not in `{NODE}`")
                 }
-                Some((up, _)) if sinks.contains(&format!("`{up}`")) => {
+                Some((up, _)) if sinks.contains(&up) => {
                     format!("node `{up}` is a sink: it has no output")
                 }
                 Some((up, ROWS)) => {
@@ -337,7 +328,10 @@ fn check_graph(
     if sources.len() > 1 {
         errs.push(ValidationError::new(
             NODE,
-            format!("only one source is allowed, found {}", sources.join(", ")),
+            format!(
+                "only one source is allowed, found `{}`",
+                sources.join("`, `")
+            ),
         ));
     }
     // No cascading errors: an unknown block may be the missing one.

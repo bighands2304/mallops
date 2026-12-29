@@ -536,22 +536,19 @@ fn env_names_of(bytes: &[u8]) -> BTreeSet<String> {
 /// any other variable, not even in a block that is not used (ADR-0024 D14): that block could be
 /// used by a later write, when the name is already in the file.
 fn check_text(file: &Path, src: &str, allowed: &BTreeSet<String>) -> ValidateReport {
-    let rep = report(checked(load_str(src, file, &env_lookup(Some(allowed)))));
-    if !rep.valid {
-        return rep;
-    }
-    let added: Vec<_> = env_names_of(src.as_bytes())
-        .difference(allowed)
-        .map(|n| ValidateError {
-            path: String::new(),
-            message: format!("`${{env:{n}}}` is not in the pipeline file: the API cannot add it"),
-        })
-        .collect();
-    if added.is_empty() {
-        rep
-    } else {
-        report(Err(added))
-    }
+    let loaded = checked(load_str(src, file, &env_lookup(Some(allowed))));
+    report(loaded.and_then(|p| {
+        let added: Vec<_> = env_names_of(src.as_bytes())
+            .difference(allowed)
+            .map(|n| ValidateError {
+                path: String::new(),
+                message: format!(
+                    "`${{env:{n}}}` is not in the pipeline file: the API cannot add it"
+                ),
+            })
+            .collect();
+        if added.is_empty() { Ok(p) } else { Err(added) }
+    }))
 }
 
 /// `GET /v1/schema`: the JSON Schema of `mallops.yaml`, with the backends this CLI supports.

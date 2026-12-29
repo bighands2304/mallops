@@ -163,13 +163,13 @@ New blocks and outputs, as declared in their `BlockSpec`:
 | `std/sink.reply`, `.mqtt`, `.external` | `serve` | `data` (`dataset`, format `rows`) | none |
 | `std/external.rows` | `custom` | `data`, or the names in `inputs` (`dataset`, `parquet`) | `data` (`dataset`, `parquet`), `step` (`transform`, `dir`) |
 | `std/validate.tabular` 0.3.0 | | as today | adds `step` (`transform`, `json`) |
-| `std/monitor.profile` 0.2.0 | | `data` **or** `features` (`features`, `parquet`; the target is left out), both optional | adds `step` (`transform`, `json`) |
+| `std/monitor.profile` 0.2.0 | | `data`, required (`dataset`, or `features` with `with.input: features`; `parquet`) | adds `step` (`transform`, `json`) |
 | `std/evaluate.*` 0.2.0 | | as today | adds `predictions` (`dataset`, `parquet`) |
 
 - Format `rows` exists only to describe the ports: no artifact has it, and blocks of stage `serve` stay refused in `build`.
 - `predictions` has the rows of `test`, in the same order, with the columns `prediction` (type of the target for classification, `float64` for regression, `int64` for clustering) and, for binary models that give it, `probability` (`float64`). With a failed gate and `on_fail: skip` it is stored like `metrics`, and the nodes that need it are skipped.
 - `predictions` never has `probabilities` or `scores`: a script after a multiclass model receives them in `inference` but not in `build`, so it must not rely on them.
-- `std/monitor.profile` with both inputs is an error when it runs. With none it is **skipped**, so that a skipped `std/validate.tabular` upstream still skips it, as today.
+- `std/monitor.profile` gains `with.input: dataset | features` (default `dataset`), the kind that `data` accepts, set by `resolve_ports`. With `features` the target is left out. In `inference` it has no effect.
 - In `build` the inputs of `std/external.rows` are datasets: `features.train` and `features.test` do not fit.
 
 ### D4 — Rows
@@ -225,8 +225,8 @@ After a source, and after a node whose output is unknown, a missing column is fo
 - Outputs named `explanation` do not count: it is the name used by `std/explain.*`, and the core needs no block ids to exclude them. A metric with any other name counts, so a gate is never lost by accident.
 - A failed gate (`metadata.gate.passed: false`) or a skipped evaluation gives no package, as with `std/package`.
 - The gate judges each model, not their combination. To judge the combination, evaluate `media.data` with a block of your own.
-- **Skipped nodes.** With `inference`, `runs/latest.json` and `register` ignore the skipped nodes on which `inference.package` does not depend. So a model that is only compared does not stop the pipeline when its gate fails. Side effect: neither does a skip in any other separate branch, such as `std/monitor.drift` with `on_alert: skip`, or in a node that uses the package. Without `inference` any skipped node still leaves both as they were.
-- **`gate.baseline`** with a v2 in production reads the metrics inside that package: the entry with the same `<node>.<output>`, else the only entry, else an error that lists the entries. A v1 is read as today. A block does not know its node today: `Context` gains `node_id()` (additive), and with `baseline` the node id enters the cache key.
+- **Publishing.** With `inference`, `runs/latest.json` and `register` are updated if and only if the node `inference` produced the package and no node failed. Other skipped nodes are ignored, so a model that is only compared does not stop the pipeline when its gate fails. Side effect: neither does any other skip, such as `std/monitor.drift` with `on_alert: skip` or a skipped node that uses the package. Without `inference` any skipped node still leaves both as they were.
+- **`gate.baseline`** with a v2 in production reads the metrics inside that package: the entry with the same `<node>.<output>`, else the only entry, else an error that lists the entries. A v1 is read as today. A block does not know its node today: `Context` gains `node_id()`, an `Option` that the runtime sets with a new `with_node_id()` (`Context::new` does not change), and with `baseline` the node id enters the cache key.
 
 In the example: `eval_a.metrics` and `eval_b.metrics`.
 
@@ -515,7 +515,7 @@ A graph without profiles answers with `"nodes":{}`. Requests that were refused o
 - With `inference`, `serve:` is an error in the file: these options are the only settings. A v2 served by id from a file with `serve:` uses its `host` and `port` and ignores `transport` and `mqtt`.
 - With `inference`, `serve` resolves only `store.path` and does not validate `build`: `mallops.yaml` can be copied to a device that has neither the variables nor the blocks of the training. Files of today behave as today.
 - **Start**: package id → signature → manifest → permissions (D14) → options against the source → listener, with `/ready` at 503 → `Package::load` → variables and secrets → scripts and sinks → source.
-- `SIGHUP` swaps only the graph between source and sinks, which stay open: a second MQTT connection with the same `client_id` would close the first. It is refused, with the old package in service and a log line that says to restart, if source or sinks differ (`use`, literal `with`, hash of their `files`), if the new package asks for `env`, secrets, TLS files or connections that the one in service does not, or between v1 and v2.
+- `SIGHUP` swaps only the graph between source and sinks, which stay open: a second MQTT connection with the same `client_id` would close the first. It is refused, with the old package in service and a log line that says to restart, if source or sinks differ (id, `use`, literal `with`, hash of their `files`), if the new package breaks an option in use (`--max-batch-size` above 1 with more than one model), if the new package asks for `env`, secrets, TLS files or connections that the one in service does not, or between v1 and v2.
 - `mallops graph` draws `inference` as a node of `build` and as its own graph. JSON adds `"inference":{"nodes":[…],"edges":[…]}`.
 - `mallops api --triggers` never watches the node `inference` as a data source.
 
@@ -575,7 +575,7 @@ All errors are reported together, each with its path. **C** = core, during `vali
 | `mallops runs compare` | compares `blocks` | also the two sections |
 | API `/v1` | | only new fields: `build`, `inference`, `warnings`; in the deployment metrics `drift_nodes`, a map `<node>` → `{window, rows, columns}`: `null` for a v1 or while loading, `{}` without monitors. `drift` is `null` for a v2 |
 | Core API | | additive |
-| `runs/latest.json`, `register` | any skipped node leaves them as they were | same without `inference`; D5 with it |
+| `runs/latest.json`, `register` | updated if no node failed or was skipped | same without `inference`; with it, if `inference` produced the package and no node failed (D5) |
 
 ## The example against the rules
 

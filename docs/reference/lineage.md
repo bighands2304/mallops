@@ -114,7 +114,7 @@ Metrics are the numbers in each run's `metrics.json` files.
 With `version: 2` <!-- md:changed 0.3.0 --> the file also has `build` and `inference`, as written.
 
 `env` holds the values of the `${env:…}` variables used in block `with:`. With `version: 2` it has only the variables
-of the blocks in `build`, of `store` and of `lineage`. Secrets are never saved; variables named
+used in the `with:` of the blocks in `build`. Variables of `store` and `lineage` are never in it. Secrets are never saved; variables named
 `MALLOPS_SECRET_*` are left out with a warning.
 
 ## Rust API

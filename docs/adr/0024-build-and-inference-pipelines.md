@@ -1,6 +1,6 @@
 # 0024 — Build and inference pipelines
 
-- Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for [#302](https://github.com/bighands2304/mallops/issues/302): the file keeps `version: 1`)
+- Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for [#302](https://github.com/bighands2304/mallops/issues/302): the file keeps `version: 1`); amended for #284: the ports of a shared `std/external.rows` are in `step.json`, which exists only after `build`, so `mallops run` checks them (D18)
 - Refines: [0004](0004-agnostic-artifacts-and-flavors.md) (package contents), [0007](0007-core-contracts-revision.md) (D5, D7), [0011](0011-model-registry.md) (`register`), [0015](0015-retrain-triggers.md) (`new_data`), [0009](0009-mqtt-blocks-and-serve-transport.md) and [0018](0018-mqtt-serving-transport.md) (MQTT settings and delivery), [0014](0014-http-control-api.md) (additive fields), [0016](0016-drift-trigger-by-push.md) (drift at a node), [0019](0019-shared-serve-command-in-mallops-edge.md) (start order, flags), [0020](0020-package-signing.md) (what a signature allows), [0021](0021-deployment-metrics-in-the-api.md) (drift by node)
 
 ## Context
@@ -563,7 +563,8 @@ All errors are reported together, each with its path. **C** = core, during `vali
 | `inference.<id>` | must also be in `build` | I |
 | `inference.<id>` | shared node with no output, or more than one, of kind `model` or `transform` | C |
 | `inference.<id>.<port>` | the reference is not `<node>.rows`, the node is not in `inference`, or is a sink; cycle | C |
-| `inference.<id>.<port>` | unknown or missing port (D3) | I |
+| `inference.<id>.<port>` | unknown or missing port (D3), except of a `std/external.rows` that is also in `build` | I |
+| `inference.<id>.<port>` | unknown or missing port of a `std/external.rows` that is also in `build`, read from its `step.json` | R |
 | `inference` | no source, more than one source, or no sink | C |
 | `inference` | http and grpc need exactly one `std/sink.reply`; the others allow none | I |
 | `blocks.<id>.with.topic`, `.connection.client_id` | loop between topics; same `client_id` on the same broker | I |

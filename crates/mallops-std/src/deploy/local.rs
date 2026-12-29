@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::addr_of;
 #[cfg(unix)]
 use super::health;
-use super::{Common, Launcher, Probe, Record, Transport, outcome, preflight};
+use super::{Common, Launcher, Probe, Record, Transport, outcome, preflight, refuse_graph};
 use super::{grpc_probe, http_ready, probe_addr};
 use super::{read_record, state_file, wait_ready, write_record};
 
@@ -82,7 +82,9 @@ impl Block for DeployLocal {
             cfg.check()?;
             cfg.transport.get_or_insert(self.launcher.transport);
             let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.local")?;
-            let package = inputs.get("package")?.id().to_string();
+            let package = inputs.get("package")?;
+            refuse_graph(package, "std/deploy.local")?;
+            let package = package.id().to_string();
             outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
         })
     }

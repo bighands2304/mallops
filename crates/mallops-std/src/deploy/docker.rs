@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use super::{
     Common, Launcher, Probe, Record, Transport, bracket, grpc_probe, health, http_ready, outcome,
-    preflight, probe_addr, read_record, state_file, wait_ready, write_record,
+    preflight, probe_addr, read_record, refuse_graph, state_file, wait_ready, write_record,
 };
 
 const LABEL: &str = "mallops.deploy";
@@ -86,7 +86,9 @@ impl Block for DeployDocker {
             self.validate_config(ctx.config())?;
             cfg.transport.get_or_insert(self.launcher.transport);
             let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.docker")?;
-            let package = inputs.get("package")?.id().to_string();
+            let package = inputs.get("package")?;
+            refuse_graph(package, "std/deploy.docker")?;
+            let package = package.id().to_string();
             outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
         })
     }

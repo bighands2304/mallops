@@ -620,3 +620,29 @@ fn sign_and_require_signature() {
     std::fs::write(&dir, "tampered").unwrap();
     refused("a.pub.pem", "corrupted");
 }
+
+/// Until `sign` can show what a `mallops-graph` package runs, it signs none (issue #284).
+#[cfg(unix)]
+#[test]
+fn sign_refuses_a_graph_package() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        &format!(
+            "version: 1\nname: graph\nblocks:\n  package:\n    use: std/external\n    with:\n      \
+             command: [sh, -c, '{}']\n      inputs: {{}}\n      outputs: {{ package: package }}\n\
+             serve: {{ package: package.package }}\n",
+            common::GRAPH_PACKAGE
+        ),
+    );
+    let run = run_cli(wd.path(), &["run"]);
+    assert_eq!(run.status.code(), Some(0), "{}", stderr(&run));
+    let out = sign(&wd, Some(KEY_A), &[]);
+    assert_eq!(out.status.code(), Some(1));
+    assert!(
+        stderr(&out).contains("signing it is not supported yet"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(!wd.path().join(".mallops/meta/signatures").exists());
+}

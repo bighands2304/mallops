@@ -163,6 +163,7 @@ pub(crate) fn resolve_for_block(
     registry: &PredictorRegistry,
     artifact: &Artifact,
 ) -> Result<Arc<dyn Predictor>, Error> {
+    crate::refuse_graph(artifact)?;
     let flavor = artifact.manifest().flavor.as_deref().ok_or_else(|| {
         Error::Runtime(format!(
             "{} artifact has no `flavor`",
@@ -333,8 +334,7 @@ pub(crate) fn assert_predicts_off_the_runtime(
     feature = "predict-external",
     feature = "predict-onnx",
     feature = "evaluate",
-    feature = "predict-batch",
-    all(feature = "serve-http", feature = "preprocess-tabular")
+    feature = "package"
 ))]
 pub(crate) fn feature_names(
     io_schema: Option<&serde_json::Value>,

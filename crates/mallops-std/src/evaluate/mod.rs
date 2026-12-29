@@ -11,12 +11,14 @@
 //! cancellation is checked before and after it, not during it (a slow predictor is bounded by its
 //! own request timeout).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use mallops_core::{
     ArtifactId, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context,
-    Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage, models,
+    Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, RelPath, Stage,
+    models,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -167,7 +169,7 @@ async fn production(ctx: &Context, name: &str) -> Result<Option<(u64, ArtifactId
         .map(|v| (v.number, v.package)))
 }
 
-/// `metric` of the production version of `name`, read from the `metrics` parent of its package.
+/// `metric` of the production version of `name`, read from the metrics of its package.
 async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Option<Prod>, Error> {
     let Some((number, package)) = production(ctx, name).await? else {
         return Ok(None);
@@ -179,18 +181,26 @@ async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Optio
     };
     let store = ctx.store();
     let pkg = store.get(&package).await?.ok_or_else(missing)?;
-    let mut id = None;
-    for parent in &pkg.manifest().parents {
-        // First parent that is a metrics artifact.
-        if let Some(a) = store.get(parent).await?
-            && a.manifest().kind == ArtifactKind::Metrics
-        {
-            id = Some(a.id());
-            break;
+    let dir = if pkg.manifest().flavor.as_deref() == Some(crate::GRAPH_FLAVOR) {
+        graph_metrics(ctx, &package).await.map_err(|e| {
+            Error::Runtime(format!(
+                "production version {number} of `{name}`: {e}; run once without `baseline`"
+            ))
+        })?
+    } else {
+        let mut id = None;
+        for parent in &pkg.manifest().parents {
+            // First parent that is a metrics artifact.
+            if let Some(a) = store.get(parent).await?
+                && a.manifest().kind == ArtifactKind::Metrics
+            {
+                id = Some(a.id());
+                break;
+            }
         }
-    }
-    let id = id.ok_or_else(missing)?;
-    let dir = store.fetch(&id, &ctx.workdir().join("baseline")).await?;
+        let id = id.ok_or_else(missing)?;
+        store.fetch(&id, &ctx.workdir().join("baseline")).await?
+    };
     let file = dir.join(METRICS_FILE);
     let bytes = std::fs::read(&file).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => missing(),
@@ -203,6 +213,34 @@ async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Optio
         .and_then(Value::as_f64)
         .ok_or_else(missing)?;
     Ok(Some((number, value)))
+}
+
+/// Directory of the metrics of this node inside a package of the section `inference`: the entry
+/// `<this node>.metrics` of `package.json`, else the only one (ADR-0024 D5).
+///
+/// Not from the `parents`: `mallops gc` may have deleted some of them.
+async fn graph_metrics(ctx: &Context, package: &ArtifactId) -> Result<PathBuf, Error> {
+    let key = format!("{}.{METRICS}", ctx.node_id().unwrap_or_default());
+    let dest = ctx.workdir().join("baseline");
+    let dir = ctx.store().fetch(package, &dest).await?;
+    let bad = |e: String| Error::Runtime(format!("package.json: {e}"));
+    let bytes = std::fs::read(dir.join("package.json")).map_err(|e| bad(e.to_string()))?;
+    let doc: Value = serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
+    let entries = doc.get(METRICS).and_then(Value::as_object);
+    let entries = entries.ok_or_else(|| bad("no `metrics`".into()))?;
+    let entry = entries
+        .get(&key)
+        .or_else(|| entries.values().next().filter(|_| entries.len() == 1))
+        .ok_or_else(|| {
+            let names: Vec<_> = entries.keys().map(String::as_str).collect();
+            Error::Runtime(format!(
+                "no metrics entry `{key}` in the package (entries: {})",
+                names.join(", ")
+            ))
+        })?;
+    let path = entry.get("path").and_then(Value::as_str);
+    let path = RelPath::parse(path.unwrap_or_default())?;
+    Ok(dir.join(path.as_path()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -564,9 +602,11 @@ impl Block for Evaluate {
             let Some(name) = cfg.gate.and_then(|g| g.baseline) else {
                 return Ok(CachePolicy::default());
             };
+            // The node picks the metrics entry inside the production package.
+            let node = ctx.node_id().unwrap_or_default();
             let key = match production(ctx, &name).await? {
-                Some((n, pkg)) => format!("baseline\0{name}\0{n}\0{pkg}"),
-                None => format!("baseline\0{name}\0none"),
+                Some((n, pkg)) => format!("baseline\0{name}\0{n}\0{pkg}\0{node}"),
+                None => format!("baseline\0{name}\0none\0{node}"),
             };
             Ok(CachePolicy::Deterministic {
                 extra_hash: Some(Digest::hash(key.as_bytes())),
@@ -685,7 +725,7 @@ impl Block for Evaluate {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use arrow_array::{
         ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchIterator,
@@ -1582,6 +1622,68 @@ mod tests {
         assert_eq!(s.nodes["eval"].status, Status::Skipped, "{:?}", s.nodes);
         let r = s.nodes["eval"].reason.clone().unwrap();
         assert!(r.contains("production version 1 of `m`"), "{r}");
+    }
+
+    #[tokio::test]
+    async fn baseline_gate_picks_the_metrics_of_its_node() {
+        /// Production package of 0.3 with these metrics. It has no parents, as after `mallops gc`.
+        async fn promote(store: &Arc<MemoryStore>, metrics: &[(&str, f64)]) {
+            let mut files = BTreeMap::new();
+            let mut add = |path: String, doc: Value| {
+                files.insert(RelPath::parse(&path).unwrap(), doc.to_string().into_bytes());
+            };
+            let mut entries = json!({});
+            for (i, (name, f1)) in metrics.iter().enumerate() {
+                entries[name] = json!({ "path": format!("metrics/00{i}") });
+                add(format!("metrics/00{i}/{METRICS_FILE}"), json!({ "f1": f1 }));
+            }
+            add("package.json".into(), json!({ "metrics": entries }));
+            let files = files.iter().map(|(k, v)| (k.clone(), v.as_slice()));
+            let m = Manifest::new(ArtifactKind::Package, "dir").with_flavor(crate::GRAPH_FLAVOR);
+            let pid = store.put(m, PayloadSource::Files(files.collect())).await;
+            let n = models::register(store.as_ref(), "m", &pid.unwrap(), None)
+                .await
+                .unwrap();
+            models::promote(store.as_ref(), "m", n, models::ModelStage::Production)
+                .await
+                .unwrap();
+        }
+
+        // candidate f1 0.8 < 0.9 of `eval.metrics`
+        let store = Arc::new(MemoryStore::new());
+        promote(&store, &[("a.metrics", 0.1), ("eval.metrics", 0.9)]).await;
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Skipped, "{:?}", s.nodes);
+        let r = s.nodes["eval"].reason.clone().unwrap();
+        assert!(r.contains("(0.9,"), "{r}");
+
+        // the only entry, whatever its name
+        promote(&store, &[("a.metrics", 0.95)]).await;
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        let r = s.nodes["eval"].reason.clone().unwrap();
+        assert!(r.contains("(0.95,"), "{r}");
+
+        promote(&store, &[("a.metrics", 0.1), ("b.metrics", 0.2)]).await;
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        assert_eq!(s.nodes["eval"].status, Status::Failed);
+        let e = format!("{:?}", s.nodes["eval"].error);
+        assert!(
+            e.contains(
+                "no metrics entry `eval.metrics` in the package (entries: a.metrics, b.metrics)"
+            ),
+            "{e}"
+        );
+
+        // the node is part of the cache key
+        let b = Evaluate::classification(registry(false));
+        let mut keys = Vec::new();
+        for node in ["eval_a", "eval_b"] {
+            let wd = tempfile::tempdir().unwrap();
+            let cfg = json!({ "gate": baseline(json!({})) });
+            let (c, _x) = ctx(&store, wd.path().to_path_buf(), cfg);
+            keys.push(b.cache_policy(&c.with_node_id(node)).await.unwrap());
+        }
+        assert_ne!(keys[0], keys[1]);
     }
 
     #[tokio::test]

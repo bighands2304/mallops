@@ -11,6 +11,8 @@ mod evaluate;
 mod explain;
 #[cfg(feature = "external")]
 mod external;
+#[cfg(feature = "package")]
+mod inference;
 #[cfg(feature = "_ingest")]
 // Without an ingest block only the shared Arrow/Parquet helpers are used (by preprocess / join / train.smartcore / evaluate / validate / predict.batch).
 #[cfg_attr(
@@ -79,6 +81,8 @@ mod train;
 #[cfg(feature = "validate")]
 mod validate;
 
+#[cfg(feature = "package")]
+pub use inference::InferencePackage;
 #[cfg(feature = "lineage-sqlite")]
 pub use lineage::{SqliteSink, read_events};
 #[cfg(feature = "lineage-mlflow")]
@@ -93,6 +97,22 @@ pub use preprocess::transform::{FittedTransform, TRANSFORM_FILE};
 pub use store::ObjectArtifactStore;
 
 use mallops_core::{BlockRegistry, Error};
+
+/// Flavor of a package made from the section `inference` of the pipeline file.
+pub const GRAPH_FLAVOR: &str = "mallops-graph";
+
+/// Refuses a package with [`GRAPH_FLAVOR`], for the readers of the packages of 0.2.
+#[cfg(any(feature = "package", feature = "evaluate"))]
+pub(crate) fn refuse_graph(artifact: &mallops_core::Artifact) -> Result<(), Error> {
+    if artifact.manifest().flavor.as_deref() == Some(GRAPH_FLAVOR) {
+        return Err(Error::Config(format!(
+            "package {} holds the graph of the section `inference`, which this command cannot \
+             run yet",
+            artifact.id()
+        )));
+    }
+    Ok(())
+}
 
 /// Payload file of an input profile artifact (`std/monitor.profile`).
 #[cfg(any(
@@ -242,6 +262,7 @@ pub(crate) async fn enqueue_and_drain<M>(
     feature = "_ingest", // ingest-*, preprocess-tabular, join, validate, monitor-*, evaluate, predict-*, train-smartcore
     feature = "_mqtt",
     feature = "external",
+    feature = "package",
     feature = "deploy-local",
     feature = "deploy-docker"
 ))]
@@ -369,7 +390,12 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
         Arc::clone(&predictors),
     )))?;
     #[cfg(feature = "package")]
-    registry.register(Arc::new(package::PackageBlock::new()))?;
+    {
+        registry.register(Arc::new(package::PackageBlock::new()))?;
+        registry.register(Arc::new(inference::Inference::new()))?;
+        registry.register(Arc::new(inference::ServeBlock::source_http()))?;
+        registry.register(Arc::new(inference::ServeBlock::sink_reply()))?;
+    }
     #[cfg(feature = "validate")]
     registry.register(Arc::new(validate::ValidateTabular::new()))?;
     #[cfg(feature = "monitor-drift")]
@@ -531,6 +557,10 @@ mod tests {
             cfg!(feature = "explain")
         );
         assert_eq!(registry.contains(&package), cfg!(feature = "package"));
+        for id in ["std/inference", "std/source.http", "std/sink.reply"] {
+            let id: BlockRef = id.parse().unwrap();
+            assert_eq!(registry.contains(&id), cfg!(feature = "package"), "{id}");
+        }
         assert_eq!(registry.contains(&validate), cfg!(feature = "validate"));
         assert_eq!(registry.contains(&drift), cfg!(feature = "monitor-drift"));
         assert_eq!(

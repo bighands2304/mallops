@@ -62,6 +62,12 @@ fn is_remote_content(node: &ValidatedNode) -> bool {
         && node.config.with.get("cache_by").and_then(|v| v.as_str()) != Some("etag")
 }
 
+/// Whether the probe observes a node: one without inputs, except the automatic node of the
+/// section `inference` (in the form of 0.2 a block may have that id).
+fn is_source(inference: bool, id: &str, no_inputs: bool) -> bool {
+    no_inputs && !(inference && id == "inference")
+}
+
 /// Fixed workdir per pipeline under the system temp dir, so a killed probe leaves at most one
 /// directory cleaned up at the start of the next probe.
 fn probe_workdir(canonical_file: &Path) -> PathBuf {
@@ -100,7 +106,12 @@ pub(crate) fn probe_sources(file: &Path) -> anyhow::Result<()> {
     let workdir = TempDir(root);
 
     let mut sources = BTreeMap::new();
-    for node in pipeline.nodes().iter().filter(|n| n.config.r#in.is_empty()) {
+    let inference = cfg.inference.is_some();
+    for node in pipeline
+        .nodes()
+        .iter()
+        .filter(|n| is_source(inference, &n.id, n.config.r#in.is_empty()))
+    {
         let key = node_key(node);
         let (fingerprint, error) = if node.config.cache == Some(false) {
             (None, Some("cache disabled".to_string()))
@@ -120,7 +131,8 @@ pub(crate) fn probe_sources(file: &Path) -> anyhow::Result<()> {
                 node.config.with.clone(),
                 CancelSource::new().token(),
                 Arc::new(EnvSecretProvider),
-            );
+            )
+            .with_node_id(&node.id);
             match rt.block_on(node.block.cache_policy(&ctx)) {
                 Ok(CachePolicy::Deterministic {
                     extra_hash: Some(h),
@@ -143,4 +155,17 @@ pub(crate) fn probe_sources(file: &Path) -> anyhow::Result<()> {
     }
     println!("{}", serde_json::to_string(&Reading { sources })?);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_automatic_node_is_not_a_source() {
+        assert!(!is_source(true, "inference", true));
+        assert!(is_source(false, "inference", true));
+        assert!(is_source(true, "raw", true));
+        assert!(!is_source(true, "raw", false));
+    }
 }

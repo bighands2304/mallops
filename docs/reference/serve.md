@@ -42,11 +42,14 @@ The store must be persistent: `memory` is refused. Logs go to stderr at `INFO` (
 
 **Package sources:**
 
-- **No argument**: the `serve.package` output of the last fully successful run of this pipeline.
+- **No argument**: the package of the last [successful run](cli.md#mallops-run) of this pipeline (`serve.package`).
   Fails with `no successful run: run mallops run first` if there is none.
 - **`model:<name>@<version|stage>`** <!-- md:since 0.2.0 -->: a version number (`model:churn@2`) or a stage
   (`staging`, `production`, `archived`) from the [model registry](models.md). Needs no `serve:` section.
 - **`PACKAGE_ID`**: that exact artifact.
+
+<!-- md:since 0.3.0 --> A [package of the `inference` section](package.md#package-of-the-inference-section) cannot be served
+yet: it fails to load with ``holds the graph of the section `inference` ``.
 
 ## HTTP API
 

@@ -146,6 +146,7 @@ pub struct Context {
     config: serde_json::Value,
     cancel: CancelToken,
     secrets: Arc<dyn SecretProvider>,
+    node_id: Option<String>,
 }
 
 impl Context {
@@ -166,7 +167,20 @@ impl Context {
             config,
             cancel,
             secrets,
+            node_id: None,
         }
+    }
+
+    /// Sets the id of the pipeline node the block runs as.
+    #[must_use]
+    pub fn with_node_id(mut self, node_id: impl Into<String>) -> Self {
+        self.node_id = Some(node_id.into());
+        self
+    }
+
+    /// Returns the id of the pipeline node, if the caller set it (the runtime does).
+    pub fn node_id(&self) -> Option<&str> {
+        self.node_id.as_deref()
     }
 
     /// Returns the identifier of the current pipeline run.
@@ -225,6 +239,7 @@ impl fmt::Debug for Context {
             .field("config", &self.config)
             .field("cancel", &self.cancel)
             .field("secrets", &"<SecretProvider>")
+            .field("node_id", &self.node_id)
             .finish()
     }
 }
@@ -378,6 +393,8 @@ mod tests {
         assert_eq!(ctx.config(), &config);
         assert!(!ctx.cancel().is_cancelled());
         assert!(Arc::ptr_eq(ctx.store(), &store));
+        assert_eq!(ctx.node_id(), None);
+        assert_eq!(ctx.clone().with_node_id("eval").node_id(), Some("eval"));
 
         let secret = ctx.secret("TOKEN").expect("secret should resolve");
         assert_eq!(secret.expose(), "top-secret");

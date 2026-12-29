@@ -111,8 +111,13 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
   error: another run of pipeline `churn` is active (lock ./.mallops/run-4f9c2a1b7d3e8a05.lock)
   ```
 
-- **Last successful run.** Only a run where every block succeeded (none skipped) becomes the run that `mallops serve`
-  uses. Otherwise the CLI prints `latest.json not updated: <N> skipped` and the previous package stays in place.
+- **Last successful run.** A successful run is recorded in `runs/latest.json`, which `serve`, `sign` and `models register`
+  read. A run with a failed block never is. For the rest:
+
+    | Pipeline | Recorded when | Otherwise the CLI prints `latest.json not updated:` |
+    |---|---|---|
+    | with `inference` <!-- md:since 0.3.0 --> | the node `inference` made the package (other skipped blocks do not matter) | ``the node `inference` was skipped and made no package`` |
+    | without | no block was skipped | `<N> skipped` |
 - **Registration** <!-- md:since 0.2.0 -->: with [`register:`](../guides/pipeline-yaml.md#register), the same condition
   adds the package to the model registry (`churn: registered version 3`).
 - **Run record** <!-- md:since 0.2.0 -->: every run saves its configuration in the store (`runs/<run-id>/config.json`),
@@ -136,6 +141,9 @@ mallops sign model:churn@production --key-secret SIGNING_KEY
 |---|---|
 | `PACKAGE` | what to sign, chosen as for [`mallops serve`](serve.md): nothing, `model:<name>@<version\|stage>` or an id |
 | `--key-secret NAME` | the ed25519 private key (PEM, PKCS#8) is read from `MALLOPS_SECRET_NAME` |
+
+A package of the [`inference` section](package.md#package-of-the-inference-section) cannot be signed yet
+<!-- md:since 0.3.0 -->.
 
 Checks that the package is intact, prints the reference, id, flavor and key id, and saves the signature in the store. How to
 create keys and require signatures: [Signing](package.md#signing).
@@ -319,6 +327,8 @@ std/package                  0.1.0    package     model:model,preprocess?:transf
 std/predict.batch            0.1.0    deploy      package:package,data:dataset                        predictions:dataset
 std/predict.forecast         0.1.0    deploy      package:package,history:dataset                     forecast:dataset
 std/preprocess.tabular       0.2.0    preprocess  data:dataset                                        train:features,test:features,transform:transform
+std/sink.reply               0.1.0    serve       data:dataset                                        -
+std/source.http              0.1.0    serve       -                                                   rows:dataset
 std/train.smartcore          0.2.0    train       train:features                                      model:model
 std/validate.tabular         0.2.0    preprocess  data:dataset                                        data:dataset,report:metrics
 ```

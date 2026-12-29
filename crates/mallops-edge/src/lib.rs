@@ -40,7 +40,7 @@ pub fn latest_package(
     }
     let (block, port) = reference
         .split_once('.')
-        .with_context(|| format!("invalid serve.package `{reference}`"))?;
+        .with_context(|| format!("invalid package reference `{reference}`"))?;
     let id = doc["outputs"][block][port]
         .as_str()
         .with_context(|| format!("runs/latest.json has no output `{reference}`"))?;
@@ -122,8 +122,8 @@ pub fn print_error(err: &anyhow::Error) {
 #[derive(clap::Args, Debug)]
 pub struct Args {
     /// Package artifact id, or `model:<name>@<version|stage>` for a registry model (stage:
-    /// staging, production, archived; SIGHUP re-resolves it). Default: the `serve.package`
-    /// output of the latest successful run.
+    /// staging, production, archived; SIGHUP re-resolves it). Default: the pipeline's package in
+    /// the latest successful run (`inference.package`, or `serve.package` in the form of 0.2).
     package_id: Option<String>,
     /// Bind host (default: `serve.host`, then 127.0.0.1); with `--transport mqtt`, applies to
     /// `--metrics-port`.
@@ -222,7 +222,7 @@ enum Mode {
 }
 
 /// The package source named by `package` (an id or `model:<name>@<selector>`), defaulting to
-/// `serve.package` of the latest run.
+/// the pipeline's package in the latest run.
 fn source_of(package: Option<&str>, cfg: &PipelineConfig) -> anyhow::Result<Source> {
     Ok(match package {
         Some(s) => match s.strip_prefix("model:") {
@@ -241,12 +241,14 @@ fn source_of(package: Option<&str>, cfg: &PipelineConfig) -> anyhow::Result<Sour
             ),
         },
         None => {
-            let serve = cfg.serve.as_ref().context(
-                "no `serve:` section in the pipeline file (add one or pass a PACKAGE_ID)",
-            )?;
+            let reference = cfg.package_ref().context(if cfg.has_sections() {
+                "no `inference` section in the pipeline file (add one or pass a PACKAGE_ID)"
+            } else {
+                "no `serve:` section in the pipeline file (add one or pass a PACKAGE_ID)"
+            })?;
             Source::Latest {
                 pipeline: cfg.name.clone(),
-                reference: serve.package.clone(),
+                reference: reference.to_owned(),
             }
         }
     })
@@ -561,6 +563,25 @@ mod tests {
             "outputs": { "package": { "package": ID_A } },
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn source_of_uses_the_package_of_the_sections() {
+        let parse = |tail: &str| {
+            let yaml = format!("version: 1\nname: p\nblocks: {{}}\n{tail}");
+            PipelineConfig::from_yaml_str(&yaml, "t", &|_| None).unwrap()
+        };
+        assert_eq!(
+            source_of(None, &parse("inference: {}\n")).unwrap(),
+            Source::Latest {
+                pipeline: "p".into(),
+                reference: "inference.package".into()
+            }
+        );
+        let e = source_of(None, &parse("build: {}\n")).unwrap_err();
+        assert!(e.to_string().contains("no `inference` section"), "{e}");
+        let e = source_of(None, &parse("")).unwrap_err();
+        assert!(e.to_string().contains("no `serve:` section"), "{e}");
     }
 
     #[test]

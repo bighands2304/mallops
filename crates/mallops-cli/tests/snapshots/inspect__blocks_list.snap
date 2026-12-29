@@ -22,6 +22,8 @@ std/package                  0.1.0    package       model:model,preprocess?:tran
 std/predict.batch            0.1.0    deploy        package:package,data:dataset                                      predictions:dataset
 std/predict.forecast         0.1.0    deploy        package:package,history:dataset                                   forecast:dataset
 std/preprocess.tabular       0.2.0    preprocess    data:dataset                                                      train:features,test:features,transform:transform
+std/sink.reply               0.1.0    serve         data:dataset                                                      -
+std/source.http              0.1.0    serve         -                                                                 rows:dataset
 std/storage.mqtt             0.1.0    data_storage  dataset?:dataset,features?:features,metrics?:metrics              metrics:metrics
 std/train.smartcore          0.2.0    train         train:features                                                    model:model
 std/validate.tabular         0.2.0    preprocess    data:dataset                                                      data:dataset,report:metrics

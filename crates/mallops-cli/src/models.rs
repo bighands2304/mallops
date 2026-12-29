@@ -22,7 +22,8 @@ pub(crate) enum Cmd {
     /// Register a package as the next version of NAME.
     Register {
         name: String,
-        /// Package artifact id (default: the `serve.package` output of the latest successful run).
+        /// Package artifact id (default: the pipeline's package in the latest successful run:
+        /// `inference.package`, or `serve.package` in the form of 0.2).
         #[arg(long)]
         package: Option<String>,
         /// Run that produced the package (default: the latest run, if the package is among its
@@ -119,7 +120,7 @@ impl std::fmt::Display for Unresolved {
 impl std::error::Error for Unresolved {}
 
 /// Registers `name`'s next version, shared by `models register` and `POST /v1/models/{name}/versions`:
-/// without `package` the `serve.package` output of the latest run, without `run` the latest run
+/// without `package` the pipeline's package in the latest run, without `run` the latest run
 /// if the package is among its outputs. Returns `(version, package, run)`.
 pub(crate) async fn register(
     store: &dyn ArtifactStore,
@@ -142,10 +143,13 @@ pub(crate) async fn register(
     let package = match package {
         Some(p) => p,
         None => cfg
-            .serve
-            .as_ref()
-            .context("no `serve:` section in the pipeline file (add one or pass --package)")
-            .and_then(|s| latest_package(&cfg.name, &s.package, latest.as_ref()))
+            .package_ref()
+            .context(if cfg.has_sections() {
+                "no `inference` section in the pipeline file (add one or pass --package)"
+            } else {
+                "no `serve:` section in the pipeline file (add one or pass --package)"
+            })
+            .and_then(|r| latest_package(&cfg.name, r, latest.as_ref()))
             .map_err(|e| Unresolved(format!("{e:#}")))?,
     };
     let run = run.or_else(|| latest.as_ref().and_then(|doc| latest_run(doc, &package)));

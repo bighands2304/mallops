@@ -30,7 +30,8 @@ join = ["_ingest", "_read_parquet", "dep:arrow-select"]
 external = ["dep:nix", "dep:tracing", "tokio/io-util", "tokio/process", "tokio/time"]
 train-smartcore = ["_ingest", "_read_parquet", "dep:arrow-select", "dep:smartcore"]
 predictor = []
-package = []
+# `std/package`, and the package of the section `inference` (ADR-0024).
+package = ["predictor"]
 evaluate = ["predictor", "_ingest", "_read_parquet", "dep:arrow-select"]
 # Permutation feature importance (`std/explain.permutation`, `std/explain.package`); reuses the
 # evaluate and package plumbing.

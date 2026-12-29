@@ -13,6 +13,7 @@ use crate::config::{BlockConfig, PipelineConfig};
 use crate::{Block, ResolvedPorts, ValidationError};
 
 mod sections;
+pub(crate) use sections::BLOCK as INFERENCE_BLOCK;
 mod validate;
 
 /// One validated DAG node.

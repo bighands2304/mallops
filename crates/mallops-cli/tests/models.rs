@@ -157,6 +157,39 @@ fn models_errors() {
 }
 
 #[test]
+fn register_names_the_inference_section_in_the_new_form() {
+    let wd = WorkDir::new();
+    wd.write(
+        "mallops.yaml",
+        "version: 1\nname: p\nblocks: {}\nbuild: {}\n",
+    );
+    std::fs::create_dir(wd.path().join(".mallops")).unwrap();
+    let out = run_cli(wd.path(), &["models", "register", "churn"]);
+    assert!(
+        stderr(&out).contains("no `inference` section"),
+        "{}",
+        stderr(&out)
+    );
+
+    // With the section the default is `inference.package` of the latest run.
+    wd.write(
+        "mallops.yaml",
+        "version: 1\nname: p\nblocks: {}\ninference: {}\n",
+    );
+    std::fs::create_dir_all(wd.path().join(".mallops/meta/runs")).unwrap();
+    wd.write(
+        ".mallops/meta/runs/latest.json",
+        r#"{"v":1,"pipeline":"p","run":"r","outputs":{}}"#,
+    );
+    let out = run_cli(wd.path(), &["models", "register", "churn"]);
+    assert!(
+        stderr(&out).contains("no output `inference.package`"),
+        "{}",
+        stderr(&out)
+    );
+}
+
+#[test]
 fn run_registers_package_once_per_distinct_package() {
     let wd = WorkDir::new();
     wd.write(

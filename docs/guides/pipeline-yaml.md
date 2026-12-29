@@ -34,7 +34,7 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 | `build` <!-- md:since 0.3.0 --> | | | [connections of the run](#build-and-inference) |
 | `inference` <!-- md:since 0.3.0 --> | | | [what happens to each request](#inference) |
 | `serve` | | | [what `mallops serve` exposes](#serve) |
-| `register` <!-- md:since 0.2.0 --> | | | [register the served package in the model registry](#register) |
+| `register` <!-- md:since 0.2.0 --> | | | [register the package in the model registry](#register) |
 | `triggers` <!-- md:since 0.3.0 --> | | | [run the pipeline on a schedule, an alert, or new data](#triggers) |
 
 ## Build and inference
@@ -70,18 +70,30 @@ ok: churn (2 blocks)
 | `serve:` | allowed | not allowed |
 | `register:` | needs `serve:` | needs `inference` |
 
-The form of 0.2 still works. To serve or register a model, keep using it for now.
+The form of 0.2 still works. To serve a model, keep using it for now.
 
 ### `inference`
 
 `inference` describes what happens to each request, with the blocks of the same file:
 `<block>: { <port>: <block>.rows }`. It needs one source, at least one sink and no cycles.
 A block in `build` and in `inference` must have exactly one output of kind `model` or `transform`.
-`mallops run` will add a node named `inference` that packs the section, so that name is reserved.
+`mallops run` adds a node named `inference` that packs the section, so that name is reserved.
 
-!!! warning "Not runnable yet"
-    A file with `inference:` cannot be run: `mallops validate` and `mallops run` refuse it, with
-    ``inference: this build does not have `std/inference` `` among the errors.
+```yaml
+blocks:
+  # ... raw, features, model and eval as above
+  api: { use: std/source.http }
+  reply: { use: std/sink.reply }
+inference:
+  api: {}                        # the source has no inputs
+  features: { data: api.rows }
+  model: { data: features.rows }
+  reply: { data: model.rows }
+```
+
+!!! warning "Packaged, not yet served"
+    `mallops run` creates the [package](../reference/package.md#package-of-the-inference-section) as the output
+    `inference.package`, but `serve`, `deploy` and batch predictions cannot run it yet.
 
 ### Warnings
 
@@ -182,8 +194,13 @@ register:
   model: churn
 ```
 
-After a fully successful run (no failed or skipped node), `mallops run` adds `serve.package` as a new version of the
-model `churn` in the [model registry](../reference/models.md). Needs `serve:` and a persistent store.
+After a successful run, `mallops run` adds the package as a new version of the model `churn` in the
+[model registry](../reference/models.md). Needs a persistent store.
+
+| Form | Package | A successful run has |
+|---|---|---|
+| with `inference` <!-- md:since 0.3.0 --> | `inference.package` | no failed node, and `inference` made the package |
+| form of 0.2 (needs `serve:`) | `serve.package` | no failed or skipped node |
 
 - If the same package is already a version of the model, nothing is added.
 - New versions have no stage: promote them with `mallops models promote churn <version> production`.

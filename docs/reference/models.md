@@ -17,7 +17,7 @@ mallops models promote churn 1 production     # rollback
 
 | Command | What it does |
 |---|---|
-| `register <name> [--package ID] [--run RUN]` | adds the next version; by default the `serve.package` of the last successful run. New versions have no stage |
+| `register <name> [--package ID] [--run RUN]` | adds the next version; by default the package of the last [successful run](cli.md#mallops-run): `inference.package` <!-- md:since 0.3.0 -->, or `serve.package` without that section. New versions have no stage |
 | `list [--json]` <!-- md:since 0.3.0 --> | model names; `--json` prints `{"models": [...]}` |
 | `show <name> [--json]` <!-- md:since 0.3.0 --> | versions, stages, history, and what each version was built from; `--json` prints the same data |
 | `promote <name> <version> <stage>` | moves a version to `staging`, `production` or `archived` |

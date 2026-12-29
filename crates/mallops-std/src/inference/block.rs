@@ -15,9 +15,10 @@ use serde_json::Value;
 use super::columns::io_schema;
 use super::package::{Descriptor, PackedNode, SCHEMA_VERSION, SUMMARY, metrics_dir, node_dir};
 use super::{
-    Carried, DATA, EXTERNAL_ROWS, FILES, FLAVOR, Node, Nodes, RowsConfig, SINK_REPLY, SOURCE_HTTP,
-    Steps, check_graph, check_nodes, file_errors, regular_file, script_path, summary,
+    Carried, DATA, EXTERNAL_ROWS, FILES, Node, Nodes, RowsConfig, SINK_REPLY, SOURCE_HTTP, Steps,
+    check_graph, check_nodes, file_errors, regular_file, script_path, summary,
 };
+use crate::GRAPH_FLAVOR;
 use crate::package::{DESCRIPTOR, Entry, check_config, gate_failed, without_config};
 
 const PACKAGE: &str = "package";
@@ -30,7 +31,7 @@ struct Config {
 }
 
 /// The nodes of `with`, checked; the paths of the errors start from `with`.
-fn parse(with: &Value) -> Result<Nodes, Vec<ValidationError>> {
+pub(super) fn parse(with: &Value) -> Result<Nodes, Vec<ValidationError>> {
     let nodes = Config::deserialize(with)
         .map_err(|e| vec![ValidationError::new("", e.to_string())])?
         .nodes;
@@ -91,11 +92,7 @@ async fn copy(ctx: &Context, artifact: &Artifact, root: &Path, path: &str) -> Re
     if ctx.cancel().is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let dest = root.join(path);
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).map_err(io_err(parent))?;
-    }
-    ctx.store().fetch(&artifact.id(), &dest).await?;
+    ctx.store().fetch(&artifact.id(), &root.join(path)).await?;
     Ok(())
 }
 
@@ -170,11 +167,11 @@ impl Inference {
 
         let json = |e: serde_json::Error| Error::Runtime(format!("{DESCRIPTOR}: {e}"));
         let manifest = Manifest::new(ArtifactKind::Package, "dir")
-            .with_flavor(FLAVOR)
+            .with_flavor(GRAPH_FLAVOR)
             .with_io_schema(serde_json::to_value(&io_schema).map_err(json)?)
             .with_metadata_entry(SUMMARY, summary(&nodes, &steps));
         let descriptor = Descriptor {
-            flavor: FLAVOR.to_owned(),
+            flavor: GRAPH_FLAVOR.to_owned(),
             io_schema,
             metrics,
             nodes: packed,

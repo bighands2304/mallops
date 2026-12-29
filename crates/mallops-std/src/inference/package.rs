@@ -10,9 +10,10 @@ use serde_json::Value;
 
 use super::columns::{self, IoSchema};
 use super::{
-    Carried, EXTERNAL_ROWS, FILES, FLAVOR, Node, Nodes, RowsConfig, Steps, check_graph,
-    check_nodes, file_errors, present, regular_file, script_path, summary,
+    Carried, EXTERNAL_ROWS, FILES, Node, Nodes, RowsConfig, Steps, check_graph, check_nodes,
+    file_errors, present, regular_file, script_path, summary,
 };
+use crate::GRAPH_FLAVOR;
 use crate::package::{self, DESCRIPTOR, Entry, bad};
 
 pub(super) const SCHEMA_VERSION: u32 = 2;
@@ -121,8 +122,8 @@ impl InferencePackage {
         }
         let d: Descriptor = serde_json::from_slice(&bytes).map_err(malformed)?;
         let io_schema = serde_json::to_value(&d.io_schema).map_err(malformed)?;
-        if d.flavor != FLAVOR
-            || manifest.flavor.as_deref() != Some(FLAVOR)
+        if d.flavor != GRAPH_FLAVOR
+            || manifest.flavor.as_deref() != Some(GRAPH_FLAVOR)
             || manifest.io_schema.as_ref() != Some(&io_schema)
         {
             return Err(bad("descriptor flavor/io_schema differ from the manifest"));

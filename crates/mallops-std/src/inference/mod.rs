@@ -16,8 +16,6 @@ use serde_json::{Value, json};
 pub(crate) use block::{Inference, ServeBlock};
 pub use package::InferencePackage;
 
-pub(crate) use crate::GRAPH_FLAVOR as FLAVOR;
-
 const SOURCE_HTTP: &str = "std/source.http";
 const SINK_REPLY: &str = "std/sink.reply";
 const EXTERNAL_ROWS: &str = "std/external.rows";
@@ -687,13 +685,8 @@ mod tests {
     use super::*;
 
     fn check(with: Value) -> Vec<(String, String)> {
-        #[derive(Deserialize)]
-        struct Config {
-            nodes: Nodes,
-        }
-        let config: Config = serde_json::from_value(with).unwrap();
-        let errs = check_nodes(&config.nodes).into_iter();
-        errs.map(|e| (e.path, e.message)).collect()
+        let errs = block::parse(&with).err().unwrap_or_default();
+        errs.into_iter().map(|e| (e.path, e.message)).collect()
     }
 
     #[test]

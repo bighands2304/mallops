@@ -114,8 +114,8 @@ fn needs(
             let Some(Step::Rows { input_columns, .. }) = step else {
                 return None;
             };
-            let seen = input_columns.get(port)?.iter();
-            seen.clone().find(|c| c.name == *name).map(|c| c.ty)
+            let mut seen = input_columns.get(port)?.iter();
+            seen.find(|c| c.name == *name).map(|c| c.ty)
         };
         let reads = script.reads(port)?;
         return Some(reads.iter().map(|n| (n.clone(), ty(n))).collect());

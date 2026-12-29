@@ -2021,6 +2021,32 @@ mod tests {
         ));
     }
 
+    /// `pipeline_hash` of the pipeline of [`pinned_nodes`], computed before `version: 2` existed.
+    const PINNED_PIPELINE_HASH: &str =
+        "38a9d97052b841e72a438fae9d40c5e55e135d298f72b363bf09f93dc09b5b5e";
+
+    /// Three wired nodes with a config, a seed and `cache: false`.
+    fn pinned_nodes(b: &mut PipelineBuilder) {
+        node(b, "raw", "src", "ok", &[]);
+        node(b, "side", "opt", "ok", &[]);
+        b.block("join", "t/two".parse().unwrap())
+            .with(serde_json::json!({ "mode": "ok", "n": 1.5, "l": [1, "x", null] }))
+            .input("a", "raw.out")
+            .input("b", "side.out")
+            .seed(42)
+            .cache(false);
+    }
+
+    /// The hash is stored in lineage: a change of the pipeline format must not change it.
+    #[test]
+    fn lineage_pipeline_hash_of_a_v1_pipeline_is_pinned() {
+        let mut b = PipelineBuilder::new("t");
+        pinned_nodes(&mut b);
+        let p = b.build(&registry(&Arc::default())).unwrap();
+        assert_eq!(p.config().version, 1);
+        assert_eq!(pipeline_hash(p.nodes()).to_hex(), PINNED_PIPELINE_HASH);
+    }
+
     #[test]
     fn lineage_pipeline_hash_covers_every_node_field() {
         let probe = Arc::new(Probe::default());

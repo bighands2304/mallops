@@ -45,15 +45,20 @@ mallops validate
 # ok: churn-python (8 blocks)
 
 mallops validate --json
-# {"valid": true, "errors": []}
+# {"valid": true, "errors": [], "warnings": []}
 ```
 
 | Option | Meaning |
 |---|---|
-| `--json` <!-- md:since 0.3.0 --> | print `{"valid", "errors": [{"path", "message"}]}` on stdout instead of text; any failure (also a parse error, with `path` empty) is an entry in `errors`; exit code `1` when `valid` is `false` |
+| `--json` <!-- md:since 0.3.0 --> | print `{"valid", "errors": [{"path", "message"}], "warnings": [{"path", "message"}]}` <!-- md:changed 0.3.0 --> on stdout instead of text; any failure (also a parse error, with `path` empty) is an entry in `errors`; exit code `1` when `valid` is `false` |
 
-Checks YAML syntax, block wiring, every `with:`, `serve:`, `register:`, and the store and lineage settings.
+Checks YAML syntax, block wiring (`in:`, or `build` and `inference`), every `with:`, `serve:`, `register:`, and the store and lineage settings.
 After the YAML is parsed, **all** errors are reported at once. See [common errors](../guides/pipeline-yaml.md#common-errors).
+
+<!-- md:since 0.3.0 --> [Warnings](../guides/pipeline-yaml.md#warnings) are lines `warning: <path>: <message>` on stderr and keep
+exit code `0`. With `--json` they are in `warnings`, which is always present.
+
+A file with [`inference:`](../guides/pipeline-yaml.md#inference) is refused for now: it cannot be run yet.
 
 ## `mallops run`
 
@@ -112,6 +117,7 @@ run 01M8V9721GP8Z4RW0VAV8NRSY8: 8 executed, 0 cached, 0 failed, 0 skipped, 0 can
   adds the package to the model registry (`churn: registered version 3`).
 - **Run record** <!-- md:since 0.2.0 -->: every run saves its configuration in the store (`runs/<run-id>/config.json`),
   including the values of `${env:…}` variables, for [`mallops runs`](#mallops-runs). Secrets are never saved.
+  With `version: 2` it has `build` and `inference` too, and no values for blocks outside `build` <!-- md:changed 0.3.0 -->.
 - **Stopping**: `Ctrl-C` (or `SIGTERM`/`SIGHUP` on Unix) cancels the run cleanly, also stopping external programs;
   a second `Ctrl-C` exits at once with code `130`.
 - The current git commit, if any, is recorded in the lineage.

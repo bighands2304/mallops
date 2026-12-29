@@ -4,7 +4,7 @@ A `mallops.yaml` describes a pipeline: the blocks to run and how they connect, w
 optionally which model to serve and register, and when to run by itself.
 
 ```yaml
-version: 1                      # always 1
+version: 1                      # or 2: see Build and inference
 name: churn                     # pipeline name
 store: { path: .mallops }       # where artifacts go (optional)
 lineage: [{ sink: json }]       # run history (optional)
@@ -26,14 +26,72 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 
 | Key | Required | Default | Purpose |
 |---|:---:|---|---|
-| `version` | yes | | must be `1` |
+| `version` <!-- md:changed 0.3.0 --> | yes | | `1`, or `2` for [`build` and `inference`](#build-and-inference) |
 | `name` | yes | | pipeline name, matched by `mallops serve` |
 | `store` | | `{ kind: local, path: ./.mallops }` | [where artifacts are stored](#store) |
 | `lineage` | | `[{ sink: json }]` | [where run history goes](#lineage) |
 | `blocks` | yes | | [the pipeline steps](#blocks) |
+| `build` <!-- md:since 0.3.0 --> | | | [connections of the run](#build-and-inference) (`version: 2`) |
+| `inference` <!-- md:since 0.3.0 --> | | | [what happens to each request](#inference) (`version: 2`) |
 | `serve` | | | [what `mallops serve` exposes](#serve) |
 | `register` <!-- md:since 0.2.0 --> | | | [register the served package in the model registry](#register) |
 | `triggers` <!-- md:since 0.3.0 --> | | | [run the pipeline on a schedule, an alert, or new data](#triggers) |
+
+## Build and inference
+
+<!-- md:since 0.3.0 -->
+
+With `version: 2`, `blocks` only says what each block is, and `build` says how they connect:
+
+```yaml
+version: 2
+name: churn
+blocks:                      # definitions: no `in:`
+  raw: { use: std/ingest.csv, with: { path: data/customers.csv } }
+  features:
+    use: std/preprocess.tabular
+    with: { target: churned, steps: [{ split: { test: 0.25 } }] }
+  old_model: { use: std/train.smartcore, with: { algorithm: logistic_regression } }
+build:                       # block: { input port: <block>.<output> }
+  raw: {}                    # no inputs
+  features: { data: raw.dataset }
+```
+
+```text
+$ mallops validate
+warning: blocks.old_model: defined but not used in `build` or `inference`
+ok: churn (2 blocks)
+```
+
+| Rule | `version: 1` | `version: 2` |
+|---|---|---|
+| Connections | `blocks.<id>.in` | `build.<id>` |
+| Blocks that run | all of `blocks` | those listed in `build` |
+| `serve:` | allowed | not allowed |
+| `register:` | needs `serve:` | needs `inference` |
+
+`version: 1` still works. To serve or register a model, keep using it for now.
+
+### `inference`
+
+`inference` describes what happens to each request, with the blocks of the same file:
+`<block>: { <port>: <block>.rows }`. It needs one source, at least one sink and no cycles.
+A block in `build` and in `inference` must have exactly one output of kind `model` or `transform`.
+`mallops run` will add a node named `inference` that packs the section, so that name is reserved.
+
+!!! warning "Not runnable yet"
+    A file with `inference:` cannot be run: `mallops validate` and `mallops run` refuse it, with
+    ``inference: this build does not have `std/inference` `` among the errors.
+
+### Warnings
+
+Warnings do not stop `validate`, which exits with `0`. Each is a line `warning: <path>: <message>` on stderr.
+
+| Message | Meaning |
+|---|---|
+| ``defined but not used in `build` or `inference` `` | the block does not run |
+| `NAME is not set` | unset variable in a block that is in neither section; its `with:` is not checked |
+| `NAME is not set, checked when the server starts` | unset variable in a block that is only in `inference` |
 
 ## `store`
 
@@ -65,7 +123,7 @@ Each key is a node id (letters, digits, `_`, `-`).
 | Field | Description |
 |---|---|
 | `use` | block to run, e.g. `std/ingest.csv`. `mallops blocks list` shows them all with their ports |
-| `in` | inputs: `port: <node>.<output>` |
+| `in` | inputs: `port: <node>.<output>` (`version: 1`; in `version: 2` use [`build`](#build-and-inference)) |
 | `with` | block settings, documented on each block's page |
 | `cache` | `false` always re-runs this node |
 | `seed` | number added to the cache key and lineage; blocks that use randomness read their own `seed` from `with:` |
@@ -91,6 +149,10 @@ Inside `with:`, `store.path` and lineage `with:` strings:
 !!! warning "Never put credentials in `${env:…}`"
     `${env:…}` values become part of the configuration: they are saved with the run (`runs/<id>/config.json`),
     shown by `mallops runs`, and sent to MLflow. `${secret:…}` values are never stored or logged. See [Security](../security.md#secrets).
+
+<!-- md:since 0.3.0 --> With `version: 2`, only blocks listed in `build` need their variables when the file is loaded.
+In the `with:` of any other block `${env:NAME}` stays as written, and an unset one is a [warning](#warnings).
+A block that is only in `inference` cannot use `${env:MALLOPS_SECRET_…}`: name the secret in the block's secret setting.
 
 Other `${...}` text (like `${HOME}`) is left as is. `use`, `in`, `register` and `triggers` are never interpolated; in `serve:`, only string fields of `serve.mqtt` interpolate `${env:…}`.
 
@@ -224,7 +286,7 @@ triggers:
 mallops api -f mallops.yaml --triggers
 ```
 
-| Source block (no `in:`, cache enabled) | Watched? |
+| Source block (no inputs, cache enabled) | Watched? |
 |---|---|
 | Local `std/ingest.csv` / `std/ingest.parquet` | yes (file content) |
 | Remote `std/ingest.csv` / `std/ingest.parquet` with `cache_by: etag` | yes (ETag / version + size) |
@@ -317,7 +379,10 @@ If the quality gate fails, `package` and `score` are skipped and `mallops serve`
 | `duplicate key` | two nodes or two inputs with the same name | rename one |
 | `missing environment variable` | `${env:NAME}` not set | export it |
 | `invalid node id` | node name with `.` or other symbols | use letters, digits, `_`, `-` |
-| `required input is not connected` | an input port without `in:` | wire it |
+| `required input is not connected` | an input port without a connection | wire it in `in:` or `build` |
+| ``is only for `version: 1` `` | `in:` or `serve:` in a `version: 2` file | move connections to `build`; remove `serve:` |
+| ``needs `version: 2` `` | `build` or `inference` in a `version: 1` file | set `version: 2` |
+| ``is not defined in `blocks` `` | a name in `build` or `inference` with no definition | add it to `blocks` |
 | `kind mismatch` | wrong kind of data on an input (e.g. a dataset into `model`) | connect a matching output |
 | `dependency cycle` | blocks depend on each other in a loop | remove the loop |
 | `triggers.schedule[…]` | invalid cron expression | see [`schedule`](#schedule) |

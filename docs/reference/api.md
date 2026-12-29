@@ -55,7 +55,7 @@ All `GET` unless noted (writes below), JSON in and out, under `/v1`.
 | `/v1/schema/api` | JSON Schemas of the API responses (see below) |
 | `/v1/blocks` | registered blocks: id, version, ports, `config_schema` (as `blocks list --json`) |
 | `/v1/pipeline` | the pipeline as written, plus the validated DAG |
-| `POST /v1/pipeline/validate` | validates a submitted config, saves nothing |
+| `POST /v1/pipeline/validate` | validates a submitted config, saves nothing; the answer has [`warnings`](#warnings) <!-- md:changed 0.3.0 --> |
 | `/v1/triggers` | whether the scheduler is on, the triggers of the file and the next scheduled run ([Scheduled runs](#scheduled-runs)) <!-- md:since 0.3.0 --> |
 | `POST /v1/triggers/alert` | asks for a run; needs `--triggers` and `triggers.alerts: true` ([Alerts](#alerts)) |
 | `/v1/artifacts/{id}` | manifest and lineage parents (never the payload) |
@@ -221,10 +221,19 @@ curl -s -X POST localhost:7700/v1/models/churn/versions -H "$AUTH" -d '{"package
 | `PUT /v1/files/content?path=` | the content of the file; `If-Match` or `If-None-Match: *` | `200` or `201 {path, hash}`; needs `--files` ([Changing files](#changing-files)) |
 | `DELETE /v1/files/content?path=` | none; `If-Match` (hash or `*`) for a file | `204`; needs `--files` |
 
-`PUT /v1/pipeline` checks the body like `POST /v1/pipeline/validate` (`${env:…}` only for variables the current file
-already uses) and replaces the file atomically; an invalid body leaves it byte-identical. Without `If-Match` it is
+`PUT /v1/pipeline` checks the body like `POST /v1/pipeline/validate` and replaces the file atomically; an invalid body leaves it byte-identical. Without `If-Match` it is
 `400 if_match_required`; if the file changed since that hash, `409 pipeline_changed`. Edits made outside the API between
 the check and the replacement are not detected.
+
+Both answer `422 pipeline_invalid` if the text names a `${env:NAME}` that the file on disk does not name, in any
+block <!-- md:changed 0.3.0 -->.
+
+### Warnings
+
+<!-- md:since 0.3.0 -->
+
+The answer of `POST /v1/pipeline/validate` for a valid pipeline always has `"warnings": [{"path", "message"}]`, empty
+if there are none. They are the [warnings of `mallops validate`](../guides/pipeline-yaml.md#warnings).
 
 ## Runs
 

@@ -458,6 +458,12 @@ impl Col<'_> {
                     task.name()
                 )));
             }
+            Self::D(_) | Self::T(_) => {
+                return Err(Error::Runtime(format!(
+                    "{} {role} `{name}` must be int64, bool or string, not a date or timestamp",
+                    task.name()
+                )));
+            }
         };
         cells
             .into_iter()
@@ -1063,6 +1069,30 @@ mod tests {
         )
         .await;
         assert!(matches!(e, Err(Error::Runtime(_))), "{e:?}");
+    }
+
+    #[test]
+    fn evaluate_date_and_timestamp_targets_are_refused() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "d",
+                std::sync::Arc::new(arrow_array::Date32Array::from(vec![0]))
+                    as arrow_array::ArrayRef,
+            ),
+            (
+                "t",
+                std::sync::Arc::new(arrow_array::TimestampMillisecondArray::from(vec![0])) as _,
+            ),
+        ])
+        .unwrap();
+        for (task, name) in [
+            (Task::Classification, "d"),
+            (Task::Regression, "t"),
+            (Task::Clustering, "t"),
+        ] {
+            let e = load_truth(task, &batch, name).err().expect("refused");
+            assert!(e.to_string().contains(name), "{e}");
+        }
     }
 
     #[test]

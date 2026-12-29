@@ -463,7 +463,7 @@ pub trait LoadedPredictor: Send + Sync {
 }
 ```
 
-Consumers resolve a predictor through `PredictorRegistry`, which registers predictors by flavor atomically and enforces trust policy: flavors where `executes_code()` is `true` (such as `sklearn-pickle`) are rejected by `PredictorRegistry::get` with `Error::Config` unless `trust_unsafe_flavors` is explicitly passed (CLI: `--trust-unsafe-flavors`). See the full [Predictor contract reference](reference/predictor.md).
+Consumers resolve a predictor through `PredictorRegistry`, which registers predictors by flavor atomically and enforces trust policy: flavors where `executes_code()` is `true` (such as `sklearn-pickle`) are rejected by `PredictorRegistry::get` with `Error::Config` unless `trust_unsafe_flavors` is explicitly passed (CLI: `--trust-unsafe-flavors`). The long-lived worker process used by `ExternalPythonPredictor` lives in an internal `rows_worker` module of `mallops-std`. See the full [Predictor contract reference](reference/predictor.md).
 
 Behind the `serve-http` (HTTP/1.1 over `axum`), `serve-grpc` (v0.2, `#129`; implies `serve-http`, gRPC over `tonic` / `tonic-health` / `tonic-prost`), and `serve-mqtt` (v0.3, `#37`; implies `serve-http` and `_mqtt`, MQTT 5 over `rumqttc-v5-next`) features, `mallops-std` provides `mallops_std::serve` (`ServeOptions`, `Server`, `ServeHandle`):
 

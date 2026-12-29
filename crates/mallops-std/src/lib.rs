@@ -64,6 +64,8 @@ mod rng;
     all(feature = "serve-http", feature = "preprocess-tabular")
 ))]
 mod rows;
+#[cfg(feature = "predict-external")]
+mod rows_worker;
 #[cfg(feature = "serve-http")]
 pub mod serve;
 #[cfg(feature = "signing")]

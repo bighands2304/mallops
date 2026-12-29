@@ -58,7 +58,7 @@ gate:
 |---|---|---|
 | run exit code | `0` | `1` |
 | `metrics` saved | yes, to inspect the failure | no |
-| `std/package` | skipped | not run |
+| `std/package`, or the node `inference` | skipped | not run |
 | `mallops serve` | keeps the previous package | keeps the previous package |
 
 The gate fails if the metric is outside `[min, max]`. If the metric was not computed (e.g. `roc_auc` without
@@ -82,6 +82,9 @@ The new model must not be worse than the current `production` version of `churn`
 - The production value is read from the metrics packaged with that version, so package with `metrics:`
   (otherwise the block fails). It is the value measured on **its own** test set, so allow some tolerance when the
   test set changes.
+- <!-- md:since 0.3.0 --> A [package of the `inference` section](package.md#package-of-the-inference-section) can hold the
+  metrics of several evaluations. With two or more, the evaluation reads the entry with its own name, `<block>.metrics`.
+  If there is none (for example after you rename the block), it fails and lists the entries: run once without `baseline`.
 - Promoting another version re-runs the evaluation (the cache takes the production version into account).
 
 ## Notes

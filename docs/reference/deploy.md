@@ -78,6 +78,8 @@ With gRPC, `endpoint` is `grpc://host:port` <!-- md:since 0.3.0 -->. For Docker 
   it is left alone.
 - **Something changed** (new package, port, image, token…): the old deployment is stopped and a new one is started.
   So: retrain, run the pipeline, and the new model is live.
+- <!-- md:since 0.3.0 --> **A [package of the `inference` section](package.md#package-of-the-inference-section)** cannot be
+  deployed yet: the block fails and the running server is left as it is.
 - **Start failure**: the half-started server is removed, no record is written, and the error shows the last lines of its log.
 - The block checks it is talking to **its own** server (by process id or container label), never to something else
   already on that port, and it never removes a container it did not create.

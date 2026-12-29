@@ -3,8 +3,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::config::{
-    BlockConfig, LineageConfig, PipelineConfig, ServeConfig, StoreConfig, default_host,
-    default_port,
+    BlockConfig, Connections, LineageConfig, PipelineConfig, ServeConfig, StoreConfig,
+    default_host, default_port,
 };
 use crate::{BlockRef, BlockRegistry, Error, ValidatedPipeline, ValidationError};
 
@@ -49,6 +49,10 @@ use crate::{BlockRef, BlockRegistry, Error, ValidatedPipeline, ValidationError};
 pub struct PipelineBuilder {
     name: String,
     blocks: Vec<(String, BlockConfig)>,
+    /// The section `inference`; the inputs of an [`PipelineBuilder::inference_block`] stay in its
+    /// `BlockConfig` until [`PipelineBuilder::build`].
+    inference: Connections,
+    inference_only: BTreeSet<String>,
     serve: Option<ServeConfig>,
 }
 
@@ -85,13 +89,31 @@ impl NodeBuilder<'_> {
     }
 }
 
+/// Connects one node of the section `inference`, see [`PipelineBuilder::inference`].
+#[derive(Debug)]
+pub struct InferenceNodeBuilder<'a> {
+    inputs: &'a mut BTreeMap<String, String>,
+}
+
+impl InferenceNodeBuilder<'_> {
+    /// Wires input port `port` to an upstream `<node>.rows` reference (replaces any earlier
+    /// wiring of the same port).
+    pub fn input(&mut self, port: impl Into<String>, source: impl Into<String>) -> &mut Self {
+        self.inputs.insert(port.into(), source.into());
+        self
+    }
+}
+
 impl PipelineBuilder {
-    /// Starts a new pipeline with schema version 1, default store/lineage, and no `serve:` section.
+    /// Starts a new pipeline with default store/lineage and no `serve:` section. Its schema
+    /// version is 1, or 2 once [`Self::inference`] or [`Self::inference_block`] is used.
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
             blocks: Vec::new(),
+            inference: Connections::new(),
+            inference_only: BTreeSet::new(),
             serve: None,
         }
     }
@@ -115,6 +137,23 @@ impl PipelineBuilder {
         NodeBuilder {
             config: &mut self.blocks[idx].1,
         }
+    }
+
+    /// Puts the node `id`, added with [`Self::block`], also in the section `inference`, returning
+    /// an [`InferenceNodeBuilder`] to connect it there.
+    pub fn inference(&mut self, id: impl Into<String>) -> InferenceNodeBuilder<'_> {
+        InferenceNodeBuilder {
+            inputs: self.inference.entry(id.into()).or_default(),
+        }
+    }
+
+    /// Adds a node that is only in the section `inference`, such as a source or a sink. The
+    /// inputs given to the [`NodeBuilder`] are `<node>.rows` references.
+    pub fn inference_block(&mut self, id: impl Into<String>, block: BlockRef) -> NodeBuilder<'_> {
+        let id = id.into();
+        self.inference.entry(id.clone()).or_default();
+        self.inference_only.insert(id.clone());
+        self.block(id, block)
     }
 
     /// Sets the top-level `serve:` package target (`<node>.<output>`) with default bind address
@@ -147,12 +186,28 @@ impl PipelineBuilder {
                 ));
             }
         }
+        let mut inference = self.inference.clone();
+        let v2 = !inference.is_empty();
+        let mut build = Connections::new();
+        if v2 {
+            for (id, cfg) in &mut blocks {
+                let ins = std::mem::take(&mut cfg.r#in);
+                if self.inference_only.contains(id) {
+                    inference.entry(id.clone()).or_default().extend(ins);
+                } else {
+                    build.insert(id.clone(), ins);
+                }
+            }
+        }
         let config = PipelineConfig {
-            version: 1,
+            version: if v2 { 2 } else { 1 },
             name: self.name.clone(),
             store: StoreConfig::default(),
             lineage: LineageConfig::default(),
             blocks,
+            build: v2.then_some(build),
+            inference: v2.then_some(inference),
+            resolved_with: BTreeMap::new(),
             serve: self.serve.clone(),
             register: None,
             triggers: None,
@@ -240,6 +295,46 @@ mod tests {
         assert_eq!(
             (serve.package.as_str(), serve.host.as_str(), serve.port),
             ("package.package", "127.0.0.1", 8080)
+        );
+    }
+
+    #[test]
+    fn builder_makes_both_sections_once_inference_is_used() {
+        let mut reg = test_registry();
+        let ds = |n: &'static str| Port::new(n, ArtifactKind::Dataset);
+        for spec in [
+            BlockSpec::new("std/source.http", "1", Stage::Serve).with_output(ds("rows")),
+            BlockSpec::new("std/sink.reply", "1", Stage::Serve).with_input(ds("data")),
+            BlockSpec::new("std/inference", "1", Stage::Package)
+                .with_output(Port::new("package", ArtifactKind::Package)),
+        ] {
+            reg.register(Arc::new(TestBlock(spec))).unwrap();
+        }
+        let mut b = PipelineBuilder::new("churn");
+        b.block("ingest", "std/ingest.csv".parse().unwrap());
+        b.block("model", "std/train.mock".parse().unwrap())
+            .input("train", "ingest.dataset");
+        assert_eq!(b.build(&reg).unwrap().config().version, 1);
+
+        b.inference("model").input("data", "http.rows");
+        b.inference_block("http", "std/source.http".parse().unwrap());
+        b.inference_block("reply", "std/sink.reply".parse().unwrap())
+            .input("data", "model.rows");
+        let v = b.build(&reg).unwrap();
+        let ids: Vec<&str> = v.nodes().iter().map(|n| n.id.as_str()).collect();
+        assert_eq!(ids, ["ingest", "model", "inference"]);
+        let c = serde_json::to_value(v.config()).unwrap();
+        assert_eq!(c["version"], 2);
+        assert_eq!(c["blocks"]["model"]["in"], serde_json::json!({}));
+        assert_eq!(
+            c["build"],
+            serde_json::json!({ "ingest": {}, "model": { "train": "ingest.dataset" } })
+        );
+        assert_eq!(
+            c["inference"],
+            serde_json::json!({
+                "http": {}, "model": { "data": "http.rows" }, "reply": { "data": "model.rows" }
+            })
         );
     }
 

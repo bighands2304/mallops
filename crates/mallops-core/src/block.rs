@@ -456,6 +456,13 @@ pub trait Block: Send + Sync {
 
     /// Validates the `with:` configuration before the pipeline runs.
     ///
+    /// The `config` of a block that is only in `inference` (`std/source.*`, `std/sink.*`,
+    /// `std/external.rows`) still has a literal `${env:NAME}` where the variable is not set, and
+    /// the core drops the errors at exactly those fields. Such a block must therefore return
+    /// [`Error::Validation`] with the path of the field relative to `with`
+    /// (e.g. `connection.url`) and must not stop at the first error: an error without a path is
+    /// always kept, and one hidden behind a dropped error is never seen.
+    ///
     /// # Errors
     ///
     /// An [`Error`] (typically [`Error::Validation`]) if `config` is invalid.

@@ -903,7 +903,7 @@ mod tests {
             client.read_to_string(&mut answer).await.unwrap();
             server.abort();
             let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-            assert!(head.starts_with("HTTP/1.1 200"), "{answer}");
+            assert!(head.starts_with("HTTP/1.1 200"));
             let old: Value = serde_json::from_str(body).unwrap();
             assert_eq!(old.as_array().unwrap().len(), data().len());
             assert_eq!(process(&g.unwrap(), request()).await.unwrap(), old);

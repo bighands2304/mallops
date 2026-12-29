@@ -1,7 +1,7 @@
 # 0024 — Build and inference pipelines
 
 - Status: Proposed · 2026-12-29
-- Refines: [0004](0004-agnostic-artifacts-and-flavors.md) (package contents), [0007](0007-core-contracts-revision.md) (D5, D7), [0009](0009-mqtt-blocks-and-serve-transport.md) and [0018](0018-mqtt-serving-transport.md) (MQTT settings and delivery), [0014](0014-http-control-api.md) (additive fields), [0016](0016-drift-trigger-by-push.md) (drift at a node), [0019](0019-shared-serve-command-in-mallops-edge.md) (flags), [0020](0020-package-signing.md) (what a signature allows), [0021](0021-deployment-metrics-in-the-api.md) (drift by node)
+- Refines: [0004](0004-agnostic-artifacts-and-flavors.md) (package contents), [0007](0007-core-contracts-revision.md) (D5, D7), [0011](0011-model-registry.md) (`register`), [0015](0015-retrain-triggers.md) (`new_data`), [0009](0009-mqtt-blocks-and-serve-transport.md) and [0018](0018-mqtt-serving-transport.md) (MQTT settings and delivery), [0014](0014-http-control-api.md) (additive fields), [0016](0016-drift-trigger-by-push.md) (drift at a node), [0019](0019-shared-serve-command-in-mallops-edge.md) (start order, flags), [0020](0020-package-signing.md) (what a signature allows), [0021](0021-deployment-metrics-in-the-api.md) (drift by node)
 
 ## Context
 
@@ -44,7 +44,7 @@ blocks:                         # definitions: no `in:`
         - scale: { method: standard }
         - encode: { method: one_hot }
   model_a: { use: std/train.smartcore, with: { algorithm: logistic_regression } }
-  model_b: { use: std/train.smartcore, with: { algorithm: random_forest_classifier, seed: 42 } }
+  model_b: { use: std/train.smartcore, with: { algorithm: decision_tree_classifier } }
   eval_a: { use: std/evaluate.classification, with: { gate: { metric: f1, min: 0.65 } } }
   eval_b: { use: std/evaluate.classification, with: { gate: { metric: f1, min: 0.65 } } }
   media:
@@ -105,6 +105,7 @@ $ BROKER_URL=mqtt://broker.local MALLOPS_SECRET_MQTT_PASSWORD=… \
 - `build` may use the package: `score: { package: inference.package, data: raw.dataset }`.
 - `std/inference` is registered but internal: absent from `mallops blocks list` and `GET /v1/blocks`, refused in `blocks.<id>.use`.
 - `PipelineConfig::package_ref()` is the only answer to "which package is this pipeline's": `inference.package` if the section exists, else `serve.package`. `serve`, `register`, `deploy`, the API and `mallops-edge` use it.
+- `PipelineBuilder` gains `inference(id)`, which connects a node, and `inference_block(id, use)`, which defines an inference-only one. With them the inputs given to `block()` form `build`.
 - `build` without `inference` is the DAG of today in another notation (`serve:` allowed). `inference` without `build` is allowed: a graph of inference-only nodes.
 
 The automatic node:
@@ -113,7 +114,7 @@ The automatic node:
 |---|---|
 | input `step.<id>` (required) | the step of each shared node (D2) |
 | input `metrics.<id>.<output>` (required) | the metrics that decide the gate (D5) |
-| `with` | `{"v":1,"nodes":{"<id>":{"use","in","with"?}}}`; `with` only for inference-only nodes, `${env:…}` and `${secret:…}` literal |
+| `with` | `{"nodes":{"<id>":{"use","in","with"?}}}`; `with` only for inference-only nodes, `${env:…}` and `${secret:…}` literal |
 | cache | `with`, the input ids and a hash of the `files` of inference-only nodes: a changed script is a new package |
 
 Ids cannot contain a dot, so these port names cannot collide.
@@ -133,7 +134,7 @@ A shared node carries its **only** output of `kind: model` or `kind: transform`.
 - None or more than one such output: the block cannot be in `inference`.
 - Only `std/source.*`, `std/sink.*` and `std/external.rows` may be inference-only.
 - `std/package` refuses a transform that has a flavor: a `step` is not a preprocessing transform.
-- An unknown flavor, or a transform without flavor that `std/preprocess.tabular` cannot load, fails when the package is **created**.
+- A transform with an unknown flavor, or without flavor and not loadable by `std/preprocess.tabular`, fails when the package is **created**. A model may have any flavor, as in `std/package`: custom predictors are known only to the server.
 
 Contents of the steps (`kind: transform`):
 
@@ -141,7 +142,7 @@ Contents of the steps (`kind: transform`):
 |---|---|---|
 | `mallops-rules` | `json` | `rules.json`: `{"v":1,"config":<with>,"columns":[{"name","type"}]}`, the types seen in `build` |
 | `mallops-profile` | `json` | `profile.json`, the same document as the `profile` output |
-| `mallops-rows` | `dir` | `step.json`: `{"v":1,"config":<with>,"input_columns":{"<port>":[…]},"output_columns":[…]}`, and the scripts under `files/` |
+| `mallops-rows` | `dir` | `step.json`: `{"v":1,"config":<with>,"input_columns":{"<port>":[…]},"output_columns":[…]}` (never the `target`), and the scripts under `files/` |
 
 ### D3 — Ports
 
@@ -162,12 +163,13 @@ New blocks and outputs, as declared in their `BlockSpec`:
 | `std/sink.reply`, `.mqtt`, `.external` | `serve` | `data` (`dataset`, format `rows`) | none |
 | `std/external.rows` | `custom` | `data`, or the names in `inputs` (`dataset`, `parquet`) | `data` (`dataset`, `parquet`), `step` (`transform`, `dir`) |
 | `std/validate.tabular` 0.3.0 | | as today | adds `step` (`transform`, `json`) |
-| `std/monitor.profile` 0.2.0 | | `data` **or** `features` (`features`, `parquet`; the target is left out) | adds `step` (`transform`, `json`) |
+| `std/monitor.profile` 0.2.0 | | `data` **or** `features` (`features`, `parquet`; the target is left out), both optional | adds `step` (`transform`, `json`) |
 | `std/evaluate.*` 0.2.0 | | as today | adds `predictions` (`dataset`, `parquet`) |
-| `std/predict.batch` 0.2.0 | | as today | as today |
 
 - Format `rows` exists only to describe the ports: no artifact has it, and blocks of stage `serve` stay refused in `build`.
 - `predictions` has the rows of `test`, in the same order, with the columns `prediction` (type of the target for classification, `float64` for regression, `int64` for clustering) and, for binary models that give it, `probability` (`float64`). With a failed gate and `on_fail: skip` it is stored like `metrics`, and the nodes that need it are skipped.
+- `predictions` never has `probabilities` or `scores`: a script after a multiclass model receives them in `inference` but not in `build`, so it must not rely on them.
+- `std/monitor.profile` with both inputs is an error when it runs. With none it is **skipped**, so that a skipped `std/validate.tabular` upstream still skips it, as today.
 - In `build` the inputs of `std/external.rows` are datasets: `features.train` and `features.test` do not fit.
 
 ### D4 — Rows
@@ -181,13 +183,13 @@ New blocks and outputs, as declared in their `BlockSpec`:
 | source | the body → its rows. An object is one row, an array is many, an empty array is answered `[]` (or acknowledged) without running the graph |
 | `mallops-rules`, `mallops-profile` | unchanged |
 | preprocessing | the transformed columns, without the target. Extra keys are ignored, as today |
-| model | only `prediction`, `probability` or `probabilities`. The node picks the model's input columns; the others are ignored |
+| model | only what the predictor answers: `prediction`, and for some models `probability`, `probabilities` or `scores`. The node picks the model's input columns; the others are ignored |
 | `std/external.rows` | the row answered by the script (D9) |
 
 **Refused rows.** A node that refuses one row refuses the **whole request**. The error carries the node, the index and a message, never the value:
 
 ```json
-{"error": "row 3 refused by `validate`: checks.tenure_months.max: 1 violating row(s)", "node": "validate", "index": 3}
+{"error": "row 3 refused by `validate`: checks.tenure_months.max: check failed", "node": "validate", "index": 3}
 ```
 
 In `build` and in batch the block fails with the same text. A row is never dropped silently.
@@ -199,30 +201,34 @@ In `build` and in batch the block fails with the same text. A row is never dropp
 | source | | unknown: any column may arrive |
 | rules, profile | none | those received |
 | preprocessing | `io_schema.input` without the target | `io_schema.output` without the target |
-| model | `io_schema.input` | `prediction`, and `probability` if binary |
+| model | `io_schema.input` | `prediction`. The manifest does not say if there are `probability`, `probabilities` or `scores`: needing one is accepted here and checked on the request |
 | `external.rows`, shared, one input | `with.columns` | those seen in `build`, without the ones that did not arrive |
 | `external.rows`, inference-only, one input | `with.columns` | those received plus `schema` |
 | `external.rows`, several inputs | `with.columns` | exactly `schema` |
 
-After a source, and after a node whose output is unknown, a missing column is found on the request (400).
+After a source, and after a node whose output is unknown, a missing column is found on the request (400). In `build`, `with.columns` is checked against the real datasets.
 
-**Rules on live rows.** The function that evaluates `std/validate.tabular` today runs on a small table made from the rows:
+**Rules on live rows.** The rows become a table with the types of `rules.json`; a value of another type is refused (400) with node and index. The function of `std/validate.tabular` then checks the whole table, and only if something fails runs again row by row to find the first index.
 
 | Check | On live rows |
 |---|---|
 | `min`, `max`, `allowed`, `schema` types, `allow_extra_columns`, `max_null_fraction: 0` | applied |
 | `unique`, `min_rows`, `max_null_fraction` above 0 | only in `build`; listed once in the log at start |
-| a missing column | refused only if a node downstream declares it as needed (so not the target) |
+| a missing column | refused only if a node downstream declares it as needed (so not the target). If those needs are not known (a script without `columns`, or only sinks), the log lists at start the columns whose absence is not checked |
+| a column not needed downstream, but present | its rules are applied |
 
 `on_fail` counts only in `build`.
 
 ### D5 — Quality gate
 
-- The automatic node requires every `kind: metrics` output of the nodes of stage `evaluate` or `custom` that depend on a node used in `inference` and do not depend on `inference.package`.
+- The automatic node requires every output of `kind: metrics` of the nodes of stage `evaluate` or `custom` that depend, directly or not, on a **model used in `inference`** and do not depend on `inference.package`. If `inference` has no model, on any shared node.
+- Outputs named `explanation` do not count: it is the name used by `std/explain.*`, and the core needs no block ids to exclude them. A metric with any other name counts, so a gate is never lost by accident.
 - A failed gate (`metadata.gate.passed: false`) or a skipped evaluation gives no package, as with `std/package`.
 - The gate judges each model, not their combination. To judge the combination, evaluate `media.data` with a block of your own.
+- **Skipped nodes.** With `inference`, `runs/latest.json` and `register` ignore the skipped nodes on which `inference.package` does not depend. So a model that is only compared does not stop the pipeline when its gate fails. Side effect: neither does a skip in any other separate branch, such as `std/monitor.drift` with `on_alert: skip`, or in a node that uses the package. Without `inference` any skipped node still leaves both as they were.
+- **`gate.baseline`** with a v2 in production reads the metrics inside that package: the entry with the same `<node>.<output>`, else the only entry, else an error that lists the entries. A v1 is read as today. A block does not know its node today: `Context` gains `node_id()` (additive), and with `baseline` the node id enters the cache key.
 
-In the example: `eval_a.metrics` and `eval_b.metrics`. See also [Points to confirm](#points-to-confirm).
+In the example: `eval_a.metrics` and `eval_b.metrics`.
 
 ### D6 — Package v2
 
@@ -234,7 +240,7 @@ nodes/000/…      payload of a step or model; `files/` of an inference-only scr
 metrics/000/…
 ```
 
-Numbers are positions in the sorted ids: names that differ only by case, or reserved on Windows, are not a problem. `package.json` of the example (ids and manifests shortened):
+Directories are numbered in order of id, counting only the nodes that have files: names that differ only by case, or reserved on Windows, are not a problem. `package.json` of the example (ids and manifests shortened):
 
 ```json
 {
@@ -257,7 +263,7 @@ Numbers are positions in the sorted ids: names that differ only by case, or rese
     "model_a":  {"use": "std/train.smartcore", "in": {"data": "features.rows"},
                  "artifact": {"id": "39a3…", "manifest": {"kind": "model", "flavor": "smartcore-logistic", "…": "…"}, "path": "nodes/002"}},
     "model_b":  {"use": "std/train.smartcore", "in": {"data": "features.rows"},
-                 "artifact": {"id": "c4a7…", "manifest": {"kind": "model", "flavor": "smartcore-random-forest-classifier", "…": "…"}, "path": "nodes/003"}},
+                 "artifact": {"id": "c4a7…", "manifest": {"kind": "model", "flavor": "smartcore-decision-tree-classifier", "…": "…"}, "path": "nodes/003"}},
     "mqtt":     {"use": "std/source.mqtt", "in": {},
                  "with": {"connection": {"url": "${env:BROKER_URL}", "client_id": "churn-in", "username": "churn", "password_secret": "MQTT_PASSWORD"},
                           "topic": "customers/+", "error_topic": "churn/errors"}},
@@ -282,7 +288,6 @@ Numbers are positions in the sorted ids: names that differ only by case, or rese
 | `io_schema.input` | the columns needed by the nodes, for those that come from the source; `[]` if unknown |
 | `io_schema.output` | the columns that reach the sinks; `[]` if unknown or different between sinks |
 | `nodes.<id>` | `artifact` for shared nodes; `with` for inference-only ones, plus `"path"` if they have `files` |
-| `path` | only directories with files are numbered |
 
 The **manifest** of the package has the summary that deploy, signing and the API need without downloading it:
 
@@ -290,7 +295,7 @@ The **manifest** of the package has the summary that deploy, signing and the API
 {"metadata": {"inference": {
   "source": "std/source.mqtt",
   "sinks": ["std/sink.mqtt"],
-  "flavors": ["mallops-profile", "mallops-rows", "mallops-rules", "smartcore-logistic", "smartcore-random-forest-classifier"],
+  "flavors": ["mallops-profile", "mallops-rows", "mallops-rules", "smartcore-logistic", "smartcore-decision-tree-classifier"],
   "code": ["media"],
   "env": ["BROKER_URL"],
   "secrets": ["MQTT_PASSWORD"],
@@ -299,21 +304,26 @@ The **manifest** of the package has the summary that deploy, signing and the API
 }}}
 ```
 
-The loader computes the same summary from `package.json` and refuses the package if they differ.
+`tls_files` has the literal strings of `tls.ca` and `tls.cert`. `Package::load` does not trust the package:
+
+- it computes the summary again from `package.json` **and every `step.json`**, where the `env` and `secrets` of shared scripts are, and refuses the package if they differ;
+- it validates every node as `mallops validate` does: configuration, topics, reserved names, paths of `files`.
+
+The two versions:
 
 - **v1 stays.** `std/package` still writes v1, with the same id. The loader reads `schema_version` first, then the rest.
-- **v1 runs as a graph**: source and `sink.reply` of the chosen transport, then [profile] → [preprocessing] → model. Its answers and error bodies do not change.
+- **v1 runs as a graph**: source and `sink.reply` of the chosen transport, then [profile] → [preprocessing] → model. Its answers, error bodies and status codes stay exactly those of today, also where D4 differs (500 for a missing or extra feature without a transform).
 - **An older mallops** refuses a v2 with an error about an unknown field, not about the version. This cannot be changed any more.
 
 ### D7 — One executor, for `serve` and batch
 
-Two phases. **Process**: the rows go through all nodes up to the sinks' inputs. **Confirm**: the sinks are called, and only when all accept are the drift windows updated and the source acknowledged. `sink.reply` is called last.
+Two phases. **Process**: the rows go through all nodes up to the sinks' inputs. A request past `--timeout` stops there: no other node, no sink, no count. **Confirm**: the sinks are called, and only when all accept are the drift windows updated and the source acknowledged. `sink.reply` is called last.
 
 `std/predict.batch` on a v2:
 
 - `data` replaces the source, and **no sink and no source is started**. Rows are processed in chunks of 1000.
-- The output is the row that would reach the sink, with all its fields, plus `keep_columns`. If the sinks read different nodes, `with.output: <node>` is required.
-- Column types: the declared ones where known, else `bool`, `int64`, `float64` or `string`; nested values become JSON text.
+- The output is the row that would reach the sink, with all its fields, plus `keep_columns`; a name in both is an error. If the sinks read different nodes, `with.output: <node>` is required.
+- Column types: the declared ones where known, else `bool`, `int64`, `float64` or `string`; nested values become JSON text. They are decided on all the rows before writing.
 - Code runs without a flag: a pipeline is trusted code ([ADR-0007](0007-core-contracts-revision.md) D7).
 
 `std/predict.forecast` and `std/explain.package` accept a v2 only if, without rules and monitors, it is source → [preprocessing] → one model → sinks. Otherwise: `package <id>: std/explain.package needs one model and no other step, found: media, model_a, model_b`.
@@ -326,41 +336,41 @@ One source per graph, one or more sinks. They are inside the package: a differen
 |---|---|
 | `std/source.http`, `std/source.grpc` | none. Address from `--host` and `--port`; same routes, authentication and body as today |
 | `std/source.mqtt` | `connection`, `topic`, `error_topic` (all required), `qos` (0 or 1, default 1), `drift_topic` |
-| `std/source.external` | `command`, `files` (required), `env`, `secrets` |
+| `std/source.external` | `command` (required), `files`, `env`, `secrets`, with the rules of D9 |
 | `std/sink.reply` | none |
 | `std/sink.mqtt` | `connection`, `topic` (required), `qos` (0 or 1, default 1), `retain` (default `false`) |
-| `std/sink.external` | `command`, `files` (required), `env`, `secrets`, `timeout_secs` (default 30) |
+| `std/sink.external` | the fields of `std/source.external`, and `timeout_secs` (default 30) |
 
-- `connection` is the one of `serve.mqtt` ([ADR-0018](0018-mqtt-serving-transport.md)), with the same checks and MQTT 5.
-- `sink.mqtt` publishes **one message per row**, a JSON object. `topic` accepts `{column}`, as `std/storage.mqtt`, and `{topic.N}` when the source is `source.mqtt`; for a repeated name `{topic.N}` wins. `correlation_data`, `request_topic` and `request_packet_id` are copied from the request as in ADR-0018.
+- `connection` is the one of `serve.mqtt` ([ADR-0018](0018-mqtt-serving-transport.md)), with the same checks and MQTT 5. Relative TLS paths start from the working directory of the server, as today.
+- `sink.mqtt` publishes **one message per row**, a JSON object. `topic` accepts `{column}`, as `std/storage.mqtt`, and `{topic.N}` when the source is `source.mqtt`; for a repeated name `{topic.N}` wins. A value of `{column}` with a `/` is refused (400). `correlation_data`, `request_topic` and `request_packet_id` are copied from the request as in ADR-0018.
 - Message to `error_topic`: `{"error":"…","status":400,"node":"validate","index":0}`; `node` and `index` only if known.
-- A resolved `error_topic`, `drift_topic` or sink `topic` that can match the source `topic` is refused, as in ADR-0018. Two connections of a package to the same `url` need different `client_id`s, or the broker would disconnect them in turn.
-- `${env:NAME}` of an inference-only node stays literal in the package and is resolved when the server starts. That of a shared or build-only node is resolved by `mallops run`, as today, and **its value ends in the package**.
+- A resolved `error_topic`, `drift_topic` or sink `topic` that can match the source `topic` on the same broker is refused, as in ADR-0018: in the configuration if it can be known there, else on the request (400). Two connections of a package to the same broker need different `client_id`s, or it would disconnect them in turn. Same broker means same host, port (default included) and TLS.
+- `${env:NAME}` of an inference-only node stays literal in the package and is resolved when the server starts. Until then the checks on that value are skipped, those on the other fields are not; `serve` repeats them all. That of a shared or build-only node is resolved by `mallops run`, as today, and **its value ends in the package**.
 
 ### D9 — Own code: `std/external.rows`
 
 | `with` | Default | Meaning |
 |---|---|---|
 | `command` | required | list of arguments, never a shell |
-| `files` | required | files next to `mallops.yaml` that go in the package: regular files, relative paths, no links |
+| `files` | `[]` | files next to `mallops.yaml` that go in the package: regular files, relative paths, no links. `./a.py` and `a.py` are the same; `..` is refused. `mallops run` checks that they exist |
 | `inputs` | none: one input `data` | names `[a-z][a-z0-9_]*`, two or more |
 | `columns` | none, with a warning | columns the script reads: a list, or `{<input>: [names]}` with `inputs` |
 | `schema` | `[]`; required with `inputs` | `[{name, type}]` of the columns the script adds or changes |
 | `target` | none | column that exists only in `build`: the script never receives it |
-| `env`, `secrets` | `[]` | names, with the rules of `std/external` |
+| `env`, `secrets` | `[]` | names, with the rules of `std/external`: no duplicates, no `PATH`, `SYSTEMROOT` or `MALLOPS_*` |
 | `timeout_secs` | 30 | for each request to the script, and for its start |
 
 - The script runs in a **copy** of `files`, which is also its working directory, already in `build`. Every argument that starts with `./` must be in `files`. The interpreter and its libraries come from the machine.
-- The script answers the **whole new row**. A key it did not receive and that is not in `schema` is an error.
+- The script answers the **whole new row**. A key it did not receive and that is not in `schema` is an error, and so is another type for a received column that is not in `schema`. A received column that is missing from the answer is removed; in `build`, if only some rows miss it, it is null there.
 - **One input**: `target` and, with `columns`, every column not listed are kept aside and put back after the answer. An answer that contains one of them is an error.
 - **Several inputs**: the script receives `{"<input>": row}` and only `schema` comes out. In `build` the inputs must have the same number of rows, else the block fails.
 - `build`, batch and `serve` behave in the same way. `build` and batch send chunks of 1000 rows.
 
 ### D10 — Protocol of the processes
 
-One UTF-8 JSON object per line, stdin and stdout, logs on stderr: the protocol of the Python predictor ([reference](../reference/predictor.md)), with the additions below. Every process first writes `{"v":1,"type":"ready"}`. Unknown fields must be ignored, unknown `type`s are an error.
+One UTF-8 JSON object per line, stdin and stdout, logs on stderr: the protocol of the Python predictor ([reference](../reference/predictor.md)), with the additions below. Every process first writes `{"v":1,"type":"ready"}`. Unknown fields are ignored, also in `ready` (the predictor of today refuses them there), another `v` or an unknown `type` is an error.
 
-**Step** (`std/external.rows`), one request at a time:
+**Step** (`std/external.rows`), one request at a time, always `predict_batch`:
 
 ```json
 {"id":1,"type":"predict_batch","inputs":[{"a":{"prediction":1,"probability":0.9},"b":{"prediction":0,"probability":0.4}}]}
@@ -369,20 +379,22 @@ One UTF-8 JSON object per line, stdin and stdout, logs on stderr: the protocol o
 {"id":1,"ok":false,"error":"division by zero"}
 ```
 
-The first line is from mallops, the others are the three possible answers. With one input, each element of `inputs` is the row itself. `reject` refuses the data (400); `error` is a failure of the script (500).
+The first line is from mallops, the others are the three possible answers. With one input, each element of `inputs` is the row itself. `reject` refuses the data (400); `error` is a failure of the script (500). `ok: false` with both, with neither, or with an `index` out of range is an invalid answer.
 
 **Source** (`std/source.external`): the process sends when it wants, mallops answers in any order.
 
 ```json
 {"type":"message","id":"42","rows":[{"tenure_months":15,"monthly_charges":87.84,"support_calls":2,"contract":"year"}]}
 {"type":"ack","id":"42"}
-{"type":"reject","id":"42","status":400,"node":"validate","index":0,"message":"checks.tenure_months.max: 1 violating row(s)"}
+{"type":"reject","id":"42","status":400,"node":"validate","index":0,"message":"checks.tenure_months.max: check failed"}
 ```
 
-- `id` is a non-empty string, unique among the messages not answered yet. `rows` is an array.
+- `id` is a non-empty string, unique among the messages not answered yet. If `id` is valid but `rows` is not an array of objects: `reject` 400.
+- A missing or repeated `id`, a line that is not JSON or is longer than 64 MiB is a protocol error: the process is killed and started again. A message above 64 MiB can therefore stop the server (D12): the process must not send it.
 - The process must restart from its last answered message. A `reject` is final: storing the message elsewhere is up to the process.
+- Answers for a process that ended are discarded, never sent to the next one.
 - When the window (`--max-concurrency`) is full mallops stops reading, so the process must read stdin also while it writes.
-- Exit code 0 means the data is finished: the server completes what it has and exits with 0.
+- **End of the data**: the process closes stdout. mallops completes what it has, writes the answers, closes stdin and waits 5 s for the exit. Exit code 0 ends the server with 0; anything else is a crash.
 
 **Sink** (`std/sink.external`), one request at a time:
 
@@ -392,6 +404,8 @@ The first line is from mallops, the others are the three possible answers. With 
 {"id":7,"ok":false,"reject":{"index":0,"message":"unknown customer"}}
 {"id":7,"ok":false,"error":"connection refused"}
 ```
+
+Every attempt has a new, increasing `id`, also after a restart. A request that stops waiting leaves the write in progress: only its own `timeout_secs` kills the process.
 
 The text of `reject` and `error` comes from the script: the guide must say not to put values in it. mallops sends it to the client or source but does not log it.
 
@@ -403,7 +417,7 @@ The text of `reject` and `error` comes from the script: the guide must say not t
 | `ready` missing after 30 s (steps and sinks: `timeout_secs`) | load fails | load fails | load fails |
 | Environment | cleared: `PATH`, `SYSTEMROOT` on Windows, `env`, `secrets` | same | same |
 | After a crash, timeout or invalid line | killed; the next request starts it again | started again | started again for the same write |
-| Stop | killed when idle | no more reading; answers for what is in progress; stdin closed; killed after 5 s | stdin closed; killed after 5 s |
+| Stop | killed when idle | new messages are read and discarded, so that it does not block; answers for what is in progress; stdin closed; killed after 5 s | stdin closed; killed after 5 s |
 
 Only the direct child is killed, as today.
 
@@ -419,17 +433,17 @@ Only the direct child is killed, as today.
 | Message larger than `--max-body-bytes` | 413 | `error_topic` 413, then ack | `reject` 413 |
 | Too many requests | 503 | the broker waits (`receive_maximum`) | mallops stops reading |
 | Step crashes, answers badly or exceeds `timeout_secs`; model error | 500, not retried | `error_topic` 500, then ack | `reject` 500 |
-| Processing exceeds `--timeout` | 504; the script is not killed | `error_topic` 504, then ack | `reject` 504 |
+| Processing exceeds `--timeout` | 504. The script completes its answer, which is discarded (D7) | `error_topic` 504, then ack | `reject` 504 |
 | Sink refuses **that row** (`reject`, message too large for the broker, resolved topic with placeholders invalid or refused by the broker) | 400 | `error_topic` 400, then ack | `reject` 400 |
 | Sink down or in error | wait at most the time left of `--timeout`, then 502; the server stays up | wait `--sink-timeout`, then exit 1 without ack | same |
 | Broker refuses a topic without placeholders (sink or `error_topic`) | exit 1: the setting is wrong for every request | same, without ack | same |
 | `error_topic` cannot be written | | broker down: as a sink that is down. Message or resolved topic refused: logged and acknowledged (ADR-0018) | |
 | Source down at start | exit 1 | exit 1 | exit 1 |
-| Source down later | | reconnects as in ADR-0018 | starts again after 1 s, doubled up to 30 s; exit 1 after 5 exits in a row without an ack |
+| Source down later | | reconnects as in ADR-0018 | starts again after 1 s, doubled up to 30 s; exit 1 after 5 exits in a row without an `ack` written to the process that ended |
 | `SIGTERM`, `Ctrl-C` | no new requests; what is in progress has 30 s | same; the rest is not acknowledged | same |
 
 - While it waits, `sink.mqtt` reconnects as MQTT does today and `sink.external` repeats the same write every second.
-- Every refusal increases `mallops_serve_rejected_total{node,status}` and logs node, index and status, without values. One bad message therefore cannot stop the server at every restart.
+- Every refusal increases `mallops_serve_rejected_total{node,status}` and logs node, index and status, without values; `node` is the source for what is refused before the graph. One bad message therefore cannot stop the server at every restart; the only exception is a line above 64 MiB (D10).
 - gRPC codes: 400 `INVALID_ARGUMENT`, 502 and 503 `UNAVAILABLE`, 504 `DEADLINE_EXCEEDED`, 500 `INTERNAL`.
 - A `null` that a model does not accept is a 500, as today. Use `max_null_fraction: 0` to make it a 400.
 
@@ -451,7 +465,7 @@ Only the direct child is killed, as today.
 
 ### D14 — Trust
 
-Everything is refused by default, **before** resolving a variable, starting a process or opening a connection, and again at every `SIGHUP`.
+Everything is refused by default, **before** resolving a variable, starting a process or opening a connection, and again at every `SIGHUP`. The check runs on the manifest before the download, and on the summary computed again by `Package::load`.
 
 | The package has | Starts only with |
 |---|---|
@@ -469,17 +483,17 @@ Sign it and use --require-signature, or pass --trust-package-io.
 ```
 
 - `${env:MALLOPS_SECRET_*}` is refused in an inference-only node: secrets are named with `secrets`, `password_secret` or `key_secret`.
-- `mallops sign` prints source, sinks, flavors, code, `env`, secrets, connections and TLS files before the key, so that who signs sees what they allow.
-- The control API still refuses a write that adds a new `${env:NAME}`, wherever it is.
+- `mallops sign` loads and checks the package before it signs, and prints source, sinks, flavors, code, `env`, secrets, connections and TLS files above the line `key:`.
+- The control API still refuses (`422 pipeline_invalid`) a write that adds a new `${env:NAME}`. Since those of inference-only nodes are not resolved, it compares the names found in the two texts, in all the fields where `${env:…}` is allowed.
 
 ### D15 — Monitoring
 
-`std/monitor.profile` can be at any point of `inference`, more than once. It counts the columns that are there and that the profile has.
+`std/monitor.profile` can be at any point of `inference`, more than once. It counts the columns of the profile that reach that node. If these are not known (after a source), those that are also in `io_schema.input` of the package, so not the target; if that is `[]`, all.
 
 | Where | v1 package | v2 package |
 |---|---|---|
 | `GET /monitor` | unchanged | `{"package":"…","nodes":{"watch":{"window":100,"rows":12,"columns":{…}}}}` |
-| webhook, `drift_topic` | unchanged | adds `"node":"watch"` |
+| webhook, `drift_topic` | unchanged | adds `"node":"watch"`; one `POST` for each node that starts drifting |
 | logs | unchanged | add `node` |
 
 A graph without profiles answers with `"nodes":{}`. Requests that were refused or not delivered are not counted.
@@ -498,15 +512,17 @@ A graph without profiles answers with `"nodes":{}`. Requests that were refused o
 | `--sink-timeout SECS` | new; an error with a v1 |
 | `--trust-package-io` | new; no effect with a v1 |
 
-- With `inference`, `serve:` is an error in the file: these options are the only settings.
-- `SIGHUP` with the same source and sinks (`use` and literal `with`) swaps the graph without losing requests. Otherwise it is refused, the old package stays and the log says to restart. A v1 counts as `source.http` or `source.grpc` with `sink.reply`; one served over MQTT cannot be swapped with a v2.
+- With `inference`, `serve:` is an error in the file: these options are the only settings. A v2 served by id from a file with `serve:` uses its `host` and `port` and ignores `transport` and `mqtt`.
+- With `inference`, `serve` resolves only `store.path` and does not validate `build`: `mallops.yaml` can be copied to a device that has neither the variables nor the blocks of the training. Files of today behave as today.
+- **Start**: package id → signature → manifest → permissions (D14) → options against the source → listener, with `/ready` at 503 → `Package::load` → variables and secrets → scripts and sinks → source.
+- `SIGHUP` swaps only the graph between source and sinks, which stay open: a second MQTT connection with the same `client_id` would close the first. It is refused, with the old package in service and a log line that says to restart, if source or sinks differ (`use`, literal `with`, hash of their `files`), if the new package asks for `env`, secrets, TLS files or connections that the one in service does not, or between v1 and v2.
 - `mallops graph` draws `inference` as a node of `build` and as its own graph. JSON adds `"inference":{"nodes":[…],"edges":[…]}`.
 - `mallops api --triggers` never watches the node `inference` as a data source.
 
 `std/deploy.local` and `std/deploy.docker`, in `build` with `package: inference.package`:
 
-- They read the summary in the manifest: transport from `source` (`--transport` is not passed), and `env` and `secrets` to pass to the server by name.
-- New field `trust_package_io`, next to `trust_unsafe_flavors`. A missing permission, an unset variable or secret, `with.transport`, TLS files with docker, and any source but http and grpc are errors **before** the old server is stopped.
+- They run `Package::load`, then use its summary: transport from `source` (`--transport` is not passed), and `env` and `secrets` to pass to the server by name.
+- New field `trust_package_io`, next to `trust_unsafe_flavors`; it is also in the deployment record, and a change restarts the server. A missing permission, an unset variable or secret, `with.transport`, TLS files with docker, and any source but http and grpc are errors **before** the old server is stopped.
 
 `mallops-edge` runs what is pure Rust: http and MQTT sources, `sink.reply`, `sink.mqtt`, rules, preprocessing, `smartcore-*` and `onnx` models, monitors. For the rest it exits at start: ``this build cannot run `std/external.rows` (node `media`)``.
 
@@ -516,26 +532,27 @@ ADR-0007 D5 is refined, not reversed: `inference` is packed by the DAG and run b
 
 ### D18 — Validation
 
-All errors are reported together, each with its path. **C** = core, during `validate()`; **I** = `std/inference`, whose paths the core rewrites from `blocks.inference.with.nodes.<id>…` to `inference.<id>…`; **R** = `mallops run`, before the package is created.
+All errors are reported together, each with its path. **C** = core, during `validate()`, which knows sources and sinks as blocks of stage `serve` without inputs or without outputs; **I** = `std/inference`, whose paths the core rewrites from `blocks.inference.with.nodes.<id>…` to `inference.<id>…`; **R** = `mallops run`, before the package is created.
 
 | Path | Error | By |
 |---|---|---|
 | `blocks.<id>.in` | not allowed with `build` or `inference` | C |
 | `blocks.<id>.use` | `std/inference` cannot be used directly | C |
-| `blocks.inference` | the id is reserved when the section `inference` exists | C |
+| `blocks.inference`, `build.inference` | the id is reserved when the section `inference` exists | C |
 | `blocks.<id>.cache`, `.seed` | no effect on an inference-only node | C |
-| `blocks.<id>.with…` | error of the block's own configuration, also for inference-only nodes (on a copy with `${env:…}` resolved, if set) | C |
+| `blocks.<id>.with…` | error of the block's own configuration, also for inference-only nodes (on a copy with `${env:…}` resolved; checks on a value not set are left to `serve`) | C |
 | `blocks.<id>.with…` | `${env:MALLOPS_SECRET_*}` in an inference-only node | C |
 | `build.<id>`, `inference.<id>` | not defined in `blocks` | C |
 | `build.<id>` | sources and sinks belong in `inference` | C |
 | `build.<id>.<port>` | unknown port, missing required port, wrong kind or format, unknown node or output, cycle: the errors of `blocks.<id>.in.<port>` today | C |
 | `inference.<id>` | must also be in `build` | I |
-| `inference.<id>` | no output, or more than one, of kind `model` or `transform` | C |
+| `inference.<id>` | shared node with no output, or more than one, of kind `model` or `transform` | C |
 | `inference.<id>.<port>` | the reference is not `<node>.rows`, the node is not in `inference`, or is a sink; cycle | C |
 | `inference.<id>.<port>` | unknown or missing port (D3) | I |
 | `inference` | no source, more than one source, or no sink | C |
 | `inference` | http and grpc need exactly one `std/sink.reply`; the others allow none | I |
-| `blocks.<id>.with.topic`, `.connection.client_id` | loop between topics; same `client_id` on the same `url` | I |
+| `blocks.<id>.with.topic`, `.connection.client_id` | loop between topics; same `client_id` on the same broker | I |
+| `blocks.<id>.with.topic` | `{topic.N}` without `std/source.mqtt`, or for a level its `topic` may not have | I |
 | `inference` | this build does not have `std/inference` | C |
 | `serve` | not allowed with `inference` | C |
 | `register` | needs `inference` or `serve` | C |
@@ -552,12 +569,13 @@ All errors are reported together, each with its path. **C** = core, during `vali
 | Package v1, new mallops | | same id, answers and options |
 | Package v2, older mallops | | refused (D6) |
 | Cache of `std/validate.tabular`, `std/monitor.profile`, `std/evaluate.*` | valid | runs again once: the version changes, since the cache does not check that an entry has all the outputs. Existing outputs keep their ids. Each needs a test that starts from an old entry |
-| Cache of `std/predict.batch` | valid | runs again once |
+| Cache of `std/predict.batch` | valid | valid: no new output, and a v2 has another id |
 | `pipeline_hash` in lineage | | changes for pipelines that use those blocks, since it includes their version |
 | `runs/<id>/config.json` | `blocks` | adds `build` and `inference` if present, `v` stays 1. `env` has only the variables read by `mallops run` |
 | `mallops runs compare` | compares `blocks` | also the two sections |
-| API `/v1` | | only new fields: `build`, `inference`, `warnings`; `nodes` in the deployment metrics, where `drift` is present only for a v1 |
+| API `/v1` | | only new fields: `build`, `inference`, `warnings`; in the deployment metrics `drift_nodes`, a map `<node>` → `{window, rows, columns}`: `null` for a v1 or while loading, `{}` without monitors. `drift` is `null` for a v2 |
 | Core API | | additive |
+| `runs/latest.json`, `register` | any skipped node leaves them as they were | same without `inference`; D5 with it |
 
 ## The example against the rules
 
@@ -567,24 +585,12 @@ All errors are reported together, each with its path. **C** = core, during `vali
 | `mqtt` | | source, `with` complete, no `sink.reply` in the graph | its `with` |
 | `validate` | `data` ← dataset | `data` ← `mqtt.rows`. `min_rows` only in `build`; `churned` missing is accepted, nobody downstream needs it | `step` |
 | `features` | `data` ← dataset | `data` ← `validate.rows`; needs the 4 selected columns | `transform` |
-| `model_a`, `model_b` | `train` ← features | `data` ← `features.rows`; the 5 columns that `features` gives | `model` |
-| `eval_a`, `eval_b` | `model`, `test` → `metrics`, `predictions` | | gate |
+| `model_a`, `model_b` | `train` ← features | `data` ← `features.rows`; the 5 columns that `features` gives. Both algorithms give `probability` | `model` |
+| `eval_a`, `eval_b` | `model`, `test` → `metrics`, `predictions` | | gate: each depends on a model used in `inference` |
 | `media` | `a`, `b` ← predictions of the same `test`, so the same number of rows → `data` | `a`, `b` ← rows of the two models | `step` |
 | `watch` | `data` ← dataset with `prediction` | `data` ← `media.rows` with `prediction` | `step` |
 | `out` | | sink; `client_id` differs from `mqtt`; `churn/predictions/…` and `churn/errors` do not match `customers/+` | its `with` |
-| `inference` | 5 steps and 2 metrics, all required → `package` | | |
-
-## Points to confirm
-
-**The gate also counts models that are not used** (D5). With a third model that is only compared:
-
-```yaml
-eval_c: { model: model_c.model, test: features.test }   # model_c is not in `inference`
-```
-
-`eval_c` depends on `features`, which is in `inference`, through its port `test`. By the rule of D5 its failed gate prevents the package, although `model_c` would not be in it.
-
-Proposed correction: if the ancestors of the evaluation include nodes with a `kind: model` output, at least one of them must be used in `inference`. The correction alone lets the package be created; today a run with any skipped node also leaves `runs/latest.json` as it was and does not register. For the pipeline to publish, that rule should ignore the skipped nodes on which `inference.package` does not depend.
+| `inference` | 6 steps and 2 metrics, all required → `package` | | |
 
 ## Considered options
 
@@ -601,6 +607,7 @@ Proposed correction: if the ancestors of the evaluation include nodes with a `ki
 | | dropping bad rows | the client would not know which answers are missing |
 | | a second rules engine for live rows | the two would drift apart |
 | Gate | optional metrics | a skipped evaluation would give an unchecked package |
+| | every evaluation that shares a node with `inference` | a model that is only compared would block the package |
 | Package | extending v1 with optional fields | an older mallops refuses unknown fields anyway |
 | | source and sinks outside the package | what is signed and tested would not be what runs |
 | Processes | gRPC, or a container for each node | a server to write and run; see [#122](https://github.com/bighands2304/mallops/issues/122) |
@@ -608,6 +615,7 @@ Proposed correction: if the ancestors of the evaluation include nodes with a `ki
 | | using the script of the machine | not the one that was built; the package would not be complete |
 | | retrying a failed step | hides errors and doubles side effects |
 | Delivery | exactly once | needs transactions with every destination |
+| | a single limit of 10 MiB for external sources | a large message would restart the source instead of being refused with its `id` |
 | | acknowledging on arrival | a crash loses the message |
 | | a configurable retry engine | one wait and an exit are enough: a supervisor restarts the server |
 | | stopping at a row the sink refuses | the same message would stop every restart |
@@ -624,6 +632,7 @@ Proposed correction: if the ancestors of the evaluation include nodes with a `ki
 - The gate, signature and registry apply to the whole graph.
 - A package can contain code and connections: `serve` needs explicit permissions that it did not need before, and only for those packages.
 - A branch adds its time to the request, since nodes run one after the other.
+- A changed source, sink or permission needs a restart, not a `SIGHUP`.
 - Duplicates are possible with MQTT and external sources: consumers must accept them.
 
 **Not in 0.3**: several sources; rows multiplied or dropped; memory between rows ([#85](https://github.com/bighands2304/mallops/issues/85)); WASM and gRPC blocks ([#122](https://github.com/bighands2304/mallops/issues/122), [#123](https://github.com/bighands2304/mallops/issues/123)); third-party Rust nodes; installing Python libraries; deploy blocks for sources other than http and grpc.

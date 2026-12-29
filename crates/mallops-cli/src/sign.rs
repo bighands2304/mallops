@@ -11,8 +11,8 @@ use crate::run::{base_dir, open_existing_store, require_persistent};
 /// Options of `mallops sign`.
 #[derive(clap::Args)]
 pub(crate) struct Args {
-    /// Package artifact id or `model:<name>@<version|stage>`. Default: the `serve.package`
-    /// output of the latest successful run.
+    /// Package artifact id or `model:<name>@<version|stage>`. Default: the pipeline's package in the
+    /// latest successful run (`inference.package`, or `serve.package` in the form of 0.2).
     package: Option<String>,
     /// Sign with the ed25519 private key (PKCS#8 PEM) read from `MALLOPS_SECRET_<NAME>`.
     #[arg(long, value_name = "NAME")]

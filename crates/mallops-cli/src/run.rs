@@ -972,8 +972,14 @@ pub(crate) fn run(
         .values()
         .filter(|n| n.status == Status::Skipped)
         .count();
-    if skipped > 0 {
-        println!("latest.json not updated: {skipped} skipped");
+    let packed = cfg.inference.is_some().then(|| {
+        summary
+            .nodes
+            .get("inference")
+            .is_some_and(|n| n.status == Status::Succeeded && n.outputs.contains_key("package"))
+    });
+    if let Some(why) = held_back(packed, skipped) {
+        println!("latest.json not updated: {why}");
         return Ok(());
     }
 
@@ -982,16 +988,24 @@ pub(crate) fn run(
     rt.block_on(store.put_meta(&latest_key, &bytes))
         .context("all nodes succeeded but runs/latest.json could not be written")?;
 
-    if let (Some(reg), Some(serve)) = (&cfg.register, &cfg.serve) {
-        rt.block_on(register_package(
-            &*store,
-            &reg.model,
-            &serve.package,
-            &summary,
-        ))
-        .with_context(|| format!("run succeeded but register of model `{}` failed", reg.model))?;
+    if let (Some(reg), Some(package)) = (&cfg.register, cfg.package_ref()) {
+        rt.block_on(register_package(&*store, &reg.model, package, &summary))
+            .with_context(|| {
+                format!("run succeeded but register of model `{}` failed", reg.model)
+            })?;
     }
     Ok(())
+}
+
+/// Why a successful run leaves `runs/latest.json` and `register:` as they are, if it does
+/// (ADR-0024 D5). `packed` says, with the section `inference`, whether its node made the package:
+/// then the other skipped nodes do not matter.
+fn held_back(packed: Option<bool>, skipped: usize) -> Option<String> {
+    match packed {
+        Some(true) => None,
+        Some(false) => Some("the node `inference` was skipped and made no package".to_owned()),
+        None => (skipped > 0).then(|| format!("{skipped} skipped")),
+    }
 }
 
 /// Registers the `<node>.<port>` package of `summary` as a new version of `model`, unless any
@@ -1004,7 +1018,7 @@ async fn register_package(
 ) -> anyhow::Result<()> {
     let (node, port) = package_ref
         .split_once('.')
-        .context("invalid serve.package reference")?;
+        .context("invalid package reference")?;
     let pkg = summary
         .nodes
         .get(node)
@@ -1051,6 +1065,16 @@ mod tests {
             cached,
             seconds,
         }
+    }
+
+    #[test]
+    fn publishing_follows_the_inference_node_or_any_skip() {
+        // With `inference`: only its package counts.
+        assert_eq!(held_back(Some(true), 2), None);
+        assert!(held_back(Some(false), 0).unwrap().contains("`inference`"));
+        // Without: any skipped node holds it back.
+        assert_eq!(held_back(None, 0), None);
+        assert_eq!(held_back(None, 2).as_deref(), Some("2 skipped"));
     }
 
     #[test]

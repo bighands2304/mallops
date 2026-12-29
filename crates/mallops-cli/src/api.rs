@@ -1118,7 +1118,8 @@ fn optional_body<T: Default + serde::de::DeserializeOwned>(body: &Bytes) -> Resu
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RegisterBody {
-    /// Package artifact id (default: the `serve.package` output of the latest successful run).
+    /// Package artifact id (default: the pipeline's package in the latest successful run:
+    /// `inference.package`, or `serve.package` in the form of 0.2).
     package: Option<String>,
     /// Run that produced the package (default: the latest run, if it has the package).
     run: Option<String>,
@@ -1183,7 +1184,7 @@ fn register_error(e: anyhow::Error) -> ApiError {
         Some(Error::Conflict(m)) => ApiError::new(StatusCode::CONFLICT, "version_exists", m),
         Some(Error::Config(m)) => ApiError::new(StatusCode::NOT_FOUND, "package_not_found", m),
         Some(_) => ApiError::internal(e),
-        // No `package` given and none to default to (no `serve:` section, no run, no pointer).
+        // No `package` given and none to default to (no section, no run, no pointer).
         None if e.is::<Unresolved>() => unprocessable("package_unresolved", e),
         None => ApiError::internal(format!("{e:#}")),
     }

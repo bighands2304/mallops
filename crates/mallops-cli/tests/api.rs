@@ -1280,7 +1280,7 @@ fn put_pipeline_reads_only_the_variables_the_file_uses_and_never_secrets() {
 #[test]
 fn api_refuses_a_new_env_name_even_in_a_block_that_is_not_used() {
     let wd = WorkDir::new();
-    let used = "version: 2\nname: p\nblocks:\n  a:\n    use: core/noop\n    with:\n      \
+    let used = "version: 1\nname: p\nblocks:\n  a:\n    use: core/noop\n    with:\n      \
                 note: ${env:USED_282}\nbuild:\n  a: {}\n";
     let file = wd.write("mallops.yaml", used);
     let env = [

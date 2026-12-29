@@ -105,8 +105,9 @@ impl InferenceNodeBuilder<'_> {
 }
 
 impl PipelineBuilder {
-    /// Starts a new pipeline with default store/lineage and no `serve:` section. Its schema
-    /// version is 1, or 2 once [`Self::inference`] or [`Self::inference_block`] is used.
+    /// Starts a new pipeline with default store/lineage and no `serve:` section. It has the
+    /// form of 0.2, or the one with the sections once [`Self::inference`] or
+    /// [`Self::inference_block`] is used; the schema version is 1 in both.
     #[must_use]
     pub fn new(name: impl Into<String>) -> Self {
         Self {
@@ -187,9 +188,9 @@ impl PipelineBuilder {
             }
         }
         let mut inference = self.inference.clone();
-        let v2 = !inference.is_empty();
+        let sections = !inference.is_empty();
         let mut build = Connections::new();
-        if v2 {
+        if sections {
             for (id, cfg) in &mut blocks {
                 let ins = std::mem::take(&mut cfg.r#in);
                 if self.inference_only.contains(id) {
@@ -200,13 +201,13 @@ impl PipelineBuilder {
             }
         }
         let config = PipelineConfig {
-            version: if v2 { 2 } else { 1 },
+            version: 1,
             name: self.name.clone(),
             store: StoreConfig::default(),
             lineage: LineageConfig::default(),
             blocks,
-            build: v2.then_some(build),
-            inference: v2.then_some(inference),
+            build: sections.then_some(build),
+            inference: sections.then_some(inference),
             resolved_with: BTreeMap::new(),
             serve: self.serve.clone(),
             register: None,
@@ -324,7 +325,7 @@ mod tests {
         let ids: Vec<&str> = v.nodes().iter().map(|n| n.id.as_str()).collect();
         assert_eq!(ids, ["ingest", "model", "inference"]);
         let c = serde_json::to_value(v.config()).unwrap();
-        assert_eq!(c["version"], 2);
+        assert_eq!(c["version"], 1);
         assert_eq!(c["blocks"]["model"]["in"], serde_json::json!({}));
         assert_eq!(
             c["build"],

@@ -235,42 +235,28 @@ impl PipelineConfig {
     /// # Errors
     ///
     /// [`Error::Validation`] with every problem found, each with a dotted path
-    /// (e.g. `build.eval.test`, `blocks.eval.with.gate.min`, `inference.model.data`; with
-    /// `version: 1`, `blocks.eval.in.test` and `serve.package`).
+    /// (e.g. `build.eval.test`, `blocks.eval.with.gate.min`, `inference.model.data`; in the
+    /// form of 0.2, `blocks.eval.in.test` and `serve.package`).
     pub fn validate(&self, registry: &BlockRegistry) -> Result<ValidatedPipeline, Error> {
         let mut errs: Vec<ValidationError> = Vec::new();
 
         if let Err(m) = self.check_version() {
             return Err(Error::validation("version", m));
         }
-        let v1 = self.version == 1;
-        if v1 {
-            for (section, set) in [
-                ("build", self.build.is_some()),
-                (sections::NODE, self.inference.is_some()),
-            ] {
-                if set {
-                    errs.push(ValidationError::new(section, "needs `version: 2`"));
-                }
-            }
-            // The rest would be about connections that are in the wrong place.
-            if !errs.is_empty() {
-                return Err(Error::Validation(errs));
-            }
-        }
+        let old_form = !self.has_sections();
 
         // 1. blocks, `with:` config and ports.
         let Expanded {
             nodes,
             mut ok,
             warnings,
-        } = if v1 {
+        } = if old_form {
             self.blocks_as_nodes(registry, &mut errs)
         } else {
             sections::expand(self, registry, &mut errs)?
         };
         let wire_path = |id: &str, port: &str| {
-            if v1 {
+            if old_form {
                 format!("blocks.{id}.in.{port}")
             } else {
                 format!("build.{id}.{port}")
@@ -349,7 +335,7 @@ impl PipelineConfig {
         // 3. topological order (Kahn, ties by id) and cycles.
         let (order, cycles) = sort(nodes.keys().map(String::as_str), &edges);
         for cycle in &cycles {
-            errs.push(if v1 {
+            errs.push(if old_form {
                 let first = cycle.first().copied().unwrap_or_default();
                 ValidationError::new(format!("blocks.{first}"), cycle_message(cycle))
             } else {
@@ -362,7 +348,7 @@ impl PipelineConfig {
         }
 
         // 4. serve.package.
-        if let Some(serve) = self.serve.as_ref().filter(|_| v1) {
+        if let Some(serve) = self.serve.as_ref().filter(|_| old_form) {
             let path = "serve.package";
             match split_ref(&serve.package) {
                 None => errs.push(ValidationError::new(
@@ -407,13 +393,13 @@ impl PipelineConfig {
 
         // 5. register.
         if let Some(reg) = &self.register {
-            if v1 && self.serve.is_none() {
+            if old_form && self.serve.is_none() {
                 errs.push(ValidationError::new(
                     "register",
                     "needs a `serve:` section (its package is the one registered)",
                 ));
             }
-            if !v1 && self.inference.is_none() {
+            if !old_form && self.inference.is_none() {
                 errs.push(ValidationError::new(
                     "register",
                     "needs the section `inference` (its package is the one registered)",
@@ -447,7 +433,7 @@ impl PipelineConfig {
         })
     }
 
-    /// The nodes of a `version: 1` file: every block is one, with its connections.
+    /// The nodes of a file in the form of 0.2: every block is one, with its connections.
     fn blocks_as_nodes(
         &self,
         registry: &BlockRegistry,

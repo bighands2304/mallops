@@ -1,6 +1,6 @@
 # 0024 — Build and inference pipelines
 
-- Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19)
+- Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for [#302](https://github.com/bighands2304/mallops/issues/302): the file keeps `version: 1`)
 - Refines: [0004](0004-agnostic-artifacts-and-flavors.md) (package contents), [0007](0007-core-contracts-revision.md) (D5, D7), [0011](0011-model-registry.md) (`register`), [0015](0015-retrain-triggers.md) (`new_data`), [0009](0009-mqtt-blocks-and-serve-transport.md) and [0018](0018-mqtt-serving-transport.md) (MQTT settings and delivery), [0014](0014-http-control-api.md) (additive fields), [0016](0016-drift-trigger-by-push.md) (drift at a node), [0019](0019-shared-serve-command-in-mallops-edge.md) (start order, flags), [0020](0020-package-signing.md) (what a signature allows), [0021](0021-deployment-metrics-in-the-api.md) (drift by node)
 
 ## Context
@@ -16,7 +16,7 @@ Words used below: a **node** is a block placed in a section; a **shared** node i
 ## Example
 
 ```yaml
-version: 2
+version: 1
 name: churn
 blocks:                         # definitions: no `in:`
   raw: { use: std/ingest.csv, with: { path: data/customers.csv } }
@@ -101,7 +101,7 @@ $ BROKER_URL=mqtt://broker.local MALLOPS_SECRET_MQTT_PASSWORD=… \
 
 ### D1 — Two sections, one automatic node
 
-- `version` is `2`. It is read before the rest, so that a file of 0.2 gets one clear error (D19).
+- `version` stays `1`. The file is recognised by its content, not by a new number: mallops is still 0.x, and `2` stays free for a change after 1.0. A file of 0.2 gets one clear error (D19).
 - `blocks` holds the definitions, `build` and `inference` only the connections. Each is a map `<block>: { <port>: <block>.<output> }`; `{}` for a block without inputs. `blocks.<id>.in` and `serve` no longer exist.
 - The connections name the **input** port, which is not its kind: `test: features.test` connects the port `test`, of kind `features`. The outputs are those of the block (`mallops blocks list`) and are never written in the file.
 - With `inference`, the core adds **one node** to the build DAG: id `inference`, block `std/inference`, one output `package`. The runtime, cache and lineage treat it as any other node.
@@ -548,7 +548,9 @@ All errors are reported together, each with its path. **C** = core, during `vali
 
 | Path | Error | By |
 |---|---|---|
-| `version` | not `2` (D19) | C |
+| `version` | not `1` | C |
+| `blocks.<id>.in` | the connections go in `build.<id>` (D19) | C |
+| `serve` | the section does not exist: source and sinks go in `inference` (D19) | C |
 | `build` | no `build` and no `inference`: nothing to run | C |
 | `blocks.<id>.use` | `std/inference` cannot be used directly | C |
 | `blocks.inference`, `build.inference` | the id is reserved when the section `inference` exists | C |
@@ -574,15 +576,14 @@ All errors are reported together, each with its path. **C** = core, during `vali
 
 ### D19 — What changes from 0.2
 
-**No compatibility**: 0.3 does not read the pipeline files and packages of 0.2, and has no conversion command. There is one error for each, and a migration page in the docs.
+**No compatibility**: 0.3 does not read the pipeline files and packages of 0.2, and has no conversion command. There is one error for each, and a migration page in the docs. A file of 0.2 is recognised by `in:`, `std/package` or `serve:`; this error comes with [#300](https://github.com/bighands2304/mallops/issues/300), until then 0.3 still reads it.
 
 ```text
-mallops.yaml: version 1 is the format of mallops 0.2: see <docs>/guides/migrate-0.3
+mallops.yaml: `blocks.<id>.in`, `std/package` and `serve:` are the format of mallops 0.2: see <docs>/guides/migrate-0.3
 ```
 
 | 0.2 | 0.3 |
 |---|---|
-| `version: 1` | `version: 2` |
 | `blocks.<id>.in` | the same map, under `build.<id>` |
 | `std/package` | removed: the section `inference` |
 | `serve.package` | removed: always `inference.package` |
@@ -623,7 +624,7 @@ mallops.yaml: version 1 is the format of mallops 0.2: see <docs>/guides/migrate-
 |---|---|---|
 | Compatibility | reading the files and packages of 0.2 | two forms in the server, API, UI, tests and docs until 1.0 |
 | | a command that converts the files | the change is small and done once; a page is enough |
-| | keeping `version: 1` | a file of 0.2 would fail with an unknown field instead of an explanation |
+| | `version: 2` | mallops is 0.x and the content is enough to tell the two forms apart. Cost: a mallops 0.2 answers a new file with an unknown field error |
 | Sections | a list of steps inside `std/package` | a second language for graphs, and no branches |
 | | a public `std/inference` written by hand | the same connections written twice, and possibly different |
 | | `inference` handled by the runtime as a second graph | changes runtime, cache and lineage; one node does not |

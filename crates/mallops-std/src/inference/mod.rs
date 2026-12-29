@@ -556,6 +556,10 @@ fn rows_step(dir: &Path) -> Result<Step, String> {
     if step.v != 1 {
         return Err(format!("{STEP_FILE}: unsupported version {}", step.v));
     }
+    // `mallops run` has resolved them: one left here would not be in the summary.
+    if !env_names(&step.config).is_empty() {
+        return Err(format!("{STEP_FILE}: `${{env:...}}` is not resolved"));
+    }
     let config = RowsConfig::parse(&step.config).map_err(|errs| {
         let errs: Vec<_> = errs
             .iter()
@@ -588,6 +592,10 @@ fn check_graph<'a>(nodes: &'a Nodes, steps: &Steps) -> Result<Vec<&'a str>, Vec<
                 .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
         {
             errs.push(ValidationError::new(at.clone(), "invalid node id"));
+        }
+        if id == "inference" {
+            let message = "the id `inference` is reserved";
+            errs.push(ValidationError::new(at.clone(), message));
         }
         match steps.get(id).map(|c| &c.step) {
             Some(Step::Rows { config, .. }) => check_ports(&at, node, &config.ports(), &mut errs),

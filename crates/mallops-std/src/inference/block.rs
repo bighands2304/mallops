@@ -751,6 +751,10 @@ mod tests {
 
     /// `http` → `clean` → `model` → `out`, with an evaluation of `model`.
     fn pipeline(gate: &str) -> PipelineBuilder {
+        pipeline_with(gate, "python3")
+    }
+
+    fn pipeline_with(gate: &str, python: &str) -> PipelineBuilder {
         let mut b = PipelineBuilder::new("t");
         b.block("model", "t/model".parse().unwrap());
         b.block("eval", "t/eval".parse().unwrap())
@@ -760,7 +764,7 @@ mod tests {
         b.inference_block("http", SOURCE_HTTP.parse().unwrap());
         b.inference_block("clean", EXTERNAL_ROWS.parse().unwrap())
             .input("data", "http.rows")
-            .with(json!({"command": ["python3", "./clean.py"], "files": ["clean.py"]}));
+            .with(json!({"command": [python, "./clean.py"], "files": ["clean.py"]}));
         b.inference_block("out", SINK_REPLY.parse().unwrap())
             .input("data", "model.rows");
         b
@@ -807,6 +811,22 @@ mod tests {
             assert_eq!(node.status, Status::Skipped, "{gate}: {:?}", node.error);
             assert!(node.outputs.is_empty(), "{gate}");
         }
+    }
+
+    #[test]
+    fn an_unset_variable_is_a_warning() {
+        let b = pipeline_with("passed", "${env:NOT_SET}");
+        let pipeline = b.build(&registry(Path::new(""))).unwrap();
+        let warnings: Vec<_> = pipeline
+            .warnings()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(
+            warnings[0].contains("blocks.clean.with.command.0") && warnings[0].contains("NOT_SET"),
+            "{warnings:?}"
+        );
     }
 
     /// The paths are those of the file, after the core has rewritten them.

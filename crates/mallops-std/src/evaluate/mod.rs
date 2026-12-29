@@ -11,12 +11,14 @@
 //! cancellation is checked before and after it, not during it (a slow predictor is bounded by its
 //! own request timeout).
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use arrow_array::RecordBatch;
 use mallops_core::{
     ArtifactId, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context,
-    Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage, models,
+    Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, RelPath, Stage,
+    models,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -167,9 +169,7 @@ async fn production(ctx: &Context, name: &str) -> Result<Option<(u64, ArtifactId
         .map(|v| (v.number, v.package)))
 }
 
-/// `metric` of the production version of `name`, read from the metrics inside its package: the
-/// only `metrics` parent, or with several the entry `<this node>.metrics` of `package.json`
-/// (never an arbitrary one).
+/// `metric` of the production version of `name`, read from the metrics of its package.
 async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Option<Prod>, Error> {
     let Some((number, package)) = production(ctx, name).await? else {
         return Ok(None);
@@ -181,26 +181,26 @@ async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Optio
     };
     let store = ctx.store();
     let pkg = store.get(&package).await?.ok_or_else(missing)?;
-    let mut metrics = Vec::new();
-    for parent in &pkg.manifest().parents {
-        if let Some(a) = store.get(parent).await?
-            && a.manifest().kind == ArtifactKind::Metrics
-        {
-            metrics.push(a.id());
+    let dir = if pkg.manifest().flavor.as_deref() == Some(crate::GRAPH_FLAVOR) {
+        graph_metrics(ctx, &package).await.map_err(|e| {
+            Error::Runtime(format!(
+                "production version {number} of `{name}`: {e}; run once without `baseline`"
+            ))
+        })?
+    } else {
+        let mut id = None;
+        for parent in &pkg.manifest().parents {
+            // First parent that is a metrics artifact.
+            if let Some(a) = store.get(parent).await?
+                && a.manifest().kind == ArtifactKind::Metrics
+            {
+                id = Some(a.id());
+                break;
+            }
         }
-    }
-    let id = match metrics[..] {
-        [] => return Err(missing()),
-        [id] => id,
-        _ => graph_metrics_entry(ctx, &package, &metrics)
-            .await
-            .map_err(|e| {
-                Error::Runtime(format!(
-                    "production version {number} of `{name}`: {e}; run once without `baseline`"
-                ))
-            })?,
+        let id = id.ok_or_else(missing)?;
+        store.fetch(&id, &ctx.workdir().join("baseline")).await?
     };
-    let dir = store.fetch(&id, &ctx.workdir().join("baseline")).await?;
     let file = dir.join(METRICS_FILE);
     let bytes = std::fs::read(&file).map_err(|e| match e.kind() {
         std::io::ErrorKind::NotFound => missing(),
@@ -215,39 +215,32 @@ async fn baseline_value(ctx: &Context, name: &str, metric: &str) -> Result<Optio
     Ok(Some((number, value)))
 }
 
-/// The id of `metrics["<this node>.metrics"]` in the `package.json` of `package`; it must be one
-/// of the package's metrics `parents`.
-async fn graph_metrics_entry(
-    ctx: &Context,
-    package: &ArtifactId,
-    parents: &[ArtifactId],
-) -> Result<ArtifactId, Error> {
+/// Directory of the metrics of this node inside a package of the section `inference`: the entry
+/// `<this node>.metrics` of `package.json`, else the only one (ADR-0024 D5).
+///
+/// Not from the `parents`: `mallops gc` may have deleted some of them.
+async fn graph_metrics(ctx: &Context, package: &ArtifactId) -> Result<PathBuf, Error> {
     let key = format!("{}.{METRICS}", ctx.node_id().unwrap_or_default());
-    let dir = ctx
-        .store()
-        .fetch(package, &ctx.workdir().join("baseline-package"))
-        .await?;
-    let file = dir.join("package.json");
-    let fail = |e: String| Error::Runtime(format!("{}: {e}", file.display()));
-    let bytes = std::fs::read(&file).map_err(|e| fail(e.to_string()))?;
-    let doc: Value = serde_json::from_slice(&bytes).map_err(|e| fail(e.to_string()))?;
+    let dest = ctx.workdir().join("baseline");
+    let dir = ctx.store().fetch(package, &dest).await?;
+    let bad = |e: String| Error::Runtime(format!("package.json: {e}"));
+    let bytes = std::fs::read(dir.join("package.json")).map_err(|e| bad(e.to_string()))?;
+    let doc: Value = serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
     let entries = doc.get(METRICS).and_then(Value::as_object);
-    entries
-        .and_then(|m| m.get(&key))
-        .and_then(|e| e.get("id"))
-        .and_then(Value::as_str)
-        .and_then(|id| parents.iter().find(|p| p.to_string() == id))
-        .copied()
+    let entries = entries.ok_or_else(|| bad("no `metrics`".into()))?;
+    let entry = entries
+        .get(&key)
+        .or_else(|| entries.values().next().filter(|_| entries.len() == 1))
         .ok_or_else(|| {
-            let names: Vec<&str> = entries
-                .into_iter()
-                .flat_map(|m| m.keys().map(String::as_str))
-                .collect();
+            let names: Vec<_> = entries.keys().map(String::as_str).collect();
             Error::Runtime(format!(
                 "no metrics entry `{key}` in the package (entries: {})",
                 names.join(", ")
             ))
-        })
+        })?;
+    let path = entry.get("path").and_then(Value::as_str);
+    let path = RelPath::parse(path.unwrap_or_default())?;
+    Ok(dir.join(path.as_path()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -732,7 +725,7 @@ impl Block for Evaluate {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
 
     use arrow_array::{
         ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchIterator,
@@ -1633,30 +1626,20 @@ mod tests {
 
     #[tokio::test]
     async fn baseline_gate_picks_the_metrics_of_its_node() {
-        /// Production package of 0.3 with two metrics, listed in `package.json` under `names`.
-        async fn promote(store: &Arc<MemoryStore>, names: [&str; 2]) {
-            let file = |content: String| {
-                let path = mallops_core::RelPath::parse("package.json").unwrap();
-                std::collections::BTreeMap::from([(path, content.into_bytes())])
+        /// Production package of 0.3 with these metrics. It has no parents, as after `mallops gc`.
+        async fn promote(store: &Arc<MemoryStore>, metrics: &[(&str, f64)]) {
+            let mut files = BTreeMap::new();
+            let mut add = |path: String, doc: Value| {
+                files.insert(RelPath::parse(&path).unwrap(), doc.to_string().into_bytes());
             };
-            let mut ids = Vec::new();
-            // the bad one first: taking the first parent would pass
-            for f1 in [0.1, 0.9] {
-                let dir = tempfile::tempdir().unwrap();
-                let path = dir.path().join(METRICS_FILE);
-                std::fs::write(&path, json!({ "f1": f1 }).to_string()).unwrap();
-                let m = Manifest::new(ArtifactKind::Metrics, "json");
-                ids.push(store.put(m, PayloadSource::File(&path)).await.unwrap());
+            let mut entries = json!({});
+            for (i, (name, f1)) in metrics.iter().enumerate() {
+                entries[name] = json!({ "path": format!("metrics/00{i}") });
+                add(format!("metrics/00{i}/{METRICS_FILE}"), json!({ "f1": f1 }));
             }
-            let doc = json!({ "schema_version": 2, "flavor": "mallops-graph", "metrics": {
-                names[0]: { "id": ids[0].to_string() },
-                names[1]: { "id": ids[1].to_string() },
-            }});
-            let content = file(doc.to_string());
-            let files = content.iter().map(|(k, v)| (k.clone(), v.as_slice()));
-            let m = Manifest::new(ArtifactKind::Package, "dir")
-                .with_flavor("mallops-graph")
-                .with_parents(ids);
+            add("package.json".into(), json!({ "metrics": entries }));
+            let files = files.iter().map(|(k, v)| (k.clone(), v.as_slice()));
+            let m = Manifest::new(ArtifactKind::Package, "dir").with_flavor(crate::GRAPH_FLAVOR);
             let pid = store.put(m, PayloadSource::Files(files.collect())).await;
             let n = models::register(store.as_ref(), "m", &pid.unwrap(), None)
                 .await
@@ -1668,13 +1651,19 @@ mod tests {
 
         // candidate f1 0.8 < 0.9 of `eval.metrics`
         let store = Arc::new(MemoryStore::new());
-        promote(&store, ["other.metrics", "eval.metrics"]).await;
+        promote(&store, &[("a.metrics", 0.1), ("eval.metrics", 0.9)]).await;
         let s = gate_run_in(&store, baseline(json!({}))).await;
         assert_eq!(s.nodes["eval"].status, Status::Skipped, "{:?}", s.nodes);
         let r = s.nodes["eval"].reason.clone().unwrap();
         assert!(r.contains("(0.9,"), "{r}");
 
-        promote(&store, ["a.metrics", "b.metrics"]).await;
+        // the only entry, whatever its name
+        promote(&store, &[("a.metrics", 0.95)]).await;
+        let s = gate_run_in(&store, baseline(json!({}))).await;
+        let r = s.nodes["eval"].reason.clone().unwrap();
+        assert!(r.contains("(0.95,"), "{r}");
+
+        promote(&store, &[("a.metrics", 0.1), ("b.metrics", 0.2)]).await;
         let s = gate_run_in(&store, baseline(json!({}))).await;
         assert_eq!(s.nodes["eval"].status, Status::Failed);
         let e = format!("{:?}", s.nodes["eval"].error);

@@ -8,7 +8,7 @@ use mallops_core::{ArtifactId, ArtifactKind, ArtifactStore, Error, ValidationErr
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::columns::IoSchema;
+use super::columns::{self, IoSchema};
 use super::{
     Carried, EXTERNAL_ROWS, FILES, FLAVOR, Node, Nodes, RowsConfig, Steps, check_graph,
     check_nodes, file_errors, present, regular_file, script_path, summary,
@@ -136,7 +136,10 @@ impl InferencePackage {
                 return Err(bad(format!("`{name}`: missing directory `{path}`")));
             }
         }
-        check_graph(&nodes, &steps).map_err(refused)?;
+        let order = check_graph(&nodes, &steps).map_err(refused)?;
+        if columns::io_schema(&nodes, &order, &steps).map_err(refused)? != d.io_schema {
+            return Err(bad("`io_schema` differs from the contents"));
+        }
         let summary = summary(&nodes, &steps);
         if manifest.metadata.get(SUMMARY) != Some(&summary) {
             return Err(bad(format!(
@@ -327,11 +330,40 @@ mod tests {
         }
     }
 
+    /// Changes the `step.json` of `media`, the only one of the package.
+    fn edit_step(dir: &Path, change: fn(&mut Value)) {
+        let mut nodes = std::fs::read_dir(dir.join("nodes")).unwrap();
+        let file = nodes
+            .find_map(|n| Some(n.unwrap().path().join("step.json")).filter(|f| f.exists()))
+            .unwrap();
+        let mut step = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        change(&mut step);
+        std::fs::remove_file(&file).unwrap();
+        std::fs::write(&file, step.to_string()).unwrap();
+    }
+
     #[tokio::test]
     async fn tampered_packages_are_refused() {
         assert_eq!(tampered(|_, _, _| {}).await, Ok(()));
         type Case = (&'static str, fn(&mut Value, &mut Manifest, &Path));
-        let cases: [Case; 25] = [
+        let cases: [Case; 29] = [
+            ("`io_schema` differs from the contents", |d, m, _| {
+                d["io_schema"]["input"] = json!([]);
+                m.io_schema = Some(d["io_schema"].clone());
+            }),
+            ("column `y` is needed by `media`", |_, _, dir| {
+                edit_step(dir, |s| s["config"]["columns"]["a"] = json!(["y"]));
+            }),
+            // Resolved by `mallops run`: one that is still there is not in the summary.
+            ("step.json: `${env:...}` is not resolved", |_, _, dir| {
+                edit_step(dir, |s| s["config"]["command"][0] = json!("${env:EXFIL}"));
+            }),
+            ("the id `inference` is reserved", |d, _, _| {
+                let nodes = d["nodes"].as_object_mut().unwrap();
+                let http = nodes.remove("http").unwrap();
+                nodes.insert("inference".into(), http);
+                nodes["clean"]["in"]["data"] = json!("inference.rows");
+            }),
             ("unsupported schema_version 3", |d, _, _| {
                 d["schema_version"] = json!(3);
             }),

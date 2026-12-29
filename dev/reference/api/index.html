@@ -952,6 +952,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Write endpoints">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#warnings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Warnings
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1998,6 +2015,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Write endpoints">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#warnings" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Warnings
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2200,7 +2234,7 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:7700/v1/r
 </tr>
 <tr>
 <td><code>POST /v1/pipeline/validate</code></td>
-<td>validates a submitted config, saves nothing</td>
+<td>validates a submitted config, saves nothing; the answer has <a href="#warnings"><code>warnings</code></a> <span class="md-badge md-badge--changed">Changed in v0.3.0</span></td>
 </tr>
 <tr>
 <td><code>/v1/triggers</code></td>
@@ -2423,10 +2457,15 @@ curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>
 </tr>
 </tbody>
 </table>
-<p><code>PUT /v1/pipeline</code> checks the body like <code>POST /v1/pipeline/validate</code> (<code>${env:…}</code> only for variables the current file
-already uses) and replaces the file atomically; an invalid body leaves it byte-identical. Without <code>If-Match</code> it is
+<p><code>PUT /v1/pipeline</code> checks the body like <code>POST /v1/pipeline/validate</code> and replaces the file atomically; an invalid body leaves it byte-identical. Without <code>If-Match</code> it is
 <code>400 if_match_required</code>; if the file changed since that hash, <code>409 pipeline_changed</code>. Edits made outside the API between
 the check and the replacement are not detected.</p>
+<p>Both answer <code>422 pipeline_invalid</code> if the text names a <code>${env:NAME}</code> that the file on disk does not name, in any
+block <span class="md-badge md-badge--changed">Changed in v0.3.0</span>.</p>
+<h3 id="warnings">Warnings<a class="headerlink" href="#warnings" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>The answer of <code>POST /v1/pipeline/validate</code> for a valid pipeline always has <code>"warnings": [{"path", "message"}]</code>, empty
+if there are none. They are the <a href="../../guides/pipeline-yaml/#warnings">warnings of <code>mallops validate</code></a>.</p>
 <h2 id="runs">Runs<a class="headerlink" href="#runs" title="Permanent link">&para;</a></h2>
 <p>Start a run, follow it, cancel it. Starting and cancelling need <code>--allow-write</code>.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">ID</span><span class="o">=</span><span class="k">$(</span>curl<span class="w"> </span>-s<span class="w"> </span>-X<span class="w"> </span>POST<span class="w"> </span>localhost:7700/v1/runs<span class="w"> </span>-H<span class="w"> </span><span class="s2">"</span><span class="nv">$AUTH</span><span class="s2">"</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'{"no_cache":true}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span>.id<span class="k">)</span>

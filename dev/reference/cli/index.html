@@ -2092,7 +2092,7 @@ Relative paths in the pipeline are resolved from the folder of the pipeline file
 <span class="c1"># ok: churn-python (8 blocks)</span>
 
 mallops<span class="w"> </span>validate<span class="w"> </span>--json
-<span class="c1"># {"valid": true, "errors": []}</span>
+<span class="c1"># {"valid": true, "errors": [], "warnings": []}</span>
 </code></pre></div>
 <table>
 <thead>
@@ -2104,12 +2104,15 @@ mallops<span class="w"> </span>validate<span class="w"> </span>--json
 <tbody>
 <tr>
 <td><code>--json</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
-<td>print <code>{"valid", "errors": [{"path", "message"}]}</code> on stdout instead of text; any failure (also a parse error, with <code>path</code> empty) is an entry in <code>errors</code>; exit code <code>1</code> when <code>valid</code> is <code>false</code></td>
+<td>print <code>{"valid", "errors": [{"path", "message"}], "warnings": [{"path", "message"}]}</code> <span class="md-badge md-badge--changed">Changed in v0.3.0</span> on stdout instead of text; any failure (also a parse error, with <code>path</code> empty) is an entry in <code>errors</code>; exit code <code>1</code> when <code>valid</code> is <code>false</code></td>
 </tr>
 </tbody>
 </table>
-<p>Checks YAML syntax, block wiring, every <code>with:</code>, <code>serve:</code>, <code>register:</code>, and the store and lineage settings.
+<p>Checks YAML syntax, block wiring (<code>in:</code>, or <code>build</code> and <code>inference</code>), every <code>with:</code>, <code>serve:</code>, <code>register:</code>, and the store and lineage settings.
 After the YAML is parsed, <strong>all</strong> errors are reported at once. See <a href="../../guides/pipeline-yaml/#common-errors">common errors</a>.</p>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span> <a href="../../guides/pipeline-yaml/#warnings">Warnings</a> are lines <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr and keep
+exit code <code>0</code>. With <code>--json</code> they are in <code>warnings</code>, which is always present.</p>
+<p>A file with <a href="../../guides/pipeline-yaml/#inference"><code>inference:</code></a> is refused for now: it cannot be run yet.</p>
 <h2 id="mallops-run"><code>mallops run</code><a class="headerlink" href="#mallops-run" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run<span class="w"> </span><span class="o">[</span>--jobs<span class="w"> </span>N<span class="o">]</span><span class="w"> </span><span class="o">[</span>--no-cache<span class="o">]</span><span class="w"> </span><span class="o">[</span>--metrics-file<span class="w"> </span>PATH<span class="o">]</span>
 </code></pre></div>
@@ -2182,7 +2185,8 @@ node_exporter<span class="w"> </span>--collector.textfile.directory<span class="
 <li><strong>Registration</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: with <a href="../../guides/pipeline-yaml/#register"><code>register:</code></a>, the same condition
   adds the package to the model registry (<code>churn: registered version 3</code>).</li>
 <li><strong>Run record</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: every run saves its configuration in the store (<code>runs/&lt;run-id&gt;/config.json</code>),
-  including the values of <code>${env:…}</code> variables, for <a href="#mallops-runs"><code>mallops runs</code></a>. Secrets are never saved.</li>
+  including the values of <code>${env:…}</code> variables, for <a href="#mallops-runs"><code>mallops runs</code></a>. Secrets are never saved.
+  With <code>version: 2</code> it has <code>build</code> and <code>inference</code> too, and no values for blocks outside <code>build</code> <span class="md-badge md-badge--changed">Changed in v0.3.0</span>.</li>
 <li><strong>Stopping</strong>: <code>Ctrl-C</code> (or <code>SIGTERM</code>/<code>SIGHUP</code> on Unix) cancels the run cleanly, also stopping external programs;
   a second <code>Ctrl-C</code> exits at once with code <code>130</code>.</li>
 <li>The current git commit, if any, is recorded in the lineage.</li>

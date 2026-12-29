@@ -30,8 +30,14 @@ pub(crate) fn sign(file: &Path, args: &Args) -> anyhow::Result<()> {
     rt.block_on(async {
         let (reference, id) =
             mallops_edge::resolve_package(cfg, &*store, args.package.as_deref()).await?;
+        let artifact = store.get(&id).await?.context("package vanished")?;
+        // ponytail: refused until `sign` can show what such a package runs (#294).
+        anyhow::ensure!(
+            artifact.manifest().flavor.as_deref() != Some("mallops-graph"),
+            "package {id} was built from the `inference:` section (flavor `mallops-graph`): \
+             signing it is not supported yet"
+        );
         let key_id = mallops_std::signing::sign(&*store, &id, &key).await?;
-        let artifact = store.get(&id).await?.context("signed package vanished")?;
         let flavor = artifact.manifest().flavor.as_deref().unwrap_or("none");
         println!("signed {reference}\nid: {id}\nflavor: {flavor}\nkey: {key_id}");
         Ok(())

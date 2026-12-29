@@ -1957,7 +1957,7 @@
 
 <h1 id="0024-build-and-inference-pipelines">0024 — Build and inference pipelines<a class="headerlink" href="#0024-build-and-inference-pipelines" title="Permanent link">&para;</a></h1>
 <ul>
-<li>Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for <a href="https://github.com/bighands2304/mallops/issues/302">#302</a>: the file keeps <code>version: 1</code>)</li>
+<li>Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for <a href="https://github.com/bighands2304/mallops/issues/302">#302</a>: the file keeps <code>version: 1</code>); amended for #284: the ports of a shared <code>std/external.rows</code> are in <code>step.json</code>, which exists only after <code>build</code>, so <code>mallops run</code> checks them (D18)</li>
 <li>Refines: <a href="../0004-agnostic-artifacts-and-flavors/">0004</a> (package contents), <a href="../0007-core-contracts-revision/">0007</a> (D5, D7), <a href="../0011-model-registry/">0011</a> (<code>register</code>), <a href="../0015-retrain-triggers/">0015</a> (<code>new_data</code>), <a href="../0009-mqtt-blocks-and-serve-transport/">0009</a> and <a href="../0018-mqtt-serving-transport/">0018</a> (MQTT settings and delivery), <a href="../0014-http-control-api/">0014</a> (additive fields), <a href="../0016-drift-trigger-by-push/">0016</a> (drift at a node), <a href="../0019-shared-serve-command-in-mallops-edge/">0019</a> (start order, flags), <a href="../0020-package-signing/">0020</a> (what a signature allows), <a href="../0021-deployment-metrics-in-the-api/">0021</a> (drift by node)</li>
 </ul>
 <h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
@@ -3027,8 +3027,13 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 <tr>
 <td><code>inference.&lt;id&gt;.&lt;port&gt;</code></td>
-<td>unknown or missing port (D3)</td>
+<td>unknown or missing port (D3), except of a <code>std/external.rows</code> that is also in <code>build</code></td>
 <td>I</td>
+</tr>
+<tr>
+<td><code>inference.&lt;id&gt;.&lt;port&gt;</code></td>
+<td>unknown or missing port of a <code>std/external.rows</code> that is also in <code>build</code>, read from its <code>step.json</code></td>
+<td>R</td>
 </tr>
 <tr>
 <td><code>inference</code></td>

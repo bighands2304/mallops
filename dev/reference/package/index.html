@@ -1364,6 +1364,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#package-of-the-inference-section" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Package of the inference section
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Package of the inference section">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-inference-can-hold" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What inference can hold
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#contents_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Contents
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-no-package-is-made" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When no package is made
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#loading-a-package-from-rust" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1766,6 +1827,67 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#package-of-the-inference-section" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Package of the inference section
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Package of the inference section">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#what-inference-can-hold" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        What inference can hold
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#contents_1" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Contents
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#checks" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Checks
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#when-no-package-is-made" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        When no package is made
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#loading-a-package-from-rust" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1876,6 +1998,138 @@ works even after the original artifacts are deleted:</p>
 <span class="p">}</span>
 </code></pre></div>
 <p>The input columns are the raw columns of the preprocessing, without the target.</p>
+<h2 id="package-of-the-inference-section">Package of the <code>inference</code> section<a class="headerlink" href="#package-of-the-inference-section" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>With the <a href="../../guides/pipeline-yaml/#build-and-inference">sections</a>, you do not write <code>std/package</code>: <code>mallops run</code> packs the whole
+<code>inference</code> graph.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
+<span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/ingest.csv</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/customers.csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/preprocess.tabular</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span>
+<span class="w">      </span><span class="nt">target</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churned</span>
+<span class="w">      </span><span class="nt">steps</span><span class="p">:</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">select</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">tenure_months</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_charges</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">support_calls</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">        </span><span class="p p-Indicator">-</span><span class="w"> </span><span class="nt">split</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">0.25</span><span class="p p-Indicator">,</span><span class="nt"> seed</span><span class="p">:</span><span class="w"> </span><span class="nv">42</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/train.smartcore</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> algorithm</span><span class="p">:</span><span class="w"> </span><span class="nv">logistic_regression</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">eval</span><span class="p">:</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/evaluate.classification</span>
+<span class="w">    </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> gate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> metric</span><span class="p">:</span><span class="w"> </span><span class="nv">f1</span><span class="p p-Indicator">,</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.6</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">api</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/source.http</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">reply</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/sink.reply</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">build</span><span class="p">:</span><span class="w">                      </span><span class="c1"># training</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">eval</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">inference</span><span class="p">:</span><span class="w">                  </span><span class="c1"># each request</span>
+<span class="w">  </span><span class="nt">api</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">api.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">features.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">reply</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">model.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
+<p>The package is the output <code>inference.package</code>. It can be <a href="../models/">registered</a>, but <strong>no command can run it yet</strong>:</p>
+<table>
+<thead>
+<tr>
+<th>Command or block</th>
+<th>With this package</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="../serve/"><code>mallops serve</code></a>, <a href="../edge/"><code>mallops-edge serve</code></a></td>
+<td>fail to load it</td>
+</tr>
+<tr>
+<td><a href="../deploy/"><code>std/deploy.*</code></a></td>
+<td>fail; a running server is left as it is</td>
+</tr>
+<tr>
+<td><a href="#signing"><code>mallops sign</code></a></td>
+<td>fails</td>
+</tr>
+<tr>
+<td><a href="../predict-batch/"><code>std/predict.batch</code></a>, <a href="../predict-forecast/"><code>std/predict.forecast</code></a>, <a href="../explain/"><code>std/explain.package</code></a></td>
+<td>fail</td>
+</tr>
+</tbody>
+</table>
+<p>Keep the <a href="#stdpackage">form of 0.2</a> for a model you need to serve now.</p>
+<h3 id="what-inference-can-hold">What <code>inference</code> can hold<a class="headerlink" href="#what-inference-can-hold" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>Block</th>
+<th style="text-align: center;">In <code>build</code> too</th>
+<th>Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std/source.http</code></td>
+<td style="text-align: center;">no</td>
+<td>exactly one source; no <code>with:</code></td>
+</tr>
+<tr>
+<td><code>std/sink.reply</code></td>
+<td style="text-align: center;">no</td>
+<td>exactly one with <code>std/source.http</code>; no <code>with:</code></td>
+</tr>
+<tr>
+<td>a block with a <code>model</code> output</td>
+<td style="text-align: center;">yes</td>
+<td>the model needs a flavor</td>
+</tr>
+<tr>
+<td><code>std/preprocess.tabular</code></td>
+<td style="text-align: center;">yes</td>
+<td>the preprocessing learned in <code>build</code></td>
+</tr>
+</tbody>
+</table>
+<p>Every input port of a shared block is named <code>data</code> in <code>inference</code>, whatever it is called in <code>build</code>.
+<code>std/source.http</code> and <code>std/sink.reply</code> appear in <code>mallops blocks list</code>, but no server runs them yet.</p>
+<h3 id="contents_1">Contents<a class="headerlink" href="#contents_1" title="Permanent link">&para;</a></h3>
+<div class="highlight"><pre><span></span><code>package.json
+nodes/000/     the preprocessing
+nodes/001/     the model
+metrics/000/   the metrics of the quality gate
+</code></pre></div>
+<p><code>package.json</code> records the graph, the metrics, and the columns of the request and of the answer (<code>io_schema</code>).
+The manifest also has a summary in <code>metadata.inference</code>: the source, sinks and model flavors, and the code, environment
+variables, secrets and connections that the graph uses (empty here).</p>
+<p><code>io_schema.input</code> is empty (<code>[]</code>) when the columns of the request are not fully known: a model does not list its columns,
+a type is missing, or two blocks disagree on a type. <code>io_schema.output</code> is empty when the answer's columns are not known.</p>
+<p>The same inputs give the same package id.</p>
+<h3 id="checks">Checks<a class="headerlink" href="#checks" title="Permanent link">&para;</a></h3>
+<table>
+<thead>
+<tr>
+<th>When</th>
+<th>Fails if</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>mallops validate</code></td>
+<td>a block that learns is not in <code>build</code>; unknown or missing input port; not exactly one source and one reply</td>
+</tr>
+<tr>
+<td><code>mallops run</code></td>
+<td>a model or the preprocessing needs a column that the block before it does not give</td>
+</tr>
+</tbody>
+</table>
+<div class="highlight"><pre><span></span><code>inference.model.data: column `age` is needed by `model` but `features` does not give it
+</code></pre></div>
+<h3 id="when-no-package-is-made">When no package is made<a class="headerlink" href="#when-no-package-is-made" title="Permanent link">&para;</a></h3>
+<p>The package needs every <a href="../evaluate/#quality-gate">quality gate</a> of the models used in <code>inference</code>. If a gate fails, or an
+evaluation is skipped, the node <code>inference</code> is skipped and
+<a href="../cli/#mallops-run"><code>runs/latest.json</code> is not updated</a>. A model that is only compared, and not used in <code>inference</code>, does
+not block the package.</p>
 <h2 id="loading-a-package-from-rust">Loading a package from Rust<a class="headerlink" href="#loading-a-package-from-rust" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="kd">let</span><span class="w"> </span><span class="n">pkg</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">mallops_std</span><span class="p">::</span><span class="n">Package</span><span class="p">::</span><span class="n">load</span><span class="p">(</span><span class="n">store</span><span class="p">.</span><span class="n">as_ref</span><span class="p">(),</span><span class="w"> </span><span class="o">&amp;</span><span class="n">package_id</span><span class="p">,</span><span class="w"> </span><span class="o">&amp;</span><span class="n">dest_dir</span><span class="p">).</span><span class="k">await</span><span class="o">?</span><span class="p">;</span>
 <span class="kd">let</span><span class="w"> </span><span class="n">predictor</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="n">registry</span><span class="p">.</span><span class="n">get</span><span class="p">(</span><span class="n">pkg</span><span class="p">.</span><span class="n">flavor</span><span class="p">(),</span><span class="w"> </span><span class="n">trust_unsafe_flavors</span><span class="p">)</span><span class="o">?</span><span class="p">;</span><span class="w">   </span><span class="c1">// the trust decision is yours</span>
@@ -1926,7 +2180,8 @@ mallops<span class="w"> </span>serve<span class="w"> </span>--require-signature<
 </table>
 <ul>
 <li><code>mallops sign</code> checks that the package is intact and prints what it signs: the reference, the id, the flavor and the key id.
-  Only packages can be signed.</li>
+  Only packages can be signed. A package of the <a href="#package-of-the-inference-section"><code>inference</code> section</a> cannot be
+  signed yet <span class="md-badge md-badge--new">New in v0.3.0</span>.</li>
 <li><strong>Sign right after <code>mallops run</code></strong>, before you copy or share the store: signing vouches for what is in the store
   at that moment.</li>
 <li><code>FILE</code> holds one or more ed25519 public keys (<code>PUBLIC KEY</code> sections). An empty file, another kind of key or another

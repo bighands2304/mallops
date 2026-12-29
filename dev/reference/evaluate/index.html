@@ -1952,7 +1952,7 @@ classes; otherwise it is left out. A metric whose denominator is zero is <code>0
 <td>no</td>
 </tr>
 <tr>
-<td><code>std/package</code></td>
+<td><code>std/package</code>, or the node <code>inference</code></td>
 <td>skipped</td>
 <td>not run</td>
 </tr>
@@ -1979,6 +1979,9 @@ probabilities), the block fails with an error. A skipped evaluation is not cache
 <li>The production value is read from the metrics packaged with that version, so package with <code>metrics:</code>
   (otherwise the block fails). It is the value measured on <strong>its own</strong> test set, so allow some tolerance when the
   test set changes.</li>
+<li><span class="md-badge md-badge--new">New in v0.3.0</span> A <a href="../package/#package-of-the-inference-section">package of the <code>inference</code> section</a> can hold the
+  metrics of several evaluations. With two or more, the evaluation reads the entry with its own name, <code>&lt;block&gt;.metrics</code>.
+  If there is none (for example after you rename the block), it fails and lists the entries: run once without <code>baseline</code>.</li>
 <li>Promoting another version re-runs the evaluation (the cache takes the production version into account).</li>
 </ul>
 <h2 id="notes">Notes<a class="headerlink" href="#notes" title="Permanent link">&para;</a></h2>

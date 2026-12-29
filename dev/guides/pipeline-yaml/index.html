@@ -2186,7 +2186,7 @@ Unknown keys and duplicate names are errors, reported with file, line and column
 <td><code>register</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
 <td style="text-align: center;"></td>
 <td></td>
-<td><a href="#register">register the served package in the model registry</a></td>
+<td><a href="#register">register the package in the model registry</a></td>
 </tr>
 <tr>
 <td><code>triggers</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
@@ -2246,16 +2246,26 @@ ok: churn (2 blocks)
 </tr>
 </tbody>
 </table>
-<p>The form of 0.2 still works. To serve or register a model, keep using it for now.</p>
+<p>The form of 0.2 still works. To serve a model, keep using it for now.</p>
 <h3 id="inference"><code>inference</code><a class="headerlink" href="#inference" title="Permanent link">&para;</a></h3>
 <p><code>inference</code> describes what happens to each request, with the blocks of the same file:
 <code>&lt;block&gt;: { &lt;port&gt;: &lt;block&gt;.rows }</code>. It needs one source, at least one sink and no cycles.
 A block in <code>build</code> and in <code>inference</code> must have exactly one output of kind <code>model</code> or <code>transform</code>.
-<code>mallops run</code> will add a node named <code>inference</code> that packs the section, so that name is reserved.</p>
+<code>mallops run</code> adds a node named <code>inference</code> that packs the section, so that name is reserved.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="c1"># ... raw, features, model and eval as above</span>
+<span class="w">  </span><span class="nt">api</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/source.http</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">reply</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/sink.reply</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">inference</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">api</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span><span class="w">                        </span><span class="c1"># the source has no inputs</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">api.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">features.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">reply</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">model.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
 <div class="admonition warning">
-<p class="admonition-title">Not runnable yet</p>
-<p>A file with <code>inference:</code> cannot be run: <code>mallops validate</code> and <code>mallops run</code> refuse it, with
-<code>inference: this build does not have `std/inference`</code> among the errors.</p>
+<p class="admonition-title">Packaged, not yet served</p>
+<p><code>mallops run</code> creates the <a href="../../reference/package/#package-of-the-inference-section">package</a> as the output
+<code>inference.package</code>, but <code>serve</code>, <code>deploy</code> and batch predictions cannot run it yet.</p>
 </div>
 <h3 id="warnings">Warnings<a class="headerlink" href="#warnings" title="Permanent link">&para;</a></h3>
 <p>Warnings do not stop <code>validate</code>, which exits with <code>0</code>. Each is a line <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr.</p>
@@ -2404,8 +2414,29 @@ The <a href="../../reference/deploy/">deploy blocks</a> use <code>transport</cod
 <div class="highlight"><pre><span></span><code><span class="nt">register</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
 </code></pre></div>
-<p>After a fully successful run (no failed or skipped node), <code>mallops run</code> adds <code>serve.package</code> as a new version of the
-model <code>churn</code> in the <a href="../../reference/models/">model registry</a>. Needs <code>serve:</code> and a persistent store.</p>
+<p>After a successful run, <code>mallops run</code> adds the package as a new version of the model <code>churn</code> in the
+<a href="../../reference/models/">model registry</a>. Needs a persistent store.</p>
+<table>
+<thead>
+<tr>
+<th>Form</th>
+<th>Package</th>
+<th>A successful run has</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>with <code>inference</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td><code>inference.package</code></td>
+<td>no failed node, and <code>inference</code> made the package</td>
+</tr>
+<tr>
+<td>form of 0.2 (needs <code>serve:</code>)</td>
+<td><code>serve.package</code></td>
+<td>no failed or skipped node</td>
+</tr>
+</tbody>
+</table>
 <ul>
 <li>If the same package is already a version of the model, nothing is added.</li>
 <li>New versions have no stage: promote them with <code>mallops models promote churn &lt;version&gt; production</code>.</li>

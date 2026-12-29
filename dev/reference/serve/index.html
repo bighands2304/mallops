@@ -2303,12 +2303,14 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 The store must be persistent: <code>memory</code> is refused. Logs go to stderr at <code>INFO</code> (<code>-v</code> for <code>DEBUG</code>).</p>
 <p><strong>Package sources:</strong></p>
 <ul>
-<li><strong>No argument</strong>: the <code>serve.package</code> output of the last fully successful run of this pipeline.
+<li><strong>No argument</strong>: the package of the last <a href="../cli/#mallops-run">successful run</a> of this pipeline (<code>serve.package</code>).
   Fails with <code>no successful run: run mallops run first</code> if there is none.</li>
 <li><strong><code>model:&lt;name&gt;@&lt;version|stage&gt;</code></strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: a version number (<code>model:churn@2</code>) or a stage
   (<code>staging</code>, <code>production</code>, <code>archived</code>) from the <a href="../models/">model registry</a>. Needs no <code>serve:</code> section.</li>
 <li><strong><code>PACKAGE_ID</code></strong>: that exact artifact.</li>
 </ul>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span> A <a href="../package/#package-of-the-inference-section">package of the <code>inference</code> section</a> cannot be served
+yet: it fails to load with <code>holds the graph of the section `inference`</code>.</p>
 <h2 id="http-api">HTTP API<a class="headerlink" href="#http-api" title="Permanent link">&para;</a></h2>
 <table>
 <thead>

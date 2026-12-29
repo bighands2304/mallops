@@ -1976,6 +1976,8 @@ The block waits until the server is ready, then the run ends and the server keep
   it is left alone.</li>
 <li><strong>Something changed</strong> (new package, port, image, token…): the old deployment is stopped and a new one is started.
   So: retrain, run the pipeline, and the new model is live.</li>
+<li><span class="md-badge md-badge--new">New in v0.3.0</span> <strong>A <a href="../package/#package-of-the-inference-section">package of the <code>inference</code> section</a></strong> cannot be
+  deployed yet: the block fails and the running server is left as it is.</li>
 <li><strong>Start failure</strong>: the half-started server is removed, no record is written, and the error shows the last lines of its log.</li>
 <li>The block checks it is talking to <strong>its own</strong> server (by process id or container label), never to something else
   already on that port, and it never removes a container it did not create.</li>

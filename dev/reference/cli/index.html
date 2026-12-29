@@ -2180,16 +2180,71 @@ node_exporter<span class="w"> </span>--collector.textfile.directory<span class="
 <div class="highlight"><pre><span></span><code>error: another run of pipeline `churn` is active (lock ./.mallops/run-4f9c2a1b7d3e8a05.lock)
 </code></pre></div>
 <ul>
-<li><strong>Last successful run.</strong> Only a run where every block succeeded (none skipped) becomes the run that <code>mallops serve</code>
-  uses. Otherwise the CLI prints <code>latest.json not updated: &lt;N&gt; skipped</code> and the previous package stays in place.</li>
-<li><strong>Registration</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: with <a href="../../guides/pipeline-yaml/#register"><code>register:</code></a>, the same condition
-  adds the package to the model registry (<code>churn: registered version 3</code>).</li>
-<li><strong>Run record</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: every run saves its configuration in the store (<code>runs/&lt;run-id&gt;/config.json</code>),
-  including the values of <code>${env:…}</code> variables, for <a href="#mallops-runs"><code>mallops runs</code></a>. Secrets are never saved.
-  With the sections it has <code>build</code> and <code>inference</code> too, and no values for blocks outside <code>build</code> <span class="md-badge md-badge--changed">Changed in v0.3.0</span>.</li>
-<li><strong>Stopping</strong>: <code>Ctrl-C</code> (or <code>SIGTERM</code>/<code>SIGHUP</code> on Unix) cancels the run cleanly, also stopping external programs;
-  a second <code>Ctrl-C</code> exits at once with code <code>130</code>.</li>
-<li>The current git commit, if any, is recorded in the lineage.</li>
+<li>
+<p><strong>Last successful run.</strong> A successful run is recorded in <code>runs/latest.json</code>, which <code>serve</code>, <code>sign</code> and <code>models register</code>
+  read. A run with a failed block never is. For the rest:</p>
+<table>
+<thead>
+<tr>
+<th>Pipeline</th>
+<th>Recorded when</th>
+<th>Otherwise the CLI prints <code>latest.json not updated:</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>with <code>inference</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>the node <code>inference</code> made the package (other skipped blocks do not matter)</td>
+<td><code>the node `inference` was skipped and made no package</code></td>
+</tr>
+<tr>
+<td>without</td>
+<td>no block was skipped</td>
+<td><code>&lt;N&gt; skipped</code></td>
+</tr>
+<tr>
+<td>- <strong>Registration</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: with <a href="../../guides/pipeline-yaml/#register"><code>register:</code></a>, the same condition</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>adds the package to the model registry (<code>churn: registered version 3</code>).</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>- <strong>Run record</strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: every run saves its configuration in the store (<code>runs/&lt;run-id&gt;/config.json</code>),</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>including the values of <code>${env:…}</code> variables, for <a href="#mallops-runs"><code>mallops runs</code></a>. Secrets are never saved.</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>With the sections it has <code>build</code> and <code>inference</code> too, and no values for blocks outside <code>build</code> <span class="md-badge md-badge--changed">Changed in v0.3.0</span>.</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>- <strong>Stopping</strong>: <code>Ctrl-C</code> (or <code>SIGTERM</code>/<code>SIGHUP</code> on Unix) cancels the run cleanly, also stopping external programs;</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>a second <code>Ctrl-C</code> exits at once with code <code>130</code>.</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
+<td>- The current git commit, if any, is recorded in the lineage.</td>
+<td></td>
+<td></td>
+</tr>
+</tbody>
+</table>
+</li>
 </ul>
 <h2 id="mallops-sign"><code>mallops sign</code><a class="headerlink" href="#mallops-sign" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
@@ -2215,6 +2270,8 @@ mallops<span class="w"> </span>sign<span class="w"> </span>model:churn@productio
 </tr>
 </tbody>
 </table>
+<p>A package of the <a href="../package/#package-of-the-inference-section"><code>inference</code> section</a> cannot be signed yet
+<span class="md-badge md-badge--new">New in v0.3.0</span>.</p>
 <p>Checks that the package is intact, prints the reference, id, flavor and key id, and saves the signature in the store. How to
 create keys and require signatures: <a href="../package/#signing">Signing</a>.</p>
 <h2 id="mallops-runs"><code>mallops runs</code><a class="headerlink" href="#mallops-runs" title="Permanent link">&para;</a></h2>
@@ -2389,6 +2446,8 @@ std/package                  0.1.0    package     model:model,preprocess?:transf
 std/predict.batch            0.1.0    deploy      package:package,data:dataset                        predictions:dataset
 std/predict.forecast         0.1.0    deploy      package:package,history:dataset                     forecast:dataset
 std/preprocess.tabular       0.2.0    preprocess  data:dataset                                        train:features,test:features,transform:transform
+std/sink.reply               0.1.0    serve       data:dataset                                        -
+std/source.http              0.1.0    serve       -                                                   rows:dataset
 std/train.smartcore          0.2.0    train       train:features                                      model:model
 std/validate.tabular         0.2.0    preprocess  data:dataset                                        data:dataset,report:metrics
 </code></pre></div>

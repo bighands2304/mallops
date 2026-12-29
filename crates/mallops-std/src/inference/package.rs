@@ -2,9 +2,9 @@
 //! to read it back.
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use mallops_core::{ArtifactId, ArtifactKind, ArtifactStore, Error, ValidationError};
+use mallops_core::{Artifact, ArtifactId, ArtifactKind, ArtifactStore, Error, ValidationError};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -81,7 +81,15 @@ fn refused(errs: Vec<ValidationError>) -> Error {
 pub struct InferencePackage {
     io_schema: Value,
     summary: Value,
+    pub(super) nodes: Nodes,
+    /// The ids of `nodes`, in topological order.
+    pub(super) order: Vec<String>,
+    pub(super) steps: Steps,
+    pub(super) artifacts: Artifacts,
 }
+
+/// The artifact of each shared node and the directory of its payload.
+type Artifacts = BTreeMap<String, (Artifact, PathBuf)>;
 
 impl InferencePackage {
     /// Loads the package `id` from `store` into the (new or empty) directory `dest`.
@@ -129,7 +137,7 @@ impl InferencePackage {
             return Err(bad("descriptor flavor/io_schema differ from the manifest"));
         }
 
-        let (nodes, steps) = check_contents(&dir, d.nodes)?;
+        let (nodes, steps, artifacts) = check_contents(&dir, d.nodes)?;
         for (n, (name, entry)) in d.metrics.into_iter().enumerate() {
             let path = metrics_dir(n);
             entry.check(&path, ArtifactKind::Metrics)?;
@@ -147,7 +155,15 @@ impl InferencePackage {
                 "`metadata.{SUMMARY}` differs from the contents"
             )));
         }
-        Ok(Self { io_schema, summary })
+        let order = order.into_iter().map(str::to_owned).collect();
+        Ok(Self {
+            io_schema,
+            summary,
+            nodes,
+            order,
+            steps,
+            artifacts,
+        })
     }
 
     /// The columns of the request and of the answer: `input` and `output`, empty if not known.
@@ -168,7 +184,7 @@ impl InferencePackage {
 fn check_contents(
     dir: &Path,
     packed: BTreeMap<String, PackedNode>,
-) -> Result<(Nodes, Steps), Error> {
+) -> Result<(Nodes, Steps, Artifacts), Error> {
     let mut nodes = Nodes::new();
     let mut entries = BTreeMap::new();
     for (id, p) in packed {
@@ -190,7 +206,7 @@ fn check_contents(
         return Err(refused(file_errors(errs)));
     }
 
-    let mut steps = Steps::new();
+    let (mut steps, mut artifacts) = (Steps::new(), Artifacts::new());
     let mut n = 0;
     for (id, (artifact, path)) in entries {
         let wrong = |e: String| bad(format!("node `{id}`: {e}"));
@@ -198,11 +214,13 @@ fn check_contents(
         if let Some(entry) = artifact {
             let kind = entry.kind();
             let artifact = entry.check(&expected, kind)?;
-            let step = Carried::load(artifact.manifest(), &dir.join(&expected)).map_err(wrong)?;
-            if !dir.join(&expected).is_dir() {
+            let payload = dir.join(&expected);
+            let step = Carried::load(artifact.manifest(), &payload).map_err(wrong)?;
+            if !payload.is_dir() {
                 return Err(wrong(format!("missing directory `{expected}`")));
             }
-            steps.insert(id, step);
+            steps.insert(id.clone(), step);
+            artifacts.insert(id, (artifact, payload));
             n += 1;
             continue;
         }
@@ -225,7 +243,7 @@ fn check_contents(
             n += 1;
         }
     }
-    Ok((nodes, steps))
+    Ok((nodes, steps, artifacts))
 }
 
 #[cfg(test)]

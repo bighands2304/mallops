@@ -156,6 +156,29 @@ pub(crate) fn parse_iso_date32(s: &str) -> Option<i32> {
     arrow_array::types::Date32Type::parse(s)
 }
 
+/// A row refused by [`build_column`].
+#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+#[derive(Debug)]
+pub(crate) struct RowError {
+    /// Index of the refused row.
+    pub(crate) row: usize,
+    /// What is wrong, without the label and row prefix (never echoes values).
+    pub(crate) message: String,
+    label: String,
+    /// Separator after the row number in the full text: `:` or `,`.
+    separator: char,
+}
+
+#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+impl From<RowError> for Error {
+    fn from(e: RowError) -> Self {
+        Self::Runtime(format!(
+            "{}: row {}{} {}",
+            e.label, e.row, e.separator, e.message
+        ))
+    }
+}
+
 #[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
 fn map_column<'a, T, F>(
     label: &str,
@@ -164,23 +187,25 @@ fn map_column<'a, T, F>(
     rows: &[&'a serde_json::Map<String, serde_json::Value>],
     expected: &str,
     mut parse: F,
-) -> Result<Vec<Option<T>>, Error>
+) -> Result<Vec<Option<T>>, RowError>
 where
     F: FnMut(&'a serde_json::Value) -> Option<T>,
 {
+    let refused = |row, separator, message| RowError {
+        row,
+        message,
+        label: label.to_owned(),
+        separator,
+    };
     rows.iter()
         .enumerate()
         .map(|(i, obj)| match obj.get(name) {
             None if optional => Ok(None),
-            None => Err(Error::Runtime(format!(
-                "{label}: row {i}: missing column '{name}'"
-            ))),
+            None => Err(refused(i, ':', format!("missing column '{name}'"))),
             Some(serde_json::Value::Null) => Ok(None),
-            Some(v) => parse(v).map(Some).ok_or_else(|| {
-                Error::Runtime(format!(
-                    "{label}: row {i}, column '{name}': expected {expected}"
-                ))
-            }),
+            Some(v) => parse(v)
+                .map(Some)
+                .ok_or_else(|| refused(i, ',', format!("column '{name}': expected {expected}"))),
         })
         .collect()
 }
@@ -193,7 +218,7 @@ pub(crate) fn build_column(
     rows: &[&serde_json::Map<String, serde_json::Value>],
     int_parser: fn(&serde_json::Value) -> Option<i64>,
     label: &str,
-) -> Result<arrow_array::ArrayRef, Error> {
+) -> Result<arrow_array::ArrayRef, RowError> {
     use std::sync::Arc;
 
     use arrow_array::{
@@ -495,6 +520,35 @@ mod tests {
             ("name", Arc::new(StringArray::from(vec!["a", "b"])) as _),
         ])
         .unwrap()
+    }
+
+    #[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+    #[test]
+    fn ingest_build_column_reports_the_refused_row() {
+        let col = Column {
+            name: "x".to_owned(),
+            ty: ColumnType::Int64,
+        };
+        let row = |v: serde_json::Value| v.as_object().unwrap().clone();
+        let ok = row(serde_json::json!({"x": 1}));
+        for (bad, message, text) in [
+            (
+                serde_json::json!({}),
+                "missing column 'x'",
+                "l: row 1: missing column 'x'",
+            ),
+            (
+                serde_json::json!({"x": "a"}),
+                "column 'x': expected int64",
+                "l: row 1, column 'x': expected int64",
+            ),
+        ] {
+            let bad = row(bad);
+            let e = build_column(&col, false, &[&ok, &bad], serde_json::Value::as_i64, "l")
+                .unwrap_err();
+            assert_eq!((e.row, e.message.as_str()), (1, message));
+            assert!(matches!(Error::from(e), Error::Runtime(m) if m == text));
+        }
     }
 
     #[test]

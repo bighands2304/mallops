@@ -8,21 +8,32 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
+use arrow_array::{ArrayRef, RecordBatch};
 use arrow_schema::Field;
 use mallops_core::Error;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 use super::calendar::CalendarStep;
 use super::series::{DiffStep, LagStep, WindowStep};
 use super::steps::{self, json_as_exact_i64};
-use crate::ingest::{Column, build_column};
+use crate::ingest::{Column, RowError, build_column};
 
 /// File name of the payload of a `transform` artifact.
 pub const TRANSFORM_FILE: &str = "transform.json";
 
 /// Format version of [`TRANSFORM_FILE`].
 const VERSION: u32 = 1;
+
+/// Why [`FittedTransform::apply_rows`] refused its rows.
+#[cfg(any(test, feature = "package"))]
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    /// The refused row; `None` when a step refused the batch as a whole.
+    pub(crate) index: Option<usize>,
+    /// What is wrong, without a row prefix.
+    pub(crate) message: String,
+}
 
 /// A fitted preprocessing pipeline: replays `lag`, `window`, `diff`, `calendar`, `select`,
 /// `impute`, `scale` and `encode` in order (`filter` and `split` only shape the training data and
@@ -150,6 +161,35 @@ impl FittedTransform {
             objs.push(obj);
         }
 
+        let (fields, arrays) = self.input_batch(&objs)?;
+        self.apply_steps(&steps::build_batch(fields, arrays, objs.len())?)
+    }
+
+    /// [`Self::apply_json`] on rows that are already JSON objects, with a refusal that keeps the
+    /// row index apart from the message.
+    #[cfg(any(test, feature = "package"))]
+    pub(crate) fn apply_rows(&self, rows: &[Map<String, Value>]) -> Result<RecordBatch, Refusal> {
+        let objs: Vec<_> = rows.iter().collect();
+        let (fields, arrays) = self.input_batch(&objs).map_err(|e| Refusal {
+            index: Some(e.row),
+            message: e.message,
+        })?;
+        steps::build_batch(fields, arrays, objs.len())
+            .and_then(|batch| self.apply_steps(&batch))
+            .map_err(|e| Refusal {
+                index: None,
+                message: match e {
+                    Error::Runtime(message) => message,
+                    e => e.to_string(),
+                },
+            })
+    }
+
+    /// The `input` columns of `objs` (the target only if some row has it).
+    fn input_batch(
+        &self,
+        objs: &[&Map<String, Value>],
+    ) -> Result<(Vec<Field>, Vec<ArrayRef>), RowError> {
         let has_target = objs.iter().any(|o| o.contains_key(&self.target));
         let mut fields = Vec::with_capacity(self.input.len());
         let mut arrays = Vec::with_capacity(self.input.len());
@@ -159,13 +199,12 @@ impl FittedTransform {
             if is_target && !has_target {
                 continue;
             }
-            let array = build_column(col, is_target, &objs, json_as_exact_i64, "apply_json")?;
+            let array = build_column(col, is_target, objs, json_as_exact_i64, "apply_json")?;
             fields.push(Field::new(&col.name, col.ty.data_type(), true));
             arrays.push(array);
         }
 
-        let batch = steps::build_batch(fields, arrays, objs.len())?;
-        self.apply_steps(&batch)
+        Ok((fields, arrays))
     }
 
     /// Series keys and minimal history of a forecastable transform: `(order_by, group_by,
@@ -505,6 +544,53 @@ mod tests {
                 "{bad_rows}: expected {want_row} and {want_col}, got: {msg}"
             );
         }
+    }
+
+    #[test]
+    fn preprocess_transform_apply_rows_reports_the_refused_row() {
+        let t = sample_transform();
+        let ok = json!({ "flag": null, "age": 1, "score": 1.0, "city": null, "day": null });
+        let mut bad = ok.clone();
+        bad["age"] = json!("old");
+        let rows: Vec<_> = [ok, bad]
+            .iter()
+            .map(|v| v.as_object().unwrap().clone())
+            .collect();
+        let refusal = t.apply_rows(&rows).unwrap_err();
+        assert_eq!(refusal.index, Some(1));
+        assert_eq!(refusal.message, "column 'age': expected int64");
+        assert_eq!(t.apply_rows(&rows[..1]).unwrap().num_rows(), 1);
+    }
+
+    #[test]
+    fn preprocess_transform_apply_rows_missing_history_has_no_row() {
+        let t = FittedTransform::new(
+            "y".into(),
+            vec![
+                Column {
+                    name: "t".into(),
+                    ty: ColumnType::Int64,
+                },
+                Column {
+                    name: "y".into(),
+                    ty: ColumnType::Int64,
+                },
+            ],
+            vec![FittedStep::Lag(LagStep {
+                column: "y".into(),
+                lags: vec![1],
+                order_by: "t".into(),
+                group_by: None,
+            })],
+        );
+        let rows = [json!({ "t": 1 }).as_object().unwrap().clone()];
+        let refusal = t.apply_rows(&rows).unwrap_err();
+        assert_eq!(refusal.index, None);
+        assert!(
+            refusal.message.contains("needs history rows"),
+            "{}",
+            refusal.message
+        );
     }
 
     #[test]

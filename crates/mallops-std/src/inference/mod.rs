@@ -4,6 +4,14 @@
 
 mod block;
 mod columns;
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "used by `serve` (#286) and `std/predict.batch` (#293)"
+    )
+)]
+mod exec;
 mod package;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -542,7 +550,7 @@ fn target(_: &Path) -> Result<String, String> {
 }
 
 fn check_step(dir: &Path, file: &str) -> Result<Step, String> {
-    // ponytail: the document is read by who runs it (#285).
+    // ponytail: the document is read by who runs it (rules: #287, profiles: #290).
     regular_file(dir, &RelPath::parse(file).map_err(|e| e.to_string())?)?;
     Ok(Step::Check)
 }

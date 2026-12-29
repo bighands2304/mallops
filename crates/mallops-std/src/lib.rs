@@ -61,7 +61,8 @@ mod rng;
 #[cfg(any(
     feature = "evaluate",
     feature = "predict-batch",
-    all(feature = "serve-http", feature = "preprocess-tabular")
+    all(feature = "serve-http", feature = "preprocess-tabular"),
+    all(feature = "package", feature = "preprocess-tabular")
 ))]
 mod rows;
 #[cfg(feature = "predict-external")]

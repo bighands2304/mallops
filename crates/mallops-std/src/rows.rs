@@ -1,7 +1,19 @@
-//! Arrow `RecordBatch` → JSON feature rows for predictors (shared by `evaluate`, `explain`, `predict.batch`, `predict.forecast` and `serve`).
+//! Arrow `RecordBatch` → JSON feature rows for predictors (shared by `evaluate`, `explain`, `predict.batch`, `predict.forecast`, `serve` and the inference graph).
 
-use arrow_array::{Array, BooleanArray, Float64Array, Int64Array, RecordBatch, StringArray};
-use mallops_core::{Error, Manifest};
+use arrow_array::temporal_conversions::{as_date, as_datetime};
+use arrow_array::types::{Date32Type, TimestampMillisecondType};
+use arrow_array::{
+    Array, BooleanArray, Date32Array, Float64Array, Int64Array, RecordBatch, StringArray,
+    TimestampMillisecondArray,
+};
+use mallops_core::Error;
+#[cfg(any(
+    test,
+    feature = "evaluate",
+    feature = "predict-batch",
+    feature = "serve-http"
+))]
+use mallops_core::Manifest;
 use serde_json::Value;
 
 #[cfg(all(
@@ -11,11 +23,14 @@ use serde_json::Value;
 use crate::preprocess::transform::FittedTransform;
 
 /// A typed view over one Arrow column.
+// ponytail: `ColumnView` of `storage_mqtt.rs` is now the same thing; merge them when either changes.
 pub(crate) enum Col<'a> {
     I(&'a Int64Array),
     F(&'a Float64Array),
     B(&'a BooleanArray),
     S(&'a StringArray),
+    D(&'a Date32Array),
+    T(&'a TimestampMillisecondArray),
 }
 
 impl<'a> Col<'a> {
@@ -29,15 +44,21 @@ impl<'a> Col<'a> {
             .or_else(|| any.downcast_ref::<Float64Array>().map(Self::F))
             .or_else(|| any.downcast_ref::<BooleanArray>().map(Self::B))
             .or_else(|| any.downcast_ref::<StringArray>().map(Self::S))
+            .or_else(|| any.downcast_ref::<Date32Array>().map(Self::D))
+            .or_else(|| {
+                any.downcast_ref::<TimestampMillisecondArray>()
+                    .map(Self::T)
+            })
             .ok_or_else(|| {
                 Error::Runtime(format!(
-                    "column `{name}` has unsupported type {} (use int64, float64, bool or utf8)",
+                    "column `{name}` has unsupported type {} (use int64, float64, bool, utf8, date32 or timestamp[ms])",
                     array.data_type()
                 ))
             })
     }
 
-    /// Feature value for the predictor; null and non-finite floats become JSON `null`.
+    /// Feature value for the predictor: a date is `YYYY-MM-DD`, a timestamp RFC 3339; null,
+    /// non-finite floats and out-of-range dates become JSON `null`.
     pub(crate) fn json(&self, i: usize) -> Value {
         match self {
             Self::I(a) if a.is_valid(i) => a.value(i).into(),
@@ -46,6 +67,14 @@ impl<'a> Col<'a> {
             }
             Self::B(a) if a.is_valid(i) => a.value(i).into(),
             Self::S(a) if a.is_valid(i) => a.value(i).into(),
+            Self::D(a) if a.is_valid(i) => as_date::<Date32Type>(i64::from(a.value(i)))
+                .map_or(Value::Null, |d| {
+                    Value::String(d.format("%Y-%m-%d").to_string())
+                }),
+            Self::T(a) if a.is_valid(i) => as_datetime::<TimestampMillisecondType>(a.value(i))
+                .map_or(Value::Null, |dt| {
+                    Value::String(dt.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string())
+                }),
             _ => Value::Null,
         }
     }
@@ -53,6 +82,12 @@ impl<'a> Col<'a> {
 
 /// Names of the columns to send to the predictor: the model's `io_schema.input` (strings, or
 /// objects with a `name`) when declared, else every column but the target.
+#[cfg(any(
+    test,
+    feature = "evaluate",
+    feature = "predict-batch",
+    feature = "serve-http"
+))]
 pub(crate) fn feature_names(
     model: &Manifest,
     batch: &RecordBatch,
@@ -121,6 +156,43 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn rows_dates_timestamps_nulls_and_nan_become_json() {
+        let batch = RecordBatch::try_from_iter([
+            (
+                "d",
+                Arc::new(Date32Array::from(vec![Some(-1), None, Some(i32::MAX)]))
+                    as arrow_array::ArrayRef,
+            ),
+            (
+                "t",
+                Arc::new(
+                    TimestampMillisecondArray::from(vec![
+                        Some(1_704_067_200_123),
+                        None,
+                        Some(i64::MAX),
+                    ])
+                    .with_timezone("UTC"),
+                ) as _,
+            ),
+            (
+                "f",
+                Arc::new(Float64Array::from(vec![1.5, f64::NAN, f64::INFINITY])) as _,
+            ),
+        ])
+        .unwrap();
+        let names = ["d", "t", "f"].map(String::from);
+        let null = json!({"d": null, "t": null, "f": null});
+        assert_eq!(
+            rows(&batch, &names).unwrap(),
+            vec![
+                json!({"d": "1969-12-31", "t": "2024-01-01T00:00:00.123Z", "f": 1.5}),
+                null.clone(),
+                null,
+            ]
+        );
+    }
 
     #[test]
     fn feature_names_malformed_io_schema_input_is_an_error() {

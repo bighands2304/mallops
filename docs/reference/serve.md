@@ -5,12 +5,13 @@
 <!-- md:feature serve-mqtt -->
 <!-- md:feature serve-on-drift -->
 
-Serves a `package` built by `mallops run` ([`std/package`](package.md)) over HTTP/JSON, gRPC <!-- md:since 0.2.0 -->, or MQTT 5 <!-- md:since 0.3.0 -->.
+Serves a `package` built by `mallops run` ([`std/package`](package.md), or the
+[`inference` graph](#inference-graph) <!-- md:since 0.3.0 -->) over HTTP/JSON, gRPC <!-- md:since 0.2.0 -->, or MQTT 5 <!-- md:since 0.3.0 -->.
 It is a long-running process, not a pipeline block. To start it as the last step of a pipeline, use the
 [`std/deploy.local` and `std/deploy.docker`](deploy.md) blocks.
 
 ```bash
-mallops serve                          # package from the last successful run (needs `serve:` in mallops.yaml)
+mallops serve                          # package from the last successful run (needs `serve:` or `inference:` in mallops.yaml)
 mallops serve model:churn@production   # package from the model registry
 mallops serve <PACKAGE_ID>             # a specific package
 ```
@@ -42,14 +43,41 @@ The store must be persistent: `memory` is refused. Logs go to stderr at `INFO` (
 
 **Package sources:**
 
-- **No argument**: the package of the last [successful run](cli.md#mallops-run) of this pipeline (`serve.package`).
+- **No argument**: the package of the last [successful run](cli.md#mallops-run) of this pipeline (`serve.package`, or
+  `inference.package` <!-- md:since 0.3.0 --> with the `inference` section).
   Fails with `no successful run: run mallops run first` if there is none.
 - **`model:<name>@<version|stage>`** <!-- md:since 0.2.0 -->: a version number (`model:churn@2`) or a stage
   (`staging`, `production`, `archived`) from the [model registry](models.md). Needs no `serve:` section.
 - **`PACKAGE_ID`**: that exact artifact.
 
-<!-- md:since 0.3.0 --> A [package of the `inference` section](package.md#package-of-the-inference-section) cannot be served
-yet: it fails to load with ``holds the graph of the section `inference` ``.
+## Inference graph
+
+<!-- md:since 0.3.0 -->
+
+A [package of the `inference` section](package.md#package-of-the-inference-section) holds the whole graph: each request
+goes through its nodes, and the answer is what reaches the reply.
+
+```bash
+mallops run
+mallops serve
+curl -s http://127.0.0.1:8080/predict -H 'Content-Type: application/json' -d '[{"x1": 1.5, "x2": -0.5}, {"x1": 1.0}]'
+# {"error":"row 1 refused by `features`: missing column 'x2'","node":"features","index":1}
+```
+
+`/predict`, `/health`, `/ready`, `/metrics`, authentication and hot swap work as below. What differs:
+
+| | With a graph |
+|---|---|
+| protocol | the source of the package decides: `std/source.http`, so HTTP |
+| `--transport` | an error: remove it |
+| `serve:` in `mallops.yaml` | does not apply; use `--host` and `--port` |
+| `400` | also has `node`, the node that refused, and `index`, the row from 0, if a single row is refused |
+| `--timeout` | `504`; the node running finishes, the next ones do not start |
+| `--max-batch-size` above 1 | only with exactly one model node, else the package fails to load |
+| `GET /monitor` | `{"package":"<artifact-id>","nodes":{}}`: input drift is not checked and `--on-drift` sends nothing |
+| `--require-signature` | the package is refused: it [cannot be signed](package.md#signing) yet |
+
+The graph can hold preprocessing and models. Rules, monitors and scripts cannot run yet.
 
 ## HTTP API
 
@@ -76,7 +104,7 @@ Send raw feature values: if the package contains a preprocessing transform, it i
 | Status | When |
 |---|---|
 | `200` | success (`[]` for an empty array) |
-| `400` | invalid JSON, wrong shape, or values the transform rejects |
+| `400` | invalid JSON, wrong shape, or values the transform rejects (with a [graph](#inference-graph), also `node` and `index`) |
 | `401` | missing or wrong bearer token |
 | `413` | body larger than `--max-body-bytes` |
 | `500` | the model failed (`{"error":"prediction failed"}`; details only in the server log) |

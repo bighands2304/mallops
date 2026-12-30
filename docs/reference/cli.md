@@ -58,8 +58,6 @@ After the YAML is parsed, **all** errors are reported at once. See [common error
 <!-- md:since 0.3.0 --> [Warnings](../guides/pipeline-yaml.md#warnings) are lines `warning: <path>: <message>` on stderr and keep
 exit code `0`. With `--json` they are in `warnings`, which is always present.
 
-A file with [`inference:`](../guides/pipeline-yaml.md#inference) is refused for now: it cannot be run yet.
-
 ## `mallops run`
 
 ```bash

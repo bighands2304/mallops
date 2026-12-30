@@ -94,16 +94,17 @@ inference:                  # each request
   reply: { data: model.rows }
 ```
 
-The package is the output `inference.package`. It can be [registered](models.md), but **no command can run it yet**:
+The package is the output `inference.package`. It can be [registered](models.md) and
+[served](serve.md#inference-graph):
 
 | Command or block | With this package |
 |---|---|
-| [`mallops serve`](serve.md), [`mallops-edge serve`](edge.md) | fail to load it |
+| [`mallops serve`](serve.md#inference-graph), [`mallops-edge serve`](edge.md) | serve it over HTTP |
 | [`std/deploy.*`](deploy.md) | fail; a running server is left as it is |
 | [`mallops sign`](#signing) | fails |
 | [`std/predict.batch`](predict-batch.md), [`std/predict.forecast`](predict-forecast.md), [`std/explain.package`](explain.md) | fail |
 
-Keep the [form of 0.2](#stdpackage) for a model you need to serve now.
+Keep the [form of 0.2](#stdpackage) for a model you need to deploy, sign or use in batch now.
 
 ### What `inference` can hold
 
@@ -115,7 +116,7 @@ Keep the [form of 0.2](#stdpackage) for a model you need to serve now.
 | `std/preprocess.tabular` | yes | the preprocessing learned in `build` |
 
 Every input port of a shared block is named `data` in `inference`, whatever it is called in `build`.
-`std/source.http` and `std/sink.reply` appear in `mallops blocks list`, but no server runs them yet.
+`std/source.http` and `std/sink.reply` appear in `mallops blocks list`; they run only in a served package.
 
 ### Contents
 

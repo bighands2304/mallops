@@ -62,6 +62,28 @@ mallops-edge -f edge.yaml serve <PACKAGE_ID>
 mallops-edge -f edge.yaml serve model:churn@production
 ```
 
+## Inference graph
+
+<!-- md:since 0.3.0 -->
+
+A package of the [`inference` section](package.md#package-of-the-inference-section) is served as by
+[`mallops serve`](serve.md#inference-graph). In the device file, put `inference: {}` instead of `serve:`:
+
+```yaml
+version: 1
+name: churn
+blocks: {}
+store:
+  path: ./.mallops
+inference: {}            # serve `inference.package` of the latest run
+```
+
+```bash
+mallops-edge -f edge.yaml serve --host 0.0.0.0
+```
+
+It is served over HTTP only, and it cannot be [signed](package.md#signing) yet.
+
 ## Signed packages
 
 To run only packages you [signed](package.md#signing) on the build machine, copy the public key file to the device and

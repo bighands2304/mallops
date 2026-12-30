@@ -426,15 +426,11 @@ pub fn serve(
         // lookup, which are returned below.
         let source = source_of(args.package_id.as_deref(), cfg)?;
         let id = package_id(args, &source, &*store).await;
-        let graph = match &id {
-            Ok(id) => store
-                .get(id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|a| a.manifest().flavor.as_deref() == Some(GRAPH_FLAVOR)),
-            Err(_) => false,
+        let found = match &id {
+            Ok(id) => store.get(id).await.ok().flatten(),
+            Err(_) => None,
         };
+        let graph = found.is_some_and(|a| a.manifest().flavor.as_deref() == Some(GRAPH_FLAVOR));
         let (mut opts, mode, _) = resolve(args, cfg, graph)?;
         // A file that cannot be used is an error, never "no policy".
         if let Some(path) = &args.require_signature {

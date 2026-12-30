@@ -1074,9 +1074,6 @@ async fn answer_graph(
         .await
         .map_err(task_failed)?;
     let (rows, single) = parsed?;
-    if rows.is_empty() {
-        return Ok((Vec::new(), single));
-    }
     let queue = h.0.queue.clone();
     // A task of its own, as above; `call` keeps the permit until the end.
     let sinks = tokio::spawn(async move {
@@ -1085,8 +1082,7 @@ async fn answer_graph(
             let (queue, permit) = (queue.clone(), Arc::clone(&permit));
             Box::pin(call_model(queue, model, inputs, permit, token.clone()))
         };
-        let call: &Call = &call;
-        graph.process(rows, &cancel, call).await
+        graph.process(rows, &cancel, &call as &Call).await
     })
     .await
     .map_err(task_failed)??;
@@ -3009,6 +3005,48 @@ mod tests {
                 kind: FailureKind::Refused,
             });
             assert_eq!(json!(fail), json!({"error": "why", "node": "n"}));
+        }
+
+        // current_thread runtime: the thread-local subscriber also sees the server's tasks.
+        #[tokio::test]
+        async fn a_stopped_graph_request_is_a_timeout_not_a_failure() {
+            global_sink();
+            let logs = Logs::default();
+            let w = logs.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+
+            let store = new_store();
+            let id = graph(&store, MOCK, &["A"]).await;
+            let (reg, calls) = counting();
+            let opts = ServeOptions {
+                timeout: Duration::from_millis(300),
+                ..batching(2, Duration::from_millis(5))
+            };
+            let s = serve_with(&store, &id, &reg, opts).await;
+            let addr = s.addr;
+            let busy = r#"[{"until_calls": 2}, {}]"#;
+            let busy = tokio::spawn(async move { post(addr, &[], busy).await.0 });
+            until("the model", || calls.load(Ordering::SeqCst) == 1).await;
+            assert_eq!(post(s.addr, &[], "{}").await.0, 504);
+            assert_eq!(busy.await.unwrap(), 504);
+            calls.fetch_add(1, Ordering::SeqCst);
+            stop(s).await;
+
+            let fail = Fail::from(Failure {
+                node: "m".into(),
+                index: None,
+                message: "stopped".into(),
+                kind: FailureKind::Stopped,
+            });
+            assert_eq!(fail.status, StatusCode::GATEWAY_TIMEOUT);
+            let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+            assert!(text.contains("status=504"), "{text}");
+            assert!(!text.contains("prediction failed"), "{text}");
         }
 
         #[tokio::test]

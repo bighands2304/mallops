@@ -22,6 +22,7 @@ so they are safe to use on a pipeline you are reviewing.
 Pickle, joblib and TorchScript files can run arbitrary code when loaded.
 
 - `mallops serve` refuses them unless you pass `--trust-unsafe-flavors`.
+  <!-- md:since 0.3.0 --> So does a package of the `inference` section that has its own scripts.
 - `mallops run` (evaluate, batch predictions) loads them without asking: the pipeline is trusted.
 
 Prefer data-only formats: `smartcore-*` or `onnx`.
@@ -29,6 +30,16 @@ Prefer data-only formats: `smartcore-*` or `onnx`.
 !!! warning "kNN and k-means models contain training data"
     `smartcore-knn-*` models store every training row, and `smartcore-kmeans` the cluster of every row.
     Do not distribute them if the training data is sensitive.
+
+## What a package may use of the machine
+
+<!-- md:since 0.3.0 -->
+
+A package of the [`inference` section](reference/package.md#package-of-the-inference-section) can name environment
+variables, secrets, connections and TLS files of the machine that serves it. A package you did not build could send a
+secret to a server of its author. `mallops serve` and `mallops-edge serve` therefore refuse it unless you pass
+`--trust-package-io`, or require a signature and the package has a valid one. Neither one allows code: that always needs
+`--trust-unsafe-flavors`. See [Permissions](reference/serve.md#permissions).
 
 ## Signed packages
 
@@ -46,6 +57,7 @@ signed with a key you trust. Know the limits:
 - Only `serve` checks signatures. `mallops run` does not, and the [deploy blocks](reference/deploy.md) start servers
   without requiring them.
 - A signature does not make a model safe to load: models that run code still need `--trust-unsafe-flavors`.
+- <!-- md:since 0.3.0 --> Packages of the `inference` section cannot be signed yet.
 
 ## Secrets
 

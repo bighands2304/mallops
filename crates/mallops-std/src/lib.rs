@@ -397,6 +397,7 @@ pub fn register_std(registry: &mut BlockRegistry) -> Result<(), Error> {
         registry.register(Arc::new(package::PackageBlock::new()))?;
         registry.register(Arc::new(inference::Inference::new()))?;
         registry.register(Arc::new(inference::ServeBlock::source_http()))?;
+        registry.register(Arc::new(inference::ServeBlock::source_grpc()))?;
         registry.register(Arc::new(inference::ServeBlock::sink_reply()))?;
     }
     #[cfg(feature = "validate")]
@@ -560,7 +561,12 @@ mod tests {
             cfg!(feature = "explain")
         );
         assert_eq!(registry.contains(&package), cfg!(feature = "package"));
-        for id in ["std/inference", "std/source.http", "std/sink.reply"] {
+        for id in [
+            "std/inference",
+            "std/source.http",
+            "std/source.grpc",
+            "std/sink.reply",
+        ] {
             let id: BlockRef = id.parse().unwrap();
             assert_eq!(registry.contains(&id), cfg!(feature = "package"), "{id}");
         }

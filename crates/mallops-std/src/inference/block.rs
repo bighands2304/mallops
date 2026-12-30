@@ -15,8 +15,8 @@ use serde_json::Value;
 use super::columns::io_schema;
 use super::package::{Descriptor, PackedNode, SCHEMA_VERSION, SUMMARY, metrics_dir, node_dir};
 use super::{
-    Carried, DATA, EXTERNAL_ROWS, FILES, Node, Nodes, RowsConfig, SINK_REPLY, SOURCE_HTTP, Steps,
-    check_graph, check_nodes, file_errors, regular_file, script_path, summary,
+    Carried, DATA, EXTERNAL_ROWS, FILES, Node, Nodes, RowsConfig, SINK_REPLY, SOURCE_GRPC,
+    SOURCE_HTTP, Steps, check_graph, check_nodes, file_errors, regular_file, script_path, summary,
 };
 use crate::GRAPH_FLAVOR;
 use crate::package::{DESCRIPTOR, Entry, check_config, gate_failed, without_config};
@@ -254,10 +254,19 @@ impl ServeBlock {
         Port::new(name, ArtifactKind::Dataset).with_format("rows")
     }
 
+    fn source(id: &'static str) -> Self {
+        let spec = BlockSpec::new(id, "0.1.0", Stage::Serve);
+        Self(without_config(spec.with_output(Self::port("rows"))))
+    }
+
     /// Creates `std/source.http`.
     pub(crate) fn source_http() -> Self {
-        let spec = BlockSpec::new(SOURCE_HTTP, "0.1.0", Stage::Serve);
-        Self(without_config(spec.with_output(Self::port("rows"))))
+        Self::source(SOURCE_HTTP)
+    }
+
+    /// Creates `std/source.grpc`.
+    pub(crate) fn source_grpc() -> Self {
+        Self::source(SOURCE_GRPC)
     }
 
     /// Creates `std/sink.reply`.
@@ -670,14 +679,18 @@ mod tests {
     async fn sources_and_sinks_are_declared_but_do_not_run() {
         let f = Fixture::new().await;
         let ctx = f.ctx(f.root.path(), Value::Null);
-        for block in [ServeBlock::source_http(), ServeBlock::sink_reply()] {
+        for block in [
+            ServeBlock::source_http(),
+            ServeBlock::source_grpc(),
+            ServeBlock::sink_reply(),
+        ] {
             assert_eq!(block.spec().stage, Stage::Serve);
             let port = block.spec().inputs.iter().chain(&block.spec().outputs);
             let port: Vec<_> = port.map(|p| (&*p.name, p.kind, &p.formats[..])).collect();
-            let name = if block.0.id == SOURCE_HTTP {
-                "rows"
-            } else {
+            let name = if block.0.id == SINK_REPLY {
                 "data"
+            } else {
+                "rows"
             };
             assert_eq!(port, [(name, ArtifactKind::Dataset, &["rows".into()][..])]);
             assert!(block.validate_config(&json!({})).is_ok());

@@ -4,7 +4,8 @@ since: 0.3.0
 
 # `mallops-edge`
 
-A small program for devices: it serves a package that was built elsewhere with `mallops run`, over HTTP or MQTT.
+A small program for devices: it serves a package that was built elsewhere with `mallops run`, over HTTP or MQTT
+(gRPC with the [`serve-grpc` feature](#build)).
 It contains no training code and cannot run pipelines.
 
 ```bash
@@ -18,6 +19,8 @@ From a clone of the repository:
 ```bash
 cargo build --release -p mallops-edge      # target/release/mallops-edge
 ```
+
+gRPC is not in the standard build. To add it: `cargo build --release -p mallops-edge --features serve-grpc`.
 
 To cross-compile, for example for a 64-bit ARM Linux device from a Linux machine, install the Rust target and a
 cross C compiler, then name the linker:
@@ -52,7 +55,8 @@ serve:
 
 If `name` differs, `runs/latest.json` is ignored and the server does not start. You can use the pipeline's own
 `mallops.yaml` instead, but then every `${env:…}` it mentions must be set on the device, even those only training
-needs.
+needs. <!-- md:since 0.3.0 --> A file with [`build` or `inference`](../guides/pipeline-yaml.md#build-and-inference) needs only the variables of `store.path`:
+copy it as it is.
 
 To pick the package yourself, pass its id or a [registry model](models.md). The `name` and `runs/latest.json` do not
 matter then:
@@ -82,7 +86,10 @@ inference: {}            # serve `inference.package` of the latest run
 mallops-edge -f edge.yaml serve --host 0.0.0.0
 ```
 
-It is served over HTTP only, and it cannot be [signed](package.md#signing) yet.
+The source of the package decides the protocol. A package with `std/source.grpc` stops the standard build with
+``this build cannot run `std/source.grpc` ``: [build with `serve-grpc`](#build). A package that uses variables, secrets,
+connections or TLS files of the device needs `--trust-package-io`: see [Permissions](serve.md#permissions). Graph
+packages cannot be [signed](package.md#signing) yet.
 
 ## Signed packages
 
@@ -144,7 +151,7 @@ Endpoints, MQTT topics, metrics, input drift and reload on `SIGHUP` work as desc
 | Not available | Note |
 |---|---|
 | remote or in-memory stores | only an existing `local` store |
-| gRPC | `--transport grpc` and `transport: grpc` are refused |
+| gRPC, in the standard build | `--transport grpc`, `transport: grpc` and `std/source.grpc` are refused; [build with `serve-grpc`](#build) |
 | `--on-drift`, `--on-drift-token-secret` | `GET /monitor` still shows drift |
 | models that run code (`sklearn-pickle`) | no Python worker, so `--trust-unsafe-flavors` does not help; use `smartcore-*` or `onnx` models |
 | `mallops run` and training | build the package on another machine |

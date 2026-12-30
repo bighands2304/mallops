@@ -10,7 +10,7 @@ use super::validate::{
     Edges, Resolved, block_errors, check_id, cycle_error, lookup, reach, resolve, sort, split_ref,
     with_path,
 };
-use crate::config::{BlockConfig, Connections, PipelineConfig, is_secret_env};
+use crate::config::{BlockConfig, Connections, PipelineConfig, SERVE_WITH_SECTIONS, is_secret_env};
 use crate::{
     ArtifactKind, Block, BlockRef, BlockRegistry, Error, Port, ResolvedPorts, Stage,
     ValidationError,
@@ -100,11 +100,7 @@ pub(super) fn expand(
         ));
     }
     if cfg.serve.is_some() {
-        errs.push(ValidationError::new(
-            "serve",
-            "cannot be used with `build` or `inference`: put the source and the sinks in \
-             `inference`",
-        ));
+        errs.push(ValidationError::new("serve", SERVE_WITH_SECTIONS));
     }
     for (id, ins) in build {
         let path = format!("build.{id}");

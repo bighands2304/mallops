@@ -9,7 +9,6 @@ use anyhow::Context as _;
 use mallops_core::config::{MqttConfig, PipelineConfig, Transport};
 use mallops_core::models;
 use mallops_core::{ArtifactId, ArtifactStore, EnvSecretProvider, RelPath, SecretProvider as _};
-use mallops_std::GRAPH_FLAVOR;
 use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
 use mallops_std::serve::{ServeOptions, Server};
 use mallops_std::signing::TrustedKeys;
@@ -126,30 +125,37 @@ pub struct Args {
     /// staging, production, archived; SIGHUP re-resolves it). Default: the pipeline's package in
     /// the latest successful run (`inference.package`, or `serve.package` in the form of 0.2).
     package_id: Option<String>,
-    /// Bind host (default: `serve.host`, then 127.0.0.1); with `--transport mqtt`, applies to
-    /// `--metrics-port`.
+    /// Bind host (default: `serve.host`, then 127.0.0.1; a graph package ignores `serve:`); with
+    /// `--transport mqtt`, applies to `--metrics-port`.
     #[arg(long)]
     host: Option<String>,
-    /// Bind port, 0 = OS-assigned (default: `serve.port`, then 8080); not allowed with
-    /// `--transport mqtt`.
+    /// Bind port, 0 = OS-assigned (default: `serve.port`, then 8080; a graph package ignores
+    /// `serve:`); not allowed with `--transport mqtt`.
     #[arg(long)]
     port: Option<u16>,
     #[cfg_attr(
         feature = "serve-grpc",
         doc = " Wire protocol: `http` (`POST /predict`), `grpc` (`mallops.v1.Predictor` + health) or `mqtt`",
-        doc = " (MQTT 5, configured under `serve.mqtt`) (default: `serve.transport`, then http)."
+        doc = " (MQTT 5, configured under `serve.mqtt`) (default: `serve.transport`, then http).",
+        doc = " Not allowed with a graph package, which has its own source."
     )]
     #[cfg_attr(
         not(feature = "serve-grpc"),
         doc = " Wire protocol: `http` (`POST /predict`) or `mqtt`",
-        doc = " (MQTT 5, configured under `serve.mqtt`) (default: `serve.transport`, then http)."
+        doc = " (MQTT 5, configured under `serve.mqtt`) (default: `serve.transport`, then http).",
+        doc = " Not allowed with a graph package, which has its own source."
     )]
     #[cfg_attr(feature = "serve-grpc", arg(long, value_parser = ["http", "grpc", "mqtt"]))]
     #[cfg_attr(not(feature = "serve-grpc"), arg(long, value_parser = ["http", "mqtt"]))]
     transport: Option<String>,
-    /// Allow model flavors that execute code from the package (e.g. `sklearn-pickle`).
+    /// Allow the package to run its own code: model flavors that execute it (e.g.
+    /// `sklearn-pickle`) and the script nodes of a graph.
     #[arg(long)]
     trust_unsafe_flavors: bool,
+    /// Allow a graph package that uses variables, secrets, connections or TLS files of this
+    /// machine, also without a signature.
+    #[arg(long)]
+    trust_package_io: bool,
     /// Largest accepted request body in bytes (default 10485760).
     #[arg(long)]
     max_body_bytes: Option<usize>,
@@ -185,7 +191,8 @@ pub struct Args {
     on_drift_token_secret: Option<String>,
     #[cfg_attr(
         feature = "serve-grpc",
-        doc = " With `--transport grpc` or `mqtt`: also serve `GET /metrics` (Prometheus) and",
+        doc = " With `--transport grpc` or `mqtt`, or a graph package with the source",
+        doc = " `std/source.grpc`: also serve `GET /metrics` (Prometheus) and",
         doc = " `GET /monitor` (input drift), same token, over HTTP on this port, 0 = OS-assigned (same",
         doc = " host)."
     )]
@@ -255,27 +262,14 @@ fn source_of(package: Option<&str>, cfg: &PipelineConfig) -> anyhow::Result<Sour
     })
 }
 
-/// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
-/// options (without the auth token), the transport mode and the package source; the id of a
-/// registry or latest-run source needs the store (see [`package_of`]). A `graph` package (the
-/// section `inference`) has its own source, over HTTP: `--transport` is an error and `serve:`
-/// does not apply.
-fn resolve(
-    args: &Args,
-    cfg: &PipelineConfig,
-    graph: bool,
-) -> anyhow::Result<(ServeOptions, Mode, Source)> {
+/// The server options given by the flags (without the auth token and the signing keys): what
+/// does not depend on the kind of package.
+fn options(args: &Args) -> ServeOptions {
     let mut o = ServeOptions::default();
-    let from_yaml = cfg.serve.as_ref().filter(|_| !graph);
-    let source = source_of(args.package_id.as_deref(), cfg)?;
-    if let Some(host) = args
-        .host
-        .clone()
-        .or_else(|| from_yaml.map(|s| s.host.clone()))
-    {
-        o.host = host;
+    if let Some(host) = &args.host {
+        o.host.clone_from(host);
     }
-    if let Some(port) = args.port.or(from_yaml.map(|s| s.port)) {
+    if let Some(port) = args.port {
         o.port = port;
     }
     if let Some(v) = args.max_body_bytes {
@@ -294,17 +288,50 @@ fn resolve(
         o.max_batch_delay = Duration::from_millis(v);
     }
     o.trust_unsafe_flavors = args.trust_unsafe_flavors;
-    if graph && args.transport.is_some() {
-        anyhow::bail!("the package has its own source (`std/source.http`): remove --transport");
+    o.trust_package_io = args.trust_package_io;
+    o
+}
+
+/// The transport, and `host` and `port` of `serve:` where the flags are not given (flag >
+/// `serve:` > default). `graph` is the source of a graph package (from the section `inference`),
+/// which decides the transport: `--transport` is an error and `serve:` does not apply.
+fn mode_of(
+    args: &Args,
+    cfg: &PipelineConfig,
+    graph: Option<&str>,
+    o: &mut ServeOptions,
+) -> anyhow::Result<Mode> {
+    let from_yaml = cfg.serve.as_ref().filter(|_| graph.is_none());
+    if let Some(s) = from_yaml {
+        if args.host.is_none() {
+            o.host.clone_from(&s.host);
+        }
+        if args.port.is_none() {
+            o.port = s.port;
+        }
     }
-    let transport = match args.transport.as_deref() {
-        Some("grpc") => Transport::Grpc,
-        Some("mqtt") => Transport::Mqtt,
-        Some(_) => Transport::Http, // clap allows only http|grpc|mqtt
-        None => from_yaml.map(|s| s.transport).unwrap_or_default(),
+    let transport = match graph {
+        Some(source) => {
+            // The name comes from the package: escaped, it cannot add lines or control codes.
+            let name = source.escape_debug();
+            if args.transport.is_some() {
+                anyhow::bail!("the package has its own source (`{name}`): remove --transport");
+            }
+            match source {
+                "std/source.http" => Transport::Http,
+                "std/source.grpc" if cfg!(feature = "serve-grpc") => Transport::Grpc,
+                _ => anyhow::bail!("this build cannot run `{name}`"),
+            }
+        }
+        None => match args.transport.as_deref() {
+            Some("grpc") => Transport::Grpc,
+            Some("mqtt") => Transport::Mqtt,
+            Some(_) => Transport::Http, // clap allows only http|grpc|mqtt
+            None => from_yaml.map(|s| s.transport).unwrap_or_default(),
+        },
     };
     if args.metrics_port.is_some() && !matches!(transport, Transport::Grpc | Transport::Mqtt) {
-        if graph {
+        if graph.is_some() {
             anyhow::bail!(
                 "--metrics-port is not allowed with this package: GET /metrics and GET /monitor are served on the main port"
             );
@@ -318,7 +345,7 @@ fn resolve(
             "--metrics-port needs --transport {allowed} (with http, GET /metrics and GET /monitor are served on the main port)"
         );
     }
-    let mode = match transport {
+    Ok(match transport {
         Transport::Http => Mode::Http,
         #[cfg(feature = "serve-grpc")]
         Transport::Grpc => Mode::Grpc,
@@ -339,8 +366,7 @@ fn resolve(
             Mode::Mqtt(Box::new(mqtt))
         }
         other => anyhow::bail!("unsupported transport `{other:?}`"),
-    };
-    Ok((o, mode, source))
+    })
 }
 
 /// Package id of `source`, read from the store now (`SIGHUP` calls it again).
@@ -422,16 +448,13 @@ pub fn serve(
         let mut hangup = Hangup::install().context("cannot install the SIGHUP handler")?;
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
-        // The flags depend on the kind of package, but their errors come before those of the
-        // lookup, which are returned below.
         let source = source_of(args.package_id.as_deref(), cfg)?;
         let id = package_id(args, &source, &*store).await;
-        let found = match &id {
-            Ok(id) => store.get(id).await.ok().flatten(),
-            Err(_) => None,
-        };
-        let graph = found.is_some_and(|a| a.manifest().flavor.as_deref() == Some(GRAPH_FLAVOR));
-        let (mut opts, mode, _) = resolve(args, cfg, graph)?;
+        let mut opts = options(args);
+        // Without the package, the errors of the options come before those of the lookup.
+        if id.is_err() {
+            mode_of(args, cfg, None, &mut opts)?;
+        }
         // A file that cannot be used is an error, never "no policy".
         if let Some(path) = &args.require_signature {
             let keys = std::fs::read_to_string(path)
@@ -441,6 +464,20 @@ pub fn serve(
             opts.require_signature = Some(keys);
         }
         let id = id?;
+        let mut predictors = PredictorRegistry::new();
+        register_std_predictors(&mut predictors)?;
+        // Before any secret is read and any port is opened: what the package may do here.
+        let mut missing = None;
+        let graph = match opts.check(&*store, &id, &predictors).await {
+            Ok(source) => source,
+            // A package that is not there fails after the errors of the options.
+            Err(e) if matches!(store.get(&id).await, Ok(None)) => {
+                missing = Some(e);
+                None
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let mode = mode_of(args, cfg, graph.as_deref(), &mut opts)?;
         opts.auth_token = args
             .auth_token_secret
             .as_deref()
@@ -457,9 +494,11 @@ pub fn serve(
         }
         let (host, port) = (opts.host.clone(), opts.port);
 
-        let mut predictors = PredictorRegistry::new();
-        register_std_predictors(&mut predictors)?;
         let server = Server::new(opts)?;
+        // Before any port or connection is opened: the package was never checked.
+        if let Some(e) = missing {
+            return Err(e.into());
+        }
         let handle = server.handle();
         let metrics = match args.metrics_port {
             Some(p) => {
@@ -572,6 +611,18 @@ mod tests {
     fn args(extra: &[&str]) -> Args {
         let v = std::iter::once(&"serve").chain(extra);
         Cli::try_parse_from(v).unwrap().args
+    }
+
+    /// What `serve` resolves, for a `graph` package with the HTTP source or a package of 0.2.
+    fn resolve(
+        args: &Args,
+        cfg: &PipelineConfig,
+        graph: bool,
+    ) -> anyhow::Result<(ServeOptions, Mode, Source)> {
+        let source = source_of(args.package_id.as_deref(), cfg)?;
+        let mut o = options(args);
+        let mode = mode_of(args, cfg, graph.then_some("std/source.http"), &mut o)?;
+        Ok((o, mode, source))
     }
 
     /// `grpc` when this build has it, else `http`.
@@ -813,6 +864,41 @@ mod tests {
         let e = resolve(&args(&[ID_B, "--metrics-port", "0"]), &yaml, true).unwrap_err();
         assert!(e.to_string().contains("--metrics-port"), "{e}");
         assert!(!e.to_string().contains("--transport"), "{e}");
+    }
+
+    #[test]
+    fn the_source_of_a_graph_is_its_transport() {
+        let mode = |extra: &[&str], source| {
+            mode_of(
+                &args(extra),
+                &cfg(""),
+                Some(source),
+                &mut options(&args(extra)),
+            )
+            .map_err(|e| e.to_string())
+        };
+        #[cfg(feature = "serve-grpc")]
+        {
+            assert_eq!(
+                mode(&["--metrics-port", "0"], "std/source.grpc"),
+                Ok(Mode::Grpc)
+            );
+            assert_eq!(
+                mode(&["--transport", "grpc"], "std/source.grpc"),
+                Err(
+                    "the package has its own source (`std/source.grpc`): remove --transport".into()
+                )
+            );
+        }
+        #[cfg(not(feature = "serve-grpc"))]
+        assert_eq!(
+            mode(&[], "std/source.grpc"),
+            Err("this build cannot run `std/source.grpc`".into())
+        );
+        assert_eq!(
+            mode(&[], "std/source.x\n"),
+            Err("this build cannot run `std/source.x\\n`".into())
+        );
     }
 
     #[cfg(not(feature = "serve-grpc"))]

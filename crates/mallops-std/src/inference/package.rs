@@ -18,7 +18,7 @@ use crate::package::{self, DESCRIPTOR, Entry, bad};
 
 pub(super) const SCHEMA_VERSION: u32 = 2;
 /// Key of the summary in the metadata of the package.
-pub(super) const SUMMARY: &str = "inference";
+pub(crate) const SUMMARY: &str = "inference";
 
 /// A node in `package.json`.
 #[derive(Debug, Serialize, Deserialize)]
@@ -179,6 +179,21 @@ impl InferencePackage {
         steps
             .filter(|c| matches!(c.step, super::Step::Model { .. }))
             .count()
+    }
+
+    /// Source and sinks, `{id: {use, with}}`, with their variables not resolved.
+    #[cfg(feature = "serve-http")]
+    pub(crate) fn ends(&self) -> Value {
+        let ends = self.nodes.iter();
+        ends.filter(|(_, n)| super::is_source(&n.r#use) || super::is_sink(&n.r#use))
+            .map(|(id, n)| {
+                (
+                    id.clone(),
+                    serde_json::json!({"use": n.r#use, "with": n.with}),
+                )
+            })
+            .collect::<serde_json::Map<_, _>>()
+            .into()
     }
 
     /// What the graph is made of and what it uses: `source`, `sinks`, `flavors`, `code`, `env`,

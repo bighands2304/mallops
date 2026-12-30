@@ -22,24 +22,30 @@ Command-line flags override the `serve:` section of `mallops.yaml`, which overri
 
 | Flag | `serve:` key | Default | Meaning |
 |---|---|---|---|
-| `--transport http\|grpc\|mqtt` <!-- md:since 0.2.0 --> | `transport` | `http` | protocol (one per process; `mqtt` <!-- md:since 0.3.0 -->) |
+| `--transport http\|grpc\|mqtt` <!-- md:since 0.2.0 --> | `transport` | `http` | protocol (one per process; `mqtt` <!-- md:since 0.3.0 -->); an error with a [graph](#inference-graph), which has its own source |
 | `--host` | `host` | `127.0.0.1` | bind address (with `mqtt`, applies only to `--metrics-port`) |
 | `--port` | `port` | `8080` | bind port (`0` = any free port); an error with `mqtt` |
 | | `mqtt` <!-- md:since 0.3.0 --> | none | MQTT 5 broker and topic settings (required with `transport: mqtt`, see [MQTT](#mqtt)) |
 | `--auth-token-secret NAME` | | none | require `Authorization: Bearer <token>`; the token is read from `MALLOPS_SECRET_NAME` (with `mqtt`, requires `--metrics-port` and protects `/metrics` and `/monitor`) |
-| `--trust-unsafe-flavors` | | off | allow models that run code when loaded (pickle) |
+| `--trust-unsafe-flavors` | | off | allow the package to run its own code: models that run code when loaded (pickle) and the script nodes of a graph |
+| `--trust-package-io` <!-- md:since 0.3.0 --> | | off | allow a [graph](#permissions) that uses variables, secrets, connections or TLS files of this machine, also without a signature |
 | `--require-signature FILE` <!-- md:since 0.3.0 --> | | off | load only packages signed by one of the public keys in `FILE` (see [Signing](package.md#signing)) |
 | `--max-body-bytes` | | 10 MiB | largest request |
 | `--timeout` | | 30 s | per-request timeout |
 | `--max-concurrency` | | 64 | requests processed at once |
 | `--max-batch-size` <!-- md:since 0.2.0 --> | | 1 (off) | merge concurrent requests into one prediction call, up to N rows |
 | `--max-batch-delay-ms` <!-- md:since 0.2.0 --> | | 5 | how long to wait to fill a batch; must be below `--timeout` |
-| `--metrics-port PORT` <!-- md:since 0.3.0 --> | | none | with `--transport grpc` or `mqtt`: serve `GET /metrics` and `GET /monitor` over HTTP on this port (`0` = any free port); an error with `http` |
+| `--metrics-port PORT` <!-- md:since 0.3.0 --> | | none | with `--transport grpc` or `mqtt`, or a [graph](#inference-graph) with `std/source.grpc`: serve `GET /metrics` and `GET /monitor` over HTTP on this port (`0` = any free port); an error with `http` |
 | `--on-drift URL` <!-- md:since 0.3.0 --> | | none | `POST` to this URL when an input column starts drifting ([Input drift](#input-drift)) |
 | `--on-drift-token-secret NAME` <!-- md:since 0.3.0 --> | | none | send `Authorization: Bearer <token>` with it; the token is read from `MALLOPS_SECRET_NAME` |
 
 `-f` / `--file` (default `mallops.yaml`) selects the pipeline file, which is always needed to find the store.
 The store must be persistent: `memory` is refused. Logs go to stderr at `INFO` (`-v` for `DEBUG`).
+
+<!-- md:since 0.3.0 --> With `build` or `inference` in the file, `serve` resolves only the `${env:…}` of `store.path`
+and does not validate the file (use [`mallops validate`](cli.md#mallops-validate)), so the pipeline file also works on
+a machine without the variables and data of the training. `serve:` in such a file is an error. A file without the
+sections is read as before: every variable must be set, and `mallops serve` validates it.
 
 **Package sources:**
 
@@ -64,12 +70,29 @@ curl -s http://127.0.0.1:8080/predict -H 'Content-Type: application/json' -d '[{
 # {"error":"row 1 refused by `features`: missing column 'x2'","node":"features","index":1}
 ```
 
-`/predict`, `/health`, `/ready`, `/metrics`, authentication and hot swap work as below. What differs:
+The source of the package decides the protocol: `std/source.http` or `std/source.grpc`. For gRPC, change the source
+and run the pipeline again:
+
+```yaml
+blocks:
+  api: { use: std/source.grpc }
+  reply: { use: std/sink.reply }
+```
+
+```bash
+mallops run
+mallops serve --metrics-port 9090
+# serving <artifact-id> on grpc://127.0.0.1:8080
+# metrics on http://127.0.0.1:9090/metrics
+```
+
+Call it as described in [gRPC](#grpc). Predictions, health, authentication, metrics and [hot swap](#reload-a-graph) work
+as for other packages. What differs:
 
 | | With a graph |
 |---|---|
-| protocol | the source of the package decides: `std/source.http`, so HTTP |
-| `--transport` | an error: remove it |
+| `--transport` | an error: ``the package has its own source (`std/source.grpc`): remove --transport`` |
+| `--metrics-port` | only with `std/source.grpc`; over HTTP, `/metrics` is on the main port |
 | `serve:` in `mallops.yaml` | does not apply; use `--host` and `--port` |
 | `400` | also has `node`, the node that refused, and `index`, the row from 0, if a single row is refused |
 | `--timeout` | `504`; the node running finishes, the next ones do not start |
@@ -78,6 +101,51 @@ curl -s http://127.0.0.1:8080/predict -H 'Content-Type: application/json' -d '[{
 | `--require-signature` | the package is refused: it [cannot be signed](package.md#signing) yet |
 
 The graph can hold preprocessing and models. Rules, monitors and scripts cannot run yet.
+
+### Permissions
+
+A package can ask for things of the machine that serves it. By default it gets nothing:
+
+| The package has | It starts only with |
+|---|---|
+| its own code: script nodes, or a model that runs code when loaded | `--trust-unsafe-flavors`; a signature is not enough |
+| variables, secrets, connections or TLS files of this machine | `--trust-package-io`, or `--require-signature FILE` and a valid signature |
+| both | both of the above |
+| neither | no option |
+
+The error lists everything that is missing, by name:
+
+```text
+error: config error: package <artifact-id> uses the environment of this machine, which is not allowed by default:
+  env: BROKER_URL
+  secrets: MQTT_PASSWORD
+  connections: ${env:BROKER_URL} (mqtt), ${env:BROKER_URL} (out)
+Sign it and use --require-signature, or pass --trust-package-io.
+```
+
+For code, it says `runs its own code` and `Pass --trust-unsafe-flavors: a signature is not enough.`
+
+The check happens before the package is downloaded, before any secret is read and before any port is opened, and again
+at every reload. Read the names before you allow them: they come from whoever built the package.
+
+Graph packages [cannot be signed](package.md#signing) yet, so today only `--trust-package-io` allows the second row.
+The script node `std/external.rows`, which asks for variables and secrets, does not run yet: with the options above its
+package passes the check and then fails with ``this build cannot run `std/external.rows` (node `<name>`)``.
+
+### Reload a graph
+
+`SIGHUP` changes only what happens between the source and the reply. It is refused, and the old package stays in
+service, when the new package needs a restart:
+
+| Refused if the new package | Log says |
+|---|---|
+| is a graph and the old one is not, or the reverse | ``only one of the two is made from the section `inference` `` |
+| has another source or sink: name, `use` or `with` | `its source or its sinks are different` |
+| uses variables, secrets, connections or TLS files that the old one does not | `it also uses` and the names |
+| does not have exactly one model, with `--max-batch-size` above 1 | `--max-batch-size above 1 needs exactly one` |
+
+The warning starts with `package <artifact-id> cannot replace the one in service, restart the server to serve it`.
+The [permissions](#permissions) are checked too.
 
 ## HTTP API
 
@@ -136,7 +204,8 @@ its own answer and its own errors; a request larger than N rows runs alone.
 
 <!-- md:since 0.2.0 -->
 
-`--transport grpc` serves the same predictions over gRPC, with the same options, authentication and hot swap.
+`--transport grpc` serves the same predictions over gRPC, with the same options, authentication and hot swap. A
+[graph](#inference-graph) does it with the source `std/source.grpc` <!-- md:since 0.3.0 --> instead of the flag.
 
 - **Service**: `mallops.v1.Predictor/Predict`, defined in
   [`proto/mallops/v1/predictor.proto`](https://github.com/bighands2304/mallops/blob/dev/proto/mallops/v1/predictor.proto).
@@ -381,6 +450,7 @@ kill -HUP <pid>
 - If the new package fails to load or is refused (e.g. a pickle without `--trust-unsafe-flavors`), the server
   keeps serving the old one and logs a warning.
 - Started with an explicit `PACKAGE_ID`, the server ignores `SIGHUP`.
+- <!-- md:since 0.3.0 --> Some changes of an [inference graph](#reload-a-graph) need a restart.
 - `SIGHUP` reloads, so closing the terminal does not stop the server: stop it with `Ctrl-C` or `SIGTERM`.
 - On Windows there is no `SIGHUP`: restart the process.
 
@@ -400,6 +470,7 @@ On shutdown, requests in progress are completed (waiting at most 30 s) before ex
 - **TLS**: HTTP and gRPC have none; in production put them behind a reverse proxy (nginx, Caddy, Envoy) for TLS,
   connection limits and slow-client protection. MQTT supports TLS and mTLS via `mqtts://` and `connection.tls`
   (plaintext `mqtt://` to a non-loopback host logs a warning).
+- **Graph packages** <!-- md:since 0.3.0 -->: what one asks of the machine needs your [permission](#permissions).
 - **Pickle models** run code when loaded: they are refused unless you pass `--trust-unsafe-flavors`, also on reload.
   See [Security](../security.md#models-that-execute-code).
 - **Logs** contain one line per request with route/method, status, latency and sizes: never topics, bodies or input values.

@@ -830,6 +830,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#inference-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inference graph
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#signed-packages" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1812,6 +1823,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#inference-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inference graph
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#signed-packages" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1933,6 +1955,20 @@ matter then:</p>
 <div class="highlight"><pre><span></span><code>mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;
 mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>model:churn@production
 </code></pre></div>
+<h2 id="inference-graph">Inference graph<a class="headerlink" href="#inference-graph" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>A package of the <a href="../package/#package-of-the-inference-section"><code>inference</code> section</a> is served as by
+<a href="../serve/#inference-graph"><code>mallops serve</code></a>. In the device file, put <code>inference: {}</code> instead of <code>serve:</code>:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
+<span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
+<span class="nt">blocks</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<span class="nt">store</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">path</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">./.mallops</span>
+<span class="nt">inference</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span><span class="w">            </span><span class="c1"># serve `inference.package` of the latest run</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0
+</code></pre></div>
+<p>It is served over HTTP only, and it cannot be <a href="../package/#signing">signed</a> yet.</p>
 <h2 id="signed-packages">Signed packages<a class="headerlink" href="#signed-packages" title="Permanent link">&para;</a></h2>
 <p>To run only packages you <a href="../package/#signing">signed</a> on the build machine, copy the public key file to the device and
 pass it to <code>serve</code>:</p>

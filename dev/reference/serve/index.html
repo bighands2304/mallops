@@ -775,6 +775,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#inference-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inference graph
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#http-api" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1943,6 +1954,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#inference-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Inference graph
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#http-api" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2188,10 +2210,11 @@
 <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-grpc</code></span>
 <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-mqtt</code></span>
 <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>serve-on-drift</code></span></p>
-<p>Serves a <code>package</code> built by <code>mallops run</code> (<a href="../package/"><code>std/package</code></a>) over HTTP/JSON, gRPC <span class="md-badge md-badge--new">New in v0.2.0</span>, or MQTT 5 <span class="md-badge md-badge--new">New in v0.3.0</span>.
+<p>Serves a <code>package</code> built by <code>mallops run</code> (<a href="../package/"><code>std/package</code></a>, or the
+<a href="#inference-graph"><code>inference</code> graph</a> <span class="md-badge md-badge--new">New in v0.3.0</span>) over HTTP/JSON, gRPC <span class="md-badge md-badge--new">New in v0.2.0</span>, or MQTT 5 <span class="md-badge md-badge--new">New in v0.3.0</span>.
 It is a long-running process, not a pipeline block. To start it as the last step of a pipeline, use the
 <a href="../deploy/"><code>std/deploy.local</code> and <code>std/deploy.docker</code></a> blocks.</p>
-<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w">                          </span><span class="c1"># package from the last successful run (needs `serve:` in mallops.yaml)</span>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>serve<span class="w">                          </span><span class="c1"># package from the last successful run (needs `serve:` or `inference:` in mallops.yaml)</span>
 mallops<span class="w"> </span>serve<span class="w"> </span>model:churn@production<span class="w">   </span><span class="c1"># package from the model registry</span>
 mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<span class="w">             </span><span class="c1"># a specific package</span>
 </code></pre></div>
@@ -2303,14 +2326,66 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 The store must be persistent: <code>memory</code> is refused. Logs go to stderr at <code>INFO</code> (<code>-v</code> for <code>DEBUG</code>).</p>
 <p><strong>Package sources:</strong></p>
 <ul>
-<li><strong>No argument</strong>: the package of the last <a href="../cli/#mallops-run">successful run</a> of this pipeline (<code>serve.package</code>).
+<li><strong>No argument</strong>: the package of the last <a href="../cli/#mallops-run">successful run</a> of this pipeline (<code>serve.package</code>, or
+  <code>inference.package</code> <span class="md-badge md-badge--new">New in v0.3.0</span> with the <code>inference</code> section).
   Fails with <code>no successful run: run mallops run first</code> if there is none.</li>
 <li><strong><code>model:&lt;name&gt;@&lt;version|stage&gt;</code></strong> <span class="md-badge md-badge--new">New in v0.2.0</span>: a version number (<code>model:churn@2</code>) or a stage
   (<code>staging</code>, <code>production</code>, <code>archived</code>) from the <a href="../models/">model registry</a>. Needs no <code>serve:</code> section.</li>
 <li><strong><code>PACKAGE_ID</code></strong>: that exact artifact.</li>
 </ul>
-<p><span class="md-badge md-badge--new">New in v0.3.0</span> A <a href="../package/#package-of-the-inference-section">package of the <code>inference</code> section</a> cannot be served
-yet: it fails to load with <code>holds the graph of the section `inference`</code>.</p>
+<h2 id="inference-graph">Inference graph<a class="headerlink" href="#inference-graph" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>A <a href="../package/#package-of-the-inference-section">package of the <code>inference</code> section</a> holds the whole graph: each request
+goes through its nodes, and the answer is what reaches the reply.</p>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run
+mallops<span class="w"> </span>serve
+curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:8080/predict<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'[{"x1": 1.5, "x2": -0.5}, {"x1": 1.0}]'</span>
+<span class="c1"># {"error":"row 1 refused by `features`: missing column 'x2'","node":"features","index":1}</span>
+</code></pre></div>
+<p><code>/predict</code>, <code>/health</code>, <code>/ready</code>, <code>/metrics</code>, authentication and hot swap work as below. What differs:</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th>With a graph</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>protocol</td>
+<td>the source of the package decides: <code>std/source.http</code>, so HTTP</td>
+</tr>
+<tr>
+<td><code>--transport</code></td>
+<td>an error: remove it</td>
+</tr>
+<tr>
+<td><code>serve:</code> in <code>mallops.yaml</code></td>
+<td>does not apply; use <code>--host</code> and <code>--port</code></td>
+</tr>
+<tr>
+<td><code>400</code></td>
+<td>also has <code>node</code>, the node that refused, and <code>index</code>, the row from 0, if a single row is refused</td>
+</tr>
+<tr>
+<td><code>--timeout</code></td>
+<td><code>504</code>; the node running finishes, the next ones do not start</td>
+</tr>
+<tr>
+<td><code>--max-batch-size</code> above 1</td>
+<td>only with exactly one model node, else the package fails to load</td>
+</tr>
+<tr>
+<td><code>GET /monitor</code></td>
+<td><code>{"package":"&lt;artifact-id&gt;","nodes":{}}</code>: input drift is not checked and <code>--on-drift</code> sends nothing</td>
+</tr>
+<tr>
+<td><code>--require-signature</code></td>
+<td>the package is refused: it <a href="../package/#signing">cannot be signed</a> yet</td>
+</tr>
+</tbody>
+</table>
+<p>The graph can hold preprocessing and models. Rules, monitors and scripts cannot run yet.</p>
 <h2 id="http-api">HTTP API<a class="headerlink" href="#http-api" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2369,7 +2444,7 @@ yet: it fails to load with <code>holds the graph of the section `inference`</cod
 </tr>
 <tr>
 <td><code>400</code></td>
-<td>invalid JSON, wrong shape, or values the transform rejects</td>
+<td>invalid JSON, wrong shape, or values the transform rejects (with a <a href="#inference-graph">graph</a>, also <code>node</code> and <code>index</code>)</td>
 </tr>
 <tr>
 <td><code>401</code></td>

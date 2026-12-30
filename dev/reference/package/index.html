@@ -2030,7 +2030,8 @@ works even after the original artifacts are deleted:</p>
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">features.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">  </span><span class="nt">reply</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">model.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
-<p>The package is the output <code>inference.package</code>. It can be <a href="../models/">registered</a>, but <strong>no command can run it yet</strong>:</p>
+<p>The package is the output <code>inference.package</code>. It can be <a href="../models/">registered</a> and
+<a href="../serve/#inference-graph">served</a>:</p>
 <table>
 <thead>
 <tr>
@@ -2040,8 +2041,8 @@ works even after the original artifacts are deleted:</p>
 </thead>
 <tbody>
 <tr>
-<td><a href="../serve/"><code>mallops serve</code></a>, <a href="../edge/"><code>mallops-edge serve</code></a></td>
-<td>fail to load it</td>
+<td><a href="../serve/#inference-graph"><code>mallops serve</code></a>, <a href="../edge/"><code>mallops-edge serve</code></a></td>
+<td>serve it over HTTP</td>
 </tr>
 <tr>
 <td><a href="../deploy/"><code>std/deploy.*</code></a></td>
@@ -2057,7 +2058,7 @@ works even after the original artifacts are deleted:</p>
 </tr>
 </tbody>
 </table>
-<p>Keep the <a href="#stdpackage">form of 0.2</a> for a model you need to serve now.</p>
+<p>Keep the <a href="#stdpackage">form of 0.2</a> for a model you need to deploy, sign or use in batch now.</p>
 <h3 id="what-inference-can-hold">What <code>inference</code> can hold<a class="headerlink" href="#what-inference-can-hold" title="Permanent link">&para;</a></h3>
 <table>
 <thead>
@@ -2091,7 +2092,7 @@ works even after the original artifacts are deleted:</p>
 </tbody>
 </table>
 <p>Every input port of a shared block is named <code>data</code> in <code>inference</code>, whatever it is called in <code>build</code>.
-<code>std/source.http</code> and <code>std/sink.reply</code> appear in <code>mallops blocks list</code>, but no server runs them yet.</p>
+<code>std/source.http</code> and <code>std/sink.reply</code> appear in <code>mallops blocks list</code>; they run only in a served package.</p>
 <h3 id="contents_1">Contents<a class="headerlink" href="#contents_1" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>package.json
 nodes/000/     the preprocessing

@@ -332,7 +332,7 @@ std/sink.reply               0.1.0    serve       data:dataset                  
 std/source.grpc              0.1.0    serve       -                                                   rows:dataset
 std/source.http              0.1.0    serve       -                                                   rows:dataset
 std/train.smartcore          0.2.0    train       train:features                                      model:model
-std/validate.tabular         0.2.0    preprocess  data:dataset                                        data:dataset,report:metrics
+std/validate.tabular         0.3.0    preprocess  data:dataset                                        data:dataset,report:metrics,step:transform
 ```
 
 Ports are `name:kind`; `?` marks an optional input. `std/external` shows `-` because its ports come from its `with:`.

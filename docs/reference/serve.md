@@ -100,7 +100,8 @@ as for other packages. What differs:
 | `GET /monitor` | `{"package":"<artifact-id>","nodes":{}}`: input drift is not checked and `--on-drift` sends nothing |
 | `--require-signature` | the package is refused: it [cannot be signed](package.md#signing) yet |
 
-The graph can hold preprocessing and models. Rules, monitors and scripts cannot run yet.
+The graph can hold preprocessing, models and rules: a row that breaks a
+[`std/validate.tabular` rule](validate.md#on-live-requests) gets a `400`. Monitors and scripts cannot run yet.
 
 ### Permissions
 

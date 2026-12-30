@@ -64,27 +64,30 @@ impl Device {
 
     /// Runs `std/package` and commits its output like the runtime does.
     fn package(&self, model: &Artifact, transform: Option<&Artifact>) -> ArtifactId {
-        let mut registry = BlockRegistry::new();
-        mallops_std::register_std(&mut registry).unwrap();
-        let block = registry
-            .get(&"std/package".parse::<BlockRef>().unwrap())
-            .unwrap();
         let mut inputs = Inputs::new().with("model", model.clone());
         if let Some(t) = transform {
             inputs = inputs.with("preprocess", t.clone());
         }
+        self.build("std/package", Value::Null, inputs)
+    }
+
+    /// Runs the block that makes a package and commits its output like the runtime does.
+    fn build(&self, block: &str, config: Value, inputs: Inputs) -> ArtifactId {
+        let mut registry = BlockRegistry::new();
+        mallops_std::register_std(&mut registry).unwrap();
+        let block = registry.get(&block.parse::<BlockRef>().unwrap()).unwrap();
         let workdir = tempfile::tempdir().unwrap();
         let ctx = Context::new(
             RunId::new(),
             workdir.path().to_path_buf(),
             self.store.clone(),
-            Value::Null,
+            config,
             CancelSource::new().token(),
             Arc::new(MemorySecretProvider::default()),
         );
         self.rt.block_on(async {
             let BlockOutcome::Produced(drafts) = block.run(&ctx, inputs).await.unwrap() else {
-                panic!("std/package skipped");
+                panic!("the package block skipped");
             };
             let draft = drafts.get("package").unwrap();
             self.store
@@ -92,6 +95,21 @@ impl Device {
                 .await
                 .unwrap()
         })
+    }
+
+    /// The package of the graph `http -> features -> model -> out` of [`smartcore_parts`].
+    fn graph_package(&self) -> ArtifactId {
+        let (model, transform) = smartcore_parts(self);
+        let nodes = json!({
+            "http": {"use": "std/source.http", "in": {}, "with": {}},
+            "features": {"use": "std/preprocess.tabular", "in": {"data": "http.rows"}},
+            "model": {"use": "std/train.smartcore", "in": {"data": "features.rows"}},
+            "out": {"use": "std/sink.reply", "in": {"data": "model.rows"}, "with": {}},
+        });
+        let inputs = Inputs::new()
+            .with("step.features", transform)
+            .with("step.model", model);
+        self.build("std/inference", json!({ "nodes": nodes }), inputs)
     }
 
     /// Points `runs/latest.json` at `id`.
@@ -170,6 +188,12 @@ impl Drop for Device {
 /// Logistic regression behind a scaling transform: `{x1: 3.0, flag: true}` scales to `x1 = 1`,
 /// so `z = -0.5 + 1 + 0.5 = 1` (without the transform it would be 3).
 fn smartcore_package(d: &Device) -> ArtifactId {
+    let (model, transform) = smartcore_parts(d);
+    d.package(&model, Some(&transform))
+}
+
+/// The model and the transform of [`smartcore_package`].
+fn smartcore_parts(d: &Device) -> (Artifact, Artifact) {
     let transform = json!({
         "v": 1, "target": "y",
         "input": [
@@ -179,8 +203,10 @@ fn smartcore_package(d: &Device) -> ArtifactId {
         ],
         "steps": [{"scale": {"params": {"x1": {"offset": 1.0, "scale": 2.0}}}}],
     });
+    let columns = transform["input"].clone();
     let transform = d.put(
-        Manifest::new(ArtifactKind::Transform, "json"),
+        Manifest::new(ArtifactKind::Transform, "json")
+            .with_io_schema(json!({"input": columns, "output": columns})),
         "transform.json",
         transform.to_string().as_bytes(),
     );
@@ -196,7 +222,7 @@ fn smartcore_package(d: &Device) -> ArtifactId {
             "output": [{"name": "y", "type": "int64"}],
         }));
     let model = d.put(manifest, "model.json", model.to_string().as_bytes());
-    d.package(&model, Some(&transform))
+    (model, transform)
 }
 
 fn smartcore_request() -> Value {
@@ -483,6 +509,23 @@ fn onnx_over_mqtt_from_latest_run() {
     let (id, request, want) = onnx_package(&d);
     d.set_latest(id);
     check_onnx(&predict_mqtt(&d, &[], id, &request), want);
+}
+
+#[test]
+fn smartcore_graph_over_http() {
+    let d = Device::new();
+    // The transport of `serve:` does not apply to a graph.
+    d.write_config("  transport: mqtt\n");
+    let id = d.graph_package();
+    let answer = predict_http(
+        &d,
+        &[&id.to_string(), "--port", "0"],
+        id,
+        &smartcore_request(),
+    );
+    check_smartcore(&answer);
+    let err = failure(&d, &[&id.to_string(), "--transport", "http"]);
+    assert!(err.contains("remove --transport"), "{err}");
 }
 
 /// Asserts exit code 1 and returns stderr.

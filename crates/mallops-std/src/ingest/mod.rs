@@ -140,7 +140,11 @@ pub(crate) fn parse_rfc3339_ms(s: &str) -> Option<i64> {
 }
 
 /// Parses a strict `YYYY-MM-DD` date string into Arrow `Date32` days since the Unix epoch.
-#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+#[cfg(any(
+    feature = "preprocess-tabular",
+    feature = "ingest-mqtt",
+    all(feature = "validate", any(test, feature = "package"))
+))]
 pub(crate) fn parse_iso_date32(s: &str) -> Option<i32> {
     use arrow_cast::parse::Parser;
     let bytes = s.as_bytes();
@@ -157,7 +161,11 @@ pub(crate) fn parse_iso_date32(s: &str) -> Option<i32> {
 }
 
 /// A row refused by [`build_column`].
-#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+#[cfg(any(
+    feature = "preprocess-tabular",
+    feature = "ingest-mqtt",
+    all(feature = "validate", any(test, feature = "package"))
+))]
 #[derive(Debug)]
 pub(crate) struct RowError {
     /// Index of the refused row.
@@ -169,7 +177,11 @@ pub(crate) struct RowError {
     separator: char,
 }
 
-#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+#[cfg(any(
+    feature = "preprocess-tabular",
+    feature = "ingest-mqtt",
+    all(feature = "validate", any(test, feature = "package"))
+))]
 impl From<RowError> for Error {
     fn from(e: RowError) -> Self {
         Self::Runtime(format!(
@@ -179,7 +191,11 @@ impl From<RowError> for Error {
     }
 }
 
-#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+#[cfg(any(
+    feature = "preprocess-tabular",
+    feature = "ingest-mqtt",
+    all(feature = "validate", any(test, feature = "package"))
+))]
 fn map_column<'a, T, F>(
     label: &str,
     name: &str,
@@ -211,7 +227,11 @@ where
 }
 
 /// Builds one typed Arrow column from JSON row objects (`label` prefixes errors; never echoes values).
-#[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+#[cfg(any(
+    feature = "preprocess-tabular",
+    feature = "ingest-mqtt",
+    all(feature = "validate", any(test, feature = "package"))
+))]
 pub(crate) fn build_column(
     col: &Column,
     optional: bool,
@@ -274,6 +294,33 @@ pub(crate) fn build_column(
             .with_timezone("UTC"),
         ),
     })
+}
+
+/// Extracts an exact `i64` from a JSON number, accepting whole-number floats in `i64` range.
+#[cfg(any(
+    feature = "preprocess-tabular",
+    all(feature = "validate", any(test, feature = "package"))
+))]
+pub(crate) fn json_as_exact_i64(v: &serde_json::Value) -> Option<i64> {
+    if let Some(i) = v.as_i64() {
+        return Some(i);
+    }
+    let f = v.as_f64()?;
+    // The range check makes the cast exact for a whole-number f64.
+    (f.fract() == 0.0 && f >= (i64::MIN as f64) && f < -(i64::MIN as f64)).then_some(f as i64)
+}
+
+/// Why live rows were refused (by a fitted transform or by the validation rules).
+#[cfg(all(
+    any(test, feature = "package"),
+    any(feature = "preprocess-tabular", feature = "validate")
+))]
+#[derive(Debug)]
+pub(crate) struct Refusal {
+    /// The refused row; `None` when the rows were refused as a whole.
+    pub(crate) index: Option<usize>,
+    /// What is wrong, without a row prefix (never echoes values).
+    pub(crate) message: String,
 }
 
 /// Formats milliseconds since the Unix epoch as `YYYY-MM-DDTHH:MM:SS.mmmZ`.
@@ -522,7 +569,11 @@ mod tests {
         .unwrap()
     }
 
-    #[cfg(any(feature = "preprocess-tabular", feature = "ingest-mqtt"))]
+    #[cfg(any(
+        feature = "preprocess-tabular",
+        feature = "ingest-mqtt",
+        all(feature = "validate", any(test, feature = "package"))
+    ))]
     #[test]
     fn ingest_build_column_reports_the_refused_row() {
         let col = Column {

@@ -16,24 +16,16 @@ use serde_json::{Map, Value};
 
 use super::calendar::CalendarStep;
 use super::series::{DiffStep, LagStep, WindowStep};
-use super::steps::{self, json_as_exact_i64};
-use crate::ingest::{Column, RowError, build_column};
+use super::steps;
+#[cfg(any(test, feature = "package"))]
+use crate::ingest::Refusal;
+use crate::ingest::{Column, RowError, build_column, json_as_exact_i64};
 
 /// File name of the payload of a `transform` artifact.
 pub const TRANSFORM_FILE: &str = "transform.json";
 
 /// Format version of [`TRANSFORM_FILE`].
 const VERSION: u32 = 1;
-
-/// Why [`FittedTransform::apply_rows`] refused its rows.
-#[cfg(any(test, feature = "package"))]
-#[derive(Debug)]
-pub(crate) struct Refusal {
-    /// The refused row; `None` when a step refused the batch as a whole.
-    pub(crate) index: Option<usize>,
-    /// What is wrong, without a row prefix.
-    pub(crate) message: String,
-}
 
 /// A fitted preprocessing pipeline: replays `lag`, `window`, `diff`, `calendar`, `select`,
 /// `impute`, `scale` and `encode` in order (`filter` and `split` only shape the training data and

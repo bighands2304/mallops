@@ -9,11 +9,19 @@
 //! unreadable input is an error. The gate (`on_fail`) is `fail` (default, [`Error::Validation`]
 //! with one entry per failed check) or `skip` (downstream nodes are skipped, report kept).
 //!
+//! When every check passes, the `step` output (`transform`, flavor `mallops-rules`) carries
+//! `rules.json`: the `with:` and the columns seen, so that the same rules check live rows
+//! (ADR-0024 D2, D4).
+//!
 //! Limits (v0.1): the whole dataset is read into memory; the report has no row-level detail
 //! beyond up to 5 sorted example values for `allowed` / `unique`.
 
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
+#[cfg(any(test, feature = "package"))]
+use std::path::Path;
+#[cfg(any(test, feature = "package"))]
+use std::sync::Arc;
 
 use arrow_array::cast::AsArray;
 use arrow_array::types::{Date32Type, Float64Type, Int64Type, TimestampMillisecondType};
@@ -24,6 +32,8 @@ use mallops_core::{
     Manifest, OutputDraft, OutputDrafts, Port, Stage, ValidationError,
 };
 use serde::{Deserialize, Serialize};
+#[cfg(any(test, feature = "package"))]
+use serde_json::Map;
 use serde_json::{Number, Value, json};
 
 use crate::has_secret_ref;
@@ -31,11 +41,20 @@ use crate::ingest::{
     Column, ColumnType, DATA_FILE, blocking, ms_to_rfc3339, parse_config, parse_rfc3339_ms,
     read_parquet_batch,
 };
+#[cfg(any(test, feature = "package"))]
+use crate::ingest::{Refusal, build_column, json_as_exact_i64};
 
 const DATA: &str = "data";
 const REPORT: &str = "report";
+const STEP: &str = "step";
 /// File name of the `report` payload.
 const REPORT_FILE: &str = "report.json";
+/// File name of the `step` payload.
+pub(crate) const RULES_FILE: &str = "rules.json";
+/// Flavor of the `step` output.
+pub(crate) const RULES_FLAVOR: &str = "mallops-rules";
+/// Format version of [`RULES_FILE`].
+const RULES_VERSION: u32 = 1;
 /// Max example values listed per `allowed` / `unique` check.
 const EXAMPLES: usize = 5;
 
@@ -195,6 +214,215 @@ impl Config {
         }
         Ok(cfg)
     }
+}
+
+/// The `rules.json` payload of the `step` output.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RulesFile {
+    v: u32,
+    /// The `with:` of the block.
+    config: Value,
+    /// The columns seen in `build` with a supported type.
+    columns: Vec<Column>,
+}
+
+/// Whether some rule of `c` applies to live rows: `min`, `max`, `allowed`, `max_null_fraction: 0`.
+#[cfg(any(test, feature = "package"))]
+fn is_live(c: &ColumnChecks) -> bool {
+    c.min.is_some() || c.max.is_some() || c.allowed.is_some() || c.max_null_fraction == Some(0.0)
+}
+
+/// The rules of `std/validate.tabular` on live rows, read from [`RULES_FILE`] (ADR-0024 D4).
+#[cfg(any(test, feature = "package"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the inference executor (#287)")
+)]
+pub(crate) struct Rules {
+    config: Config,
+    /// Every column of [`RULES_FILE`], with only its live rules (`None` if it has none).
+    columns: Vec<(Column, Option<Config>)>,
+}
+
+#[cfg(any(test, feature = "package"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the inference executor (#287)")
+)]
+impl Rules {
+    /// Reads [`RULES_FILE`] at `path` (the caller has checked it is a regular file).
+    pub(crate) fn from_file(path: &Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("{RULES_FILE}: {e}"))?;
+        Self::from_slice(&bytes).map_err(|e| format!("{RULES_FILE}: {e}"))
+    }
+
+    /// Parses and checks the bytes of [`RULES_FILE`].
+    pub(crate) fn from_slice(bytes: &[u8]) -> Result<Self, String> {
+        let file: RulesFile = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
+        if file.v != RULES_VERSION {
+            return Err(format!(
+                "unsupported version {}, expected {RULES_VERSION}",
+                file.v
+            ));
+        }
+        let config = Config::parse(&file.config).map_err(|e| match e {
+            Error::Config(m) => m,
+            e => e.to_string(),
+        })?;
+        let mut seen = BTreeSet::new();
+        if let Some(c) = file.columns.iter().find(|c| !seen.insert(&c.name)) {
+            return Err(format!("column `{}` is repeated", c.name));
+        }
+        let ty = |name: &str| file.columns.iter().find(|c| c.name == name).map(|c| c.ty);
+        for c in config.schema.iter().flatten() {
+            if ty(&c.name) != Some(c.ty) {
+                return Err(format!(
+                    "`schema` column `{}` is not in `columns` with type `{}`",
+                    c.name,
+                    c.ty.name()
+                ));
+            }
+        }
+        for (name, c) in &config.checks {
+            if is_live(c) && ty(name).is_none() {
+                return Err(format!(
+                    "column `{name}` has rules for live rows but is not in `columns`"
+                ));
+            }
+        }
+        let columns = file
+            .columns
+            .into_iter()
+            .map(|col| {
+                let live = config
+                    .checks
+                    .get(&col.name)
+                    .filter(|c| is_live(c))
+                    .map(|c| {
+                        let checks = ColumnChecks {
+                            max_null_fraction: c.max_null_fraction.filter(|f| *f == 0.0),
+                            min: c.min.clone(),
+                            max: c.max.clone(),
+                            allowed: c.allowed.clone(),
+                            unique: false,
+                        };
+                        Config {
+                            schema: None,
+                            allow_extra_columns: true,
+                            min_rows: None,
+                            checks: BTreeMap::from([(col.name.clone(), checks)]),
+                            on_fail: OnFail::Fail,
+                        }
+                    });
+                (col, live)
+            })
+            .collect();
+        Ok(Self { config, columns })
+    }
+
+    /// Checks live rows; the refusal names the lowest refused row.
+    ///
+    /// A column is checked only on the rows that have its key, so an absent key is never a null.
+    /// The message has the path of the rule (`checks.<col>.<rule>: check failed`), never a value,
+    /// and never the name of a key the rules do not know.
+    pub(crate) fn check(&self, rows: &[Map<String, Value>]) -> Result<(), Refusal> {
+        let mut found = Vec::new();
+        if !self.config.allow_extra_columns {
+            let schema = self.config.schema.as_deref().unwrap_or_default();
+            let known = |k: &String| schema.iter().any(|c| &c.name == k);
+            if let Some(i) = rows.iter().position(|r| !r.keys().all(known)) {
+                found.push((i, "schema: unexpected column".to_owned()));
+            }
+        }
+        for (col, live) in &self.columns {
+            found.extend(violation(col, live.as_ref(), rows));
+        }
+        match found.into_iter().min_by_key(|(i, _)| *i) {
+            None => Ok(()),
+            Some((i, message)) => Err(Refusal {
+                index: Some(i),
+                message,
+            }),
+        }
+    }
+
+    /// The rules that apply only in `build`, as paths (`min_rows`, `checks.<col>.unique`, ...).
+    pub(crate) fn build_only(&self) -> Vec<String> {
+        let mut out: Vec<String> = self
+            .config
+            .min_rows
+            .map(|_| "min_rows".into())
+            .into_iter()
+            .collect();
+        for (name, c) in &self.config.checks {
+            if c.max_null_fraction.is_some_and(|f| f > 0.0) {
+                out.push(format!("checks.{name}.max_null_fraction"));
+            }
+            if c.unique {
+                out.push(format!("checks.{name}.unique"));
+            }
+        }
+        out
+    }
+
+    /// The columns in `schema` or with a rule on live rows, in the order of [`RULES_FILE`].
+    pub(crate) fn checked_columns(&self) -> Vec<&str> {
+        let schema = self.config.schema.as_deref().unwrap_or_default();
+        self.columns
+            .iter()
+            .filter(|(c, live)| live.is_some() || schema.iter().any(|s| s.name == c.name))
+            .map(|(c, _)| c.name.as_str())
+            .collect()
+    }
+}
+
+/// The lowest refused row of `col` among the `rows` that have its key: a value of another type,
+/// or one that breaks a `live` rule.
+#[cfg(any(test, feature = "package"))]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the inference executor (#287)")
+)]
+fn violation(
+    col: &Column,
+    live: Option<&Config>,
+    rows: &[Map<String, Value>],
+) -> Option<(usize, String)> {
+    let (index, objs): (Vec<usize>, Vec<&Map<String, Value>>) = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.contains_key(&col.name))
+        .unzip();
+    if objs.is_empty() {
+        return None;
+    }
+    let build =
+        |objs: &[&Map<String, Value>]| build_column(col, false, objs, json_as_exact_i64, "rules");
+    // The rows before a value of another type may still break a rule.
+    let (array, wrong_type) = match build(&objs) {
+        Ok(a) => (a, None),
+        Err(e) => match build(&objs[..e.row]) {
+            Ok(a) => (a, Some((index[e.row], e.message))),
+            Err(e) => return Some((index[e.row], e.message)),
+        },
+    };
+    let failure = |a: ArrayRef| {
+        let live = live?;
+        let batch = match RecordBatch::try_from_iter([(col.name.as_str(), a)]) {
+            Ok(b) => b,
+            Err(e) => return Some(format!("rules: {e}")),
+        };
+        let mut errors = evaluate(&batch, live).into_iter().flat_map(|c| c.errors);
+        errors.next().map(|e| format!("{}: {}", e.path, e.message))
+    };
+    // Row by row only when the whole column fails.
+    let broken = failure(Arc::clone(&array)).map(|whole| {
+        (0..array.len())
+            .find_map(|k| failure(array.slice(k, 1)).map(|m| (index[k], m)))
+            .unwrap_or((index[0], whole))
+    });
+    broken.or(wrong_type)
 }
 
 /// Result of one check, as serialized in `report.json`.
@@ -586,10 +814,15 @@ impl ValidateTabular {
     /// Note: bump `BlockSpec.version` when the semantics of a check change.
     pub(crate) fn new() -> Self {
         let dataset = |name| Port::new(name, ArtifactKind::Dataset).with_format("parquet");
-        let spec = BlockSpec::new("std/validate.tabular", "0.2.0", Stage::Preprocess)
+        let spec = BlockSpec::new("std/validate.tabular", "0.3.0", Stage::Preprocess)
             .with_input(dataset(DATA))
             .with_output(dataset(DATA))
-            .with_output(Port::new(REPORT, ArtifactKind::Metrics).with_format("json"));
+            .with_output(Port::new(REPORT, ArtifactKind::Metrics).with_format("json"))
+            .with_output(
+                Port::new(STEP, ArtifactKind::Transform)
+                    .with_format("json")
+                    .with_flavor(RULES_FLAVOR),
+            );
         #[cfg(feature = "schema")]
         let spec = spec.with_config_schema(crate::schema_of::<Config>());
         Self { spec }
@@ -625,9 +858,22 @@ impl Block for ValidateTabular {
                 return Err(Error::Cancelled);
             }
             let (file, cancel) = (dir.join(DATA_FILE), ctx.cancel().clone());
-            let checks = blocking(move || {
+            let (checks, columns) = blocking(move || {
                 let batch = read_parquet_batch(&file, &cancel)?;
-                Ok(evaluate(&batch, &cfg))
+                // Columns of an unsupported type are left out of `rules.json`.
+                let columns: Vec<Column> = batch
+                    .schema()
+                    .fields()
+                    .iter()
+                    .filter_map(|f| {
+                        let ty = ColumnType::from_data_type(f.data_type())?;
+                        Some(Column {
+                            name: f.name().clone(),
+                            ty,
+                        })
+                    })
+                    .collect();
+                Ok((evaluate(&batch, &cfg), columns))
             })
             .await?;
             let passed = checks.iter().all(|c| c.passed);
@@ -649,8 +895,23 @@ impl Block for ValidateTabular {
             );
 
             if passed {
+                let rules = serde_json::to_vec(&RulesFile {
+                    v: RULES_VERSION,
+                    config: ctx.config().clone(),
+                    columns,
+                })
+                .map_err(|e| Error::Runtime(format!("failed to serialize rules: {e}")))?;
+                let rules_path = ctx.workdir().join(RULES_FILE);
+                std::fs::write(&rules_path, rules)
+                    .map_err(|e| Error::Runtime(format!("{}: {e}", rules_path.display())))?;
+                let step = OutputDraft::new(
+                    Manifest::new(ArtifactKind::Transform, "json").with_flavor(RULES_FLAVOR),
+                    DraftPayload::File(rules_path),
+                );
                 let data = OutputDraft::new(input.manifest().clone(), DraftPayload::Dir(dir));
-                return Ok(BlockOutcome::Produced(drafts.with(DATA, data)));
+                return Ok(BlockOutcome::Produced(
+                    drafts.with(DATA, data).with(STEP, step),
+                ));
             }
             let errors: Vec<ValidationError> = checks.into_iter().flat_map(|c| c.errors).collect();
             match on_fail {
@@ -1194,11 +1455,23 @@ mod tests {
     }
 
     async fn gate_run_with(data: RecordBatch, cfg: Value) -> (RunSummary, Arc<MemoryStore>) {
+        let store = Arc::new(MemoryStore::new());
+        let s = gate_run_in(&store, Arc::new(ValidateTabular::new()), data, cfg).await;
+        (s, store)
+    }
+
+    /// Runs `src -> val -> down` in `store`, with `validate` as the block of `val`.
+    async fn gate_run_in(
+        store: &Arc<MemoryStore>,
+        validate: Arc<dyn Block>,
+        data: RecordBatch,
+        cfg: Value,
+    ) -> RunSummary {
         let dataset = |n| Port::new(n, ArtifactKind::Dataset).with_format("parquet");
         let mut reg = BlockRegistry::new();
         let spec = BlockSpec::new("t/src", "1", Stage::Ingest).with_output(dataset("out"));
         reg.register(Arc::new(Src(spec, data))).unwrap();
-        reg.register(Arc::new(ValidateTabular::new())).unwrap();
+        reg.register(validate).unwrap();
         reg.register(Arc::new(Down(
             BlockSpec::new("t/down", "1", Stage::Train)
                 .with_input(dataset("in"))
@@ -1213,11 +1486,26 @@ mod tests {
         b.block("down", "t/down".parse().unwrap())
             .input("in", "val.data");
         let p = b.build(&reg).unwrap();
-        let store = Arc::new(MemoryStore::new());
         let rt = Runtime::new(RuntimeConfig::new(
-            Arc::clone(&store) as Arc<dyn ArtifactStore>
+            Arc::clone(store) as Arc<dyn ArtifactStore>
         ));
-        (rt.run(&p).await.unwrap(), store)
+        rt.run(&p).await.unwrap()
+    }
+
+    /// The JSON document `file` in the `port` output of `node`.
+    async fn payload_json(
+        store: &MemoryStore,
+        s: &RunSummary,
+        node: &str,
+        port: &str,
+        file: &str,
+    ) -> Value {
+        let dir = tempfile::tempdir().unwrap();
+        let out = store
+            .fetch(&s.nodes[node].outputs[port], &dir.path().join("p"))
+            .await
+            .unwrap();
+        serde_json::from_slice(&std::fs::read(out.join(file)).unwrap()).unwrap()
     }
 
     async fn payload_digest(store: &MemoryStore, s: &RunSummary, node: &str, port: &str) -> String {
@@ -1260,6 +1548,111 @@ mod tests {
             .unwrap();
         assert_eq!(report.manifest().kind, ArtifactKind::Metrics);
         assert_eq!(report.manifest().metadata["passed"], true);
+
+        let step = store
+            .get(&s.nodes["val"].outputs[STEP])
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(step.manifest().kind, ArtifactKind::Transform);
+        assert_eq!(step.manifest().format, "json");
+        assert_eq!(step.manifest().flavor.as_deref(), Some(RULES_FLAVOR));
+        assert_eq!(
+            payload_json(&store, &s, "val", STEP, RULES_FILE).await,
+            json!({
+                "v": 1,
+                "config": { "min_rows": 4, "checks": { "x": { "unique": true } } },
+                "columns": [
+                    { "name": "x", "type": "int64" },
+                    { "name": "f", "type": "float64" },
+                    { "name": "s", "type": "string" },
+                    { "name": "b", "type": "bool" },
+                    { "name": "d", "type": "date32" }
+                ]
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn validate_tabular_step_leaves_out_unsupported_types_and_reloads() {
+        let data = RecordBatch::try_from_iter([
+            (
+                "small",
+                Arc::new(arrow_array::Int32Array::from(vec![1, 2])) as ArrayRef,
+            ),
+            ("x", Arc::new(Int64Array::from(vec![1, 2])) as _),
+        ])
+        .unwrap();
+        let cfg = json!({ "checks": { "x": { "min": 0 }, "small": { "max_null_fraction": 0.5 } } });
+        let (s, store) = gate_run_with(data, cfg).await;
+        assert!(s.is_success());
+        let doc = payload_json(&store, &s, "val", STEP, RULES_FILE).await;
+        assert_eq!(doc["columns"], json!([{ "name": "x", "type": "int64" }]));
+
+        let dir = tempfile::tempdir().unwrap();
+        let out = store
+            .fetch(&s.nodes["val"].outputs[STEP], &dir.path().join("p"))
+            .await
+            .unwrap();
+        let r = Rules::from_file(&out.join(RULES_FILE)).unwrap();
+        assert_eq!(r.build_only(), ["checks.small.max_null_fraction"]);
+        assert!(r.check(&live_rows(json!([{ "x": 3, "small": 1 }]))).is_ok());
+        assert_eq!(refused(&r, json!([{ "x": -3 }])).0, Some(0));
+    }
+
+    /// `std/validate.tabular` 0.2.0: no `step` output.
+    struct OldValidate(BlockSpec);
+
+    impl Block for OldValidate {
+        fn spec(&self) -> &BlockSpec {
+            &self.0
+        }
+        fn run<'a>(
+            &'a self,
+            _: &'a Context,
+            _: Inputs,
+        ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+            Box::pin(async {
+                let draft = |kind, format, bytes: &[u8]| {
+                    OutputDraft::new(
+                        Manifest::new(kind, format),
+                        DraftPayload::Bytes(bytes.to_vec()),
+                    )
+                };
+                Ok(BlockOutcome::Produced(
+                    OutputDrafts::new()
+                        .with(DATA, draft(ArtifactKind::Dataset, "parquet", b"x"))
+                        .with(REPORT, draft(ArtifactKind::Metrics, "json", b"{}")),
+                ))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn validate_tabular_reruns_over_a_cache_entry_of_0_2_0() {
+        let dataset = |n| Port::new(n, ArtifactKind::Dataset).with_format("parquet");
+        let old = || {
+            let spec = BlockSpec::new("std/validate.tabular", "0.2.0", Stage::Preprocess)
+                .with_input(dataset(DATA))
+                .with_output(dataset(DATA))
+                .with_output(Port::new(REPORT, ArtifactKind::Metrics).with_format("json"));
+            Arc::new(OldValidate(spec))
+        };
+        let store = Arc::new(MemoryStore::new());
+        let cfg = json!({ "min_rows": 1 });
+        let s = gate_run_in(&store, old(), batch(), cfg.clone()).await;
+        assert!(s.is_success() && !s.nodes["val"].outputs.contains_key(STEP));
+        let s = gate_run_in(&store, old(), batch(), cfg.clone()).await;
+        assert!(s.nodes["val"].cached, "the entry of 0.2.0 is in the cache");
+
+        let new = || Arc::new(ValidateTabular::new());
+        let s = gate_run_in(&store, new(), batch(), cfg.clone()).await;
+        assert!(s.is_success());
+        assert!(s.nodes["src"].cached, "same input as the entry of 0.2.0");
+        assert!(!s.nodes["val"].cached);
+        assert!(s.nodes["val"].outputs.contains_key(STEP));
+        let s = gate_run_in(&store, new(), batch(), cfg).await;
+        assert!(s.nodes["val"].cached && s.nodes["val"].outputs.contains_key(STEP));
     }
 
     #[tokio::test]
@@ -1327,6 +1720,7 @@ mod tests {
         );
         assert_eq!(s.nodes["down"].status, Status::Skipped);
         assert!(!s.nodes["val"].outputs.contains_key("data"));
+        assert!(!s.nodes["val"].outputs.contains_key(STEP));
         let report = store
             .get(&s.nodes["val"].outputs["report"])
             .await
@@ -1468,6 +1862,268 @@ mod tests {
         let at_52 = int_batch(vec![1_i64 << 52]);
         assert!(one(&at_52, col("x", json!({ "min": 4_503_599_627_370_495.5 }))).0);
         assert!(!one(&at_52, col("x", json!({ "max": 4_503_599_627_370_495.5 }))).0);
+    }
+
+    // ---- rules on live rows ----
+
+    fn rules_bytes(cfg: Value, columns: Value) -> Vec<u8> {
+        serde_json::to_vec(&json!({ "v": 1, "config": cfg, "columns": columns })).unwrap()
+    }
+
+    fn rules(cfg: Value, columns: Value) -> Rules {
+        Rules::from_slice(&rules_bytes(cfg, columns)).unwrap()
+    }
+
+    fn live_rows(v: Value) -> Vec<Map<String, Value>> {
+        serde_json::from_value(v).unwrap()
+    }
+
+    fn refused(r: &Rules, rows: Value) -> (Option<usize>, String) {
+        let e = r.check(&live_rows(rows)).unwrap_err();
+        (e.index, e.message)
+    }
+
+    fn accepted(r: &Rules, rows: Value) -> bool {
+        r.check(&live_rows(rows)).is_ok()
+    }
+
+    fn tenure() -> Rules {
+        rules(
+            json!({ "checks": { "tenure": { "min": 0, "max": 100, "max_null_fraction": 0.0 } } }),
+            json!([{ "name": "tenure", "type": "int64" }, { "name": "y", "type": "string" }]),
+        )
+    }
+
+    #[test]
+    fn rules_refuse_out_of_range_without_the_value() {
+        let r = tenure();
+        assert!(accepted(&r, json!([{ "tenure": 0 }, { "tenure": 100.0 }])));
+        let (i, m) = refused(&r, json!([{ "tenure": 5 }, { "tenure": -500 }]));
+        assert_eq!(
+            (i, m.as_str()),
+            (Some(1), "checks.tenure.min: check failed")
+        );
+        let (i, m) = refused(&r, json!([{ "tenure": 777 }]));
+        assert_eq!(
+            (i, m.as_str()),
+            (Some(0), "checks.tenure.max: check failed")
+        );
+        assert!(!m.contains("777"));
+        // `allowed` counts its violating rows, as in `build`
+        let r = rules(
+            json!({ "checks": { "s": { "allowed": ["a"] } } }),
+            json!([{ "name": "s", "type": "string" }]),
+        );
+        let (i, m) = refused(&r, json!([{ "s": "a" }, { "s": "zz-secret" }]));
+        assert_eq!(
+            (i, m.as_str()),
+            (Some(1), "checks.s.allowed: 1 violating row(s)")
+        );
+        // timestamps are converted with the type of `columns`
+        let r = rules(
+            json!({ "checks": { "ts": { "min": "2024-01-01T00:00:00Z" } } }),
+            json!([{ "name": "ts", "type": "timestamp" }]),
+        );
+        assert!(accepted(&r, json!([{ "ts": "2024-06-01T00:00:00Z" }])));
+        let (i, m) = refused(&r, json!([{ "ts": "2023-06-01T00:00:00Z" }]));
+        assert_eq!((i, m.as_str()), (Some(0), "checks.ts.min: check failed"));
+    }
+
+    #[test]
+    fn rules_refuse_null_only_with_max_null_fraction_zero() {
+        let (i, m) = refused(&tenure(), json!([{ "tenure": 1 }, { "tenure": null }]));
+        assert_eq!(
+            (i, m.as_str()),
+            (Some(1), "checks.tenure.max_null_fraction: check failed")
+        );
+        // no null rule, or one that applies only in `build`: null is accepted
+        for checks in [
+            json!({ "min": 0 }),
+            json!({ "min": 0, "max_null_fraction": 0.5 }),
+        ] {
+            let r = rules(
+                json!({ "checks": { "t": checks } }),
+                json!([{ "name": "t", "type": "int64" }]),
+            );
+            assert!(accepted(&r, json!([{ "t": null }, { "t": 3 }])));
+        }
+    }
+
+    #[test]
+    fn rules_refuse_a_value_of_another_type() {
+        let (i, m) = refused(&tenure(), json!([{ "tenure": 1 }, { "tenure": "abc" }]));
+        assert_eq!(
+            (i, m.as_str()),
+            (Some(1), "column 'tenure': expected int64")
+        );
+        // also a column with no rule: the rows have the types of `rules.json`
+        let (i, m) = refused(&tenure(), json!([{ "y": 1 }]));
+        assert_eq!((i, m.as_str()), (Some(0), "column 'y': expected string"));
+    }
+
+    #[test]
+    fn rules_refuse_an_extra_key_only_without_allow_extra_columns() {
+        let cols = json!([{ "name": "a", "type": "int64" }]);
+        let schema = json!([{ "name": "a", "type": "int64" }]);
+        let rows = json!([{ "a": 1 }, { "a": 2, "private_key_name": "private-value" }]);
+        let open = rules(json!({ "schema": schema }), cols.clone());
+        assert!(accepted(&open, rows.clone()));
+        let closed = rules(
+            json!({ "schema": schema, "allow_extra_columns": false }),
+            cols,
+        );
+        let (i, m) = refused(&closed, rows);
+        assert_eq!((i, m.as_str()), (Some(1), "schema: unexpected column"));
+        assert!(!m.contains("private"));
+    }
+
+    #[test]
+    fn rules_accept_absent_keys() {
+        let r = rules(
+            json!({
+                "schema": [{ "name": "a", "type": "int64" }],
+                "checks": { "y": { "min": 0, "max_null_fraction": 0.0 } }
+            }),
+            json!([{ "name": "a", "type": "int64" }, { "name": "y", "type": "int64" }]),
+        );
+        assert!(accepted(&r, json!([{}])));
+        assert!(accepted(&r, json!([{ "a": 1 }, { "a": 2 }])));
+        // the target only in the past rows: checked where present, never a null where absent
+        assert!(accepted(&r, json!([{ "a": 1, "y": 5 }, { "a": 2 }])));
+        let (i, m) = refused(&r, json!([{ "a": 1 }, { "a": 2, "y": -1 }, { "a": 3 }]));
+        assert_eq!((i, m.as_str()), (Some(1), "checks.y.min: check failed"));
+        assert!(accepted(&r, json!([])));
+    }
+
+    #[test]
+    fn rules_refuse_the_lowest_row() {
+        let r = rules(
+            json!({ "checks": { "a": { "max": 10 }, "b": { "max": 10 } } }),
+            json!([{ "name": "a", "type": "int64" }, { "name": "b", "type": "int64" }]),
+        );
+        let rows = json!([{ "a": 1, "b": 1 }, { "a": 1, "b": 99 }, { "a": 99, "b": 1 }]);
+        assert_eq!(
+            refused(&r, rows),
+            (Some(1), "checks.b.max: check failed".into())
+        );
+        // a broken rule before a value of another type, and the reverse
+        let rows = json!([{ "a": 1 }, { "a": 99 }, { "a": "x" }]);
+        assert_eq!(
+            refused(&r, rows),
+            (Some(1), "checks.a.max: check failed".into())
+        );
+        let rows = json!([{ "a": 1 }, { "a": "x" }, { "a": 99 }]);
+        assert_eq!(
+            refused(&r, rows),
+            (Some(1), "column 'a': expected int64".into())
+        );
+        // the index counts every row, also those without the key
+        let rows = json!([{ "b": 1 }, { "b": 2 }, { "a": 99 }]);
+        assert_eq!(refused(&r, rows).0, Some(2));
+        // an extra key in a later row than a broken rule
+        let r = rules(
+            json!({
+                "schema": [{ "name": "a", "type": "int64" }],
+                "allow_extra_columns": false,
+                "checks": { "a": { "max": 10 } }
+            }),
+            json!([{ "name": "a", "type": "int64" }]),
+        );
+        let rows = json!([{ "a": 1 }, { "a": 99 }, { "a": 1, "zz": 0 }]);
+        assert_eq!(refused(&r, rows).0, Some(1));
+        let rows = json!([{ "a": 1, "zz": 0 }, { "a": 99 }]);
+        assert_eq!(
+            refused(&r, rows),
+            (Some(0), "schema: unexpected column".into())
+        );
+    }
+
+    #[test]
+    fn rules_list_build_only_rules_and_checked_columns() {
+        let r = rules(
+            json!({
+                "schema": [{ "name": "id", "type": "int64" }],
+                "min_rows": 10,
+                "checks": {
+                    "id": { "unique": true },
+                    "x": { "max_null_fraction": 0.2, "min": 0 },
+                    "z": { "max_null_fraction": 0.0 }
+                }
+            }),
+            json!([
+                { "name": "z", "type": "bool" },
+                { "name": "id", "type": "int64" },
+                { "name": "free", "type": "string" },
+                { "name": "x", "type": "float64" }
+            ]),
+        );
+        assert_eq!(
+            r.build_only(),
+            ["min_rows", "checks.id.unique", "checks.x.max_null_fraction"]
+        );
+        assert_eq!(r.checked_columns(), ["z", "id", "x"]);
+        assert!(rules(json!({}), json!([])).build_only().is_empty());
+    }
+
+    #[test]
+    fn rules_file_is_checked() {
+        let cols = json!([{ "name": "a", "type": "int64" }]);
+        let err = |b: Vec<u8>| Rules::from_slice(&b).err().unwrap_or_default();
+        let bad = |cfg: Value, columns: Value| err(rules_bytes(cfg, columns));
+        assert!(err(b"not json".to_vec()).contains("expected"));
+        assert!(
+            err(br#"{"v":1,"config":{},"columns":[],"extra":1}"#.to_vec())
+                .contains("unknown field")
+        );
+        assert!(err(br#"{"v":1,"config":{}}"#.to_vec()).contains("columns"));
+        assert!(err(br#"{"v":2,"config":{},"columns":[]}"#.to_vec()).contains("version 2"));
+        assert!(bad(json!({ "checks": { "a": {} } }), cols.clone()).contains("no active check"));
+        assert!(
+            bad(
+                json!({ "checks": { "a": { "allowed": ["${secret:K}"] } } }),
+                cols.clone()
+            )
+            .contains("secret")
+        );
+        assert!(
+            bad(
+                json!({}),
+                json!([{ "name": "a", "type": "int64" }, { "name": "a", "type": "bool" }])
+            )
+            .contains("`a` is repeated")
+        );
+        assert!(bad(json!({}), json!([{ "name": "a", "type": "int32" }])).contains("int32"));
+        let schema = |ty: &str| json!({ "schema": [{ "name": "a", "type": ty }] });
+        assert!(bad(schema("string"), cols.clone()).contains("`schema` column `a`"));
+        assert!(bad(schema("int64"), json!([])).contains("`schema` column `a`"));
+        for live in [
+            json!({ "min": 0 }),
+            json!({ "allowed": [1] }),
+            json!({ "max_null_fraction": 0.0 }),
+        ] {
+            let e = bad(json!({ "checks": { "b": live } }), cols.clone());
+            assert!(e.contains("column `b`"), "{e}");
+        }
+        // rules that apply only in `build` need no column
+        for build_only in [
+            json!({ "unique": true }),
+            json!({ "max_null_fraction": 0.5 }),
+        ] {
+            let b = rules_bytes(json!({ "checks": { "b": build_only } }), cols.clone());
+            assert!(Rules::from_slice(&b).is_ok());
+        }
+        assert!(Rules::from_slice(&rules_bytes(schema("int64"), cols)).is_ok());
+
+        let dir = tempfile::tempdir().unwrap();
+        let e = Rules::from_file(&dir.path().join(RULES_FILE))
+            .err()
+            .unwrap();
+        assert!(e.starts_with("rules.json: "), "{e}");
+        std::fs::write(dir.path().join(RULES_FILE), b"{}").unwrap();
+        let e = Rules::from_file(&dir.path().join(RULES_FILE))
+            .err()
+            .unwrap();
+        assert!(e.starts_with("rules.json: "), "{e}");
     }
 
     #[test]

@@ -172,6 +172,15 @@ impl InferencePackage {
         &self.io_schema
     }
 
+    /// How many nodes are models.
+    #[cfg(feature = "serve-http")]
+    pub(crate) fn models(&self) -> usize {
+        let steps = self.steps.values();
+        steps
+            .filter(|c| matches!(c.step, super::Step::Model { .. }))
+            .count()
+    }
+
     /// What the graph is made of and what it uses: `source`, `sinks`, `flavors`, `code`, `env`,
     /// `secrets`, `connections` and `tls_files`, as in `metadata.inference` of the manifest.
     #[must_use]

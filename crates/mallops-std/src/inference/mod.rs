@@ -5,11 +5,8 @@
 mod block;
 mod columns;
 #[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "used by `serve` (#286) and `std/predict.batch` (#293)"
-    )
+    not(any(test, feature = "serve-http")),
+    expect(dead_code, reason = "used by `std/predict.batch` (#293)")
 )]
 mod exec;
 mod package;
@@ -22,7 +19,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 pub(crate) use block::{Inference, ServeBlock};
+#[cfg(feature = "serve-http")]
+pub(crate) use exec::{Call, Failure, FailureKind, Graph, Model, Row};
 pub use package::InferencePackage;
+#[cfg(all(test, feature = "serve-http"))]
+pub(crate) use {block::fixture::Fixture, exec::tests::chain};
 
 const SOURCE_HTTP: &str = "std/source.http";
 const SINK_REPLY: &str = "std/sink.reply";

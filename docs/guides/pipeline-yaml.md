@@ -91,9 +91,12 @@ inference:
   reply: { data: model.rows }
 ```
 
-!!! warning "Packaged, not yet served"
-    `mallops run` creates the [package](../reference/package.md#package-of-the-inference-section) as the output
-    `inference.package`, but `serve`, `deploy` and batch predictions cannot run it yet.
+`mallops run` creates the [package](../reference/package.md#package-of-the-inference-section) as the output
+`inference.package`, and [`mallops serve`](../reference/serve.md#inference-graph) runs it.
+
+!!! warning "Not everywhere yet"
+    `deploy`, `sign` and batch predictions cannot use this package, and `inference` cannot run rules, monitors or
+    scripts.
 
 ### Warnings
 

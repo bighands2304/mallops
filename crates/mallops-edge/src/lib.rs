@@ -9,6 +9,7 @@ use anyhow::Context as _;
 use mallops_core::config::{MqttConfig, PipelineConfig, Transport};
 use mallops_core::models;
 use mallops_core::{ArtifactId, ArtifactStore, EnvSecretProvider, RelPath, SecretProvider as _};
+use mallops_std::GRAPH_FLAVOR;
 use mallops_std::predictor::{PredictorRegistry, register_std_predictors};
 use mallops_std::serve::{ServeOptions, Server};
 use mallops_std::signing::TrustedKeys;
@@ -256,10 +257,16 @@ fn source_of(package: Option<&str>, cfg: &PipelineConfig) -> anyhow::Result<Sour
 
 /// Pure resolution of flags, `serve:` and defaults (flag > `serve:` > default) into the server
 /// options (without the auth token), the transport mode and the package source; the id of a
-/// registry or latest-run source needs the store (see [`package_of`]).
-fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, Mode, Source)> {
+/// registry or latest-run source needs the store (see [`package_of`]). A `graph` package (the
+/// section `inference`) has its own source, over HTTP: `--transport` is an error and `serve:`
+/// does not apply.
+fn resolve(
+    args: &Args,
+    cfg: &PipelineConfig,
+    graph: bool,
+) -> anyhow::Result<(ServeOptions, Mode, Source)> {
     let mut o = ServeOptions::default();
-    let from_yaml = cfg.serve.as_ref();
+    let from_yaml = cfg.serve.as_ref().filter(|_| !graph);
     let source = source_of(args.package_id.as_deref(), cfg)?;
     if let Some(host) = args
         .host
@@ -287,6 +294,9 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, M
         o.max_batch_delay = Duration::from_millis(v);
     }
     o.trust_unsafe_flavors = args.trust_unsafe_flavors;
+    if graph && args.transport.is_some() {
+        anyhow::bail!("the package has its own source (`std/source.http`): remove --transport");
+    }
     let transport = match args.transport.as_deref() {
         Some("grpc") => Transport::Grpc,
         Some("mqtt") => Transport::Mqtt,
@@ -294,6 +304,11 @@ fn resolve(args: &Args, cfg: &PipelineConfig) -> anyhow::Result<(ServeOptions, M
         None => from_yaml.map(|s| s.transport).unwrap_or_default(),
     };
     if args.metrics_port.is_some() && !matches!(transport, Transport::Grpc | Transport::Mqtt) {
+        if graph {
+            anyhow::bail!(
+                "--metrics-port is not allowed with this package: GET /metrics and GET /monitor are served on the main port"
+            );
+        }
         let allowed = if cfg!(feature = "serve-grpc") {
             "grpc or mqtt"
         } else {
@@ -407,7 +422,16 @@ pub fn serve(
         let mut hangup = Hangup::install().context("cannot install the SIGHUP handler")?;
         let shutdown = shutdown_signal().context("cannot install signal handlers")?;
 
-        let (mut opts, mode, source) = resolve(args, cfg)?;
+        // The flags depend on the kind of package, but their errors come before those of the
+        // lookup, which are returned below.
+        let source = source_of(args.package_id.as_deref(), cfg)?;
+        let id = package_id(args, &source, &*store).await;
+        let found = match &id {
+            Ok(id) => store.get(id).await.ok().flatten(),
+            Err(_) => None,
+        };
+        let graph = found.is_some_and(|a| a.manifest().flavor.as_deref() == Some(GRAPH_FLAVOR));
+        let (mut opts, mode, _) = resolve(args, cfg, graph)?;
         // A file that cannot be used is an error, never "no policy".
         if let Some(path) = &args.require_signature {
             let keys = std::fs::read_to_string(path)
@@ -416,7 +440,7 @@ pub fn serve(
                 .with_context(|| format!("--require-signature {}", path.display()))?;
             opts.require_signature = Some(keys);
         }
-        let id = package_id(args, &source, &*store).await?;
+        let id = id?;
         opts.auth_token = args
             .auth_token_secret
             .as_deref()
@@ -592,7 +616,7 @@ mod tests {
         let lj = latest("p");
 
         // serve: beats defaults; the package comes from latest.json.
-        let (o, mode, source) = resolve(&args(&[]), &yaml).unwrap();
+        let (o, mode, source) = resolve(&args(&[]), &yaml, false).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("0.0.0.0", 9000));
         #[cfg(feature = "serve-grpc")]
         assert_eq!(mode, Mode::Grpc);
@@ -636,7 +660,7 @@ mod tests {
             "--transport",
             "http",
         ]);
-        let (o, mode, source) = resolve(&a, &yaml).unwrap();
+        let (o, mode, source) = resolve(&a, &yaml, false).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.2", 0));
         assert_eq!(mode, Mode::Http);
         assert_eq!(source, Source::Explicit(ID_B.parse().unwrap()));
@@ -652,7 +676,7 @@ mod tests {
 
         // registry references: the id is resolved later, against the store.
         for (r, sel) in [("model:x@production", "production"), ("model:x@2", "2")] {
-            let (_, _, source) = resolve(&args(&[r]), &cfg("")).unwrap();
+            let (_, _, source) = resolve(&args(&[r]), &cfg(""), false).unwrap();
             assert_eq!(
                 source,
                 Source::Registry {
@@ -661,16 +685,17 @@ mod tests {
                 }
             );
         }
-        let e = resolve(&args(&["model:x"]), &cfg("")).unwrap_err();
+        let e = resolve(&args(&["model:x"]), &cfg(""), false).unwrap_err();
         assert!(e.to_string().contains("model:<name>@"), "{e}");
 
         // an explicit id needs neither serve: nor latest.json; defaults apply.
-        let (o, mode, _) = resolve(&args(&[ID_B]), &cfg("")).unwrap();
+        let (o, mode, _) = resolve(&args(&[ID_B]), &cfg(""), false).unwrap();
         assert_eq!((o.host.as_str(), o.port), ("127.0.0.1", 8080));
         assert_eq!(mode, Mode::Http);
         #[cfg(feature = "serve-grpc")]
         {
-            let (_, mode, _) = resolve(&args(&[ID_B, "--transport", "grpc"]), &cfg("")).unwrap();
+            let (_, mode, _) =
+                resolve(&args(&[ID_B, "--transport", "grpc"]), &cfg(""), false).unwrap();
             assert_eq!(mode, Mode::Grpc);
         }
         assert!(Cli::try_parse_from(["serve", "--transport", "tcp"]).is_err());
@@ -688,11 +713,11 @@ mod tests {
         let other = latest("other");
         let e = pkg("p", "package.package", Some(&other)).unwrap_err();
         assert_eq!(format!("{e:#}"), NO_RUN);
-        let e = resolve(&args(&[]), &cfg("")).unwrap_err();
+        let e = resolve(&args(&[]), &cfg(""), false).unwrap_err();
         assert!(e.to_string().contains("serve:"), "{e}");
         let e = pkg("p", "x.y", Some(&lj)).unwrap_err();
         assert!(e.to_string().contains("`x.y`"), "{e}");
-        assert!(resolve(&args(&["nothex"]), &yaml).is_err());
+        assert!(resolve(&args(&["nothex"]), &yaml, false).is_err());
     }
 
     #[test]
@@ -708,12 +733,13 @@ mod tests {
         let http_only = cfg("serve: { package: package.package }\n");
 
         // YAML transport: mqtt resolves cleanly (default serve.port is ignored).
-        let (o, mode, _) = resolve(&args(&[]), &mqtt_yaml).unwrap();
+        let (o, mode, _) = resolve(&args(&[]), &mqtt_yaml, false).unwrap();
         assert!(matches!(mode, Mode::Mqtt(ref m) if m.request_topic == "sensors/+/readings"));
         assert_eq!(o.host, "127.0.0.1");
 
         // CLI --transport mqtt overrides YAML default http when serve.mqtt is present.
-        let (_, mode, _) = resolve(&args(&["--transport", "mqtt"]), &http_with_mqtt).unwrap();
+        let (_, mode, _) =
+            resolve(&args(&["--transport", "mqtt"]), &http_with_mqtt, false).unwrap();
         assert!(matches!(mode, Mode::Mqtt(_)));
 
         // --metrics-port and --auth-token-secret together are allowed with mqtt (--host applies).
@@ -727,13 +753,14 @@ mod tests {
                 "TOK",
             ]),
             &mqtt_yaml,
+            false,
         )
         .unwrap();
         assert!(matches!(mode, Mode::Mqtt(_)));
         assert_eq!(o.host, "127.0.0.2");
 
         // --metrics-port with http is rejected.
-        let e = resolve(&args(&["--metrics-port", "9100"]), &http_only).unwrap_err();
+        let e = resolve(&args(&["--metrics-port", "9100"]), &http_only, false).unwrap_err();
         assert!(e.to_string().contains("--metrics-port"), "{e}");
         #[cfg(feature = "serve-grpc")]
         assert!(e.to_string().contains("--transport grpc or mqtt ("), "{e}");
@@ -748,12 +775,12 @@ mod tests {
                 &http_with_mqtt,
             ),
         ] {
-            let e = resolve(&a, c).unwrap_err();
+            let e = resolve(&a, c, false).unwrap_err();
             assert!(e.to_string().contains("--port"), "{e}");
         }
 
         // --auth-token-secret with mqtt requires --metrics-port.
-        let e = resolve(&args(&["--auth-token-secret", "TOK"]), &mqtt_yaml).unwrap_err();
+        let e = resolve(&args(&["--auth-token-secret", "TOK"]), &mqtt_yaml, false).unwrap_err();
         assert!(e.to_string().contains("--metrics-port"), "{e}");
 
         // --transport mqtt without serve.mqtt is rejected (with or without serve:).
@@ -761,16 +788,38 @@ mod tests {
             (args(&["--transport", "mqtt"]), &http_only),
             (args(&[ID_B, "--transport", "mqtt"]), &cfg("")),
         ] {
-            let e = resolve(&a, c).unwrap_err();
+            let e = resolve(&a, c, false).unwrap_err();
             assert!(e.to_string().contains("serve.mqtt"), "{e}");
         }
+    }
+
+    #[test]
+    fn a_graph_package_ignores_serve_and_refuses_transport() {
+        let yaml = cfg(&format!(
+            "serve: {{ package: package.package, host: 0.0.0.0, port: 9000, transport: {RPC} }}\n"
+        ));
+        let (o, mode, _) = resolve(&args(&[ID_B]), &yaml, true).unwrap();
+        assert_eq!((o.host.as_str(), o.port), ("127.0.0.1", 8080));
+        assert_eq!(mode, Mode::Http);
+        let a = args(&[ID_B, "--host", "127.0.0.2", "--port", "0"]);
+        let (o, _, _) = resolve(&a, &yaml, true).unwrap();
+        assert_eq!((o.host.as_str(), o.port), ("127.0.0.2", 0));
+
+        let e = resolve(&args(&[ID_B, "--transport", "http"]), &yaml, true).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            "the package has its own source (`std/source.http`): remove --transport"
+        );
+        let e = resolve(&args(&[ID_B, "--metrics-port", "0"]), &yaml, true).unwrap_err();
+        assert!(e.to_string().contains("--metrics-port"), "{e}");
+        assert!(!e.to_string().contains("--transport"), "{e}");
     }
 
     #[cfg(not(feature = "serve-grpc"))]
     #[test]
     fn grpc_transport_is_refused_without_the_feature() {
         let yaml = cfg("serve: { package: package.package, transport: grpc }\n");
-        let e = resolve(&args(&[]), &yaml).unwrap_err();
+        let e = resolve(&args(&[]), &yaml, false).unwrap_err();
         assert!(e.to_string().contains("does not include gRPC"), "{e}");
         assert!(Cli::try_parse_from(["serve", "--transport", "grpc"]).is_err());
     }

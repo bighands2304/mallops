@@ -1131,7 +1131,7 @@ async fn handle_request(task: RequestTask) {
                     "request timed out".into(),
                 )
             })?
-            .map_err(|(code, msg)| (code.as_u16(), msg))?;
+            .map_err(|fail| (fail.status.as_u16(), fail.error))?;
         let bytes = serde_json::to_vec(&val).map_err(|e| {
             tracing::warn!(error = %e, "failed to serialize prediction");
             (

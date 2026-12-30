@@ -6,6 +6,9 @@
 //! [`ServeOptions::trust_unsafe_flavors`], ADR-0007 D7), loads the optional fitted transform and
 //! the model. [`Server::run`] serves until the shutdown future resolves.
 //!
+//! A package made from the section `inference` (flavor [`GRAPH_FLAVOR`], ADR-0024) holds a graph:
+//! the rows of a request go through its nodes, and the answer is what reaches its sink.
+//!
 //! Endpoints:
 //! - `GET /health` → `200 {"status":"ok","package":ID,"flavor":F,"pid":PID}` (`pid` is the server's process id; `package` and `flavor` are
 //!   `null` until the first package is loaded); no auth, timeout or concurrency limit, so a
@@ -20,14 +23,16 @@
 //!   wrong `Authorization: Bearer` token, `413` body over [`ServeOptions::max_body_bytes`], `503`
 //!   concurrency limit reached or no package loaded yet, `504` timeout, `500` predictor failure
 //!   (generic message). A `504` does not stop the computation, which keeps its concurrency slot
-//!   until it ends.
+//!   until it ends; in a graph no other node starts. A `400` of a node of a graph also has `node`
+//!   and, if a single row is refused, its `index`.
 //!
 //! - `GET /metrics` → Prometheus text format 0.0.4 (`mallops_serve_*`, see `docs/reference/serve.md`); the same
 //!   Bearer token as `/predict` when set, but no timeout, concurrency permit or `/predict` count.
 //!   Labels come from closed sets only, never from request data. Over gRPC the endpoint is a separate
 //!   HTTP listener ([`Server::run_grpc_with_metrics`]).
 //! - `GET /monitor` → input drift of a package with a profile (see `docs/reference/serve.md`); same
-//!   token and listener as `/metrics`. `503` while no package is loaded, `404` without a profile.
+//!   token and listener as `/metrics`. `503` while no package is loaded, `404` without a profile;
+//!   for a graph `{"package":ID,"nodes":{}}`.
 //!
 //! Input drift: the accepted `/predict` rows, before the transform, are counted in windows against
 //! the profile's bounds; a column that starts or stops drifting is logged at WARN.
@@ -36,7 +41,8 @@
 //! task calls the predictor once per batch (flushed at `max_batch_size` rows or
 //! `max_batch_delay` after the first queued request); each caller gets back its own rows. If a
 //! multi-request batch fails, its requests are retried one by one so a bad request does not fail
-//! the others.
+//! the others. In a graph only the calls of the model are joined, so it must have exactly one: the
+//! other nodes see one request at a time.
 //!
 //! Request logs (`tracing` INFO) carry only method, path, status, latency and byte sizes, never
 //! bodies; the predictor error of a `500` is logged at WARN and may quote the worker's stderr.
@@ -79,15 +85,19 @@ use mallops_core::Manifest;
 use mallops_core::SecretProvider;
 #[cfg(feature = "serve-mqtt")]
 use mallops_core::config::MqttConfig;
-use mallops_core::{ArtifactId, ArtifactStore, Error, Secret};
+use mallops_core::{
+    ArtifactId, ArtifactStore, BoxFuture, CancelSource, CancelToken, Error, Secret,
+};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
 
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
-use crate::Package;
-use crate::predictor::{LoadedPredictor, PredictInput, PredictorRegistry};
+use crate::inference::{Call, Failure, FailureKind, Graph, Model, Row};
+use crate::predictor::{PredictInput, PredictorRegistry};
+use crate::{GRAPH_FLAVOR, InferencePackage, Package};
 
 mod drift;
 #[cfg(feature = "serve-grpc")]
@@ -159,20 +169,31 @@ impl Default for ServeOptions {
     }
 }
 
-/// One loaded package. Fields drop in declaration order: the predictor (an external worker runs
-/// in the package dir) goes before the directory.
+/// One loaded package.
 struct LoadedState {
     id: ArtifactId,
     flavor: String,
     io_schema: Option<Value>,
+    form: Form,
+    /// Shared with the models, which may outlive the state in the batching queue.
+    _dir: Arc<tempfile::TempDir>,
+}
+
+/// What a package holds.
+enum Form {
+    Package(Arc<Packaged>),
+    Graph(Arc<Graph>),
+}
+
+/// A package of 0.2: one model and at most one transform.
+struct Packaged {
     #[cfg(feature = "preprocess-tabular")]
-    model: Manifest,
+    manifest: Manifest,
     #[cfg(feature = "preprocess-tabular")]
     transform: Option<FittedTransform>,
-    loaded: Box<dyn LoadedPredictor>,
+    model: Arc<Model>,
     /// `None` when the package has no input profile.
     drift: Option<Drift>,
-    _dir: tempfile::TempDir,
 }
 
 impl LoadedState {
@@ -189,31 +210,70 @@ impl LoadedState {
         }
         let dir = tempfile::tempdir()
             .map_err(|e| Error::Runtime(format!("cannot create a temporary directory: {e}")))?;
-        let pkg = Package::load(store, id, &dir.path().join("package")).await?;
-        let predictor = predictors.get(pkg.flavor(), shared.trust)?;
+        let dir = Arc::new(dir);
+        let dest = dir.path().join("package");
+        let package = crate::package::find(store, id).await?;
+        let (flavor, io_schema, form) = if package.manifest().flavor.as_deref()
+            == Some(GRAPH_FLAVOR)
+        {
+            let pkg = InferencePackage::load(store, id, &dest).await?;
+            let models = pkg.models();
+            if shared.queue.is_some() && models != 1 {
+                return Err(Error::Config(format!(
+                    "package {id} has {models} models: --max-batch-size above 1 needs exactly one"
+                )));
+            }
+            let io_schema = pkg.io_schema().clone();
+            let graph = Graph::load(pkg, Arc::clone(&dir) as _, predictors, shared.trust).await?;
+            let form = Form::Graph(Arc::new(graph));
+            (GRAPH_FLAVOR.to_owned(), Some(io_schema), form)
+        } else {
+            let pkg = Package::load(store, id, &dest).await?;
+            #[cfg(not(feature = "preprocess-tabular"))]
+            pkg.ensure_no_transform(id)?;
+            let form = Packaged::load(&pkg, Arc::clone(&dir), predictors, shared.trust).await?;
+            let form = Form::Package(Arc::new(form));
+            (pkg.flavor().to_owned(), pkg.io_schema().cloned(), form)
+        };
+        Ok(Self {
+            id: *id,
+            flavor,
+            io_schema,
+            form,
+            _dir: dir,
+        })
+    }
+}
+
+impl Packaged {
+    /// Loads the contents of `pkg`, which are in `dir`.
+    async fn load(
+        pkg: &Package,
+        dir: Arc<tempfile::TempDir>,
+        predictors: &PredictorRegistry,
+        trust: bool,
+    ) -> Result<Self, Error> {
+        let predictor = predictors.get(pkg.flavor(), trust)?;
         #[cfg(feature = "preprocess-tabular")]
         let transform = pkg
             .transform()
             .map(|(_, d)| FittedTransform::from_dir(&d))
             .transpose()?;
-        #[cfg(not(feature = "preprocess-tabular"))]
-        pkg.ensure_no_transform(id)?;
         let drift = pkg
             .profile()
             .map(|(_, d)| Drift::load(&d, pkg.io_schema()))
             .transpose()?;
-        let loaded = predictor.load(pkg.model(), &pkg.model_dir()).await?;
+        let predictor = predictor.load(pkg.model(), &pkg.model_dir()).await?;
         Ok(Self {
-            id: *id,
-            flavor: pkg.flavor().to_owned(),
-            io_schema: pkg.io_schema().cloned(),
             #[cfg(feature = "preprocess-tabular")]
-            model: pkg.model().manifest().clone(),
+            manifest: pkg.model().manifest().clone(),
             #[cfg(feature = "preprocess-tabular")]
             transform,
-            loaded,
+            model: Arc::new(Model {
+                predictor,
+                _dir: dir,
+            }),
             drift,
-            _dir: dir,
         })
     }
 
@@ -226,7 +286,7 @@ impl LoadedState {
                 let batch = t
                     .apply_json(&Value::Array(rows))
                     .map_err(|e| (StatusCode::BAD_REQUEST, e.to_string()))?;
-                crate::rows::feature_names(&self.model, &batch, t.target())
+                crate::rows::feature_names(&self.manifest, &batch, t.target())
                     .and_then(|names| crate::rows::rows(&batch, &names))
                     .map_err(internal)?
             }
@@ -235,12 +295,29 @@ impl LoadedState {
     }
 }
 
-/// A queued `/predict` request: rows already transformed for `state`.
+/// A queued call of `model`. It keeps the model, not the state: the caller may be gone.
 struct Entry {
-    state: Arc<LoadedState>,
+    model: Arc<Model>,
     inputs: Vec<PredictInput>,
     reply: oneshot::Sender<Result<Vec<PredictInput>, Error>>,
+    cancel: CancelToken,
     _permit: Permit,
+}
+
+impl Entry {
+    /// Nobody waits for the answer any more (timeout).
+    fn gone(&self) -> bool {
+        self.reply.is_closed() || self.cancel.is_cancelled()
+    }
+}
+
+/// Cancels when dropped, which [`CancelSource`] does not do.
+struct CancelOnDrop(CancelSource);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
 }
 
 /// A `/predict` concurrency slot. The work of a request (parse, prediction task, batch queue entry)
@@ -678,15 +755,63 @@ fn error(status: StatusCode, msg: &str) -> Response {
 }
 
 /// A failed `/predict`: status and client message.
-type Fail = (StatusCode, String);
+#[derive(Debug, Serialize)]
+struct Fail {
+    #[serde(skip)]
+    status: StatusCode,
+    error: String,
+    /// The node of a graph that refused the request.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    node: Option<String>,
+    /// The refused row, if it is a single one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    index: Option<usize>,
+}
+
+impl From<(StatusCode, String)> for Fail {
+    fn from((status, error): (StatusCode, String)) -> Self {
+        Self {
+            status,
+            error,
+            node: None,
+            index: None,
+        }
+    }
+}
+
+impl From<Failure> for Fail {
+    fn from(f: Failure) -> Self {
+        match f.kind {
+            FailureKind::Refused => Self {
+                status: StatusCode::BAD_REQUEST,
+                error: f.message,
+                node: Some(f.node),
+                index: f.index,
+            },
+            FailureKind::Failed => internal(Error::Runtime(f.message)),
+            FailureKind::Stopped => timed_out(),
+        }
+    }
+}
+
+impl IntoResponse for Fail {
+    fn into_response(self) -> Response {
+        (self.status, axum::Json(self)).into_response()
+    }
+}
 
 /// `500` with a generic message; the cause is logged at WARN.
 fn internal(e: Error) -> Fail {
     tracing::warn!(error = %e, "prediction failed");
     (
         StatusCode::INTERNAL_SERVER_ERROR,
-        "prediction failed".into(),
+        "prediction failed".to_owned(),
     )
+        .into()
+}
+
+fn timed_out() -> Fail {
+    (StatusCode::GATEWAY_TIMEOUT, "request timed out".to_owned()).into()
 }
 
 /// Request body size, passed from the handler to the log in [`guard`].
@@ -700,7 +825,7 @@ async fn guard(State(g): State<Arc<Guard>>, req: Request, next: Next) -> Respons
     let (method, path) = (req.method().clone(), req.uri().path().to_owned());
     let resp = match tokio::time::timeout(g.timeout, admit(&g, req, next)).await {
         Ok(r) => r,
-        Err(_) => error(StatusCode::GATEWAY_TIMEOUT, "request timed out"),
+        Err(_) => timed_out().into_response(),
     };
     g.metrics.request(
         "/predict",
@@ -729,8 +854,9 @@ async fn admit(g: &Guard, mut req: Request, next: Next) -> Response {
 }
 
 /// The error response of a failed [`Guard::check`] or [`Guard::authorize`].
-fn deny((status, msg): Fail) -> Response {
-    let mut r = error(status, &msg);
+fn deny(fail: Fail) -> Response {
+    let status = fail.status;
+    let mut r = fail.into_response();
     if status == StatusCode::UNAUTHORIZED {
         r.headers_mut()
             .insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
@@ -782,9 +908,13 @@ async fn monitor(State(h): State<ServeHandle>) -> Response {
     let Some(state) = h.current() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "package not loaded");
     };
-    match &state.drift {
-        Some(d) => axum::Json(d.report(&state.id)).into_response(),
-        None => error(StatusCode::NOT_FOUND, "the package has no input profile"),
+    match &state.form {
+        // The profiles of a graph are nodes, which this build cannot run yet (#290).
+        Form::Graph(_) => axum::Json(json!({ "package": state.id, "nodes": {} })).into_response(),
+        Form::Package(p) => match &p.drift {
+            Some(d) => axum::Json(d.report(&state.id)).into_response(),
+            None => error(StatusCode::NOT_FOUND, "the package has no input profile"),
+        },
     }
 }
 
@@ -800,7 +930,7 @@ impl Guard {
                 })
         {
             let msg = "missing or invalid bearer token";
-            return Err((StatusCode::UNAUTHORIZED, msg.into()));
+            return Err((StatusCode::UNAUTHORIZED, msg.to_owned()).into());
         }
         Ok(())
     }
@@ -810,7 +940,7 @@ impl Guard {
         self.authorize(bearer)?;
         Arc::clone(&self.permits).try_acquire_owned().map_err(|_| {
             let msg = "too many concurrent requests";
-            (StatusCode::SERVICE_UNAVAILABLE, msg.into())
+            (StatusCode::SERVICE_UNAVAILABLE, msg.to_owned()).into()
         })
     }
 }
@@ -849,13 +979,13 @@ async fn predict(
     let len = body.len();
     let mut resp = match answer(&h, body, permit).await {
         Ok(v) => axum::Json(v).into_response(),
-        Err((status, msg)) => error(status, &msg),
+        Err(fail) => fail.into_response(),
     };
     resp.extensions_mut().insert(ReqBytes(len));
     resp
 }
 
-/// The shared `/predict` logic of both transports.
+/// The shared `/predict` logic of the transports.
 async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, Fail> {
     let state = h.current().ok_or_else(|| {
         (
@@ -863,16 +993,44 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
             "package not loaded".to_owned(),
         )
     })?;
-    let task =
-        |e: tokio::task::JoinError| internal(Error::Runtime(format!("prediction task: {e}")));
-    // JSON and transform are CPU-bound: a blocking thread, so the probes and timeouts keep running.
-    let st = Arc::clone(&state);
+    // A timeout drops this future, and with it the guard: work that has not started never does.
+    let guard = CancelOnDrop(CancelSource::new());
+    let cancel = guard.0.token();
+    let (mut values, single) = match &state.form {
+        Form::Package(p) => {
+            answer_package(h, state.id, Arc::clone(p), body, permit, cancel).await?
+        }
+        Form::Graph(g) => answer_graph(h, Arc::clone(g), body, permit, cancel).await?,
+    };
+    Ok(if single {
+        values.swap_remove(0)
+    } else {
+        Value::Array(values)
+    })
+}
+
+fn task_failed(e: tokio::task::JoinError) -> Fail {
+    internal(Error::Runtime(format!("prediction task: {e}")))
+}
+
+/// The answers of a package of 0.2, and whether the body was a single object.
+async fn answer_package(
+    h: &ServeHandle,
+    id: ArtifactId,
+    pkg: Arc<Packaged>,
+    body: Bytes,
+    permit: Permit,
+    cancel: CancelToken,
+) -> Result<(Vec<Value>, bool), Fail> {
+    let model = Arc::clone(&pkg.model);
     #[cfg(any(feature = "serve-on-drift", feature = "serve-mqtt"))]
     let shared = Arc::clone(&h.0);
-    // Sent from there: the event happens once, and a `504` drops the caller, not this thread.
+    // JSON and transform are CPU-bound: a blocking thread, so the probes and timeouts keep running.
+    // Drift is sent from there: the event happens once, and a `504` drops the caller, not this thread.
     let (parsed, permit) = tokio::task::spawn_blocking(move || {
         let parsed = parse(
-            &st,
+            &pkg,
+            &id,
             &body,
             #[cfg(feature = "serve-on-drift")]
             shared.on_drift.as_ref(),
@@ -882,36 +1040,18 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
         (parsed, permit)
     })
     .await
-    .map_err(task)?;
+    .map_err(task_failed)?;
     let (inputs, single) = parsed?;
     if inputs.is_empty() {
-        return Ok(json!([]));
+        return Ok((Vec::new(), single));
     }
-    let outputs = match &h.0.queue {
-        // A task of its own: a `504` drops this future, not the prediction. CPU-bound predictors
-        // move their work to blocking threads themselves.
-        None => tokio::spawn(async move {
-            let _permit = permit;
-            predict_rows(&state, inputs).await
-        })
+    // A task of its own: a `504` drops this future, not the prediction. CPU-bound predictors
+    // move their work to blocking threads themselves.
+    let queue = h.0.queue.clone();
+    let outputs = tokio::spawn(call_model(queue, model, inputs, permit, cancel))
         .await
-        .map_err(task)?,
-        Some(queue) => {
-            let (reply, rx) = oneshot::channel();
-            let entry = Entry {
-                state,
-                inputs,
-                reply,
-                _permit: permit,
-            };
-            let stopped = || Error::Runtime("batcher stopped".into());
-            match queue.send(entry).await {
-                Ok(()) => rx.await.unwrap_or_else(|_| Err(stopped())),
-                Err(_) => Err(stopped()),
-            }
-        }
-    }
-    .map_err(internal)?;
+        .map_err(task_failed)?
+        .map_err(internal)?;
     let mut values = Vec::with_capacity(outputs.len());
     for o in outputs {
         let PredictInput::Json(v) = o else {
@@ -919,61 +1059,128 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
         };
         values.push(v);
     }
-    Ok(if single {
-        values.swap_remove(0)
-    } else {
-        Value::Array(values)
+    Ok((values, single))
+}
+
+/// The rows that reach the sink of `graph`, and whether the body was a single object.
+async fn answer_graph(
+    h: &ServeHandle,
+    graph: Arc<Graph>,
+    body: Bytes,
+    permit: Permit,
+    cancel: CancelToken,
+) -> Result<(Vec<Value>, bool), Fail> {
+    let (parsed, permit) = tokio::task::spawn_blocking(move || (body_rows(&body), permit))
+        .await
+        .map_err(task_failed)?;
+    let (rows, single) = parsed?;
+    let queue = h.0.queue.clone();
+    // A task of its own, as above; `call` keeps the permit until the end.
+    let sinks = tokio::spawn(async move {
+        let token = cancel.clone();
+        let call = move |model, inputs| -> BoxFuture<'static, _> {
+            let (queue, permit) = (queue.clone(), Arc::clone(&permit));
+            Box::pin(call_model(queue, model, inputs, permit, token.clone()))
+        };
+        graph.process(rows, &cancel, &call as &Call).await
+    })
+    .await
+    .map_err(task_failed)??;
+    // `std/source.http` has exactly one sink, `std/sink.reply`.
+    let rows = sinks
+        .into_values()
+        .next()
+        .ok_or_else(|| internal(Error::Runtime("the graph has no sink".into())))?;
+    let rows = Arc::unwrap_or_clone(rows);
+    Ok((rows.into_iter().map(Value::Object).collect(), single))
+}
+
+/// The rows of a `/predict` body and whether it was a single object.
+fn body_rows(body: &[u8]) -> Result<(Vec<Row>, bool), Fail> {
+    // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
+    // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
+    let value: Value = serde_json::from_slice(body)
+        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")))?;
+    let refused = || {
+        let msg = "expected a JSON object or an array of objects";
+        Fail::from((StatusCode::BAD_REQUEST, msg.to_owned()))
+    };
+    let row = |v| match v {
+        Value::Object(row) => Ok(row),
+        _ => Err(refused()),
+    };
+    Ok(match value {
+        Value::Array(items) => (items.into_iter().map(row).collect::<Result<_, _>>()?, false),
+        v => (vec![row(v)?], true),
     })
 }
 
 /// The predictor inputs of a `/predict` body and whether it was a single object; drift events go
 /// to the log and to any configured drift hooks.
 fn parse(
-    state: &LoadedState,
+    pkg: &Packaged,
+    id: &ArtifactId,
     body: &[u8],
     #[cfg(feature = "serve-on-drift")] hook: Option<&drift::OnDrift>,
     #[cfg(feature = "serve-mqtt")] mqtt_drift: Option<&mpsc::Sender<Vec<u8>>>,
 ) -> Result<(Vec<PredictInput>, bool), Fail> {
-    // Parsing untrusted input into a plain `Value` is safe: no type-driven or code-executing
-    // deserialization, size bounded by `max_body_bytes`, nesting by serde_json's recursion limit.
-    let value: Value = serde_json::from_slice(body)
-        .map_err(|e| (StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")))?;
-    let (rows, single) = match value {
-        Value::Object(_) => (vec![value], true),
-        Value::Array(items) if items.iter().all(Value::is_object) => (items, false),
-        _ => {
-            let msg = "expected a JSON object or an array of objects";
-            return Err((StatusCode::BAD_REQUEST, msg.into()));
-        }
-    };
+    let (rows, single) = body_rows(body)?;
     if rows.is_empty() {
         return Ok((Vec::new(), single));
     }
+    let rows: Vec<Value> = rows.into_iter().map(Value::Object).collect();
     // Compared here because `inputs` consumes the rows; counted only if they are accepted.
-    let flags = state.drift.as_ref().map(|d| (d, d.check(&rows)));
-    let inputs = state.inputs(rows)?;
+    let flags = pkg.drift.as_ref().map(|d| (d, d.check(&rows)));
+    let inputs = pkg.inputs(rows)?;
     if let Some((d, flags)) = flags {
         let events = d.record(&flags);
-        drift::log(&state.id, &events);
+        drift::log(id, &events);
         #[cfg(feature = "serve-on-drift")]
         if let Some(hook) = hook {
-            hook.send(&state.id, &events);
+            hook.send(id, &events);
         }
         #[cfg(feature = "serve-mqtt")]
         if let Some(tx) = mqtt_drift {
-            drift::send_mqtt(tx, &state.id, &events);
+            drift::send_mqtt(tx, id, &events);
         }
     }
     Ok((inputs, single))
 }
 
+/// One call of `model` for a request, through the batching `queue` if there is one. An entry
+/// dropped from the queue because the request was cancelled is an error too.
+async fn call_model(
+    queue: Option<mpsc::Sender<Entry>>,
+    model: Arc<Model>,
+    inputs: Vec<PredictInput>,
+    permit: Permit,
+    cancel: CancelToken,
+) -> Result<Vec<PredictInput>, Error> {
+    let Some(queue) = queue else {
+        let _permit = permit;
+        return predict_rows(&model, inputs).await;
+    };
+    let (reply, rx) = oneshot::channel();
+    let entry = Entry {
+        model,
+        inputs,
+        reply,
+        cancel,
+        _permit: permit,
+    };
+    let stopped = || Error::Runtime("batcher stopped".into());
+    queue.send(entry).await.map_err(|_| stopped())?;
+    // Not interrupted by a cancel: the slot is free only when the computation ends.
+    rx.await.unwrap_or_else(|_| Err(stopped()))
+}
+
 /// One predictor call; checks that it returns one output per input.
 async fn predict_rows(
-    state: &LoadedState,
+    model: &Model,
     inputs: Vec<PredictInput>,
 ) -> Result<Vec<PredictInput>, Error> {
     let n = inputs.len();
-    let outputs = state.loaded.predict_batch(inputs).await?;
+    let outputs = model.predictor.predict_batch(inputs).await?;
     if outputs.len() != n {
         return Err(Error::Runtime(format!(
             "predictor returned {} outputs for {n} rows",
@@ -983,7 +1190,7 @@ async fn predict_rows(
     Ok(outputs)
 }
 
-/// The batching task: groups queued entries of the same state up to `max_rows` rows or
+/// The batching task: groups queued entries of the same model up to `max_rows` rows or
 /// `max_delay` after the first, and runs one predictor call at a time. Ends when the queue
 /// closes. No axum types: reusable by other front ends.
 async fn batch_loop(
@@ -1008,9 +1215,9 @@ async fn batch_loop(
             let Ok(Some(e)) = tokio::time::timeout_at(deadline, rx.recv()).await else {
                 break;
             };
-            // Rows of another state cannot share a call; an entry that does not fit opens the
+            // Rows of another model cannot share a call; an entry that does not fit opens the
             // next batch (one larger than the max goes alone).
-            if !Arc::ptr_eq(&e.state, &batch[0].state) || rows + e.inputs.len() > max_rows {
+            if !Arc::ptr_eq(&e.model, &batch[0].model) || rows + e.inputs.len() > max_rows {
                 carry = Some(e);
                 break;
             }
@@ -1021,25 +1228,25 @@ async fn batch_loop(
     }
 }
 
-/// Runs `batch` (all entries share a state) and answers each caller with its own rows.
+/// Runs `batch` (all entries share a model) and answers each caller with its own rows.
 async fn flush(mut batch: Vec<Entry>, metrics: &Metrics) {
     // Callers that already gave up (timeout) are skipped.
-    batch.retain(|e| !e.reply.is_closed());
+    batch.retain(|e| !e.gone());
     if batch.is_empty() {
         return;
     }
     if batch.len() == 1 {
         let e = batch.remove(0);
         metrics.batch(e.inputs.len());
-        let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
+        let _ = e.reply.send(predict_rows(&e.model, e.inputs).await);
         return;
     }
-    let state = Arc::clone(&batch[0].state);
+    let model = Arc::clone(&batch[0].model);
     // ponytail: the rows are cloned to keep them for the one-by-one retry; avoid it if profiling
     // shows the copy matters.
     let all: Vec<PredictInput> = batch.iter().flat_map(|e| e.inputs.clone()).collect();
     metrics.batch(all.len());
-    match predict_rows(&state, all).await {
+    match predict_rows(&model, all).await {
         Ok(mut outputs) => {
             for e in batch {
                 let _ = e.reply.send(Ok(outputs.drain(..e.inputs.len()).collect()));
@@ -1049,9 +1256,9 @@ async fn flush(mut batch: Vec<Entry>, metrics: &Metrics) {
             // One bad request must not fail the others: retry them separately.
             tracing::debug!(error = %err, requests = batch.len(), "batch failed, retrying one by one");
             for e in batch {
-                if !e.reply.is_closed() {
+                if !e.gone() {
                     metrics.batch(e.inputs.len());
-                    let _ = e.reply.send(predict_rows(&e.state, e.inputs).await);
+                    let _ = e.reply.send(predict_rows(&e.model, e.inputs).await);
                 }
             }
         }
@@ -1065,8 +1272,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use mallops_core::{
-        Artifact, ArtifactKind, Block, BlockOutcome, BoxFuture, CancelSource, Context, Inputs,
-        Manifest, MemorySecretProvider, MemoryStore, PayloadSource, RunId,
+        Artifact, ArtifactKind, Block, BlockOutcome, Context, Inputs, Manifest,
+        MemorySecretProvider, MemoryStore, PayloadSource, RunId,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -1075,7 +1282,7 @@ mod tests {
 
     use super::*;
     use crate::package::PackageBlock;
-    use crate::predictor::Predictor;
+    use crate::predictor::{LoadedPredictor, Predictor};
     use crate::test_log::global_sink;
 
     pub(super) const MOCK: &str = "mock";
@@ -2073,19 +2280,21 @@ mod tests {
         let id = mock_package(&store, MOCK, "A").await;
         let (reg, calls) = counting();
         let shared = Server::new(ServeOptions::default()).unwrap().handle();
-        let state = Arc::new(
-            LoadedState::load(store.as_ref(), &id, &reg, &shared.0)
-                .await
-                .unwrap(),
-        );
+        let state = LoadedState::load(store.as_ref(), &id, &reg, &shared.0)
+            .await
+            .unwrap();
+        let Form::Package(pkg) = &state.form else {
+            panic!("a graph");
+        };
         let entry = |i: u64| {
             let (reply, rx) = oneshot::channel();
             let inputs = vec![PredictInput::Json(json!({ "id": i }))];
             (
                 Entry {
-                    state: Arc::clone(&state),
+                    model: Arc::clone(&pkg.model),
                     inputs,
                     reply,
+                    cancel: CancelSource::new().token(),
                     _permit: Arc::new(Arc::new(Semaphore::new(1)).try_acquire_owned().unwrap()),
                 },
                 rx,
@@ -2432,6 +2641,9 @@ mod tests {
                 .await
                 .unwrap();
             let state = srv.handle().current().unwrap();
+            let Form::Package(pkg) = &state.form else {
+                panic!("a graph");
+            };
 
             let logs = Logs::default();
             let w = logs.clone();
@@ -2445,7 +2657,8 @@ mod tests {
             for value in [-987_654, 4321] {
                 let rows = serde_json::to_vec(&vec![json!({ "x": value }); 10]).unwrap();
                 parse(
-                    &state,
+                    pkg,
+                    &id,
                     &rows,
                     #[cfg(feature = "serve-on-drift")]
                     None,
@@ -2648,6 +2861,380 @@ mod tests {
         }
     }
 
+    /// The packages of the section `inference`.
+    mod graph {
+        use tokio::sync::Notify;
+
+        use super::*;
+        use crate::inference::{Fixture, chain};
+
+        /// `http` → the `models`, one after the other → `out`. A model answers its own id and
+        /// reads every column.
+        pub(super) async fn graph(
+            store: &Arc<dyn ArtifactStore>,
+            flavor: &str,
+            models: &[&str],
+        ) -> ArtifactId {
+            let mut f = Fixture::on(Arc::clone(store)).await;
+            let m = Manifest::new(ArtifactKind::Model, "txt").with_flavor(flavor);
+            for id in models {
+                let files = [("data", id.as_bytes())];
+                f.put(&format!("step.{id}"), m.clone(), &files).await;
+            }
+            let nodes: Vec<_> = models.iter().map(|id| (*id, "t/model", None)).collect();
+            f.package(chain(&nodes)).await.unwrap().id()
+        }
+
+        /// `http` → `m`, a model that reads the column `x` → `out`.
+        pub(super) async fn needs_x(store: &Arc<dyn ArtifactStore>) -> ArtifactId {
+            let mut f = Fixture::on(Arc::clone(store)).await;
+            let m = Manifest::new(ArtifactKind::Model, "txt")
+                .with_flavor(MOCK)
+                .with_io_schema(json!({"input": [{"name": "x", "type": "int64"}]}));
+            f.put("step.m", m, &[("data", b"A")]).await;
+            let nodes = chain(&[("m", "t/model", None)]);
+            f.package(nodes).await.unwrap().id()
+        }
+
+        /// The same model in a package of 0.2 and in a graph.
+        async fn both(store: &Arc<dyn ArtifactStore>, flavor: &str) -> [ArtifactId; 2] {
+            let old = mock_package(store, flavor, "A").await;
+            [old, graph(store, flavor, &["A"]).await]
+        }
+
+        async fn until(what: &str, done: impl Fn() -> bool) {
+            let t0 = Instant::now();
+            while !done() {
+                assert!(t0.elapsed() < Duration::from_secs(30), "never: {what}");
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        }
+
+        async fn stop(s: Running) {
+            s.stop.send(()).unwrap();
+            s.task.await.unwrap().unwrap();
+        }
+
+        #[cfg(feature = "preprocess-tabular")]
+        #[tokio::test]
+        async fn same_answers_as_the_package_of_0_2() {
+            use crate::ingest::{Column, ColumnType};
+            use crate::preprocess::transform::{Affine, FittedStep};
+
+            let col = |name: &str, ty| Column {
+                name: name.into(),
+                ty,
+            };
+            let affine = Affine {
+                offset: 1.0,
+                scale: 2.0,
+            };
+            let transform = FittedTransform::new(
+                "y".into(),
+                vec![col("id", ColumnType::Float64), col("y", ColumnType::Int64)],
+                vec![FittedStep::Scale {
+                    params: [("id".to_owned(), affine)].into(),
+                }],
+            );
+            let id = json!({"name": "id", "type": "float64"});
+            let y = json!({"name": "y", "type": "int64"});
+            let columns = json!([id, y]);
+            let tm = Manifest::new(ArtifactKind::Transform, "json")
+                .with_io_schema(json!({"input": columns, "output": columns}));
+            let mm = Manifest::new(ArtifactKind::Model, "txt")
+                .with_flavor(MOCK)
+                .with_io_schema(json!({"input": [id], "output": [y]}));
+
+            let store = new_store();
+            let mut f = Fixture::on(Arc::clone(&store)).await;
+            let json = transform.to_json().unwrap();
+            f.put("step.scale", tm, &[(crate::TRANSFORM_FILE, &json)])
+                .await;
+            f.put("step.model", mm, &[("data", b"A")]).await;
+            let step = |id| f.inputs.get(id).unwrap().clone();
+            let old = package(&store, &step("step.model"), Some(&step("step.scale"))).await;
+            let nodes = [
+                ("scale", "std/preprocess.tabular", None),
+                ("model", "t/model", None),
+            ];
+            let new = f.package(chain(&nodes)).await.unwrap().id();
+
+            let old = serve(&store, &old, ServeOptions::default()).await;
+            let new = serve(&store, &new, ServeOptions::default()).await;
+            for (body, want) in [
+                (r#"{"id": 5}"#, json!({"answer": "A", "id": 2.0})),
+                (
+                    r#"[{"id": 3, "more": 0}, {"id": 1}]"#,
+                    json!([{"answer": "A", "id": 1.0}, {"answer": "A", "id": 0.0}]),
+                ),
+                (r#"[{"id": 3}]"#, json!([{"answer": "A", "id": 1.0}])),
+                ("[]", json!([])),
+            ] {
+                let want = (200, want);
+                assert_eq!(post(old.addr, &[], body).await, want, "{body}");
+                assert_eq!(post(new.addr, &[], body).await, want, "{body}");
+            }
+            for body in ["1", "[1]", "{"] {
+                let want = post(old.addr, &[], body).await;
+                assert_eq!(want.0, 400);
+                assert_eq!(post(new.addr, &[], body).await, want, "{body}");
+            }
+        }
+
+        #[tokio::test]
+        async fn a_refusal_has_node_and_index_and_a_failure_is_generic() {
+            let store = new_store();
+            let id = needs_x(&store).await;
+            let s = serve(&store, &id, ServeOptions::default()).await;
+            let body = r#"[{"x": 1, "z": "PRIVATE"}, {"z": "PRIVATE"}]"#;
+            let want = json!({
+                "error": "row 1 refused by `m`: missing column 'x'", "node": "m", "index": 1,
+            });
+            assert_eq!(post(s.addr, &[], body).await, (400, want));
+
+            let id = graph(&store, MOCK, &["A"]).await;
+            let s = serve(&store, &id, ServeOptions::default()).await;
+            let want = (500, json!({"error": "prediction failed"}));
+            assert_eq!(post(s.addr, &[], r#"{"fail": true}"#).await, want);
+
+            // A refusal of the whole request has no index.
+            let fail = Fail::from(Failure {
+                node: "n".into(),
+                index: None,
+                message: "why".into(),
+                kind: FailureKind::Refused,
+            });
+            assert_eq!(json!(fail), json!({"error": "why", "node": "n"}));
+        }
+
+        // current_thread runtime: the thread-local subscriber also sees the server's tasks.
+        #[tokio::test]
+        async fn a_stopped_graph_request_is_a_timeout_not_a_failure() {
+            global_sink();
+            let logs = Logs::default();
+            let w = logs.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+
+            let store = new_store();
+            let id = graph(&store, MOCK, &["A"]).await;
+            let (reg, calls) = counting();
+            let opts = ServeOptions {
+                timeout: Duration::from_millis(300),
+                ..batching(2, Duration::from_millis(5))
+            };
+            let s = serve_with(&store, &id, &reg, opts).await;
+            let addr = s.addr;
+            let busy = r#"[{"until_calls": 2}, {}]"#;
+            let busy = tokio::spawn(async move { post(addr, &[], busy).await.0 });
+            until("the model", || calls.load(Ordering::SeqCst) == 1).await;
+            assert_eq!(post(s.addr, &[], "{}").await.0, 504);
+            assert_eq!(busy.await.unwrap(), 504);
+            calls.fetch_add(1, Ordering::SeqCst);
+            stop(s).await;
+
+            let fail = Fail::from(Failure {
+                node: "m".into(),
+                index: None,
+                message: "stopped".into(),
+                kind: FailureKind::Stopped,
+            });
+            assert_eq!(fail.status, StatusCode::GATEWAY_TIMEOUT);
+            let text = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
+            assert!(text.contains("status=504"), "{text}");
+            assert!(!text.contains("prediction failed"), "{text}");
+        }
+
+        #[tokio::test]
+        async fn after_a_timeout_the_next_node_does_not_start() {
+            let store = new_store();
+            let id = graph(&store, MOCK, &["A", "B"]).await;
+            let (reg, calls) = counting();
+            let opts = ServeOptions {
+                timeout: Duration::from_millis(300),
+                ..ServeOptions::default()
+            };
+            let s = serve_with(&store, &id, &reg, opts).await;
+            assert_eq!(answer(s.addr, "{}").await, "B");
+            assert_eq!(calls.load(Ordering::SeqCst), 2);
+
+            let (status, v) = post(s.addr, &[], r#"{"until_calls": 4}"#).await;
+            assert_eq!((status, v), (504, json!({"error": "request timed out"})));
+            until("the first node", || calls.load(Ordering::SeqCst) == 3).await;
+            // This lets the first node end; `run` returns when the whole computation has.
+            calls.fetch_add(1, Ordering::SeqCst);
+            stop(s).await;
+            assert_eq!(calls.load(Ordering::SeqCst), 4);
+        }
+
+        #[tokio::test]
+        async fn two_requests_share_a_model_call() {
+            let store = new_store();
+            let id = graph(&store, MOCK, &["A"]).await;
+            let (reg, calls) = counting();
+            // flushes by size (3 rows), never by the delay
+            let s = serve_with(&store, &id, &reg, batching(3, Duration::from_secs(10))).await;
+            let addr = s.addr;
+            let one = tokio::spawn(async move { post(addr, &[], r#"{"id": 0}"#).await });
+            let two = post(s.addr, &[], r#"[{"id": 1}, {"id": 2}]"#).await;
+            let row = |id: u64| json!({"answer": "A", "id": id});
+            assert_eq!(one.await.unwrap(), (200, row(0)));
+            assert_eq!(two, (200, json!([row(1), row(2)])));
+            assert_eq!(calls.load(Ordering::SeqCst), 1);
+        }
+
+        #[tokio::test]
+        async fn a_request_that_expires_in_the_queue_never_reaches_the_model() {
+            let store = new_store();
+            for id in both(&store, MOCK).await {
+                let (reg, calls) = counting();
+                let opts = ServeOptions {
+                    timeout: Duration::from_millis(300),
+                    ..batching(2, Duration::from_millis(5))
+                };
+                let s = serve_with(&store, &id, &reg, opts).await;
+                let addr = s.addr;
+                // A full batch, which keeps the model busy until this test lets it go.
+                let busy = r#"[{"until_calls": 2}, {}]"#;
+                let busy = tokio::spawn(async move { post(addr, &[], busy).await.0 });
+                until("the model", || calls.load(Ordering::SeqCst) == 1).await;
+                assert_eq!(post(s.addr, &[], "{}").await.0, 504);
+                assert_eq!(busy.await.unwrap(), 504);
+                calls.fetch_add(1, Ordering::SeqCst);
+                // `run` returns when the queue has dealt with both.
+                stop(s).await;
+                assert_eq!(calls.load(Ordering::SeqCst), 2);
+            }
+        }
+
+        /// A model that notes whether its directory exists at the end of a call, which waits for
+        /// `open`, and when it is freed.
+        #[derive(Clone, Default)]
+        struct Watched {
+            dir: PathBuf,
+            called: Arc<Notify>,
+            open: Arc<Notify>,
+            seen: Arc<std::sync::Mutex<Vec<bool>>>,
+        }
+
+        impl Predictor for Watched {
+            fn flavors(&self) -> &[&str] {
+                &["mock-watched"]
+            }
+            fn executes_code(&self) -> bool {
+                false
+            }
+            fn load<'a>(
+                &'a self,
+                _: &'a Artifact,
+                dir: &'a Path,
+            ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
+                let mut model = self.clone();
+                model.dir = dir.to_owned();
+                Box::pin(async { Ok(Box::new(WatchedModel(model)) as Box<dyn LoadedPredictor>) })
+            }
+        }
+
+        struct WatchedModel(Watched);
+
+        impl WatchedModel {
+            fn look(&self) {
+                self.0.seen.lock().unwrap().push(self.0.dir.exists());
+            }
+        }
+
+        impl Drop for WatchedModel {
+            fn drop(&mut self) {
+                self.look();
+            }
+        }
+
+        impl LoadedPredictor for WatchedModel {
+            fn predict(&self, _: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
+                unreachable!("the server sends batches")
+            }
+            fn predict_batch(
+                &self,
+                inputs: Vec<PredictInput>,
+            ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
+                Box::pin(async move {
+                    self.0.called.notify_one();
+                    self.0.open.notified().await;
+                    self.look();
+                    Ok(inputs)
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn the_directory_outlives_a_call_after_a_timeout_and_a_swap() {
+            let store = new_store();
+            let next = mock_package(&store, MOCK, "B").await;
+            for id in both(&store, "mock-watched").await {
+                let watched = Watched::default();
+                let mut reg = predictors();
+                reg.register(Arc::new(watched.clone())).unwrap();
+                let opts = ServeOptions {
+                    timeout: Duration::from_millis(300),
+                    ..batching(2, Duration::from_millis(5))
+                };
+                let s = serve_with(&store, &id, &reg, opts).await;
+                let dir = pkg_dir(&s.handle);
+                assert_eq!(post(s.addr, &[], "{}").await.0, 504);
+                watched.called.notified().await;
+                assert!(s.handle.swap(store.as_ref(), &next, &reg).await.unwrap());
+                assert!(dir.exists(), "in use by the model");
+                watched.open.notify_one();
+                until("the directory is freed", || !dir.exists()).await;
+                assert_eq!(*watched.seen.lock().unwrap(), [true, true]);
+                stop(s).await;
+            }
+        }
+
+        #[tokio::test]
+        async fn batching_needs_exactly_one_model() {
+            let store = new_store();
+            // Loading a model would be another error: no flavor is registered.
+            let reg = PredictorRegistry::new();
+            let load = async |id, size| {
+                let opts = batching(size, Duration::from_millis(5));
+                let err = Server::load(store.as_ref(), &id, &reg, opts).await.err();
+                err.map(|e| e.to_string()).unwrap_or_default()
+            };
+            for models in [&[][..], &["A", "B"]] {
+                let id = graph(&store, MOCK, models).await;
+                let e = load(id, 2).await;
+                let want = format!(
+                    "config error: package {id} has {} models: --max-batch-size above 1 needs \
+                     exactly one",
+                    models.len()
+                );
+                assert_eq!(e, want);
+                assert_ne!(load(id, 1).await, want);
+            }
+        }
+
+        #[tokio::test]
+        async fn health_ready_and_monitor() {
+            let store = new_store();
+            let id = graph(&store, MOCK, &["A"]).await;
+            let s = serve(&store, &id, ServeOptions::default()).await;
+            let want = json!({
+                "status": "ok", "package": id, "flavor": "mallops-graph",
+                "pid": std::process::id(),
+            });
+            assert_eq!(health(s.addr).await, want);
+            let want = json!({"status": "ready", "package": id, "flavor": "mallops-graph"});
+            assert_eq!(get(s.addr, "/ready").await, (200, want));
+            let want = json!({"package": id, "nodes": {}});
+            assert_eq!(get(s.addr, "/monitor").await, (200, want));
+        }
+    }
+
     #[cfg(feature = "serve-grpc")]
     mod grpc {
         use tonic::Code;
@@ -2717,6 +3304,28 @@ mod tests {
         }
 
         const SERVICES: [&str; 2] = ["", "mallops.v1.Predictor"];
+
+        #[tokio::test]
+        async fn serve_grpc_graph_answers_as_http() {
+            let store = new_store();
+            let id = graph::needs_x(&store).await;
+            let http = serve(&store, &id, ServeOptions::default()).await;
+            let server =
+                Server::load(store.as_ref(), &id, &predictors(), ServeOptions::default()).await;
+            let grpc = start_grpc(server.unwrap()).await;
+            for body in [r#"{"x": 1}"#, r#"[{"x": 2}, {"x": 3}]"#, "[]"] {
+                let (status, want) = post(http.addr, &[], body).await;
+                assert_eq!(status, 200);
+                assert_eq!(predict(grpc.addr, None, body).await.unwrap(), want);
+            }
+            let (status, want) = post(http.addr, &[], r#"{"z": 1}"#).await;
+            assert_eq!(status, 400);
+            let (code, text) = predict(grpc.addr, None, r#"{"z": 1}"#).await.unwrap_err();
+            assert_eq!(
+                (code, json!(text)),
+                (Code::InvalidArgument, want["error"].clone())
+            );
+        }
 
         #[tokio::test]
         async fn serve_grpc_metrics_outside_limits_and_in_flight() {

@@ -103,14 +103,12 @@ fn package_is_refused_by_the_commands_that_cannot_run_it() {
     ok(&wd, &["run"]);
     let id = package(&wd);
 
-    for (args, needle) in [
-        (&["serve", "--port", "0"][..], "cannot run yet"),
-        (&["sign", "--key-secret", "KEY"], "not supported yet"),
-    ] {
-        let err = refused(&wd, args);
-        assert!(err.contains(&id) && err.contains(needle), "{args:?}: {err}");
-        assert!(err.contains("`inference"), "{args:?}: {err}");
-    }
+    let err = refused(&wd, &["sign", "--key-secret", "KEY"]);
+    assert!(
+        err.contains(&id) && err.contains("not supported yet"),
+        "{err}"
+    );
+    assert!(err.contains("`inference"), "{err}");
 }
 
 #[test]
@@ -259,4 +257,74 @@ inference:
         assert!(list.contains("std/source.http"), "{list}");
         assert!(!list.contains("std/inference"), "{list}");
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_runs_the_graph_like_a_package_of_0_2() {
+    let wd = project(PIPELINE);
+    ok(&wd, &["run"]);
+    let (_server, id, addr) = common::spawn_serve(wd.path(), &[]);
+    assert_eq!(id, package(&wd));
+
+    let health = common::http(
+        &addr,
+        "GET /health HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
+    assert!(health.contains(r#""flavor":"mallops-graph""#), "{health}");
+
+    let row = r#"{"x1": 1.5, "x2": -0.5}"#;
+    let (status, one) = predict(&addr, row);
+    assert_eq!(status, 200, "{one}");
+    assert!(one["prediction"].is_number(), "{one}");
+    let (status, many) = predict(&addr, &format!("[{row},{row}]"));
+    assert_eq!((status, &many), (200, &serde_json::json!([one, one])));
+    assert_eq!(predict(&addr, "[]"), (200, serde_json::json!([])));
+
+    let (status, error) = predict(&addr, &format!(r#"[{row},{{"x1": 1.0}}]"#));
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(error["node"], "features", "{error}");
+    assert_eq!(error["index"], 1, "{error}");
+
+    // The same blocks in the form of 0.2 give the same answer.
+    let old = project(
+        r#"version: 1
+name: inference-old
+blocks:
+  raw: { use: std/ingest.csv, with: { path: d.csv } }
+  features:
+    use: std/preprocess.tabular
+    in: { data: raw.dataset }
+    with: { target: y, steps: [ { split: { test: 0.25, seed: 1 } } ] }
+  model:
+    use: std/train.smartcore
+    in: { train: features.train }
+    with: { algorithm: logistic_regression, target: y }
+  package: { use: std/package, in: { model: model.model, preprocess: features.transform } }
+serve: { package: package.package }
+"#,
+    );
+    ok(&old, &["run"]);
+    let (_server, _, addr) = common::spawn_serve(old.path(), &[]);
+    assert_eq!(predict(&addr, row), (200, one));
+
+    let err = refused(&wd, &["serve", "--port", "0", "--transport", "grpc"]);
+    assert!(err.contains("remove --transport"), "{err}");
+}
+
+#[cfg(unix)]
+fn predict(addr: &str, body: &str) -> (u16, Value) {
+    let res = common::http(
+        addr,
+        &format!(
+            "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    let (head, body) = res.split_once("\r\n\r\n").unwrap();
+    (
+        head[9..12].parse().unwrap(),
+        serde_json::from_str(body).unwrap(),
+    )
 }

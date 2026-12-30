@@ -12,7 +12,7 @@ use tonic::{Code, Request, Response, Status};
 use tonic_health::ServingStatus;
 use tonic_health::server::HealthReporter;
 
-use super::{Fail, Guard, ServeHandle, answer, internal};
+use super::{Fail, Guard, ServeHandle, answer, internal, timed_out};
 
 // Generated from `proto/mallops/v1/predictor.proto` (see `tests::pb_up_to_date`); never edit.
 #[rustfmt::skip]
@@ -42,7 +42,7 @@ impl Predictor for Svc {
         let req_bytes = req.get_ref().json.len();
         let res = match tokio::time::timeout(self.guard.timeout, self.admit(req)).await {
             Ok(r) => r,
-            Err(_) => Err((StatusCode::GATEWAY_TIMEOUT, "request timed out".into())),
+            Err(_) => Err(timed_out()),
         };
         let res = res.map_err(status);
         let code = res.as_ref().map_or_else(Status::code, |_| Code::Ok);
@@ -78,15 +78,15 @@ impl Svc {
 }
 
 /// The gRPC code of a `/predict` failure.
-fn status((code, msg): Fail) -> Status {
-    let code = match code {
+fn status(fail: Fail) -> Status {
+    let code = match fail.status {
         StatusCode::BAD_REQUEST => Code::InvalidArgument,
         StatusCode::UNAUTHORIZED => Code::Unauthenticated,
         StatusCode::SERVICE_UNAVAILABLE => Code::Unavailable,
         StatusCode::GATEWAY_TIMEOUT => Code::DeadlineExceeded,
         _ => Code::Internal,
     };
-    Status::new(code, msg)
+    Status::new(code, fail.error)
 }
 
 /// The health services: `""`, `mallops.v1.Predictor` and `mallops.pid.<own pid>`.

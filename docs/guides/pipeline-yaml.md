@@ -91,6 +91,8 @@ inference:
   reply: { data: model.rows }
 ```
 
+The source is `std/source.http` or `std/source.grpc`; it decides how `mallops serve` is called.
+
 `mallops run` creates the [package](../reference/package.md#package-of-the-inference-section) as the output
 `inference.package`, and [`mallops serve`](../reference/serve.md#inference-graph) runs it.
 
@@ -169,6 +171,8 @@ Inside `with:`, `store.path` and lineage `with:` strings:
 <!-- md:since 0.3.0 --> With the sections, only blocks listed in `build` need their variables when the file is loaded.
 In the `with:` of any other block `${env:NAME}` stays as written, and an unset one is a [warning](#warnings).
 A block that is only in `inference` cannot use `${env:MALLOPS_SECRET_…}`: name the secret in the block's secret setting.
+[`mallops serve`](../reference/serve.md#options) resolves only `store.path` in a file with the sections, and does not
+validate it: use `mallops validate`.
 
 Other `${...}` text (like `${HOME}`) is left as is. `use`, `in`, `register` and `triggers` are never interpolated; in `serve:`, only string fields of `serve.mqtt` interpolate `${env:…}`.
 

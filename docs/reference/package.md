@@ -99,7 +99,7 @@ The package is the output `inference.package`. It can be [registered](models.md)
 
 | Command or block | With this package |
 |---|---|
-| [`mallops serve`](serve.md#inference-graph), [`mallops-edge serve`](edge.md) | serve it over HTTP |
+| [`mallops serve`](serve.md#inference-graph), [`mallops-edge serve`](edge.md) | serve it over HTTP or gRPC, as its source says (`mallops-edge`: gRPC only with `serve-grpc`) |
 | [`std/deploy.*`](deploy.md) | fail; a running server is left as it is |
 | [`mallops sign`](#signing) | fails |
 | [`std/predict.batch`](predict-batch.md), [`std/predict.forecast`](predict-forecast.md), [`std/explain.package`](explain.md) | fail |
@@ -110,13 +110,13 @@ Keep the [form of 0.2](#stdpackage) for a model you need to deploy, sign or use 
 
 | Block | In `build` too | Notes |
 |---|:---:|---|
-| `std/source.http` | no | exactly one source; no `with:` |
-| `std/sink.reply` | no | exactly one with `std/source.http`; no `with:` |
+| `std/source.http`, `std/source.grpc` | no | exactly one source; no `with:` |
+| `std/sink.reply` | no | exactly one with `std/source.http` or `std/source.grpc`; no `with:` |
 | a block with a `model` output | yes | the model needs a flavor |
 | `std/preprocess.tabular` | yes | the preprocessing learned in `build` |
 
 Every input port of a shared block is named `data` in `inference`, whatever it is called in `build`.
-`std/source.http` and `std/sink.reply` appear in `mallops blocks list`; they run only in a served package.
+`std/source.http`, `std/source.grpc` and `std/sink.reply` appear in `mallops blocks list`; they run only in a served package.
 
 ### Contents
 
@@ -129,7 +129,8 @@ metrics/000/   the metrics of the quality gate
 
 `package.json` records the graph, the metrics, and the columns of the request and of the answer (`io_schema`).
 The manifest also has a summary in `metadata.inference`: the source, sinks and model flavors, and the code, environment
-variables, secrets and connections that the graph uses (empty here).
+variables, secrets, connections and TLS files that the graph uses (empty here). `serve` asks your
+[permission](serve.md#permissions) for them.
 
 `io_schema.input` is empty (`[]`) when the columns of the request are not fully known: a model does not list its columns,
 a type is missing, or two blocks disagree on a type. `io_schema.output` is empty when the answer's columns are not known.

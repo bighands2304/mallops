@@ -55,6 +55,9 @@ mallops validate --json
 Checks YAML syntax, block wiring (`in:`, or `build` and `inference`), every `with:`, `serve:`, `register:`, and the store and lineage settings.
 After the YAML is parsed, **all** errors are reported at once. See [common errors](../guides/pipeline-yaml.md#common-errors).
 
+<!-- md:since 0.3.0 --> [`mallops serve`](serve.md#options) does not validate a file with `build` or `inference`: run
+`validate` for that.
+
 <!-- md:since 0.3.0 --> [Warnings](../guides/pipeline-yaml.md#warnings) are lines `warning: <path>: <message>` on stderr and keep
 exit code `0`. With `--json` they are in `warnings`, which is always present.
 
@@ -326,6 +329,7 @@ std/predict.batch            0.1.0    deploy      package:package,data:dataset  
 std/predict.forecast         0.1.0    deploy      package:package,history:dataset                     forecast:dataset
 std/preprocess.tabular       0.2.0    preprocess  data:dataset                                        train:features,test:features,transform:transform
 std/sink.reply               0.1.0    serve       data:dataset                                        -
+std/source.grpc              0.1.0    serve       -                                                   rows:dataset
 std/source.http              0.1.0    serve       -                                                   rows:dataset
 std/train.smartcore          0.2.0    train       train:features                                      model:model
 std/validate.tabular         0.2.0    preprocess  data:dataset                                        data:dataset,report:metrics

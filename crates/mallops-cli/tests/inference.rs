@@ -328,3 +328,134 @@ fn predict(addr: &str, body: &str) -> (u16, Value) {
         serde_json::from_str(body).unwrap(),
     )
 }
+
+/// `mallops serve` with `env`: the process and the first `n` lines of its stdout.
+#[cfg(unix)]
+fn start(wd: &WorkDir, args: &[&str], env: (&str, &str), n: usize) -> (Kill, Vec<String>) {
+    use std::io::BufRead as _;
+
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(wd.path())
+            .env(env.0, env.1)
+            .args(["serve", "--port", "0"])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap(),
+    );
+    let out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let lines = out.lines().take(n).map(Result::unwrap).collect();
+    (child, lines)
+}
+
+/// The message of the answer of `grpc.health.v1.Health/Check` with an empty request, over a
+/// hand-written HTTP/2: there is no gRPC client among the dependencies.
+#[cfg(unix)]
+fn grpc_health(addr: &str) -> Vec<u8> {
+    use std::io::{Read as _, Write as _};
+
+    fn frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
+        let len = u8::try_from(payload.len()).unwrap();
+        [&[0, 0, len, kind, flags, 0, 0, 0, stream], payload].concat()
+    }
+    let text = |s: &str| [&[u8::try_from(s.len()).unwrap()], s.as_bytes()].concat();
+    // HPACK: `:method POST`, `:scheme http`, then literals without indexing or Huffman.
+    let headers = [
+        vec![0x83, 0x86, 0x04],
+        text("/grpc.health.v1.Health/Check"),
+        vec![0x01],
+        text("x"),
+        vec![0x0f, 0x10],
+        text("application/grpc"),
+        vec![0x00],
+        text("te"),
+        text("trailers"),
+    ]
+    .concat();
+    let request = [
+        b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec(),
+        frame(4, 0, 0, &[]),
+        frame(1, 4, 1, &headers),
+        frame(0, 1, 1, &[0; 5]),
+    ]
+    .concat();
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    s.write_all(&request).unwrap();
+    loop {
+        let mut head = [0; 9];
+        s.read_exact(&mut head).unwrap();
+        let len = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+        let mut payload = vec![0; len as usize];
+        s.read_exact(&mut payload).unwrap();
+        if (head[3], head[8]) == (0, 1) {
+            return payload;
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_takes_the_transport_from_the_source_of_the_graph() {
+    let wd = project(&PIPELINE.replace("std/source.http", "std/source.grpc"));
+    ok(&wd, &["run"]);
+    let (_server, lines) = start(&wd, &["--metrics-port", "0"], ("UNUSED", ""), 2);
+    let prefix = format!("serving {} on grpc://", package(&wd));
+    let addr = lines[0].strip_prefix(&prefix).expect(&lines[0]);
+    // A `HealthCheckResponse` with status `SERVING`, after the 5 bytes of the gRPC frame.
+    assert_eq!(grpc_health(addr), [0, 0, 0, 0, 2, 8, 1]);
+    let metrics = lines[1]
+        .strip_prefix("metrics on http://")
+        .and_then(|r| r.strip_suffix("/metrics"))
+        .expect(&lines[1]);
+    let res = common::http(
+        metrics,
+        "GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
+    assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+
+    let err = refused(&wd, &["serve", "--port", "0", "--transport", "grpc"]);
+    assert!(
+        err.contains("`std/source.grpc`): remove --transport"),
+        "{err}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_needs_only_the_store_path_of_a_file_with_sections() {
+    let wd = project(PIPELINE);
+    ok(&wd, &["run"]);
+    let id = package(&wd);
+    // As on a device that has neither the variables nor the data of the training.
+    let device = PIPELINE
+        .replace("path: d.csv", "path: \"${env:UNSET_DATA}\"")
+        .replace(
+            "blocks:\n",
+            "store: { path: \"${env:STORE}\" }\n\
+             lineage: [ { sink: openlineage, with: { url: \"${env:UNSET_URL}\" } } ]\nblocks:\n",
+        );
+    wd.write("mallops.yaml", &device);
+    let (_server, lines) = start(&wd, &[&id], ("STORE", ".mallops"), 1);
+    assert!(lines[0].starts_with(&format!("serving {id} on http://127.0.0.1:")));
+
+    wd.write(
+        "mallops.yaml",
+        &format!("{device}serve: {{ package: package.package, host: 0.0.0.0 }}\n"),
+    );
+    let err = refused(&wd, &["serve", "--port", "0", &id]);
+    assert!(err.contains("serve: cannot be used with"), "{err}");
+
+    wd.write(
+        "mallops.yaml",
+        "version: 1\nname: old\nblocks: { raw: { use: std/ingest.csv, \
+         with: { path: \"${env:UNSET_DATA}\" } } }\nserve: { package: package.package }\n",
+    );
+    let err = refused(&wd, &["serve", "--port", "0", &id]);
+    assert!(
+        err.contains("missing environment variable `UNSET_DATA`"),
+        "{err}"
+    );
+}

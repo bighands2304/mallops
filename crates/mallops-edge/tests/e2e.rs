@@ -363,6 +363,7 @@ fn predict_http(d: &Device, args: &[&str], id: ArtifactId, request: &Value) -> V
         .and_then(|r| r.split_once(" on http://"))
         .unwrap_or_else(|| panic!("stdout: {banner:?}"));
     assert_eq!(served, id.to_string());
+    assert!(addr.starts_with("127.0.0.1:"), "{banner}");
     let (status, health) = http(addr, "GET", "/health", "");
     assert_eq!(status, 200, "{health}");
     assert_eq!(health["package"], json!(id));
@@ -514,8 +515,8 @@ fn onnx_over_mqtt_from_latest_run() {
 #[test]
 fn smartcore_graph_over_http() {
     let d = Device::new();
-    // The transport of `serve:` does not apply to a graph.
-    d.write_config("  transport: mqtt\n");
+    // Nothing of `serve:` applies to a graph: not the transport and not the host.
+    d.write_config("  host: 0.0.0.0\n  transport: mqtt\n");
     let id = d.graph_package();
     let answer = predict_http(
         &d,
@@ -526,6 +527,77 @@ fn smartcore_graph_over_http() {
     check_smartcore(&answer);
     let err = failure(&d, &[&id.to_string(), "--transport", "http"]);
     assert!(err.contains("remove --transport"), "{err}");
+    let err = failure(&d, &[&id.to_string(), "--metrics-port", "0"]);
+    assert!(err.contains("--metrics-port is not allowed"), "{err}");
+}
+
+#[test]
+fn a_graph_that_uses_this_machine_is_refused_before_secrets_and_ports() {
+    let d = Device::new();
+    // Only the manifest: the source is one that no build runs, to see what comes after the check.
+    let summary = json!({
+        "source": "std/source.other", "sinks": ["std/sink.reply"], "flavors": [], "code": [],
+        "env": ["BROKER_URL"], "secrets": ["MQTT_PASSWORD"], "connections": [], "tls_files": [],
+    });
+    let manifest = Manifest::new(ArtifactKind::Package, "dir")
+        .with_flavor("mallops-graph")
+        .with_metadata_entry("inference", summary);
+    let id = d.put(manifest, "x", b"x").id().to_string();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let args = [&id, "--port", &port, "--auth-token-secret", "NOT_SET"];
+
+    let err = failure(&d, &args);
+    assert!(err.contains("env: BROKER_URL"), "{err}");
+    assert!(err.contains("secrets: MQTT_PASSWORD"), "{err}");
+    assert!(err.contains("--trust-package-io"), "{err}");
+    assert!(!err.contains("NOT_SET") && !err.contains("bind"), "{err}");
+
+    let err = failure(&d, &[&args[..], &["--trust-package-io"]].concat());
+    assert!(
+        err.contains("this build cannot run `std/source.other`"),
+        "{err}"
+    );
+}
+
+#[test]
+fn a_file_with_sections_needs_only_the_store_path() {
+    let d = Device::new();
+    let id = d.graph_package();
+    let write = |yaml: &str| std::fs::write(d.dir.path().join("mallops.yaml"), yaml).unwrap();
+    let rest = "version: 1\nname: edge-e2e\nstore: { path: \"${env:EDGE_STORE}\" }\n\
+                lineage: [ { sink: openlineage, with: { url: \"${env:EDGE_UNSET}\" } } ]\n\
+                blocks: { raw: { use: std/ingest.csv, with: { path: \"${env:EDGE_UNSET}\" } } }\n";
+    write(&format!("{rest}build: {{ raw: {{}} }}\ninference: {{}}\n"));
+    let start = |args: &[&str]| {
+        let mut child = Kill(
+            d.command(args)
+                .env("EDGE_STORE", "store")
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap(),
+        );
+        let out = lines(child.0.stdout.take().unwrap());
+        let err = lines(child.0.stderr.take().unwrap());
+        Server { child, out, err }
+    };
+    let server = start(&[&id.to_string(), "--port", "0"]);
+    wait_line(&server.out, &server.err, "serving ");
+    drop(server);
+
+    // The form of 0.2 resolves everything, as before.
+    write(&format!("{rest}serve: {{ package: package.package }}\n"));
+    let server = start(&[&id.to_string()]);
+    wait_line(
+        &server.err,
+        &server.out,
+        "missing environment variable `EDGE_UNSET`",
+    );
+
+    write("version: 1\nname: edge-e2e\nblocks: {}\ninference: {}\nserve: { package: a.b }\n");
+    let err = failure(&d, &[&id.to_string()]);
+    assert!(err.contains("error: serve: cannot be used with"), "{err}");
 }
 
 /// Asserts exit code 1 and returns stderr.

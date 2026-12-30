@@ -57,7 +57,7 @@ fn open_store(file: &Path, cfg: &PipelineConfig) -> anyhow::Result<Arc<dyn Artif
 }
 
 fn serve(file: &Path, mut args: mallops_edge::Args) -> anyhow::Result<()> {
-    let cfg = PipelineConfig::from_yaml_file(file, &|n| std::env::var(n).ok())?;
+    let cfg = PipelineConfig::from_yaml_file_for_serving(file, &|n| std::env::var(n).ok())?;
     let store = open_store(file, &cfg)?;
     args.no_run_hint = Some(NO_RUN_ON_DEVICE);
     mallops_edge::serve(&cfg, store, &args)

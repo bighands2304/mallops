@@ -26,6 +26,7 @@ pub use package::InferencePackage;
 pub(crate) use {block::fixture::Fixture, exec::tests::chain};
 
 const SOURCE_HTTP: &str = "std/source.http";
+const SOURCE_GRPC: &str = "std/source.grpc";
 const SINK_REPLY: &str = "std/sink.reply";
 const EXTERNAL_ROWS: &str = "std/external.rows";
 
@@ -111,7 +112,7 @@ fn check_nodes(nodes: &Nodes) -> Vec<ValidationError> {
                 // Its ports are in `step.json`, which exists only after `build`: see `check_graph`.
                 (None, EXTERNAL_ROWS) => continue,
                 (None, _) => vec![DATA.to_owned()],
-                (Some(with), SOURCE_HTTP | SINK_REPLY) => {
+                (Some(with), SOURCE_HTTP | SOURCE_GRPC | SINK_REPLY) => {
                     if let Err(e) = crate::package::check_config(name, with) {
                         let message = match e {
                             Error::Config(m) => m,
@@ -136,12 +137,13 @@ fn check_nodes(nodes: &Nodes) -> Vec<ValidationError> {
                 },
                 (Some(_), _) => {
                     errs.push(ValidationError::new(
-                    at,
-                    format!(
-                        "`{name}` must also be in `build`: only `{SOURCE_HTTP}`, `{SINK_REPLY}` \
-                         and `{EXTERNAL_ROWS}` can be only in `inference`"
-                    ),
-                ));
+                        at,
+                        format!(
+                            "`{name}` must also be in `build`: only `{SOURCE_HTTP}`, \
+                         `{SOURCE_GRPC}`, `{SINK_REPLY}` and `{EXTERNAL_ROWS}` can be only in \
+                         `inference`"
+                        ),
+                    ));
                     continue;
                 }
             };
@@ -149,11 +151,13 @@ fn check_nodes(nodes: &Nodes) -> Vec<ValidationError> {
     }
     let count = |name: &str| nodes.values().filter(|n| n.r#use == name).count();
     let replies = count(SINK_REPLY);
-    if count(SOURCE_HTTP) > 0 && replies != 1 {
-        errs.push(ValidationError::new(
-            "",
-            format!("`{SOURCE_HTTP}` needs exactly one `{SINK_REPLY}`, found {replies}"),
-        ));
+    for source in [SOURCE_HTTP, SOURCE_GRPC] {
+        if count(source) > 0 && replies != 1 {
+            errs.push(ValidationError::new(
+                "",
+                format!("`{source}` needs exactly one `{SINK_REPLY}`, found {replies}"),
+            ));
+        }
     }
     errs
 }
@@ -724,6 +728,31 @@ mod tests {
             "{errs:?}"
         );
         assert!(errs[6].1.contains("found 0"), "{errs:?}");
+    }
+
+    #[test]
+    fn a_grpc_source_has_the_rules_of_http() {
+        for source in [SOURCE_HTTP, SOURCE_GRPC] {
+            let mut g = graph();
+            g["nodes"]["http"]["use"] = json!(source);
+            assert_eq!(check(g.clone()), []);
+
+            let mut with = g.clone();
+            with["nodes"]["http"]["with"] = json!({"port": 80});
+            let errs = check(with);
+            assert_eq!(errs.len(), 1, "{errs:?}");
+            assert_eq!(errs[0].0, "nodes.http.with");
+            assert!(errs[0].1.contains(source), "{errs:?}");
+
+            g["nodes"]["out2"] = g["nodes"]["out"].clone();
+            let message = format!("`{source}` needs exactly one `std/sink.reply`, found 2");
+            assert_eq!(check(g), [(String::new(), message)]);
+        }
+
+        let mut g = graph();
+        g["nodes"]["http"]["use"] = json!("std/source.mqtt");
+        let errs = check(g);
+        assert!(errs[0].1.contains("`std/source.grpc`"), "{errs:?}");
     }
 
     #[test]

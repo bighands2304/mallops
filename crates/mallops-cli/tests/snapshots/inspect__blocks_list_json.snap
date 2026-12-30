@@ -2315,6 +2315,27 @@ expression: "String::from_utf8(out.stdout).unwrap()"
     }
   },
   {
+    "id": "std/source.grpc",
+    "version": "0.1.0",
+    "stage": "serve",
+    "inputs": [],
+    "outputs": [
+      {
+        "name": "rows",
+        "kind": "dataset",
+        "required": true
+      }
+    ],
+    "config_schema": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "additionalProperties": false,
+      "type": [
+        "object",
+        "null"
+      ]
+    }
+  },
+  {
     "id": "std/source.http",
     "version": "0.1.0",
     "stage": "serve",

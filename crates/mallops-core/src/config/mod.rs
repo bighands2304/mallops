@@ -22,6 +22,10 @@ pub(crate) fn default_port() -> u16 {
     8080
 }
 
+/// The error of a file with `serve` and one of the sections `build` and `inference`.
+pub(crate) const SERVE_WITH_SECTIONS: &str =
+    "cannot be used with `build` or `inference`: put the source and the sinks in `inference`";
+
 const DEFAULT_MQTT_QOS: u8 = 1;
 const DEFAULT_MQTT_KEEP_ALIVE_SECS: u16 = 30;
 const DEFAULT_MQTT_SESSION_EXPIRY_SECS: u32 = 86_400; // 1 day
@@ -567,11 +571,7 @@ impl PipelineConfig {
         let sections = cfg.has_sections();
         // Without validation, a forgotten `host` of `serve` would apply to the package.
         if sections && cfg.serve.is_some() {
-            return Err(Error::validation(
-                "serve",
-                "cannot be used with `build` or `inference`: put the source and the sinks in \
-                 `inference`",
-            ));
+            return Err(Error::validation("serve", SERVE_WITH_SECTIONS));
         }
         cfg.interpolate_env(&origin, env, sections)?;
         Ok(cfg)

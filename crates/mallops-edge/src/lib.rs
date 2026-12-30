@@ -148,7 +148,8 @@ pub struct Args {
     #[cfg_attr(feature = "serve-grpc", arg(long, value_parser = ["http", "grpc", "mqtt"]))]
     #[cfg_attr(not(feature = "serve-grpc"), arg(long, value_parser = ["http", "mqtt"]))]
     transport: Option<String>,
-    /// Allow model flavors that execute code from the package (e.g. `sklearn-pickle`).
+    /// Allow the package to run its own code: model flavors that execute it (e.g.
+    /// `sklearn-pickle`) and the script nodes of a graph.
     #[arg(long)]
     trust_unsafe_flavors: bool,
     /// Allow a graph package that uses variables, secrets, connections or TLS files of this
@@ -466,11 +467,14 @@ pub fn serve(
         let mut predictors = PredictorRegistry::new();
         register_std_predictors(&mut predictors)?;
         // Before any secret is read and any port is opened: what the package may do here.
+        let mut missing = None;
         let graph = match opts.check(&*store, &id, &predictors).await {
             Ok(source) => source,
-            // A package that is not there fails at the load below, after the errors of the
-            // options.
-            Err(_) if matches!(store.get(&id).await, Ok(None)) => None,
+            // A package that is not there fails after the errors of the options.
+            Err(e) if matches!(store.get(&id).await, Ok(None)) => {
+                missing = Some(e);
+                None
+            }
             Err(e) => return Err(e.into()),
         };
         let mode = mode_of(args, cfg, graph.as_deref(), &mut opts)?;
@@ -491,6 +495,10 @@ pub fn serve(
         let (host, port) = (opts.host.clone(), opts.port);
 
         let server = Server::new(opts)?;
+        // Before any port or connection is opened: the package was never checked.
+        if let Some(e) = missing {
+            return Err(e.into());
+        }
         let handle = server.handle();
         let metrics = match args.metrics_port {
             Some(p) => {

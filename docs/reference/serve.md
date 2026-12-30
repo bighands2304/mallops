@@ -27,7 +27,7 @@ Command-line flags override the `serve:` section of `mallops.yaml`, which overri
 | `--port` | `port` | `8080` | bind port (`0` = any free port); an error with `mqtt` |
 | | `mqtt` <!-- md:since 0.3.0 --> | none | MQTT 5 broker and topic settings (required with `transport: mqtt`, see [MQTT](#mqtt)) |
 | `--auth-token-secret NAME` | | none | require `Authorization: Bearer <token>`; the token is read from `MALLOPS_SECRET_NAME` (with `mqtt`, requires `--metrics-port` and protects `/metrics` and `/monitor`) |
-| `--trust-unsafe-flavors` | | off | allow models that run code when loaded (pickle) |
+| `--trust-unsafe-flavors` | | off | allow the package to run its own code: models that run code when loaded (pickle) and the script nodes of a graph |
 | `--trust-package-io` <!-- md:since 0.3.0 --> | | off | allow a [graph](#permissions) that uses variables, secrets, connections or TLS files of this machine, also without a signature |
 | `--require-signature FILE` <!-- md:since 0.3.0 --> | | off | load only packages signed by one of the public keys in `FILE` (see [Signing](package.md#signing)) |
 | `--max-body-bytes` | | 10 MiB | largest request |

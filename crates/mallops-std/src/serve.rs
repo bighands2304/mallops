@@ -220,8 +220,11 @@ impl ServeOptions {
         summary: &Value,
         predictors: &PredictorRegistry,
     ) -> Result<Summary, Error> {
-        let summary = Summary::deserialize(summary)
-            .map_err(|e| crate::package::bad(format!("`metadata.{SUMMARY}`: {e}")))?;
+        // The error quotes field names of the package: escaped, like those of `line`.
+        let summary = Summary::deserialize(summary).map_err(|e| {
+            let e = e.to_string();
+            crate::package::bad(format!("`metadata.{SUMMARY}`: {}", e.escape_debug()))
+        })?;
         #[cfg(feature = "signing")]
         let signed = self.require_signature.is_some();
         #[cfg(not(feature = "signing"))]
@@ -397,12 +400,11 @@ impl LoadedState {
             }
             let models = pkg.models();
             if shared.queue.is_some() && models != 1 {
-                let why = format!(
-                    "package {id} has {models} models: --max-batch-size above 1 needs exactly one"
-                );
+                let why =
+                    format!("has {models} models: --max-batch-size above 1 needs exactly one");
                 return Err(match old {
-                    Some(_) => restart(&why),
-                    None => Error::Config(why),
+                    Some(_) => restart(&format!("it {why}")),
+                    None => Error::Config(format!("package {id} {why}")),
                 });
             }
             let io_schema = pkg.io_schema().clone();
@@ -3708,6 +3710,14 @@ mod tests {
                 assert!(e.contains("invalid package: `metadata.inference`"), "{e}");
                 assert_eq!(fetches, 0, "{text}");
             }
+
+            // A field name of the package adds no line and no control code.
+            let mut m = nothing();
+            m["\u{1b}[2J\nerror: fake"] = json!(1);
+            let id = claims(&store, manifest(m)).await;
+            let (e, _) = Spy::new(&store, None).refusal(&id, &opts).await;
+            assert!(e.contains("unknown field"), "{e}");
+            assert!(!e.contains(['\u{1b}', '\n']), "{e:?}");
 
             // A package that lies has a valid id.
             let real = with_scripts(&store).await;

@@ -321,9 +321,12 @@ struct Server {
 }
 
 fn spawn(d: &Device, args: &[&str]) -> Server {
+    spawn_cmd(d.command(args))
+}
+
+fn spawn_cmd(mut cmd: Command) -> Server {
     let mut child = Kill(
-        d.command(args)
-            .stdout(Stdio::piped())
+        cmd.stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .unwrap(),
@@ -561,6 +564,16 @@ fn a_graph_that_uses_this_machine_is_refused_before_secrets_and_ports() {
 }
 
 #[test]
+fn a_package_not_in_the_store_fails_before_the_port_is_opened() {
+    let d = Device::new();
+    let taken = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = taken.local_addr().unwrap().port().to_string();
+    let id = "a".repeat(64);
+    let err = failure(&d, &[&id, "--port", &port]);
+    assert!(err.contains("not found") && !err.contains("bind"), "{err}");
+}
+
+#[test]
 fn a_file_with_sections_needs_only_the_store_path() {
     let d = Device::new();
     let id = d.graph_package();
@@ -570,17 +583,9 @@ fn a_file_with_sections_needs_only_the_store_path() {
                 blocks: { raw: { use: std/ingest.csv, with: { path: \"${env:EDGE_UNSET}\" } } }\n";
     write(&format!("{rest}build: {{ raw: {{}} }}\ninference: {{}}\n"));
     let start = |args: &[&str]| {
-        let mut child = Kill(
-            d.command(args)
-                .env("EDGE_STORE", "store")
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap(),
-        );
-        let out = lines(child.0.stdout.take().unwrap());
-        let err = lines(child.0.stderr.take().unwrap());
-        Server { child, out, err }
+        let mut cmd = d.command(args);
+        cmd.env("EDGE_STORE", "store");
+        spawn_cmd(cmd)
     };
     let server = start(&[&id.to_string(), "--port", "0"]);
     wait_line(&server.out, &server.err, "serving ");

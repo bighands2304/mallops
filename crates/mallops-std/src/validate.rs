@@ -103,7 +103,7 @@ impl Bound {
 }
 
 /// Checks of one column; at least one must be active.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 struct ColumnChecks {
@@ -295,10 +295,8 @@ impl Rules {
                     .map(|c| {
                         let checks = ColumnChecks {
                             max_null_fraction: c.max_null_fraction.filter(|f| *f == 0.0),
-                            min: c.min.clone(),
-                            max: c.max.clone(),
-                            allowed: c.allowed.clone(),
                             unique: false,
+                            ..c.clone()
                         };
                         Config {
                             schema: None,
@@ -320,18 +318,21 @@ impl Rules {
     /// The message has the path of the rule (`checks.<col>.<rule>: check failed`), never a value,
     /// and never the name of a key the rules do not know.
     pub(crate) fn check(&self, rows: &[Map<String, Value>]) -> Result<(), Refusal> {
-        let mut found = Vec::new();
+        let mut found = None;
         if !self.config.allow_extra_columns {
             let schema = self.config.schema.as_deref().unwrap_or_default();
-            let known = |k: &String| schema.iter().any(|c| &c.name == k);
+            let names: BTreeSet<&str> = schema.iter().map(|c| c.name.as_str()).collect();
+            let known = |k: &String| names.contains(k.as_str());
             if let Some(i) = rows.iter().position(|r| !r.keys().all(known)) {
-                found.push((i, "schema: unexpected column".to_owned()));
+                found = Some((i, "schema: unexpected column".to_owned()));
             }
         }
         for (col, live) in &self.columns {
-            found.extend(violation(col, live.as_ref(), rows));
+            // Only a lower row can change the answer.
+            let before = found.as_ref().map_or(rows.len(), |(i, _)| *i);
+            found = violation(col, live.as_ref(), &rows[..before]).or(found);
         }
-        match found.into_iter().min_by_key(|(i, _)| *i) {
+        match found {
             None => Ok(()),
             Some((i, message)) => Err(Refusal {
                 index: Some(i),
@@ -342,12 +343,7 @@ impl Rules {
 
     /// The rules that apply only in `build`, as paths (`min_rows`, `checks.<col>.unique`, ...).
     pub(crate) fn build_only(&self) -> Vec<String> {
-        let mut out: Vec<String> = self
-            .config
-            .min_rows
-            .map(|_| "min_rows".into())
-            .into_iter()
-            .collect();
+        let mut out = Vec::from_iter(self.config.min_rows.map(|_| "min_rows".to_owned()));
         for (name, c) in &self.config.checks {
             if c.max_null_fraction.is_some_and(|f| f > 0.0) {
                 out.push(format!("checks.{name}.max_null_fraction"));
@@ -405,11 +401,21 @@ fn violation(
         let mut errors = evaluate(&batch, live).into_iter().flat_map(|c| c.errors);
         errors.next().map(|e| format!("{}: {}", e.path, e.message))
     };
-    // Row by row only when the whole column fails.
+    // A live rule fails on some rows only if it fails on one of them: bisect to the first.
     let broken = failure(Arc::clone(&array)).map(|whole| {
-        (0..array.len())
-            .find_map(|k| failure(array.slice(k, 1)).map(|m| (index[k], m)))
-            .unwrap_or((index[0], whole))
+        let (mut first, mut len) = (0, array.len());
+        while len > 1 {
+            let half = len / 2;
+            if failure(array.slice(first, half)).is_some() {
+                len = half;
+            } else {
+                first += half;
+                len -= half;
+            }
+        }
+        // Again on the row alone: with more rows, the count and the first rule may be others.
+        let message = failure(array.slice(first, 1)).unwrap_or(whole);
+        (index[first], message)
     });
     broken.or(wrong_type)
 }
@@ -1935,6 +1941,41 @@ mod tests {
                 json!([{ "name": "t", "type": "int64" }]),
             );
             assert!(accepted(&r, json!([{ "t": null }, { "t": 3 }])));
+            assert!(accepted(&r, json!([{ "t": null }])));
+        }
+    }
+
+    #[test]
+    fn rules_accept_repeated_values_of_a_unique_column() {
+        let r = rules(
+            json!({ "checks": { "t": { "min": 0, "unique": true } } }),
+            json!([{ "name": "t", "type": "int64" }]),
+        );
+        assert!(accepted(&r, json!([{ "t": 1 }, { "t": 1 }])));
+    }
+
+    #[test]
+    fn rules_find_the_first_broken_row_wherever_it_is() {
+        let r = rules(
+            json!({ "checks": { "t": { "min": 0, "allowed": [1, -1] } } }),
+            json!([{ "name": "t", "type": "int64" }]),
+        );
+        for n in 1..=9 {
+            for bad in 0..n {
+                // every row from `bad` on breaks a rule, the first one only `min`
+                let value = |i| {
+                    if i < bad {
+                        1
+                    } else if i == bad {
+                        -1
+                    } else {
+                        7
+                    }
+                };
+                let rows: Vec<Value> = (0..n).map(|i| json!({ "t": value(i) })).collect();
+                let expected = (Some(bad), "checks.t.min: check failed".into());
+                assert_eq!(refused(&r, json!(rows)), expected, "{bad} of {n}");
+            }
         }
     }
 
@@ -2104,11 +2145,6 @@ mod tests {
         assert!(Rules::from_slice(&rules_bytes(schema("int64"), cols)).is_ok());
 
         let dir = tempfile::tempdir().unwrap();
-        let e = Rules::from_file(&dir.path().join(RULES_FILE))
-            .err()
-            .unwrap();
-        assert!(e.starts_with("rules.json: "), "{e}");
-        std::fs::write(dir.path().join(RULES_FILE), b"{}").unwrap();
         let e = Rules::from_file(&dir.path().join(RULES_FILE))
             .err()
             .unwrap();

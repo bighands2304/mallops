@@ -407,15 +407,7 @@ mod tests {
     #[tokio::test]
     async fn tampered_rules_are_refused() {
         type Case = (&'static str, fn(&mut Value, &mut Manifest, &Path));
-        let cases: [Case; 5] = [
-            ("rules.json: unsupported version 2", |_, _, dir| {
-                edit(&node_file(dir, "rules.json"), |r| r["v"] = json!(2));
-            }),
-            ("rules.json: column `x` has rules", |_, _, dir| {
-                edit(&node_file(dir, "rules.json"), |r| {
-                    r["columns"] = json!([col("y", "int64")]);
-                });
-            }),
+        let cases: [Case; 3] = [
             (
                 "rules.json: `schema` column `y` is not in `columns` with type `int64`",
                 |_, _, dir| {

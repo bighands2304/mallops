@@ -114,6 +114,7 @@ Keep the [form of 0.2](#stdpackage) for a model you need to deploy, sign or use 
 | `std/sink.reply` | no | exactly one with `std/source.http` or `std/source.grpc`; no `with:` |
 | a block with a `model` output | yes | the model needs a flavor |
 | `std/preprocess.tabular` | yes | the preprocessing learned in `build` |
+| `std/validate.tabular` | yes | the [validation rules](validate.md#on-live-requests) |
 
 Every input port of a shared block is named `data` in `inference`, whatever it is called in `build`.
 `std/source.http`, `std/source.grpc` and `std/sink.reply` appear in `mallops blocks list`; they run only in a served package.

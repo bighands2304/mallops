@@ -2262,6 +2262,7 @@ A block in <code>build</code> and in <code>inference</code> must have exactly on
 <span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">features.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">  </span><span class="nt">reply</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">model.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
+<p>The source is <code>std/source.http</code> or <code>std/source.grpc</code>; it decides how <code>mallops serve</code> is called.</p>
 <p><code>mallops run</code> creates the <a href="../../reference/package/#package-of-the-inference-section">package</a> as the output
 <code>inference.package</code>, and <a href="../../reference/serve/#inference-graph"><code>mallops serve</code></a> runs it.</p>
 <div class="admonition warning">
@@ -2397,7 +2398,9 @@ shown by <code>mallops runs</code>, and sent to MLflow. <code>${secret:…}</cod
 </div>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span> With the sections, only blocks listed in <code>build</code> need their variables when the file is loaded.
 In the <code>with:</code> of any other block <code>${env:NAME}</code> stays as written, and an unset one is a <a href="#warnings">warning</a>.
-A block that is only in <code>inference</code> cannot use <code>${env:MALLOPS_SECRET_…}</code>: name the secret in the block's secret setting.</p>
+A block that is only in <code>inference</code> cannot use <code>${env:MALLOPS_SECRET_…}</code>: name the secret in the block's secret setting.
+<a href="../../reference/serve/#options"><code>mallops serve</code></a> resolves only <code>store.path</code> in a file with the sections, and does not
+validate it: use <code>mallops validate</code>.</p>
 <p>Other <code>${...}</code> text (like <code>${HOME}</code>) is left as is. <code>use</code>, <code>in</code>, <code>register</code> and <code>triggers</code> are never interpolated; in <code>serve:</code>, only string fields of <code>serve.mqtt</code> interpolate <code>${env:…}</code>.</p>
 <h2 id="serve"><code>serve</code><a class="headerlink" href="#serve" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code><span class="nt">serve</span><span class="p">:</span>

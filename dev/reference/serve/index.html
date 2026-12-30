@@ -783,6 +783,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Inference graph">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#permissions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Permissions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#reload-a-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reload a graph
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -1962,6 +1990,34 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="Inference graph">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#permissions" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Permissions
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#reload-a-graph" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reload a graph
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
         <li class="md-nav__item">
@@ -2234,7 +2290,7 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 <td><code>--transport http\|grpc\|mqtt</code> <span class="md-badge md-badge--new">New in v0.2.0</span></td>
 <td><code>transport</code></td>
 <td><code>http</code></td>
-<td>protocol (one per process; <code>mqtt</code> <span class="md-badge md-badge--new">New in v0.3.0</span>)</td>
+<td>protocol (one per process; <code>mqtt</code> <span class="md-badge md-badge--new">New in v0.3.0</span>); an error with a <a href="#inference-graph">graph</a>, which has its own source</td>
 </tr>
 <tr>
 <td><code>--host</code></td>
@@ -2264,7 +2320,13 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 <td><code>--trust-unsafe-flavors</code></td>
 <td></td>
 <td>off</td>
-<td>allow models that run code when loaded (pickle)</td>
+<td>allow the package to run its own code: models that run code when loaded (pickle) and the script nodes of a graph</td>
+</tr>
+<tr>
+<td><code>--trust-package-io</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td></td>
+<td>off</td>
+<td>allow a <a href="#permissions">graph</a> that uses variables, secrets, connections or TLS files of this machine, also without a signature</td>
 </tr>
 <tr>
 <td><code>--require-signature FILE</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
@@ -2306,7 +2368,7 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 <td><code>--metrics-port PORT</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td></td>
 <td>none</td>
-<td>with <code>--transport grpc</code> or <code>mqtt</code>: serve <code>GET /metrics</code> and <code>GET /monitor</code> over HTTP on this port (<code>0</code> = any free port); an error with <code>http</code></td>
+<td>with <code>--transport grpc</code> or <code>mqtt</code>, or a <a href="#inference-graph">graph</a> with <code>std/source.grpc</code>: serve <code>GET /metrics</code> and <code>GET /monitor</code> over HTTP on this port (<code>0</code> = any free port); an error with <code>http</code></td>
 </tr>
 <tr>
 <td><code>--on-drift URL</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
@@ -2324,6 +2386,10 @@ mallops<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;<s
 </table>
 <p><code>-f</code> / <code>--file</code> (default <code>mallops.yaml</code>) selects the pipeline file, which is always needed to find the store.
 The store must be persistent: <code>memory</code> is refused. Logs go to stderr at <code>INFO</code> (<code>-v</code> for <code>DEBUG</code>).</p>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span> With <code>build</code> or <code>inference</code> in the file, <code>serve</code> resolves only the <code>${env:…}</code> of <code>store.path</code>
+and does not validate the file (use <a href="../cli/#mallops-validate"><code>mallops validate</code></a>), so the pipeline file also works on
+a machine without the variables and data of the training. <code>serve:</code> in such a file is an error. A file without the
+sections is read as before: every variable must be set, and <code>mallops serve</code> validates it.</p>
 <p><strong>Package sources:</strong></p>
 <ul>
 <li><strong>No argument</strong>: the package of the last <a href="../cli/#mallops-run">successful run</a> of this pipeline (<code>serve.package</code>, or
@@ -2342,7 +2408,19 @@ mallops<span class="w"> </span>serve
 curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:8080/predict<span class="w"> </span>-H<span class="w"> </span><span class="s1">'Content-Type: application/json'</span><span class="w"> </span>-d<span class="w"> </span><span class="s1">'[{"x1": 1.5, "x2": -0.5}, {"x1": 1.0}]'</span>
 <span class="c1"># {"error":"row 1 refused by `features`: missing column 'x2'","node":"features","index":1}</span>
 </code></pre></div>
-<p><code>/predict</code>, <code>/health</code>, <code>/ready</code>, <code>/metrics</code>, authentication and hot swap work as below. What differs:</p>
+<p>The source of the package decides the protocol: <code>std/source.http</code> or <code>std/source.grpc</code>. For gRPC, change the source
+and run the pipeline again:</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">api</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/source.grpc</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">reply</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/sink.reply</span><span class="w"> </span><span class="p p-Indicator">}</span>
+</code></pre></div>
+<div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>run
+mallops<span class="w"> </span>serve<span class="w"> </span>--metrics-port<span class="w"> </span><span class="m">9090</span>
+<span class="c1"># serving &lt;artifact-id&gt; on grpc://127.0.0.1:8080</span>
+<span class="c1"># metrics on http://127.0.0.1:9090/metrics</span>
+</code></pre></div>
+<p>Call it as described in <a href="#grpc">gRPC</a>. Predictions, health, authentication, metrics and <a href="#reload-a-graph">hot swap</a> work
+as for other packages. What differs:</p>
 <table>
 <thead>
 <tr>
@@ -2352,12 +2430,12 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:8080/pred
 </thead>
 <tbody>
 <tr>
-<td>protocol</td>
-<td>the source of the package decides: <code>std/source.http</code>, so HTTP</td>
+<td><code>--transport</code></td>
+<td>an error: <code>the package has its own source (`std/source.grpc`): remove --transport</code></td>
 </tr>
 <tr>
-<td><code>--transport</code></td>
-<td>an error: remove it</td>
+<td><code>--metrics-port</code></td>
+<td>only with <code>std/source.grpc</code>; over HTTP, <code>/metrics</code> is on the main port</td>
 </tr>
 <tr>
 <td><code>serve:</code> in <code>mallops.yaml</code></td>
@@ -2386,6 +2464,78 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://127.0.0.1:8080/pred
 </tbody>
 </table>
 <p>The graph can hold preprocessing and models. Rules, monitors and scripts cannot run yet.</p>
+<h3 id="permissions">Permissions<a class="headerlink" href="#permissions" title="Permanent link">&para;</a></h3>
+<p>A package can ask for things of the machine that serves it. By default it gets nothing:</p>
+<table>
+<thead>
+<tr>
+<th>The package has</th>
+<th>It starts only with</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>its own code: script nodes, or a model that runs code when loaded</td>
+<td><code>--trust-unsafe-flavors</code>; a signature is not enough</td>
+</tr>
+<tr>
+<td>variables, secrets, connections or TLS files of this machine</td>
+<td><code>--trust-package-io</code>, or <code>--require-signature FILE</code> and a valid signature</td>
+</tr>
+<tr>
+<td>both</td>
+<td>both of the above</td>
+</tr>
+<tr>
+<td>neither</td>
+<td>no option</td>
+</tr>
+</tbody>
+</table>
+<p>The error lists everything that is missing, by name:</p>
+<div class="highlight"><pre><span></span><code>error: config error: package &lt;artifact-id&gt; uses the environment of this machine, which is not allowed by default:
+  env: BROKER_URL
+  secrets: MQTT_PASSWORD
+  connections: ${env:BROKER_URL} (mqtt), ${env:BROKER_URL} (out)
+Sign it and use --require-signature, or pass --trust-package-io.
+</code></pre></div>
+<p>For code, it says <code>runs its own code</code> and <code>Pass --trust-unsafe-flavors: a signature is not enough.</code></p>
+<p>The check happens before the package is downloaded, before any secret is read and before any port is opened, and again
+at every reload. Read the names before you allow them: they come from whoever built the package.</p>
+<p>Graph packages <a href="../package/#signing">cannot be signed</a> yet, so today only <code>--trust-package-io</code> allows the second row.
+The script node <code>std/external.rows</code>, which asks for variables and secrets, does not run yet: with the options above its
+package passes the check and then fails with <code>this build cannot run `std/external.rows` (node `&lt;name&gt;`)</code>.</p>
+<h3 id="reload-a-graph">Reload a graph<a class="headerlink" href="#reload-a-graph" title="Permanent link">&para;</a></h3>
+<p><code>SIGHUP</code> changes only what happens between the source and the reply. It is refused, and the old package stays in
+service, when the new package needs a restart:</p>
+<table>
+<thead>
+<tr>
+<th>Refused if the new package</th>
+<th>Log says</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>is a graph and the old one is not, or the reverse</td>
+<td><code>only one of the two is made from the section `inference`</code></td>
+</tr>
+<tr>
+<td>has another source or sink: name, <code>use</code> or <code>with</code></td>
+<td><code>its source or its sinks are different</code></td>
+</tr>
+<tr>
+<td>uses variables, secrets, connections or TLS files that the old one does not</td>
+<td><code>it also uses</code> and the names</td>
+</tr>
+<tr>
+<td>does not have exactly one model, with <code>--max-batch-size</code> above 1</td>
+<td><code>--max-batch-size above 1 needs exactly one</code></td>
+</tr>
+</tbody>
+</table>
+<p>The warning starts with <code>package &lt;artifact-id&gt; cannot replace the one in service, restart the server to serve it</code>.
+The <a href="#permissions">permissions</a> are checked too.</p>
 <h2 id="http-api">HTTP API<a class="headerlink" href="#http-api" title="Permanent link">&para;</a></h2>
 <table>
 <thead>
@@ -2483,7 +2633,8 @@ or after <code>--max-batch-delay-ms</code>. It raises throughput for models that
 its own answer and its own errors; a request larger than N rows runs alone.</p>
 <h2 id="grpc">gRPC<a class="headerlink" href="#grpc" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.2.0</span></p>
-<p><code>--transport grpc</code> serves the same predictions over gRPC, with the same options, authentication and hot swap.</p>
+<p><code>--transport grpc</code> serves the same predictions over gRPC, with the same options, authentication and hot swap. A
+<a href="#inference-graph">graph</a> does it with the source <code>std/source.grpc</code> <span class="md-badge md-badge--new">New in v0.3.0</span> instead of the flag.</p>
 <ul>
 <li><strong>Service</strong>: <code>mallops.v1.Predictor/Predict</code>, defined in
   <a href="https://github.com/bighands2304/mallops/blob/dev/proto/mallops/v1/predictor.proto"><code>proto/mallops/v1/predictor.proto</code></a>.
@@ -2759,6 +2910,7 @@ before the first one. It answers <code>404</code> if the package has no profile 
 <li>If the new package fails to load or is refused (e.g. a pickle without <code>--trust-unsafe-flavors</code>), the server
   keeps serving the old one and logs a warning.</li>
 <li>Started with an explicit <code>PACKAGE_ID</code>, the server ignores <code>SIGHUP</code>.</li>
+<li><span class="md-badge md-badge--new">New in v0.3.0</span> Some changes of an <a href="#reload-a-graph">inference graph</a> need a restart.</li>
 <li><code>SIGHUP</code> reloads, so closing the terminal does not stop the server: stop it with <code>Ctrl-C</code> or <code>SIGTERM</code>.</li>
 <li>On Windows there is no <code>SIGHUP</code>: restart the process.</li>
 </ul>
@@ -2777,6 +2929,7 @@ before the first one. It answers <code>404</code> if the package has no profile 
 <li><strong>TLS</strong>: HTTP and gRPC have none; in production put them behind a reverse proxy (nginx, Caddy, Envoy) for TLS,
   connection limits and slow-client protection. MQTT supports TLS and mTLS via <code>mqtts://</code> and <code>connection.tls</code>
   (plaintext <code>mqtt://</code> to a non-loopback host logs a warning).</li>
+<li><strong>Graph packages</strong> <span class="md-badge md-badge--new">New in v0.3.0</span>: what one asks of the machine needs your <a href="#permissions">permission</a>.</li>
 <li><strong>Pickle models</strong> run code when loaded: they are refused unless you pass <code>--trust-unsafe-flavors</code>, also on reload.
   See <a href="../../security/#models-that-execute-code">Security</a>.</li>
 <li><strong>Logs</strong> contain one line per request with route/method, status, latency and sizes: never topics, bodies or input values.</li>

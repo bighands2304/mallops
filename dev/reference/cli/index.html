@@ -2110,6 +2110,8 @@ mallops<span class="w"> </span>validate<span class="w"> </span>--json
 </table>
 <p>Checks YAML syntax, block wiring (<code>in:</code>, or <code>build</code> and <code>inference</code>), every <code>with:</code>, <code>serve:</code>, <code>register:</code>, and the store and lineage settings.
 After the YAML is parsed, <strong>all</strong> errors are reported at once. See <a href="../../guides/pipeline-yaml/#common-errors">common errors</a>.</p>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span> <a href="../serve/#options"><code>mallops serve</code></a> does not validate a file with <code>build</code> or <code>inference</code>: run
+<code>validate</code> for that.</p>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span> <a href="../../guides/pipeline-yaml/#warnings">Warnings</a> are lines <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr and keep
 exit code <code>0</code>. With <code>--json</code> they are in <code>warnings</code>, which is always present.</p>
 <h2 id="mallops-run"><code>mallops run</code><a class="headerlink" href="#mallops-run" title="Permanent link">&para;</a></h2>
@@ -2446,6 +2448,7 @@ std/predict.batch            0.1.0    deploy      package:package,data:dataset  
 std/predict.forecast         0.1.0    deploy      package:package,history:dataset                     forecast:dataset
 std/preprocess.tabular       0.2.0    preprocess  data:dataset                                        train:features,test:features,transform:transform
 std/sink.reply               0.1.0    serve       data:dataset                                        -
+std/source.grpc              0.1.0    serve       -                                                   rows:dataset
 std/source.http              0.1.0    serve       -                                                   rows:dataset
 std/train.smartcore          0.2.0    train       train:features                                      model:model
 std/validate.tabular         0.2.0    preprocess  data:dataset                                        data:dataset,report:metrics

@@ -1915,7 +1915,8 @@
 
 <h1 id="mallops-edge"><code>mallops-edge</code><a class="headerlink" href="#mallops-edge" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
-<p>A small program for devices: it serves a package that was built elsewhere with <code>mallops run</code>, over HTTP or MQTT.
+<p>A small program for devices: it serves a package that was built elsewhere with <code>mallops run</code>, over HTTP or MQTT
+(gRPC with the <a href="#build"><code>serve-grpc</code> feature</a>).
 It contains no training code and cannot run pipelines.</p>
 <div class="highlight"><pre><span></span><code>mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve
 </code></pre></div>
@@ -1923,6 +1924,7 @@ It contains no training code and cannot run pipelines.</p>
 <p>From a clone of the repository:</p>
 <div class="highlight"><pre><span></span><code>cargo<span class="w"> </span>build<span class="w"> </span>--release<span class="w"> </span>-p<span class="w"> </span>mallops-edge<span class="w">      </span><span class="c1"># target/release/mallops-edge</span>
 </code></pre></div>
+<p>gRPC is not in the standard build. To add it: <code>cargo build --release -p mallops-edge --features serve-grpc</code>.</p>
 <p>To cross-compile, for example for a 64-bit ARM Linux device from a Linux machine, install the Rust target and a
 cross C compiler, then name the linker:</p>
 <div class="highlight"><pre><span></span><code>rustup<span class="w"> </span>target<span class="w"> </span>add<span class="w"> </span>aarch64-unknown-linux-gnu
@@ -1949,7 +1951,8 @@ library (glibc): build against a version that is not newer than the one on the d
 </code></pre></div>
 <p>If <code>name</code> differs, <code>runs/latest.json</code> is ignored and the server does not start. You can use the pipeline's own
 <code>mallops.yaml</code> instead, but then every <code>${env:…}</code> it mentions must be set on the device, even those only training
-needs.</p>
+needs. <span class="md-badge md-badge--new">New in v0.3.0</span> A file with <a href="../../guides/pipeline-yaml/#build-and-inference"><code>build</code> or <code>inference</code></a> needs only the variables of <code>store.path</code>:
+copy it as it is.</p>
 <p>To pick the package yourself, pass its id or a <a href="../models/">registry model</a>. The <code>name</code> and <code>runs/latest.json</code> do not
 matter then:</p>
 <div class="highlight"><pre><span></span><code>mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>&lt;PACKAGE_ID&gt;
@@ -1968,7 +1971,10 @@ mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span cla
 </code></pre></div>
 <div class="highlight"><pre><span></span><code>mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span class="w"> </span>serve<span class="w"> </span>--host<span class="w"> </span><span class="m">0</span>.0.0.0
 </code></pre></div>
-<p>It is served over HTTP only, and it cannot be <a href="../package/#signing">signed</a> yet.</p>
+<p>The source of the package decides the protocol. A package with <code>std/source.grpc</code> stops the standard build with
+<code>this build cannot run `std/source.grpc`</code>: <a href="#build">build with <code>serve-grpc</code></a>. A package that uses variables, secrets,
+connections or TLS files of the device needs <code>--trust-package-io</code>: see <a href="../serve/#permissions">Permissions</a>. Graph
+packages cannot be <a href="../package/#signing">signed</a> yet.</p>
 <h2 id="signed-packages">Signed packages<a class="headerlink" href="#signed-packages" title="Permanent link">&para;</a></h2>
 <p>To run only packages you <a href="../package/#signing">signed</a> on the build machine, copy the public key file to the device and
 pass it to <code>serve</code>:</p>
@@ -2049,8 +2055,8 @@ curl<span class="w"> </span>-s<span class="w"> </span>http://&lt;device&gt;:8080
 <td>only an existing <code>local</code> store</td>
 </tr>
 <tr>
-<td>gRPC</td>
-<td><code>--transport grpc</code> and <code>transport: grpc</code> are refused</td>
+<td>gRPC, in the standard build</td>
+<td><code>--transport grpc</code>, <code>transport: grpc</code> and <code>std/source.grpc</code> are refused; <a href="#build">build with <code>serve-grpc</code></a></td>
 </tr>
 <tr>
 <td><code>--on-drift</code>, <code>--on-drift-token-secret</code></td>

@@ -2042,7 +2042,7 @@ works even after the original artifacts are deleted:</p>
 <tbody>
 <tr>
 <td><a href="../serve/#inference-graph"><code>mallops serve</code></a>, <a href="../edge/"><code>mallops-edge serve</code></a></td>
-<td>serve it over HTTP</td>
+<td>serve it over HTTP or gRPC, as its source says (<code>mallops-edge</code>: gRPC only with <code>serve-grpc</code>)</td>
 </tr>
 <tr>
 <td><a href="../deploy/"><code>std/deploy.*</code></a></td>
@@ -2070,14 +2070,14 @@ works even after the original artifacts are deleted:</p>
 </thead>
 <tbody>
 <tr>
-<td><code>std/source.http</code></td>
+<td><code>std/source.http</code>, <code>std/source.grpc</code></td>
 <td style="text-align: center;">no</td>
 <td>exactly one source; no <code>with:</code></td>
 </tr>
 <tr>
 <td><code>std/sink.reply</code></td>
 <td style="text-align: center;">no</td>
-<td>exactly one with <code>std/source.http</code>; no <code>with:</code></td>
+<td>exactly one with <code>std/source.http</code> or <code>std/source.grpc</code>; no <code>with:</code></td>
 </tr>
 <tr>
 <td>a block with a <code>model</code> output</td>
@@ -2092,7 +2092,7 @@ works even after the original artifacts are deleted:</p>
 </tbody>
 </table>
 <p>Every input port of a shared block is named <code>data</code> in <code>inference</code>, whatever it is called in <code>build</code>.
-<code>std/source.http</code> and <code>std/sink.reply</code> appear in <code>mallops blocks list</code>; they run only in a served package.</p>
+<code>std/source.http</code>, <code>std/source.grpc</code> and <code>std/sink.reply</code> appear in <code>mallops blocks list</code>; they run only in a served package.</p>
 <h3 id="contents_1">Contents<a class="headerlink" href="#contents_1" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>package.json
 nodes/000/     the preprocessing
@@ -2101,7 +2101,8 @@ metrics/000/   the metrics of the quality gate
 </code></pre></div>
 <p><code>package.json</code> records the graph, the metrics, and the columns of the request and of the answer (<code>io_schema</code>).
 The manifest also has a summary in <code>metadata.inference</code>: the source, sinks and model flavors, and the code, environment
-variables, secrets and connections that the graph uses (empty here).</p>
+variables, secrets, connections and TLS files that the graph uses (empty here). <code>serve</code> asks your
+<a href="../serve/#permissions">permission</a> for them.</p>
 <p><code>io_schema.input</code> is empty (<code>[]</code>) when the columns of the request are not fully known: a model does not list its columns,
 a type is missing, or two blocks disagree on a type. <code>io_schema.output</code> is empty when the answer's columns are not known.</p>
 <p>The same inputs give the same package id.</p>

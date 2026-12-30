@@ -469,7 +469,13 @@ impl PipelineConfig {
         origin: &str,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, Error> {
-        let mut cfg: Self = yaml_serde::from_str(src).map_err(|e| {
+        let mut cfg = Self::parse(src, origin)?;
+        cfg.interpolate_env(origin, env, false)?;
+        Ok(cfg)
+    }
+
+    fn parse(src: &str, origin: &str) -> Result<Self, Error> {
+        let cfg: Self = yaml_serde::from_str(src).map_err(|e| {
             Error::Config(match e.location() {
                 Some(l) => format!("{origin}:{}:{}: {e}", l.line(), l.column()),
                 None => format!("{origin}: {e}"),
@@ -477,15 +483,16 @@ impl PipelineConfig {
         })?;
         cfg.check_version()
             .map_err(|m| Error::Config(format!("{origin}: {m}")))?;
-        cfg.interpolate_env(origin, env)?;
         Ok(cfg)
     }
 
-    /// Interpolates only `blocks.*.with`, lineage sink `with`, `store.path` and `serve.mqtt`.
+    /// Interpolates only `blocks.*.with`, lineage sink `with`, `store.path` and `serve.mqtt`;
+    /// only `store.path` with `store_only`.
     fn interpolate_env(
         &mut self,
         origin: &str,
         env: &dyn Fn(&str) -> Option<String>,
+        store_only: bool,
     ) -> Result<(), Error> {
         let ctx = |what: String, e: Error| match e {
             Error::Config(m) => Error::Config(format!("{origin}: {what}: {m}")),
@@ -493,6 +500,9 @@ impl PipelineConfig {
         };
         interp::interpolate_str(&mut self.store.path, env)
             .map_err(|e| ctx("store.path".into(), e))?;
+        if store_only {
+            return Ok(());
+        }
         if let LineageConfig::Sinks(sinks) = &mut self.lineage {
             for sink in sinks {
                 interp::interpolate(&mut sink.with, env)
@@ -536,12 +546,44 @@ impl PipelineConfig {
         path: impl AsRef<std::path::Path>,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self, Error> {
-        let path = path.as_ref();
-        let origin = path.display().to_string();
-        let src =
-            std::fs::read_to_string(path).map_err(|e| Error::Config(format!("{origin}: {e}")))?;
+        let (src, origin) = read(path.as_ref())?;
         Self::from_yaml_str(&src, &origin, env)
     }
+
+    /// Reads a `mallops.yaml` file to serve a package. With the sections, only `store.path` is
+    /// resolved (ADR-0024 D16): everything else stays as written, and the file is not to be
+    /// validated. A file of the form of 0.2 is read as by [`Self::from_yaml_file`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_yaml_file`]; also [`Error::Validation`] if `serve` is used with the
+    /// sections.
+    pub fn from_yaml_file_for_serving(
+        path: impl AsRef<std::path::Path>,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Self, Error> {
+        let (src, origin) = read(path.as_ref())?;
+        let mut cfg = Self::parse(&src, &origin)?;
+        let sections = cfg.has_sections();
+        // Without validation, a forgotten `host` of `serve` would apply to the package.
+        if sections && cfg.serve.is_some() {
+            return Err(Error::validation(
+                "serve",
+                "cannot be used with `build` or `inference`: put the source and the sinks in \
+                 `inference`",
+            ));
+        }
+        cfg.interpolate_env(&origin, env, sections)?;
+        Ok(cfg)
+    }
+}
+
+/// The text of the file and its name in error messages.
+#[cfg(feature = "yaml")]
+fn read(path: &std::path::Path) -> Result<(String, String), Error> {
+    let origin = path.display().to_string();
+    let src = std::fs::read_to_string(path).map_err(|e| Error::Config(format!("{origin}: {e}")))?;
+    Ok((src, origin))
 }
 
 #[cfg(feature = "yaml")]
@@ -605,6 +647,40 @@ serve:
   host: 127.0.0.1
   port: 8080
 "#;
+
+    #[test]
+    fn a_file_to_serve_resolves_only_the_store_path_with_the_sections() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("mallops.yaml");
+        let env = |n: &str| (n == "DIR").then(|| "d".to_owned());
+        let serving = |tail: &str| {
+            let head = "version: 1\nname: p\nstore: { path: \"${env:DIR}\" }\n";
+            std::fs::write(&file, format!("{head}{tail}")).unwrap();
+            PipelineConfig::from_yaml_file_for_serving(&file, &env)
+        };
+        let rest = "lineage: [ { sink: x, with: { url: \"${env:NO}\" } } ]\n\
+                    blocks: { a: { use: std/a, with: { v: \"${env:NO}\" } } }\n";
+        let cfg = serving(&format!("{rest}build: {{ a: {{}} }}\n")).unwrap();
+        assert_eq!(cfg.store.path, "d");
+        assert_eq!(cfg.blocks["a"].with["v"], "${env:NO}");
+        let e = serving(rest).unwrap_err().to_string();
+        assert!(e.contains("missing environment variable `NO`"), "{e}");
+        let cfg = serving("blocks: { a: { use: std/a, with: { v: \"${env:DIR}\" } } }\n").unwrap();
+        assert_eq!(cfg.blocks["a"].with["v"], "d");
+
+        // The same error as `validate`.
+        let both = "blocks: {}\ninference: {}\nserve: { package: a.b }\n";
+        let Err(Error::Validation(got)) = serving(both) else {
+            panic!("`serve` with the sections was accepted");
+        };
+        let Err(Error::Validation(all)) = parse(&format!("version: 1\nname: p\n{both}"))
+            .unwrap()
+            .validate(&crate::BlockRegistry::new())
+        else {
+            panic!("`validate` accepted it");
+        };
+        assert!(all.contains(&got[0]), "{all:?}");
+    }
 
     fn parse(src: &str) -> Result<PipelineConfig, Error> {
         PipelineConfig::from_yaml_str(src, "t.yaml", &|_| None)

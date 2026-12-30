@@ -138,6 +138,14 @@ impl PredictorRegistry {
         }
         Ok(Arc::clone(predictor))
     }
+
+    /// Whether a predictor handles `flavor` and executes code from the artifact.
+    #[cfg(feature = "serve-http")]
+    pub(crate) fn executes_code(&self, flavor: &str) -> bool {
+        self.by_flavor
+            .get(flavor)
+            .is_some_and(|p| p.executes_code())
+    }
 }
 
 /// Registers every feature-enabled standard predictor into `registry`.

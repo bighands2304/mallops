@@ -64,9 +64,16 @@
 //! Signatures (feature `signing`, `ServeOptions::require_signature`): a package without a valid
 //! signature by a trusted key is refused, at startup and at every swap.
 //!
+//! Permissions (ADR-0024 D14): a graph that runs its own code needs
+//! [`ServeOptions::trust_unsafe_flavors`]; one that uses variables, secrets, connections or TLS
+//! files of this machine needs [`ServeOptions::trust_package_io`] or a required signature. Checked
+//! before the download by [`ServeOptions::check`], then again on the contents.
+//!
 //! Hot swap: [`ServeHandle::swap`] builds the new state completely, then swaps it atomically;
-//! requests in flight finish on the old state, which is freed with its last reference.
+//! requests in flight finish on the old state, which is freed with its last reference. What needs a
+//! restart (another source, another sink, more of the machine) is refused.
 
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -88,14 +95,14 @@ use mallops_core::config::MqttConfig;
 use mallops_core::{
     ArtifactId, ArtifactStore, BoxFuture, CancelSource, CancelToken, Error, Secret,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
 
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
-use crate::inference::{Call, Failure, FailureKind, Graph, Model, Row};
+use crate::inference::{Call, Failure, FailureKind, Graph, Model, Row, SUMMARY};
 use crate::predictor::{PredictInput, PredictorRegistry};
 use crate::{GRAPH_FLAVOR, InferencePackage, Package};
 
@@ -125,6 +132,9 @@ pub struct ServeOptions {
     pub max_concurrency: usize,
     /// Allow flavors that execute code from the artifact (ADR-0007 D7).
     pub trust_unsafe_flavors: bool,
+    /// Allow a graph that uses variables, secrets, connections or TLS files of this machine
+    /// (ADR-0024 D14), also without a signature.
+    pub trust_package_io: bool,
     /// Bearer token required by `/predict`, `/metrics` and `/monitor`; `None` disables auth.
     pub auth_token: Option<Secret>,
     /// Dynamic batching: most rows sent to the predictor in one call. `1` (default) disables it;
@@ -156,6 +166,7 @@ impl Default for ServeOptions {
             timeout: Duration::from_secs(30),
             max_concurrency: 64,
             trust_unsafe_flavors: false,
+            trust_package_io: false,
             auth_token: None,
             max_batch_size: 1,
             max_batch_delay: Duration::from_millis(5),
@@ -167,6 +178,133 @@ impl Default for ServeOptions {
             require_signature: None,
         }
     }
+}
+
+impl ServeOptions {
+    /// Checks the signature of package `id`, if required, and whether these options allow what it
+    /// asks for (ADR-0024 D14). It downloads nothing and resolves no variable. Returns the `use` of
+    /// the source of a graph, `None` for a package without one (`std/package`).
+    ///
+    /// [`ServeHandle::swap`] does the same check: this one is for what comes before it, such as
+    /// opening the listener.
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Config`] if `id` is not a package, has no signature by a required key, or asks for
+    /// something not allowed (the message has all of it, by name); [`Error::Runtime`] if the
+    /// manifest of a graph does not say what it asks for.
+    pub async fn check(
+        &self,
+        store: &dyn ArtifactStore,
+        id: &ArtifactId,
+        predictors: &PredictorRegistry,
+    ) -> Result<Option<String>, Error> {
+        #[cfg(feature = "signing")]
+        if let Some(keys) = &self.require_signature {
+            crate::signing::verify(store, id, keys).await?;
+        }
+        let package = crate::package::find(store, id).await?;
+        let manifest = package.manifest();
+        if manifest.flavor.as_deref() != Some(GRAPH_FLAVOR) {
+            return Ok(None);
+        }
+        let summary = manifest.metadata.get(SUMMARY).unwrap_or(&Value::Null);
+        Ok(Some(self.allow(id, summary, predictors)?.source))
+    }
+
+    /// Refuses the graph `id` if `summary` asks for something these options do not allow. A
+    /// required signature must be already verified.
+    fn allow(
+        &self,
+        id: &ArtifactId,
+        summary: &Value,
+        predictors: &PredictorRegistry,
+    ) -> Result<Summary, Error> {
+        let summary = Summary::deserialize(summary)
+            .map_err(|e| crate::package::bad(format!("`metadata.{SUMMARY}`: {e}")))?;
+        #[cfg(feature = "signing")]
+        let signed = self.require_signature.is_some();
+        #[cfg(not(feature = "signing"))]
+        let signed = false;
+
+        let mut refused = Vec::new();
+        if !self.trust_unsafe_flavors {
+            let flavors = summary.flavors.iter();
+            let flavors = flavors.filter(|f| predictors.executes_code(f));
+            let code = line("code", &summary.code) + &line("flavors", flavors);
+            if !code.is_empty() {
+                refused.push(format!(
+                    "package {id} runs its own code, which is not allowed by default:\n{code}\
+                     Pass --trust-unsafe-flavors: a signature is not enough."
+                ));
+            }
+        }
+        if !self.trust_package_io && !signed {
+            let io = summary.io_beyond(&Summary::default());
+            if !io.is_empty() {
+                refused.push(format!(
+                    "package {id} uses the environment of this machine, which is not allowed by \
+                     default:\n{io}\
+                     Sign it and use --require-signature, or pass --trust-package-io."
+                ));
+            }
+        }
+        if refused.is_empty() {
+            Ok(summary)
+        } else {
+            Err(Error::Config(refused.join("\n")))
+        }
+    }
+}
+
+/// `metadata.inference` of the package of a graph (ADR-0024 D6). An unknown field is an error: it
+/// may ask for something that is not checked here.
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Summary {
+    source: String,
+    #[serde(rename = "sinks")]
+    _sinks: Vec<String>,
+    flavors: BTreeSet<String>,
+    code: BTreeSet<String>,
+    env: BTreeSet<String>,
+    secrets: BTreeSet<String>,
+    connections: Vec<Connection>,
+    tls_files: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Connection {
+    node: String,
+    url: String,
+}
+
+impl Summary {
+    /// What it uses of the machine and `other` does not: a line for each kind, empty if nothing.
+    fn io_beyond(&self, other: &Self) -> String {
+        let connections = |s: &Self| -> BTreeSet<String> {
+            let all = s.connections.iter();
+            all.map(|c| format!("{} ({})", c.url, c.node)).collect()
+        };
+        line("env", &(&self.env - &other.env))
+            + &line("secrets", &(&self.secrets - &other.secrets))
+            + &line("connections", &(&connections(self) - &connections(other)))
+            + &line("TLS files", &(&self.tls_files - &other.tls_files))
+    }
+}
+
+/// `  <kind>: <names>` and a newline, or nothing without names. They come from a package not yet
+/// trusted: escaped, they cannot add lines or control codes to the message.
+fn line<'a>(kind: &str, names: impl IntoIterator<Item = &'a String>) -> String {
+    let names: Vec<_> = names
+        .into_iter()
+        .map(|n| n.escape_debug().to_string())
+        .collect();
+    if names.is_empty() {
+        return String::new();
+    }
+    format!("  {kind}: {}\n", names.join(", "))
 }
 
 /// One loaded package.
@@ -182,7 +320,12 @@ struct LoadedState {
 /// What a package holds.
 enum Form {
     Package(Arc<Packaged>),
-    Graph(Arc<Graph>),
+    Graph {
+        graph: Arc<Graph>,
+        /// Source and sinks, which a swap cannot change.
+        ends: Value,
+        summary: Box<Summary>,
+    },
 }
 
 /// A package of 0.2: one model and at most one transform.
@@ -197,41 +340,84 @@ struct Packaged {
 }
 
 impl LoadedState {
+    /// `old` is the package in service, which the new one must be able to replace.
     async fn load(
         store: &dyn ArtifactStore,
         id: &ArtifactId,
         predictors: &PredictorRegistry,
         shared: &Shared,
+        old: Option<&Self>,
     ) -> Result<Self, Error> {
-        // Before the fetch: nothing of an unsigned package is downloaded or parsed.
-        #[cfg(feature = "signing")]
-        if let Some(keys) = &shared.require_signature {
-            crate::signing::verify(store, id, keys).await?;
+        let policy = &shared.policy;
+        let trust = policy.trust_unsafe_flavors;
+        // Before the fetch: nothing of a refused package is downloaded or parsed.
+        let is_graph = policy.check(store, id, predictors).await?.is_some();
+        let restart = |why: &str| {
+            Error::Config(format!(
+                "package {id} cannot replace the one in service, restart the server to serve it: \
+                 {why}"
+            ))
+        };
+        if old.is_some_and(|o| matches!(o.form, Form::Graph { .. }) != is_graph) {
+            return Err(restart(
+                "only one of the two is made from the section `inference`",
+            ));
         }
         let dir = tempfile::tempdir()
             .map_err(|e| Error::Runtime(format!("cannot create a temporary directory: {e}")))?;
         let dir = Arc::new(dir);
         let dest = dir.path().join("package");
-        let package = crate::package::find(store, id).await?;
-        let (flavor, io_schema, form) = if package.manifest().flavor.as_deref()
-            == Some(GRAPH_FLAVOR)
-        {
+        let (flavor, io_schema, form) = if is_graph {
             let pkg = InferencePackage::load(store, id, &dest).await?;
+            // Again on what the contents ask for: the first manifest was not verified.
+            let summary = policy.allow(id, pkg.summary(), predictors)?;
+            let ends = pkg.ends();
+            #[cfg(not(feature = "serve-grpc"))]
+            for (node, end) in ends.as_object().into_iter().flatten() {
+                use crate::inference::SOURCE_GRPC;
+                if end["use"] == SOURCE_GRPC {
+                    return Err(Error::Config(format!(
+                        "this build cannot run `{SOURCE_GRPC}` (node `{node}`)"
+                    )));
+                }
+            }
+            if let Some(Form::Graph {
+                ends: old_ends,
+                summary: old_summary,
+                ..
+            }) = old.map(|o| &o.form)
+            {
+                if ends != *old_ends {
+                    return Err(restart("its source or its sinks are different"));
+                }
+                let more = summary.io_beyond(old_summary);
+                if !more.is_empty() {
+                    return Err(restart(&format!("it also uses\n{}", more.trim_end())));
+                }
+            }
             let models = pkg.models();
             if shared.queue.is_some() && models != 1 {
-                return Err(Error::Config(format!(
+                let why = format!(
                     "package {id} has {models} models: --max-batch-size above 1 needs exactly one"
-                )));
+                );
+                return Err(match old {
+                    Some(_) => restart(&why),
+                    None => Error::Config(why),
+                });
             }
             let io_schema = pkg.io_schema().clone();
-            let graph = Graph::load(pkg, Arc::clone(&dir) as _, predictors, shared.trust).await?;
-            let form = Form::Graph(Arc::new(graph));
+            let graph = Graph::load(pkg, Arc::clone(&dir) as _, predictors, trust).await?;
+            let form = Form::Graph {
+                graph: Arc::new(graph),
+                ends,
+                summary: Box::new(summary),
+            };
             (GRAPH_FLAVOR.to_owned(), Some(io_schema), form)
         } else {
             let pkg = Package::load(store, id, &dest).await?;
             #[cfg(not(feature = "preprocess-tabular"))]
             pkg.ensure_no_transform(id)?;
-            let form = Packaged::load(&pkg, Arc::clone(&dir), predictors, shared.trust).await?;
+            let form = Packaged::load(&pkg, Arc::clone(&dir), predictors, trust).await?;
             let form = Form::Package(Arc::new(form));
             (pkg.flavor().to_owned(), pkg.io_schema().cloned(), form)
         };
@@ -331,9 +517,8 @@ struct Shared {
     current: RwLock<Option<Arc<LoadedState>>>,
     /// Serializes swaps (and the id comparison).
     swapping: Mutex<()>,
-    trust: bool,
-    #[cfg(feature = "signing")]
-    require_signature: Option<crate::signing::TrustedKeys>,
+    /// The options that [`ServeOptions::check`] reads; the others are the defaults.
+    policy: ServeOptions,
     /// Queue of the batching task; `None` when batching is off.
     queue: Option<mpsc::Sender<Entry>>,
     /// Becomes `true` at the first successful swap (gRPC health).
@@ -366,8 +551,10 @@ impl ServeHandle {
     ///
     /// # Errors
     ///
-    /// Any [`Error`] of [`Server::load`]; the current package stays in service and the error is
-    /// also logged at WARN.
+    /// Any [`Error`] of [`Server::load`]; [`Error::Config`] that says to restart, if a graph would
+    /// replace a package without one or the reverse, if source or sinks differ (id, `use`, `with`),
+    /// or if the new graph uses variables, secrets, connections or TLS files that the current one
+    /// does not. The current package stays in service and the error is also logged at WARN.
     pub async fn swap(
         &self,
         store: &dyn ArtifactStore,
@@ -379,7 +566,7 @@ impl ServeHandle {
         if old.as_ref().is_some_and(|o| o.id == *id) {
             return Ok(false);
         }
-        let new = match LoadedState::load(store, id, predictors, &self.0).await {
+        let new = match LoadedState::load(store, id, predictors, &self.0, old.as_deref()).await {
             Ok(s) => s,
             Err(e) => {
                 self.0.metrics.swap(false);
@@ -512,9 +699,13 @@ impl Server {
             handle: ServeHandle(Arc::new(Shared {
                 current: RwLock::new(None),
                 swapping: Mutex::new(()),
-                trust: opts.trust_unsafe_flavors,
-                #[cfg(feature = "signing")]
-                require_signature: opts.require_signature,
+                policy: ServeOptions {
+                    trust_unsafe_flavors: opts.trust_unsafe_flavors,
+                    trust_package_io: opts.trust_package_io,
+                    #[cfg(feature = "signing")]
+                    require_signature: opts.require_signature,
+                    ..ServeOptions::default()
+                },
                 queue,
                 loaded: watch::Sender::new(false),
                 metrics: Arc::clone(&metrics),
@@ -910,7 +1101,9 @@ async fn monitor(State(h): State<ServeHandle>) -> Response {
     };
     match &state.form {
         // The profiles of a graph are nodes, which this build cannot run yet (#290).
-        Form::Graph(_) => axum::Json(json!({ "package": state.id, "nodes": {} })).into_response(),
+        Form::Graph { .. } => {
+            axum::Json(json!({ "package": state.id, "nodes": {} })).into_response()
+        }
         Form::Package(p) => match &p.drift {
             Some(d) => axum::Json(d.report(&state.id)).into_response(),
             None => error(StatusCode::NOT_FOUND, "the package has no input profile"),
@@ -1000,7 +1193,9 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
         Form::Package(p) => {
             answer_package(h, state.id, Arc::clone(p), body, permit, cancel).await?
         }
-        Form::Graph(g) => answer_graph(h, Arc::clone(g), body, permit, cancel).await?,
+        Form::Graph { graph, .. } => {
+            answer_graph(h, Arc::clone(graph), body, permit, cancel).await?
+        }
     };
     Ok(if single {
         values.swap_remove(0)
@@ -1273,7 +1468,7 @@ mod tests {
 
     use mallops_core::{
         Artifact, ArtifactKind, Block, BlockOutcome, Context, Inputs, Manifest,
-        MemorySecretProvider, MemoryStore, PayloadSource, RunId,
+        MemorySecretProvider, MemoryStore, PayloadSource, RelPath, RunId,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -2280,7 +2475,7 @@ mod tests {
         let id = mock_package(&store, MOCK, "A").await;
         let (reg, calls) = counting();
         let shared = Server::new(ServeOptions::default()).unwrap().handle();
-        let state = LoadedState::load(store.as_ref(), &id, &reg, &shared.0)
+        let state = LoadedState::load(store.as_ref(), &id, &reg, &shared.0, None)
             .await
             .unwrap();
         let Form::Package(pkg) = &state.form else {
@@ -2866,7 +3061,7 @@ mod tests {
         use tokio::sync::Notify;
 
         use super::*;
-        use crate::inference::{Fixture, chain};
+        use crate::inference::{Fixture, chain, scripts};
 
         /// `http` → the `models`, one after the other → `out`. A model answers its own id and
         /// reads every column.
@@ -2875,6 +3070,16 @@ mod tests {
             flavor: &str,
             models: &[&str],
         ) -> ArtifactId {
+            graph_with(store, flavor, models, |_| {}).await
+        }
+
+        /// The same, with its nodes changed by `change`.
+        async fn graph_with(
+            store: &Arc<dyn ArtifactStore>,
+            flavor: &str,
+            models: &[&str],
+            change: impl Fn(&mut Value),
+        ) -> ArtifactId {
             let mut f = Fixture::on(Arc::clone(store)).await;
             let m = Manifest::new(ArtifactKind::Model, "txt").with_flavor(flavor);
             for id in models {
@@ -2882,18 +3087,21 @@ mod tests {
                 f.put(&format!("step.{id}"), m.clone(), &files).await;
             }
             let nodes: Vec<_> = models.iter().map(|id| (*id, "t/model", None)).collect();
-            f.package(chain(&nodes)).await.unwrap().id()
+            let mut with = chain(&nodes);
+            change(&mut with["nodes"]);
+            f.package(with).await.unwrap().id()
         }
 
-        /// `http` → `m`, a model that reads the column `x` → `out`.
-        pub(super) async fn needs_x(store: &Arc<dyn ArtifactStore>) -> ArtifactId {
+        /// `source` → `m`, a model that reads the column `x` → `out`.
+        pub(super) async fn needs_x(store: &Arc<dyn ArtifactStore>, source: &str) -> ArtifactId {
             let mut f = Fixture::on(Arc::clone(store)).await;
             let m = Manifest::new(ArtifactKind::Model, "txt")
                 .with_flavor(MOCK)
                 .with_io_schema(json!({"input": [{"name": "x", "type": "int64"}]}));
             f.put("step.m", m, &[("data", b"A")]).await;
-            let nodes = chain(&[("m", "t/model", None)]);
-            f.package(nodes).await.unwrap().id()
+            let mut with = chain(&[("m", "t/model", None)]);
+            with["nodes"]["http"]["use"] = json!(source);
+            f.package(with).await.unwrap().id()
         }
 
         /// The same model in a package of 0.2 and in a graph.
@@ -2984,7 +3192,7 @@ mod tests {
         #[tokio::test]
         async fn a_refusal_has_node_and_index_and_a_failure_is_generic() {
             let store = new_store();
-            let id = needs_x(&store).await;
+            let id = needs_x(&store, "std/source.http").await;
             let s = serve(&store, &id, ServeOptions::default()).await;
             let body = r#"[{"x": 1, "z": "PRIVATE"}, {"z": "PRIVATE"}]"#;
             let want = json!({
@@ -3173,8 +3381,8 @@ mod tests {
         #[tokio::test]
         async fn the_directory_outlives_a_call_after_a_timeout_and_a_swap() {
             let store = new_store();
-            let next = mock_package(&store, MOCK, "B").await;
-            for id in both(&store, "mock-watched").await {
+            let next = both(&store, MOCK).await;
+            for (id, next) in both(&store, "mock-watched").await.into_iter().zip(next) {
                 let watched = Watched::default();
                 let mut reg = predictors();
                 reg.register(Arc::new(watched.clone())).unwrap();
@@ -3232,6 +3440,394 @@ mod tests {
             assert_eq!(get(s.addr, "/ready").await, (200, want));
             let want = json!({"package": id, "nodes": {}});
             assert_eq!(get(s.addr, "/monitor").await, (200, want));
+        }
+
+        /// Counts the downloads; `first` is the manifest that the first `get` answers with.
+        struct Spy {
+            store: Arc<dyn ArtifactStore>,
+            fetches: AtomicUsize,
+            first: std::sync::Mutex<Option<Manifest>>,
+        }
+
+        impl Spy {
+            fn new(store: &Arc<dyn ArtifactStore>, first: Option<Manifest>) -> Self {
+                Self {
+                    store: Arc::clone(store),
+                    fetches: AtomicUsize::new(0),
+                    first: std::sync::Mutex::new(first),
+                }
+            }
+
+            /// The error of a server that starts with `id`, and the downloads.
+            async fn refusal(&self, id: &ArtifactId, opts: &ServeOptions) -> (String, usize) {
+                let r = Server::load(self, id, &predictors(), opts.clone()).await;
+                let e = r.map(drop).unwrap_err().to_string();
+                (e, self.fetches.load(Ordering::SeqCst))
+            }
+        }
+
+        impl ArtifactStore for Spy {
+            fn put<'a>(
+                &'a self,
+                manifest: Manifest,
+                payload: PayloadSource<'a>,
+            ) -> BoxFuture<'a, Result<ArtifactId, Error>> {
+                self.store.put(manifest, payload)
+            }
+            fn get<'a>(
+                &'a self,
+                id: &'a ArtifactId,
+            ) -> BoxFuture<'a, Result<Option<Artifact>, Error>> {
+                match self.first.lock().unwrap().take() {
+                    Some(m) => Box::pin(async { Ok(Some(Artifact::new(*id, m))) }),
+                    None => self.store.get(id),
+                }
+            }
+            fn fetch<'a>(
+                &'a self,
+                id: &'a ArtifactId,
+                dest: &'a Path,
+            ) -> BoxFuture<'a, Result<PathBuf, Error>> {
+                self.fetches.fetch_add(1, Ordering::SeqCst);
+                self.store.fetch(id, dest)
+            }
+            fn verify<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<(), Error>> {
+                self.store.verify(id)
+            }
+            fn exists<'a>(&'a self, id: &'a ArtifactId) -> BoxFuture<'a, Result<bool, Error>> {
+                self.store.exists(id)
+            }
+            fn put_meta<'a>(
+                &'a self,
+                key: &'a RelPath,
+                data: &'a [u8],
+            ) -> BoxFuture<'a, Result<(), Error>> {
+                self.store.put_meta(key, data)
+            }
+            fn get_meta<'a>(
+                &'a self,
+                key: &'a RelPath,
+            ) -> BoxFuture<'a, Result<Option<Vec<u8>>, Error>> {
+                self.store.get_meta(key)
+            }
+            fn list_meta<'a>(
+                &'a self,
+                prefix: &'a RelPath,
+            ) -> BoxFuture<'a, Result<Vec<RelPath>, Error>> {
+                self.store.list_meta(prefix)
+            }
+            fn delete_meta<'a>(&'a self, key: &'a RelPath) -> BoxFuture<'a, Result<(), Error>> {
+                self.store.delete_meta(key)
+            }
+        }
+
+        /// A summary that asks for nothing.
+        fn nothing() -> Value {
+            json!({
+                "source": "std/source.http", "sinks": ["std/sink.reply"], "flavors": [MOCK],
+                "code": [], "env": [], "secrets": [], "connections": [], "tls_files": [],
+            })
+        }
+
+        fn everything() -> Value {
+            let mut all = nothing();
+            all["env"] = json!(["LANG", "BROKER_URL"]);
+            all["secrets"] = json!(["MQTT_PASSWORD"]);
+            all["connections"] = json!([
+                {"node": "mqtt", "url": "${env:BROKER_URL}"},
+                {"node": "out", "url": "mqtt://b"},
+            ]);
+            all["tls_files"] = json!(["ca.pem\n\u{1b}[2J"]);
+            all
+        }
+
+        fn manifest(summary: Value) -> Manifest {
+            Manifest::new(ArtifactKind::Package, "dir")
+                .with_flavor(GRAPH_FLAVOR)
+                .with_metadata_entry(SUMMARY, summary)
+        }
+
+        /// A package that has only a manifest: what reads its contents fails.
+        async fn claims(store: &Arc<dyn ArtifactStore>, m: Manifest) -> ArtifactId {
+            put(store, m, PayloadSource::Bytes(b"x")).await.id()
+        }
+
+        /// A graph with scripts, which name `LANG`, `PYTHON` and the secret `TOKEN`.
+        async fn with_scripts(store: &Arc<dyn ArtifactStore>) -> Artifact {
+            let f = Fixture::on(Arc::clone(store)).await;
+            f.package(scripts()).await.unwrap()
+        }
+
+        fn trust(code: bool, io: bool) -> ServeOptions {
+            ServeOptions {
+                trust_unsafe_flavors: code,
+                trust_package_io: io,
+                ..ServeOptions::default()
+            }
+        }
+
+        const CANNOT_RUN: &str =
+            "config error: this build cannot run `std/external.rows` (node `clean`)";
+
+        #[tokio::test]
+        async fn what_a_graph_uses_is_refused_before_the_download() {
+            let store = new_store();
+            let id = claims(&store, manifest(everything())).await;
+            let want = format!(
+                "config error: package {id} uses the environment of this machine, which is not \
+                 allowed by default:\n  \
+                 env: BROKER_URL, LANG\n  \
+                 secrets: MQTT_PASSWORD\n  \
+                 connections: ${{env:BROKER_URL}} (mqtt), mqtt://b (out)\n  \
+                 TLS files: ca.pem\\n\\u{{1b}}[2J\n\
+                 Sign it and use --require-signature, or pass --trust-package-io."
+            );
+            let spy = Spy::new(&store, None);
+            let opts = ServeOptions::default();
+            assert_eq!(spy.refusal(&id, &opts).await, (want.clone(), 0));
+
+            let a = graph(&store, MOCK, &["A"]).await;
+            let s = serve(&store, &a, opts).await;
+            let r = s.handle.swap(&spy, &id, &predictors()).await;
+            assert_eq!(r.unwrap_err().to_string(), want);
+            assert_eq!(spy.fetches.load(Ordering::SeqCst), 0);
+            assert_eq!(answer(s.addr, "{}").await, "A");
+
+            // Each kind is enough.
+            for kind in ["env", "secrets", "connections", "tls_files"] {
+                let mut one = nothing();
+                one[kind] = everything()[kind].clone();
+                let id = claims(&store, manifest(one)).await;
+                let (e, fetches) = spy.refusal(&id, &trust(true, false)).await;
+                assert!(e.contains("--trust-package-io"), "{kind}: {e}");
+                assert_eq!(fetches, 0);
+            }
+        }
+
+        #[tokio::test]
+        async fn trust_allows_what_a_graph_uses() {
+            let (store, reg) = (new_store(), predictors());
+            let id = claims(&store, manifest(everything())).await;
+            let source = trust(false, true).check(&*store, &id, &reg).await.unwrap();
+            assert_eq!(source.as_deref(), Some("std/source.http"));
+            let old = mock_package(&store, MOCK, "A").await;
+            let source = trust(false, false).check(&*store, &old, &reg).await;
+            assert_eq!(source.unwrap(), None);
+
+            // One error has all that is missing, and only that.
+            let id = with_scripts(&store).await.id();
+            let spy = Spy::new(&store, None);
+            for (code, io) in [(false, false), (false, true), (true, false)] {
+                let (e, fetches) = spy.refusal(&id, &trust(code, io)).await;
+                assert_eq!(e.contains("\n  code: clean, media\n"), !code, "{e}");
+                assert_eq!(e.contains("--trust-unsafe-flavors"), !code, "{e}");
+                let names = "\n  env: LANG, PYTHON\n  secrets: TOKEN\n";
+                assert_eq!(e.contains(names), !io, "{e}");
+                assert_eq!(e.contains("--trust-package-io"), !io, "{e}");
+                assert_eq!(fetches, 0);
+            }
+            let (e, _) = spy.refusal(&id, &trust(true, true)).await;
+            assert_eq!(e, CANNOT_RUN);
+        }
+
+        #[cfg(feature = "signing")]
+        #[tokio::test]
+        async fn a_signature_allows_what_a_graph_uses_but_not_its_code() {
+            use crate::signing::{TrustedKeys, sign};
+
+            let key = Secret::new(include_str!("../tests/fixtures/signing/a.pem"));
+            let trusted = include_str!("../tests/fixtures/signing/a.pub.pem");
+            let signed = |code, io| ServeOptions {
+                require_signature: Some(TrustedKeys::from_pem(trusted).unwrap()),
+                ..trust(code, io)
+            };
+            let (store, reg) = (new_store(), predictors());
+            let id = claims(&store, manifest(everything())).await;
+            let e = signed(true, true).check(&*store, &id, &reg).await;
+            let e = e.unwrap_err().to_string();
+            assert!(e.contains("not signed by a trusted key"), "{e}");
+            sign(&*store, &id, &key).await.unwrap();
+            let source = signed(false, false).check(&*store, &id, &reg).await;
+            assert_eq!(source.unwrap().as_deref(), Some("std/source.http"));
+
+            let id = with_scripts(&store).await.id();
+            sign(&*store, &id, &key).await.unwrap();
+            let spy = Spy::new(&store, None);
+            let (e, fetches) = spy.refusal(&id, &signed(false, false)).await;
+            assert!(e.contains("code: clean, media"), "{e}");
+            assert!(!e.contains("LANG"), "{e}");
+            assert_eq!(fetches, 0);
+            let (e, _) = spy.refusal(&id, &signed(true, false)).await;
+            assert_eq!(e, CANNOT_RUN);
+        }
+
+        #[tokio::test]
+        async fn a_flavor_that_executes_code_is_refused_before_the_download() {
+            let store = new_store();
+            let id = graph(&store, UNSAFE, &["A"]).await;
+            let spy = Spy::new(&store, None);
+            let (e, fetches) = spy.refusal(&id, &trust(false, true)).await;
+            assert!(e.contains("\n  flavors: mock-unsafe\n"), "{e}");
+            assert!(e.contains("--trust-unsafe-flavors"), "{e}");
+            assert_eq!(fetches, 0);
+            let s = serve(&store, &id, trust(true, false)).await;
+            assert_eq!(answer(s.addr, "{}").await, "A");
+
+            // Without a predictor nothing says that it executes code.
+            let mut m = nothing();
+            m["flavors"] = json!(["mallops-rules", "unknown"]);
+            let id = claims(&store, manifest(m)).await;
+            let opts = ServeOptions::default();
+            opts.check(&*store, &id, &predictors()).await.unwrap();
+        }
+
+        #[tokio::test]
+        async fn a_wrong_summary_is_refused() {
+            let store = new_store();
+            let opts = trust(true, true);
+            let mut wrong = vec![Value::Null, json!({}), json!("none")];
+            for field in nothing().as_object().unwrap().keys() {
+                let mut m = nothing();
+                m.as_object_mut().unwrap().remove(field);
+                wrong.push(m);
+                let mut m = nothing();
+                m[field] = json!(1);
+                wrong.push(m);
+            }
+            let mut m = nothing();
+            m["devices"] = json!(["gpu"]);
+            wrong.push(m);
+            let mut wrong: Vec<_> = wrong.into_iter().map(manifest).collect();
+            let mut absent = manifest(Value::Null);
+            absent.metadata.clear();
+            wrong.push(absent);
+            for m in wrong {
+                let text = format!("{:?}", m.metadata);
+                let id = claims(&store, m).await;
+                let (e, fetches) = Spy::new(&store, None).refusal(&id, &opts).await;
+                assert!(e.contains("invalid package: `metadata.inference`"), "{e}");
+                assert_eq!(fetches, 0, "{text}");
+            }
+
+            // A package that lies has a valid id.
+            let real = with_scripts(&store).await;
+            let mut lie = real.manifest().clone();
+            lie.metadata.insert(SUMMARY.into(), nothing());
+            let dir = tempfile::tempdir().unwrap();
+            let dir = store
+                .fetch(&real.id(), &dir.path().join("p"))
+                .await
+                .unwrap();
+            let id = put(&store, lie.clone(), PayloadSource::Dir(&dir))
+                .await
+                .id();
+            let opts = ServeOptions::default();
+            let (e, _) = Spy::new(&store, None).refusal(&id, &opts).await;
+            assert!(e.contains("differs from the contents"), "{e}");
+
+            // A store that lies only the first time.
+            let (e, fetches) = Spy::new(&store, Some(lie)).refusal(&real.id(), &opts).await;
+            assert!(e.contains("env: LANG, PYTHON"), "{e}");
+            assert!(e.contains("code: clean, media"), "{e}");
+            assert_eq!(fetches, 1);
+        }
+
+        #[cfg(not(feature = "serve-grpc"))]
+        #[tokio::test]
+        async fn a_build_without_grpc_refuses_its_source_after_the_permissions() {
+            let store = new_store();
+            let spy = Spy::new(&store, None);
+            let want = "config error: this build cannot run `std/source.grpc` (node `http`)";
+            let id = needs_x(&store, "std/source.grpc").await;
+            let (e, _) = spy.refusal(&id, &ServeOptions::default()).await;
+            assert_eq!(e, want);
+
+            let mut with = scripts();
+            with["nodes"]["http"]["use"] = json!("std/source.grpc");
+            let f = Fixture::on(Arc::clone(&store)).await;
+            let id = f.package(with).await.unwrap().id();
+            let (e, _) = spy.refusal(&id, &ServeOptions::default()).await;
+            assert!(e.contains("--trust-package-io"), "{e}");
+            let (e, _) = spy.refusal(&id, &trust(true, true)).await;
+            assert_eq!(e, want);
+        }
+
+        /// `next` cannot replace `id`, which stays in service.
+        async fn needs_restart(
+            store: &Arc<dyn ArtifactStore>,
+            (id, next): (&ArtifactId, &ArtifactId),
+            opts: ServeOptions,
+            why: &str,
+        ) {
+            let s = serve(store, id, opts).await;
+            let r = s.handle.swap(store.as_ref(), next, &predictors()).await;
+            let e = r.unwrap_err().to_string();
+            assert!(e.contains("restart the server"), "{e}");
+            assert!(e.contains(why), "{e}");
+            assert_eq!(health(s.addr).await["package"], json!(id));
+            assert_eq!(answer(s.addr, "{}").await, "A");
+        }
+
+        #[tokio::test]
+        async fn a_swap_that_needs_a_restart_keeps_the_old_package() {
+            let store = new_store();
+            let [old, a] = both(&store, MOCK).await;
+            let opts = ServeOptions::default;
+            let why = "made from the section `inference`";
+            needs_restart(&store, (&a, &old), opts(), why).await;
+            needs_restart(&store, (&old, &a), opts(), why).await;
+
+            type Change = fn(&mut Value);
+            let changes: &[Change] = &[
+                |g| {
+                    let http = g.as_object_mut().unwrap().remove("http").unwrap();
+                    g["api"] = http;
+                    g["B"]["in"]["data"] = json!("api.rows");
+                },
+                |g| {
+                    let out = g.as_object_mut().unwrap().remove("out").unwrap();
+                    g["reply"] = out;
+                },
+                |g| g["out"]["with"] = Value::Null,
+                #[cfg(feature = "serve-grpc")]
+                |g| g["http"]["use"] = json!("std/source.grpc"),
+            ];
+            for change in changes {
+                let next = graph_with(&store, MOCK, &["B"], change).await;
+                let why = "its source or its sinks are different";
+                needs_restart(&store, (&a, &next), opts(), why).await;
+            }
+
+            // Also when it is trusted.
+            let next = with_scripts(&store).await.id();
+            let why = "it also uses\n  env: LANG, PYTHON\n  secrets: TOKEN";
+            needs_restart(&store, (&a, &next), trust(true, true), why).await;
+
+            let next = graph(&store, MOCK, &["B", "C"]).await;
+            let batch = batching(2, Duration::from_millis(5));
+            let why = "has 2 models: --max-batch-size above 1 needs exactly one";
+            needs_restart(&store, (&a, &next), batch, why).await;
+            // Without batching nothing else is different.
+            let s = serve(&store, &a, opts()).await;
+            let r = s.handle.swap(store.as_ref(), &next, &predictors()).await;
+            assert!(r.unwrap());
+            assert_eq!(answer(s.addr, "{}").await, "C");
+        }
+
+        /// No node that uses the machine can run yet: a swap between two of them has no test.
+        #[test]
+        fn only_what_the_old_graph_does_not_use_is_more() {
+            let summary = |v: Value| Summary::deserialize(&v).unwrap();
+            let all = summary(everything());
+            assert_eq!(all.io_beyond(&all), "");
+            assert_eq!(summary(nothing()).io_beyond(&all), "");
+            let mut more = everything();
+            more["env"] = json!(["NEW", "LANG"]);
+            more["connections"][1]["url"] = json!("mqtt://c");
+            assert_eq!(
+                summary(more).io_beyond(&all),
+                "  env: NEW\n  connections: mqtt://c (out)\n"
+            );
         }
     }
 
@@ -3308,8 +3904,9 @@ mod tests {
         #[tokio::test]
         async fn serve_grpc_graph_answers_as_http() {
             let store = new_store();
-            let id = graph::needs_x(&store).await;
+            let id = graph::needs_x(&store, "std/source.http").await;
             let http = serve(&store, &id, ServeOptions::default()).await;
+            let id = graph::needs_x(&store, "std/source.grpc").await;
             let server =
                 Server::load(store.as_ref(), &id, &predictors(), ServeOptions::default()).await;
             let grpc = start_grpc(server.unwrap()).await;

@@ -22,11 +22,16 @@ pub(crate) use block::{Inference, ServeBlock};
 #[cfg(feature = "serve-http")]
 pub(crate) use exec::{Call, Failure, FailureKind, Graph, Model, Row};
 pub use package::InferencePackage;
+#[cfg(feature = "serve-http")]
+pub(crate) use package::SUMMARY;
 #[cfg(all(test, feature = "serve-http"))]
-pub(crate) use {block::fixture::Fixture, exec::tests::chain};
+pub(crate) use {
+    block::fixture::{Fixture, graph as scripts},
+    exec::tests::chain,
+};
 
 const SOURCE_HTTP: &str = "std/source.http";
-const SOURCE_GRPC: &str = "std/source.grpc";
+pub(crate) const SOURCE_GRPC: &str = "std/source.grpc";
 const SINK_REPLY: &str = "std/sink.reply";
 const EXTERNAL_ROWS: &str = "std/external.rows";
 

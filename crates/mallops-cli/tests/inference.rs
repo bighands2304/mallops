@@ -103,14 +103,12 @@ fn package_is_refused_by_the_commands_that_cannot_run_it() {
     ok(&wd, &["run"]);
     let id = package(&wd);
 
-    for (args, needle) in [
-        (&["serve", "--port", "0"][..], "cannot run yet"),
-        (&["sign", "--key-secret", "KEY"], "not supported yet"),
-    ] {
-        let err = refused(&wd, args);
-        assert!(err.contains(&id) && err.contains(needle), "{args:?}: {err}");
-        assert!(err.contains("`inference"), "{args:?}: {err}");
-    }
+    let err = refused(&wd, &["sign", "--key-secret", "KEY"]);
+    assert!(
+        err.contains(&id) && err.contains("not supported yet"),
+        "{err}"
+    );
+    assert!(err.contains("`inference"), "{err}");
 }
 
 #[test]

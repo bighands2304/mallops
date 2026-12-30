@@ -4,11 +4,12 @@
 //! It has no side effects: nothing is counted, sent or written. What must happen only once the
 //! sinks have accepted the rows comes with the monitoring nodes (#290).
 
+use std::any::Any;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use mallops_core::{Artifact, CancelToken, Error};
+use mallops_core::{Artifact, BoxFuture, CancelToken, Error};
 use serde_json::{Map, Value};
 
 use super::{Carried, DATA, InferencePackage, Step, is_sink, is_source, upstream};
@@ -38,8 +39,8 @@ pub(crate) enum FailureKind {
 /// log.
 #[derive(Debug)]
 pub(crate) struct Failure {
-    /// The node that refused or failed; for [`FailureKind::Stopped`], the next one or, after the
-    /// last, the last one.
+    /// The node that refused or failed; for [`FailureKind::Stopped`], the next one, the one whose
+    /// work was given up or, after the last, the last one.
     pub(crate) node: String,
     /// The refused row, if it is a single one.
     pub(crate) index: Option<usize>,
@@ -77,6 +78,19 @@ impl Failure {
     }
 }
 
+/// A model in memory. The fields drop in this order: a predictor may work in the directory.
+pub(crate) struct Model {
+    pub(crate) predictor: Box<dyn LoadedPredictor>,
+    /// Keeps the directory of the package.
+    // Not a `TempDir`: the feature `package` does not have `tempfile`.
+    pub(crate) _dir: Arc<dyn Any + Send + Sync>,
+}
+
+/// How [`Graph::process`] calls a model: `serve` may join the calls of several requests.
+pub(crate) type Call = dyn Fn(Arc<Model>, Vec<PredictInput>) -> BoxFuture<'static, Result<Vec<PredictInput>, Error>>
+    + Send
+    + Sync;
+
 #[cfg(test)]
 type Fake = dyn Fn(&BTreeMap<&str, Rows>) -> Vec<Value> + Send + Sync;
 
@@ -87,7 +101,7 @@ enum Work {
     Model {
         /// The columns it reads; all of them if it does not say.
         columns: Option<Arc<[String]>>,
-        model: Box<dyn LoadedPredictor>,
+        model: Arc<Model>,
     },
     /// Stands for the nodes with own code (#288, #289).
     #[cfg(test)]
@@ -96,7 +110,12 @@ enum Work {
 
 impl Work {
     /// The answer of node `id` to the rows of its input ports, not checked yet.
-    async fn run(&self, id: &str, inputs: &BTreeMap<&str, Rows>) -> Result<Vec<Value>, Failure> {
+    async fn run(
+        &self,
+        id: &str,
+        inputs: &BTreeMap<&str, Rows>,
+        call: &Call,
+    ) -> Result<Vec<Value>, Failure> {
         match self {
             #[cfg(feature = "preprocess-tabular")]
             Self::Tabular(transform) => {
@@ -107,7 +126,7 @@ impl Work {
                 let (columns, rows) = (columns.clone(), Arc::clone(&inputs[DATA]));
                 let rows = blocking(id, move |id| pick(id, &rows, columns.as_deref())).await?;
                 let rows = rows.into_iter().map(PredictInput::Json).collect();
-                let out = model.predict_batch(rows).await;
+                let out = call(Arc::clone(model), rows).await;
                 let out = out.map_err(|e| Failure::failed(id, e))?.into_iter();
                 Ok(out
                     .map(|o| match o {
@@ -211,8 +230,8 @@ enum Checked {
 }
 
 impl Graph {
-    /// Loads the nodes of `pkg`. The directory of the package belongs to the caller, who must keep
-    /// it as long as the graph: a predictor may work in it.
+    /// Loads the nodes of `pkg`. Each model keeps `dir`, the owner of the directory of the package:
+    /// a predictor may work in it.
     ///
     /// # Errors
     ///
@@ -221,6 +240,7 @@ impl Graph {
     /// if a model declares that it reads no columns. Then any [`Error`] of a predictor.
     pub(crate) async fn load(
         pkg: InferencePackage,
+        dir: Arc<dyn Any + Send + Sync>,
         predictors: &PredictorRegistry,
         trust_unsafe_flavors: bool,
     ) -> Result<Self, Error> {
@@ -295,10 +315,13 @@ impl Graph {
                     predictor,
                     columns,
                     artifact,
-                    dir,
+                    dir: payload,
                 } => Work::Model {
                     columns,
-                    model: predictor.load(&artifact, &dir).await?,
+                    model: Arc::new(Model {
+                        predictor: predictor.load(&artifact, &payload).await?,
+                        _dir: Arc::clone(&dir),
+                    }),
                 },
             };
             nodes.push(GraphNode { id, inputs, work });
@@ -311,10 +334,10 @@ impl Graph {
     }
 
     /// Passes the rows of a request through every node and returns those for each sink, by id: as
-    /// many as `rows`, in the same order. No rows run no node.
+    /// many as `rows`, in the same order. No rows run no node. The models are called through `call`.
     ///
     /// `cancel` is checked before each node and after the last: the work of a node is not
-    /// interrupted.
+    /// interrupted. After a cancel an error of `call` is a stop: it may have given up the work.
     ///
     /// # Errors
     ///
@@ -323,6 +346,7 @@ impl Graph {
         &self,
         rows: Vec<Row>,
         cancel: &CancelToken,
+        call: &Call,
     ) -> Result<BTreeMap<String, Rows>, Failure> {
         let n = rows.len();
         let rows = Arc::new(rows);
@@ -341,7 +365,10 @@ impl Graph {
             let inputs = inputs
                 .map(|(port, up)| (port.as_str(), Arc::clone(&done[up.as_str()])))
                 .collect();
-            let out = node.work.run(&node.id, &inputs).await?;
+            let out = match node.work.run(&node.id, &inputs, call).await {
+                Err(_) if cancel.is_cancelled() => return Err(Failure::stopped(&node.id)),
+                out => out?,
+            };
             done.insert(&node.id, objects(&node.id, out, n)?);
         }
         if cancel.is_cancelled() {
@@ -356,11 +383,11 @@ impl Graph {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use mallops_core::{ArtifactKind, BoxFuture, CancelSource, Manifest};
+    use mallops_core::{ArtifactKind, CancelSource, Manifest};
     use serde_json::json;
 
     use super::super::block::fixture::{Fixture, col, model};
@@ -447,7 +474,10 @@ mod tests {
     fn mock_model(name: &str, columns: &[&str]) -> Work {
         Work::Model {
             columns: Some(columns.iter().map(|c| (*c).to_owned()).collect()),
-            model: Box::new(MockModel(name.into())),
+            model: Arc::new(Model {
+                predictor: Box::new(MockModel(name.into())),
+                _dir: Arc::new(()),
+            }),
         }
     }
 
@@ -465,15 +495,24 @@ mod tests {
         }
     }
 
+    /// Calls the model alone.
+    fn direct(
+        model: Arc<Model>,
+        rows: Vec<PredictInput>,
+    ) -> BoxFuture<'static, Result<Vec<PredictInput>, Error>> {
+        Box::pin(async move { model.predictor.predict_batch(rows).await })
+    }
+
     /// The rows that reach the sink `out`.
     async fn process(g: &Graph, input: Value) -> Result<Value, Failure> {
-        let mut out = g.process(rows(input), &CancelSource::new().token()).await?;
+        let cancel = CancelSource::new().token();
+        let mut out = g.process(rows(input), &cancel, &direct).await?;
         assert_eq!(out.len(), 1);
         Ok(json!(*out.remove("out").unwrap()))
     }
 
     /// The `with` of `std/inference` for a chain `http` → `nodes` (id, `use`, `with`) → `out`.
-    fn chain(nodes: &[(&str, &str, Option<Value>)]) -> Value {
+    pub(crate) fn chain(nodes: &[(&str, &str, Option<Value>)]) -> Value {
         let mut all = json!({"http": {"use": "std/source.http", "in": {}, "with": null}});
         let mut up = "http";
         for (id, r#use, with) in nodes {
@@ -488,19 +527,18 @@ mod tests {
         json!({"nodes": all})
     }
 
-    /// Packs the graph and loads it back; the directory must outlive the graph.
+    /// Packs the graph and loads it back.
     async fn load(
         f: &Fixture,
         with: Value,
         predictors: &PredictorRegistry,
         trust: bool,
-    ) -> (Result<Graph, Error>, tempfile::TempDir) {
+    ) -> Result<Graph, Error> {
         let id = f.package(with).await.unwrap().id();
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().join("p");
         let pkg = InferencePackage::load(&*f.store, &id, &dest).await;
-        let graph = Graph::load(pkg.unwrap(), predictors, trust).await;
-        (graph, dir)
+        Graph::load(pkg.unwrap(), Arc::new(dir), predictors, trust).await
     }
 
     #[tokio::test]
@@ -534,7 +572,7 @@ mod tests {
         f.put("step.model_b", second, &[("b.json", b"b")]).await;
         let with = chain(&[("model_a", "t/model", None), ("model_b", "t/model", None)]);
         let (predictors, loads) = predictors();
-        let (g, _dir) = load(&f, with, &predictors, false).await;
+        let g = load(&f, with, &predictors, false).await;
         let g = g.unwrap();
         assert_eq!(loads.load(Ordering::SeqCst), 2);
         let input = json!([{"x": 2.5, "z": 1, "extra": 0}, {"x": 0.5, "z": 2}]);
@@ -586,7 +624,7 @@ mod tests {
         let silent = Manifest::new(ArtifactKind::Model, "json").with_flavor("mock");
         f.put("step.model_a", silent, &[("m", b"m")]).await;
         let with = chain(&[("model_a", "t/model", None)]);
-        let (g, _dir) = load(&f, with, &predictors().0, false).await;
+        let g = load(&f, with, &predictors().0, false).await;
         assert_eq!(
             process(&g.unwrap(), json!([{"x": 1, "z": 2}]))
                 .await
@@ -605,7 +643,8 @@ mod tests {
             vec![json!({})]
         });
         let mut g = graph(vec![node("first", &[(DATA, "http")], first), last]);
-        let e = g.process(rows(json!([{}])), &token).await.unwrap_err();
+        let e = g.process(rows(json!([{}])), &token, &direct);
+        let e = e.await.unwrap_err();
         assert_eq!((e.kind, &*e.node), (FailureKind::Stopped, "last"));
 
         let cancel = CancelSource::new();
@@ -616,8 +655,27 @@ mod tests {
             cancel.cancel();
             vec![json!({})]
         });
-        let e = g.process(rows(json!([{}])), &token).await.unwrap_err();
+        let e = g.process(rows(json!([{}])), &token, &direct);
+        let e = e.await.unwrap_err();
         assert_eq!((e.kind, &*e.node), (FailureKind::Stopped, "first"));
+    }
+
+    #[tokio::test]
+    async fn a_model_call_given_up_after_a_cancel_is_a_stop() {
+        let g = graph(vec![node("m", &[(DATA, "http")], mock_model("m", &["x"]))]);
+        for (cancelled, kind) in [(true, FailureKind::Stopped), (false, FailureKind::Failed)] {
+            let cancel = CancelSource::new();
+            let token = cancel.token();
+            let call = move |_, _| -> BoxFuture<'static, _> {
+                if cancelled {
+                    cancel.cancel();
+                }
+                Box::pin(async { Err(Error::Runtime("given up".into())) })
+            };
+            let e = g.process(rows(json!([{"x": 1}])), &token, &call).await;
+            let e = e.unwrap_err();
+            assert_eq!((e.kind, &*e.node), (kind, "m"));
+        }
     }
 
     #[tokio::test]
@@ -664,13 +722,13 @@ mod tests {
             ),
         ] {
             let with = chain(&[("model_a", "t/model", None), (id, r#use, with)]);
-            let err = load(&f, with, &predictors, false).await.0.err().unwrap();
+            let err = load(&f, with, &predictors, false).await.err().unwrap();
             assert!(err.to_string().contains(needle), "{needle}: {err}");
             assert_eq!(loads.load(Ordering::SeqCst), 0, "{id}");
         }
 
         let with = chain(&[("model_a", "t/model", None), ("code", "t/model", None)]);
-        assert!(load(&f, with, &predictors, true).await.0.is_ok());
+        assert!(load(&f, with, &predictors, true).await.is_ok());
         assert_eq!(loads.load(Ordering::SeqCst), 2);
     }
 
@@ -788,7 +846,7 @@ mod tests {
             let mut f = Fixture::new().await;
             let expected = build(&mut f).await;
             assert_eq!(expected.len(), data().len());
-            let (g, _dir) = load(&f, features_and_model(), &predictors().0, false).await;
+            let g = load(&f, features_and_model(), &predictors().0, false).await;
             let g = g.unwrap();
             let expected: Vec<_> = data()
                 .into_iter()
@@ -822,7 +880,7 @@ mod tests {
             let mut f = Fixture::new().await;
             build(&mut f).await;
             let with = chain(&[("features", "std/preprocess.tabular", None)]);
-            let (g, _dir) = load(&f, with, &predictors().0, false).await;
+            let g = load(&f, with, &predictors().0, false).await;
             let out = process(&g.unwrap(), request()).await.unwrap();
             let columns: Vec<_> = out[0].as_object().unwrap().keys().collect();
             assert_eq!(columns, ["s", "t", "y_lag1", "y_lag2", "y_mean3"]);
@@ -840,7 +898,7 @@ mod tests {
                 let mut f = Fixture::new().await;
                 build(&mut f).await;
                 let with = chain(&[("features", "std/preprocess.tabular", None)]);
-                let (features, _dir) = load(&f, with, &predictors().0, false).await;
+                let features = load(&f, with, &predictors().0, false).await;
                 let model = mock_model("m", &["t"]);
                 let model = graph(vec![node("m", &[(DATA, "http")], model)]);
                 for g in [features.unwrap(), model] {
@@ -869,7 +927,7 @@ mod tests {
             let mut f = Fixture::new().await;
             build(&mut f).await;
             let predictors = predictors().0;
-            let (g, _dir) = load(&f, features_and_model(), &predictors, false).await;
+            let g = load(&f, features_and_model(), &predictors, false).await;
 
             let wd = tempfile::tempdir().unwrap();
             let step = |id| f.inputs.get(id).unwrap().clone();

@@ -359,6 +359,13 @@ fn http(addr: &str, method: &str, path: &str, body: &str) -> (u16, Value) {
 
 /// Serves over HTTP, checks `/health` reports `id` and returns the answer to `request`.
 fn predict_http(d: &Device, args: &[&str], id: ArtifactId, request: &Value) -> Value {
+    let (status, answer) = post_http(d, args, id, request);
+    assert_eq!(status, 200, "{answer}");
+    answer
+}
+
+/// [`predict_http`] with any status.
+fn post_http(d: &Device, args: &[&str], id: ArtifactId, request: &Value) -> (u16, Value) {
     let server = spawn(d, args);
     let banner = wait_line(&server.out, &server.err, "serving ");
     let (served, addr) = banner
@@ -370,9 +377,7 @@ fn predict_http(d: &Device, args: &[&str], id: ArtifactId, request: &Value) -> V
     let (status, health) = http(addr, "GET", "/health", "");
     assert_eq!(status, 200, "{health}");
     assert_eq!(health["package"], json!(id));
-    let (status, answer) = http(addr, "POST", "/predict", &request.to_string());
-    assert_eq!(status, 200, "{answer}");
-    answer
+    http(addr, "POST", "/predict", &request.to_string())
 }
 
 // ---- MQTT ----
@@ -532,6 +537,45 @@ fn smartcore_graph_over_http() {
     assert!(err.contains("remove --transport"), "{err}");
     let err = failure(&d, &[&id.to_string(), "--metrics-port", "0"]);
     assert!(err.contains("--metrics-port is not allowed"), "{err}");
+}
+
+/// As `the_rules_of_build_check_the_requests` of `mallops-cli`.
+#[test]
+fn the_rules_of_the_graph_check_the_requests() {
+    let d = Device::new();
+    let (model, transform) = smartcore_parts(&d);
+    let rules = json!({
+        "v": 1,
+        "config": {"checks": {"x1": {"min": 0, "max": 100, "max_null_fraction": 0}}},
+        "columns": transform.manifest().io_schema.as_ref().unwrap()["input"],
+    });
+    let rules = d.put(
+        Manifest::new(ArtifactKind::Transform, "json").with_flavor("mallops-rules"),
+        "rules.json",
+        rules.to_string().as_bytes(),
+    );
+    let nodes = json!({
+        "http": {"use": "std/source.http", "in": {}, "with": {}},
+        "validate": {"use": "std/validate.tabular", "in": {"data": "http.rows"}},
+        "features": {"use": "std/preprocess.tabular", "in": {"data": "validate.rows"}},
+        "model": {"use": "std/train.smartcore", "in": {"data": "features.rows"}},
+        "out": {"use": "std/sink.reply", "in": {"data": "model.rows"}, "with": {}},
+    });
+    let inputs = Inputs::new()
+        .with("step.validate", rules)
+        .with("step.features", transform)
+        .with("step.model", model);
+    let id = d.build("std/inference", json!({ "nodes": nodes }), inputs);
+
+    let args = [&*id.to_string(), "--port", "0"];
+    let good = smartcore_request();
+    check_smartcore(&predict_http(&d, &args, id, &good));
+    let request = json!([good, {"x1": -500, "flag": true}]);
+    let (status, answer) = post_http(&d, &args, id, &request);
+    assert_eq!(status, 400, "{answer}");
+    let error = "row 1 refused by `validate`: checks.x1.min: check failed";
+    let want = json!({"error": error, "node": "validate", "index": 1});
+    assert_eq!(answer, want);
 }
 
 #[test]

@@ -235,10 +235,7 @@ fn is_live(c: &ColumnChecks) -> bool {
 
 /// The rules of `std/validate.tabular` on live rows, read from [`RULES_FILE`] (ADR-0024 D4).
 #[cfg(any(test, feature = "package"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the inference executor (#287)")
-)]
+#[derive(Debug)]
 pub(crate) struct Rules {
     config: Config,
     /// Every column of [`RULES_FILE`], with only its live rules (`None` if it has none).
@@ -246,10 +243,6 @@ pub(crate) struct Rules {
 }
 
 #[cfg(any(test, feature = "package"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the inference executor (#287)")
-)]
 impl Rules {
     /// Reads [`RULES_FILE`] at `path` (the caller has checked it is a regular file).
     pub(crate) fn from_file(path: &Path) -> Result<Self, String> {
@@ -380,10 +373,6 @@ impl Rules {
 /// The lowest refused row of `col` among the `rows` that have its key: a value of another type,
 /// or one that breaks a `live` rule.
 #[cfg(any(test, feature = "package"))]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the inference executor (#287)")
-)]
 fn violation(
     col: &Column,
     live: Option<&Config>,

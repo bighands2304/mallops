@@ -390,6 +390,18 @@ pub(super) mod fixture {
             self.put("step.media", manifest, &files).await;
         }
 
+        /// The step of `std/validate.tabular` with this configuration, on the int64 columns `x`
+        /// and `y`.
+        #[cfg(feature = "validate")]
+        pub(crate) async fn put_rules(&mut self, port: &str, config: Value) {
+            let columns = [col("x", "int64"), col("y", "int64")];
+            let rules = json!({"v": 1, "config": config, "columns": columns}).to_string();
+            let manifest =
+                Manifest::new(ArtifactKind::Transform, "json").with_flavor("mallops-rules");
+            let files = [("rules.json", rules.as_bytes())];
+            self.put(port, manifest, &files).await;
+        }
+
         /// Stores an artifact and connects it to `port`.
         pub(crate) async fn put(&mut self, port: &str, m: Manifest, files: &[(&str, &[u8])]) {
             let payload = files
@@ -580,10 +592,15 @@ mod tests {
         } else {
             "`preprocess-tabular` feature"
         };
+        let rules = if cfg!(feature = "validate") {
+            "rules.json"
+        } else {
+            "`validate` feature"
+        };
         for (manifest, needle) in [
             (transform(Some("acme")), "flavor `acme`"),
             (transform(None), missing),
-            (transform(Some("mallops-rules")), "rules.json"),
+            (transform(Some("mallops-rules")), rules),
             (transform(Some("mallops-profile")), "profile.json"),
             (transform(Some("mallops-rows")), "step.json"),
             (Manifest::new(ArtifactKind::Model, "json"), "no `flavor`"),

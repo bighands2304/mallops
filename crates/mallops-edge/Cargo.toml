@@ -16,7 +16,7 @@ workspace = true
 
 [features]
 default = ["profile-edge"]
-# Predictors and tabular transforms of ADR-0008 D2; no training code.
+# Predictors and tabular transforms of ADR-0008 D2, rules of `std/validate.tabular` (#287); no training code.
 profile-edge = ["mallops-std/profile-edge"]
 # gRPC transport of `serve`.
 serve-grpc = ["mallops-std/serve-grpc"]

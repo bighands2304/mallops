@@ -276,6 +276,8 @@ mod tests {
     use serde_json::json;
 
     use super::super::block::fixture::*;
+    #[cfg(feature = "validate")]
+    use super::super::exec::tests::chain;
     use super::*;
     use crate::Package;
     use crate::package::PackageBlock;
@@ -346,8 +348,16 @@ mod tests {
     /// The error of a package whose `package.json`, manifest and files are changed by `change`, with an
     /// id that matches.
     async fn tampered(change: fn(&mut Value, &mut Manifest, &Path)) -> Result<(), String> {
-        let f = Fixture::new().await;
-        let pkg = f.package(graph()).await.unwrap();
+        tampered_in(Fixture::new().await, graph(), change).await
+    }
+
+    /// [`tampered`] on the package of the graph `with`.
+    async fn tampered_in(
+        f: Fixture,
+        with: Value,
+        change: fn(&mut Value, &mut Manifest, &Path),
+    ) -> Result<(), String> {
+        let pkg = f.package(with).await.unwrap();
         let dest = tempfile::tempdir().unwrap();
         let dir = f
             .store
@@ -375,14 +385,87 @@ mod tests {
 
     /// Changes the `step.json` of `media`, the only one of the package.
     fn edit_step(dir: &Path, change: fn(&mut Value)) {
+        edit(&node_file(dir, "step.json"), change);
+    }
+
+    /// The only file `name` of a node.
+    fn node_file(dir: &Path, name: &str) -> PathBuf {
         let mut nodes = std::fs::read_dir(dir.join("nodes")).unwrap();
-        let file = nodes
-            .find_map(|n| Some(n.unwrap().path().join("step.json")).filter(|f| f.exists()))
-            .unwrap();
-        let mut step = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+        nodes
+            .find_map(|n| Some(n.unwrap().path().join(name)).filter(|f| f.exists()))
+            .unwrap()
+    }
+
+    fn edit(file: &Path, change: fn(&mut Value)) {
+        let mut step = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
         change(&mut step);
-        std::fs::remove_file(&file).unwrap();
-        std::fs::write(&file, step.to_string()).unwrap();
+        std::fs::remove_file(file).unwrap();
+        std::fs::write(file, step.to_string()).unwrap();
+    }
+
+    #[cfg(feature = "validate")]
+    #[tokio::test]
+    async fn tampered_rules_are_refused() {
+        type Case = (&'static str, fn(&mut Value, &mut Manifest, &Path));
+        let cases: [Case; 5] = [
+            ("rules.json: unsupported version 2", |_, _, dir| {
+                edit(&node_file(dir, "rules.json"), |r| r["v"] = json!(2));
+            }),
+            ("rules.json: column `x` has rules", |_, _, dir| {
+                edit(&node_file(dir, "rules.json"), |r| {
+                    r["columns"] = json!([col("y", "int64")]);
+                });
+            }),
+            (
+                "rules.json: `schema` column `y` is not in `columns` with type `int64`",
+                |_, _, dir| {
+                    edit(&node_file(dir, "rules.json"), |r| {
+                        r["columns"][1]["type"] = json!("string");
+                    });
+                },
+            ),
+            ("rules.json: ", |_, _, dir| {
+                edit(&node_file(dir, "rules.json"), |r| {
+                    r["config"]["checks"]["x"]["min"] = json!([]);
+                });
+            }),
+            ("rules.json: not a regular file", |_, _, dir| {
+                let file = node_file(dir, "rules.json");
+                std::fs::remove_file(&file).unwrap();
+                std::fs::create_dir(&file).unwrap();
+                std::fs::write(file.join("x"), "x").unwrap();
+            }),
+        ];
+        let run = async |change| {
+            let mut f = Fixture::new().await;
+            let config = json!({"schema": [col("y", "int64")], "checks": {"x": {"min": 0}}});
+            f.put_rules("step.v", config).await;
+            let with = chain(&[("v", "std/validate.tabular", None)]);
+            tampered_in(f, with, change).await
+        };
+        assert_eq!(run(|_, _, _| {}).await, Ok(()));
+        for (needle, change) in cases {
+            let err = run(change).await.expect_err(needle);
+            assert!(err.contains("node `v`: "), "{err}");
+            assert!(err.contains(needle), "{needle}: {err}");
+        }
+    }
+
+    /// No store takes a link, so it can only appear in the copy.
+    #[cfg(all(unix, feature = "validate"))]
+    #[test]
+    fn linked_rules_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let rules = json!({"v": 1, "config": {"min_rows": 1}, "columns": []});
+        std::fs::write(dir.path().join("real.json"), rules.to_string()).unwrap();
+        let link = dir.path().join("rules.json");
+        std::os::unix::fs::symlink("real.json", link).unwrap();
+        let manifest = Manifest::new(ArtifactKind::Transform, "json").with_flavor("mallops-rules");
+        let err = Carried::load(&manifest, dir.path()).unwrap_err();
+        assert_eq!(
+            err,
+            "rules.json: not a regular file (links are not allowed)"
+        );
     }
 
     #[tokio::test]

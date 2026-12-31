@@ -368,14 +368,6 @@ mod tests {
     use super::super::tests::context;
     use super::*;
 
-    fn free_port() -> u16 {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    }
-
     /// A "server" that writes its pid to `pid_file` and sleeps, never opening the port.
     fn sleeper(pid_file: &Path) -> Launcher {
         let script = format!("echo $$ > '{}'; exec sleep 60", pid_file.display());
@@ -415,7 +407,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let pid_file = dir.path().join("pid");
         let l = sleeper(&pid_file);
-        let cfg = grpc_config(free_port(), 1);
+        // Bound but not listening: nothing answers, and no parallel test can take the port.
+        let reserved = tokio::net::TcpSocket::new_v4().unwrap();
+        reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+        let cfg = grpc_config(reserved.local_addr().unwrap().port(), 1);
         let e = deploy(&l, dir.path(), &cfg, "P", &context(dir.path()))
             .await
             .unwrap_err();

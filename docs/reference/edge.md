@@ -71,7 +71,8 @@ mallops-edge -f edge.yaml serve model:churn@production
 <!-- md:since 0.3.0 -->
 
 A package of the [`inference` section](package.md#package-of-the-inference-section) is served as by
-[`mallops serve`](serve.md#inference-graph). In the device file, put `inference: {}` instead of `serve:`:
+[`mallops serve`](serve.md#inference-graph), including the
+[rules of `std/validate.tabular` on live requests](validate.md#on-live-requests). In the device file, put `inference: {}` instead of `serve:`:
 
 ```yaml
 version: 1

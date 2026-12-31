@@ -3243,7 +3243,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
   },
   {
     "id": "std/validate.tabular",
-    "version": "0.2.0",
+    "version": "0.3.0",
     "stage": "preprocess",
     "inputs": [
       {
@@ -3261,6 +3261,11 @@ expression: "String::from_utf8(out.stdout).unwrap()"
       {
         "name": "report",
         "kind": "metrics",
+        "required": true
+      },
+      {
+        "name": "step",
+        "kind": "transform",
         "required": true
       }
     ],

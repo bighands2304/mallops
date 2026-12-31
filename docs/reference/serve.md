@@ -100,7 +100,8 @@ as for other packages. What differs:
 | `GET /monitor` | `{"package":"<artifact-id>","nodes":{}}`: input drift is not checked and `--on-drift` sends nothing |
 | `--require-signature` | the package is refused: it [cannot be signed](package.md#signing) yet |
 
-The graph can hold preprocessing and models. Rules, monitors and scripts cannot run yet.
+The graph can hold preprocessing, models and rules: a row that breaks a
+[`std/validate.tabular` rule](validate.md#on-live-requests) gets a `400`. Monitors and scripts cannot run yet.
 
 ### Permissions
 
@@ -172,7 +173,7 @@ Send raw feature values: if the package contains a preprocessing transform, it i
 | Status | When |
 |---|---|
 | `200` | success (`[]` for an empty array) |
-| `400` | invalid JSON, wrong shape, or values the transform rejects (with a [graph](#inference-graph), also `node` and `index`) |
+| `400` | invalid JSON, wrong shape, or values the transform or the validation rules reject (with a [graph](#inference-graph), also `node` and `index`) |
 | `401` | missing or wrong bearer token |
 | `413` | body larger than `--max-body-bytes` |
 | `500` | the model failed (`{"error":"prediction failed"}`; details only in the server log) |

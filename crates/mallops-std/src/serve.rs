@@ -431,6 +431,27 @@ impl LoadedState {
             _dir: dir,
         })
     }
+
+    /// Logs, once for each node, what its rules do not check on the requests.
+    #[cfg(feature = "validate")]
+    fn log_unchecked(&self) {
+        let Form::Graph { graph, .. } = &self.form else {
+            return;
+        };
+        let list = |v: &[String]| (!v.is_empty()).then(|| v.join(", "));
+        for u in &graph.unchecked {
+            let (build_only, absent) = (list(&u.build_only), list(&u.absent));
+            if build_only.is_some() || absent.is_some() {
+                // Not with `%`: the names come from the package and must be escaped.
+                tracing::info!(
+                    node = u.node,
+                    only_in_build = build_only,
+                    absence_not_checked = absent,
+                    "limits of the validation rules on requests"
+                );
+            }
+        }
+    }
 }
 
 impl Packaged {
@@ -569,7 +590,7 @@ impl ServeHandle {
             return Ok(false);
         }
         let new = match LoadedState::load(store, id, predictors, &self.0, old.as_deref()).await {
-            Ok(s) => s,
+            Ok(s) => Arc::new(s),
             Err(e) => {
                 self.0.metrics.swap(false);
                 match &old {
@@ -591,13 +612,15 @@ impl ServeHandle {
             .0
             .current
             .write()
-            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(new));
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&new));
         self.0.loaded.send_replace(true);
         self.0.metrics.swap(true);
         match &old {
             Some(o) => tracing::info!(old = %o.id, new = %id, "package swapped"),
             None => tracing::info!(package = %id, "package loaded"),
         }
+        #[cfg(feature = "validate")]
+        new.log_unchecked();
         // ponytail: the last Arc removes the old package dir synchronously on this thread
         // (large models = a short stall); move it to spawn_blocking if that matters.
         Ok(true)
@@ -3822,6 +3845,81 @@ mod tests {
             let r = s.handle.swap(store.as_ref(), &next, &predictors()).await;
             assert!(r.unwrap());
             assert_eq!(answer(s.addr, "{}").await, "C");
+        }
+
+        /// The rules of `v` → a model that reads the columns `reads`, or does not say.
+        #[cfg(feature = "validate")]
+        async fn ruled(
+            store: &Arc<dyn ArtifactStore>,
+            config: Value,
+            reads: Option<Value>,
+        ) -> ArtifactId {
+            let mut f = Fixture::on(Arc::clone(store)).await;
+            f.put_rules("step.v", config).await;
+            let mut m = Manifest::new(ArtifactKind::Model, "txt").with_flavor(MOCK);
+            if let Some(reads) = reads {
+                m = m.with_io_schema(json!({ "input": reads }));
+            }
+            f.put("step.m", m, &[("data", b"A")]).await;
+            let nodes = [("v", "std/validate.tabular", None), ("m", "t/model", None)];
+            f.package(chain(&nodes)).await.unwrap().id()
+        }
+
+        #[cfg(feature = "validate")]
+        #[tokio::test]
+        async fn the_limits_of_the_rules_are_logged_once_when_a_package_goes_into_service() {
+            global_sink();
+            let logs = Logs::default();
+            let w = logs.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_ansi(false)
+                .with_max_level(tracing::Level::INFO)
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+            // What was logged since the last call about the rules.
+            let logged = || {
+                let text = std::mem::take(&mut *logs.0.lock().unwrap());
+                let text = String::from_utf8(text).unwrap();
+                let lines = text.lines().filter(|l| l.contains("validation rules"));
+                lines.map(str::to_owned).collect::<Vec<_>>()
+            };
+
+            let store = new_store();
+            let config = json!({
+                "min_rows": 1,
+                "checks": {"x": {"min": 0, "unique": true}, "y": {"min": 0}},
+            });
+            let x = Some(json!([{"name": "x", "type": "int64"}]));
+            let known = ruled(&store, config.clone(), x.clone()).await;
+            let s = serve(&store, &known, ServeOptions::default()).await;
+            assert_eq!(post(s.addr, &[], r#"{"x": 1}"#).await.0, 200);
+            assert_eq!(post(s.addr, &[], r#"{"x": -1}"#).await.0, 400);
+            let lines = logged();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            assert!(lines[0].contains(" INFO "), "{lines:?}");
+            let fields = r#"node="v" only_in_build="min_rows, checks.x.unique""#;
+            assert!(lines[0].ends_with(fields), "{lines:?}");
+
+            // A refused reload: the graph is loaded, its model is not.
+            let next = ruled(&store, config, None).await;
+            let none = PredictorRegistry::new();
+            let r = s.handle.swap(store.as_ref(), &next, &none).await;
+            assert!(r.is_err());
+            assert_eq!(logged(), [""; 0]);
+
+            let reg = predictors();
+            let swap = |id| s.handle.swap(store.as_ref(), id, &reg);
+            assert!(swap(&next).await.unwrap());
+            assert!(!swap(&next).await.unwrap());
+            let lines = logged();
+            assert_eq!(lines.len(), 1, "{lines:?}");
+            let fields = format!(r#"{fields} absence_not_checked="x, y""#);
+            assert!(lines[0].ends_with(&fields), "{lines:?}");
+
+            let quiet = ruled(&store, json!({"checks": {"x": {"min": 0}}}), x).await;
+            assert!(swap(&quiet).await.unwrap());
+            assert_eq!(logged(), [""; 0]);
         }
 
         /// No node that uses the machine can run yet: a swap between two of them has no test.

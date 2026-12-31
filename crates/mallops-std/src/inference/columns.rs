@@ -1,12 +1,13 @@
 //! The columns that travel between the nodes (ADR-0024 D4): refuses a graph where a node needs a
 //! column that cannot arrive, and derives the `io_schema` of the package.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use mallops_core::ValidationError;
 use serde::{Deserialize, Serialize};
 
-use super::{Column, ColumnType, DATA, Nodes, RowsConfig, Step, Steps, is_sink, upstream};
+use super::{Column, ColumnType, DATA, Node, Nodes, RowsConfig, Step, Steps, is_sink, upstream};
 
 /// What a model may answer besides `prediction`: its manifest does not say.
 const MODEL_EXTRAS: [&str; 3] = ["probability", "probabilities", "scores"];
@@ -103,6 +104,15 @@ impl Needed {
     }
 }
 
+/// The configuration of a script, shared or only in `inference`.
+fn script<'a>(node: &Node, step: Option<&'a Step>) -> Option<Cow<'a, RowsConfig>> {
+    match (step, &node.with) {
+        (Some(Step::Rows { config, .. }), _) => Some(Cow::Borrowed(config)),
+        (None, Some(with)) => RowsConfig::parse(with).ok().map(Cow::Owned),
+        _ => None,
+    }
+}
+
 /// The columns that a node needs from `port`; `None` if it does not say.
 fn needs(
     script: Option<&RowsConfig>,
@@ -143,14 +153,8 @@ pub(super) fn io_schema(
     for &id in order {
         let node = &nodes[id];
         let step = steps.get(id).map(|c| &c.step);
-        let only_here = match (step, &node.with) {
-            (None, Some(with)) => RowsConfig::parse(with).ok(),
-            _ => None,
-        };
-        let script = match step {
-            Some(Step::Rows { config, .. }) => Some(&**config),
-            _ => only_here.as_ref(),
-        };
+        let script = script(node, step);
+        let script = script.as_deref();
         for (port, r) in &node.r#in {
             let Some((up, received)) = upstream(r).and_then(|up| Some((up, rows.get(up)?))) else {
                 continue; // `check_graph` refuses it
@@ -237,6 +241,58 @@ pub(super) fn io_schema(
         },
         output: if same { output } else { Vec::new() },
     })
+}
+
+/// Those of `columns`, checked by the rules of node `id`, that a request may leave out with no
+/// node after `id` refusing it. Empty if those nodes say all that they need.
+#[cfg(feature = "validate")]
+pub(super) fn unrequired(
+    nodes: &Nodes,
+    order: &[String],
+    steps: &Steps,
+    id: &str,
+    mut columns: Vec<&str>,
+) -> Vec<String> {
+    let mut required = BTreeSet::new();
+    let (mut readers, mut silent) = (false, false);
+    // The nodes whose rows have the columns of `id`, but for those that a script made again.
+    let mut passed: BTreeMap<&str, BTreeSet<String>> = BTreeMap::from([(id, BTreeSet::new())]);
+    for at in order {
+        let node = &nodes[at];
+        let step = steps.get(at).map(|c| &c.step);
+        let script = script(node, step);
+        for (port, r) in &node.r#in {
+            let Some(made) = upstream(r).and_then(|up| passed.get(up)) else {
+                continue;
+            };
+            if is_sink(&node.r#use) {
+                continue;
+            }
+            if let Some(Step::Rules(_) | Step::Check) = step {
+                let made = made.clone();
+                passed.insert(at, made);
+                continue;
+            }
+            readers = true;
+            match needs(script.as_deref(), step, port) {
+                Some(list) => {
+                    let names = list.into_iter().map(|(name, _)| name);
+                    required.extend(names.filter(|n| !made.contains(n)));
+                }
+                None => silent = true,
+            }
+            if let Some(script) = script.as_deref().filter(|s| s.inputs.is_none()) {
+                let schema = script.schema.iter().map(|c| c.name.clone());
+                let made = made.iter().cloned().chain(schema).collect();
+                passed.insert(at, made);
+            }
+        }
+    }
+    if readers && !silent {
+        return Vec::new();
+    }
+    columns.retain(|c| !required.contains(*c));
+    columns.into_iter().map(str::to_owned).collect()
 }
 
 #[cfg(test)]
@@ -418,6 +474,101 @@ mod tests {
         assert_eq!(io, json!({"input": [], "output": []}));
         // What goes from the source to the sink is not known.
         assert_eq!(chain(vec![]).unwrap(), json!({"input": [], "output": []}));
+    }
+
+    #[cfg(feature = "validate")]
+    #[test]
+    fn a_column_is_not_required_only_if_no_node_after_the_rules_needs_it() {
+        // `src` → `rules` → the nodes (id, input, step or `with` of a script) → a sink each.
+        let absent = |list: Vec<(&str, &str, Result<Step, Value>)>| {
+            let node = |used: &str, up: &str, with| super::super::Node {
+                r#use: used.into(),
+                r#in: BTreeMap::from([(DATA.to_owned(), format!("{up}.rows"))]),
+                with,
+            };
+            let mut source = node(SOURCE_HTTP, "", Some(Value::Null));
+            source.r#in.clear();
+            let mut nodes = Nodes::from([("src".into(), source)]);
+            let mut steps = Steps::new();
+            let rules = ("rules", "src", Ok(Step::Check));
+            for (id, up, item) in std::iter::once(rules).chain(list) {
+                let sink = node(SINK_REPLY, id, Some(Value::Null));
+                nodes.insert(format!("{id}_out"), sink);
+                let node = match item {
+                    Ok(step) => {
+                        steps.insert(id.into(), Carried { flavor: None, step });
+                        node("t/any", up, None)
+                    }
+                    Err(with) => node(EXTERNAL_ROWS, up, Some(with)),
+                };
+                nodes.insert(id.into(), node);
+            }
+            let order = check_graph(&nodes, &steps).unwrap();
+            let order: Vec<_> = order.into_iter().map(str::to_owned).collect();
+            unrequired(&nodes, &order, &steps, "rules", vec!["x", "y"])
+        };
+        let reads_x = || Ok(model_step(json!(["x"])));
+        let silent = || {
+            Ok(Step::Model {
+                input: None,
+                prediction: None,
+            })
+        };
+        let script = |with: Value| {
+            let mut all = json!({"command": ["sh"]});
+            all.as_object_mut()
+                .unwrap()
+                .extend(with.as_object().unwrap().clone());
+            Err(all)
+        };
+        let x = [col("x", "float64")];
+
+        for (what, list, expected) in [
+            ("only sinks", vec![], vec!["x", "y"]),
+            (
+                "only sinks and checks",
+                vec![("c", "rules", Ok(Step::Check))],
+                vec!["x", "y"],
+            ),
+            ("all is known", vec![("m", "rules", reads_x())], vec![]),
+            (
+                "a model does not say",
+                vec![("m", "rules", silent())],
+                vec!["x", "y"],
+            ),
+            (
+                "a script does not say, a model after a check needs `x`",
+                vec![
+                    ("s", "rules", script(json!({}))),
+                    ("c", "rules", Ok(Step::Check)),
+                    ("m", "c", reads_x()),
+                ],
+                vec!["y"],
+            ),
+            (
+                "the silent model gets other rows",
+                vec![
+                    ("t", "rules", Ok(tabular(json!(x), json!(x)))),
+                    ("m", "t", silent()),
+                ],
+                vec![],
+            ),
+            (
+                "the script passes `x`",
+                vec![("s", "rules", script(json!({}))), ("m", "s", reads_x())],
+                vec!["y"],
+            ),
+            (
+                "the script makes `x`",
+                vec![
+                    ("s", "rules", script(json!({ "schema": x }))),
+                    ("m", "s", reads_x()),
+                ],
+                vec!["x", "y"],
+            ),
+        ] {
+            assert_eq!(absent(list), expected, "{what}");
+        }
     }
 
     /// The target is only in `transform.json`: the manifest lists it with the other columns.

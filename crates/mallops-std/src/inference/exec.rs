@@ -12,10 +12,14 @@ use std::sync::Arc;
 use mallops_core::{Artifact, BoxFuture, CancelToken, Error};
 use serde_json::{Map, Value};
 
+#[cfg(feature = "validate")]
+use super::columns::unrequired;
 use super::{Carried, DATA, InferencePackage, Step, is_sink, is_source, upstream};
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
 use crate::predictor::{LoadedPredictor, PredictInput, Predictor, PredictorRegistry};
+#[cfg(feature = "validate")]
+use crate::validate::Rules;
 
 pub(crate) type Row = Map<String, Value>;
 
@@ -98,6 +102,8 @@ type Fake = dyn Fn(&BTreeMap<&str, Rows>) -> Vec<Value> + Send + Sync;
 enum Work {
     #[cfg(feature = "preprocess-tabular")]
     Tabular(Arc<FittedTransform>),
+    #[cfg(feature = "validate")]
+    Rules(Arc<Rules>),
     Model {
         /// The columns it reads; all of them if it does not say.
         columns: Option<Arc<[String]>>,
@@ -109,18 +115,28 @@ enum Work {
 }
 
 impl Work {
-    /// The answer of node `id` to the rows of its input ports, not checked yet.
+    /// The answer of node `id` to the `n` rows of each of its input ports.
     async fn run(
         &self,
         id: &str,
         inputs: &BTreeMap<&str, Rows>,
+        n: usize,
         call: &Call,
-    ) -> Result<Vec<Value>, Failure> {
-        match self {
+    ) -> Result<Rows, Failure> {
+        let out = match self {
+            #[cfg(feature = "validate")]
+            Self::Rules(rules) => {
+                let (rules, rows) = (Arc::clone(rules), Arc::clone(&inputs[DATA]));
+                let check = move |id: &str| match rules.check(&rows) {
+                    Ok(()) => Ok(rows),
+                    Err(r) => Err(Failure::refused(id, r.index, &r.message)),
+                };
+                return blocking(id, check).await;
+            }
             #[cfg(feature = "preprocess-tabular")]
             Self::Tabular(transform) => {
                 let (t, rows) = (Arc::clone(transform), Arc::clone(&inputs[DATA]));
-                blocking(id, move |id| transformed(id, &t, &rows)).await
+                blocking(id, move |id| transformed(id, &t, &rows)).await?
             }
             Self::Model { columns, model } => {
                 let (columns, rows) = (columns.clone(), Arc::clone(&inputs[DATA]));
@@ -128,25 +144,25 @@ impl Work {
                 let rows = rows.into_iter().map(PredictInput::Json).collect();
                 let out = call(Arc::clone(model), rows).await;
                 let out = out.map_err(|e| Failure::failed(id, e))?.into_iter();
-                Ok(out
-                    .map(|o| match o {
-                        PredictInput::Json(v) => v,
-                        // Not an object either: `objects` fails the node.
-                        PredictInput::Bytes { .. } => Value::Null,
-                    })
-                    .collect())
+                out.map(|o| match o {
+                    PredictInput::Json(v) => v,
+                    // Not an object either: `objects` fails the node.
+                    PredictInput::Bytes { .. } => Value::Null,
+                })
+                .collect()
             }
             #[cfg(test)]
-            Self::Fake(f) => Ok(f(inputs)),
-        }
+            Self::Fake(f) => f(inputs),
+        };
+        objects(id, out, n)
     }
 }
 
 /// Runs the CPU-bound `f` on a blocking thread, so probes and timeouts keep running.
-async fn blocking(
+async fn blocking<T: Send + 'static>(
     id: &str,
-    f: impl FnOnce(&str) -> Result<Vec<Value>, Failure> + Send + 'static,
-) -> Result<Vec<Value>, Failure> {
+    f: impl FnOnce(&str) -> Result<T, Failure> + Send + 'static,
+) -> Result<T, Failure> {
     let node = id.to_owned();
     tokio::task::spawn_blocking(move || f(&node))
         .await
@@ -208,8 +224,22 @@ struct GraphNode {
     work: Work,
 }
 
+/// What the rules of a node do not check on live rows (ADR-0024 D4), for the log.
+#[cfg(feature = "validate")]
+#[derive(Debug, PartialEq)]
+pub(crate) struct Unchecked {
+    pub(crate) node: String,
+    /// The rules that apply only in `build`.
+    pub(crate) build_only: Vec<String>,
+    /// The columns that a request may leave out, if the nodes after do not say what they need.
+    pub(crate) absent: Vec<String>,
+}
+
 /// A packaged graph, with its models in memory.
 pub(crate) struct Graph {
+    /// One for each node of rules.
+    #[cfg(feature = "validate")]
+    pub(crate) unchecked: Vec<Unchecked>,
     source: String,
     /// In topological order, without source and sinks.
     nodes: Vec<GraphNode>,
@@ -219,7 +249,7 @@ pub(crate) struct Graph {
 
 /// A node that was checked; a model is loaded only when all of them are.
 enum Checked {
-    #[cfg(feature = "preprocess-tabular")]
+    #[cfg(any(feature = "preprocess-tabular", feature = "validate"))]
     Ready(Work),
     Model {
         predictor: Arc<dyn Predictor>,
@@ -251,6 +281,21 @@ impl Graph {
             mut artifacts,
             ..
         } = pkg;
+        #[cfg(feature = "validate")]
+        let unchecked = order
+            .iter()
+            .filter_map(|id| {
+                let Step::Rules(rules) = &steps.get(id)?.step else {
+                    return None;
+                };
+                let columns = rules.checked_columns();
+                Some(Unchecked {
+                    node: id.clone(),
+                    build_only: rules.build_only(),
+                    absent: unrequired(&nodes, &order, &steps, id, columns),
+                })
+            })
+            .collect();
         let (mut source, mut sinks) = (String::new(), BTreeMap::new());
         let mut checked = Vec::new();
         for id in order {
@@ -295,7 +340,15 @@ impl Graph {
                     }),
                     Some((_, dir)),
                 ) => Checked::Ready(Work::Tabular(Arc::new(FittedTransform::from_dir(&dir)?))),
-                // Rules (#287), own code (#289) and profiles (#290).
+                #[cfg(feature = "validate")]
+                (
+                    Some(Carried {
+                        step: Step::Rules(rules),
+                        ..
+                    }),
+                    _,
+                ) => Checked::Ready(Work::Rules(rules)),
+                // Own code (#289) and profiles (#290).
                 _ => {
                     return Err(Error::Config(format!(
                         "this build cannot run `{}` (node `{id}`)",
@@ -309,7 +362,7 @@ impl Graph {
         let mut nodes = Vec::with_capacity(checked.len());
         for (id, inputs, ready) in checked {
             let work = match ready {
-                #[cfg(feature = "preprocess-tabular")]
+                #[cfg(any(feature = "preprocess-tabular", feature = "validate"))]
                 Checked::Ready(work) => work,
                 Checked::Model {
                     predictor,
@@ -327,6 +380,8 @@ impl Graph {
             nodes.push(GraphNode { id, inputs, work });
         }
         Ok(Self {
+            #[cfg(feature = "validate")]
+            unchecked,
             source,
             nodes,
             sinks,
@@ -365,11 +420,11 @@ impl Graph {
             let inputs = inputs
                 .map(|(port, up)| (port.as_str(), Arc::clone(&done[up.as_str()])))
                 .collect();
-            let out = match node.work.run(&node.id, &inputs, call).await {
+            let out = match node.work.run(&node.id, &inputs, n, call).await {
                 Err(_) if cancel.is_cancelled() => return Err(Failure::stopped(&node.id)),
                 out => out?,
             };
-            done.insert(&node.id, objects(&node.id, out, n)?);
+            done.insert(&node.id, out);
         }
         if cancel.is_cancelled() {
             let last = self.nodes.last().map_or(&self.source, |n| &n.id);
@@ -489,6 +544,8 @@ pub(super) mod tests {
     fn graph(nodes: Vec<GraphNode>) -> Graph {
         let last = nodes.last().unwrap().id.clone();
         Graph {
+            #[cfg(feature = "validate")]
+            unchecked: Vec::new(),
             source: "http".into(),
             nodes,
             sinks: BTreeMap::from([("out".into(), last)]),
@@ -693,8 +750,9 @@ pub(super) mod tests {
         f.put("step.code", of("mock-unsafe"), &[("m", b"m")]).await;
         f.put("step.unknown", of("acme"), &[("m", b"m")]).await;
         f.put("step.blind", model(json!([])), &[("m", b"m")]).await;
-        let rules = Manifest::new(ArtifactKind::Transform, "json").with_flavor("mallops-rules");
-        f.put("step.rules", rules, &[("rules.json", b"{}")]).await;
+        let watch = Manifest::new(ArtifactKind::Transform, "json").with_flavor("mallops-profile");
+        f.put("step.watch", watch, &[(crate::PROFILE_FILE, b"{}")])
+            .await;
         let script = json!({"command": ["python3"], "columns": ["prediction"]});
 
         let (predictors, loads) = predictors();
@@ -709,10 +767,10 @@ pub(super) mod tests {
                 "node `blind`: model `io_schema.input` is empty",
             ),
             (
-                "rules",
-                "std/validate.tabular",
+                "watch",
+                "std/monitor.profile",
                 None,
-                "this build cannot run `std/validate.tabular` (node `rules`)",
+                "this build cannot run `std/monitor.profile` (node `watch`)",
             ),
             (
                 "clean",
@@ -730,6 +788,60 @@ pub(super) mod tests {
         let with = chain(&[("model_a", "t/model", None), ("code", "t/model", None)]);
         assert!(load(&f, with, &predictors, true).await.is_ok());
         assert_eq!(loads.load(Ordering::SeqCst), 2);
+    }
+
+    #[cfg(feature = "validate")]
+    fn rules(checks: Value) -> Work {
+        let columns = [col("x", "int64"), col("t", "int64")];
+        let file = json!({"v": 1, "config": {"checks": checks}, "columns": columns});
+        Work::Rules(Arc::new(
+            Rules::from_slice(file.to_string().as_bytes()).unwrap(),
+        ))
+    }
+
+    #[cfg(feature = "validate")]
+    #[tokio::test]
+    async fn rules_refuse_the_request_and_name_node_and_row() {
+        let mut f = Fixture::new().await;
+        let config = json!({"min_rows": 9, "checks": {"x": {"min": 0, "unique": true}}});
+        f.put_rules("step.validate", config).await;
+        let reads = model(json!([col("x", "int64")]));
+        f.put("step.m", reads, &[("m", b"m")]).await;
+        let with = chain(&[
+            ("validate", "std/validate.tabular", None),
+            ("m", "t/model", None),
+        ]);
+        let g = load(&f, with, &predictors().0, false).await.unwrap();
+
+        let e = process(&g, json!([{"x": 1}, {"x": -73}, {"x": -74}]))
+            .await
+            .unwrap_err();
+        assert_eq!((e.kind, e.index), (FailureKind::Refused, Some(1)));
+        assert_eq!(e.node, "validate");
+        let why = "row 1 refused by `validate`: checks.x.min: check failed";
+        assert_eq!(e.message, why);
+        // The rules say nothing of a column that is not there: the model does.
+        let e = process(&g, json!([{"x": 1}, {}])).await.unwrap_err();
+        assert_eq!((&*e.node, e.index), ("m", Some(1)));
+
+        let unchecked = Unchecked {
+            node: "validate".into(),
+            build_only: vec!["min_rows".into(), "checks.x.unique".into()],
+            absent: vec![],
+        };
+        assert_eq!(g.unchecked, [unchecked]);
+    }
+
+    #[cfg(feature = "validate")]
+    #[tokio::test]
+    async fn rules_pass_the_same_rows_without_a_copy() {
+        let work = rules(json!({"x": {"min": 0}}));
+        let mut g = graph(vec![node("v", &[(DATA, "http")], work)]);
+        g.sinks.insert("raw".into(), "http".into());
+        let cancel = CancelSource::new().token();
+        let input = rows(json!([{"x": 1, "extra": null}, {}]));
+        let out = g.process(input, &cancel, &direct).await.unwrap();
+        assert!(Arc::ptr_eq(&out["out"], &out["raw"]));
     }
 
     #[cfg(feature = "preprocess-tabular")]
@@ -886,7 +998,7 @@ pub(super) mod tests {
             assert_eq!(columns, ["s", "t", "y_lag1", "y_lag2", "y_mean3"]);
         }
 
-        /// With the only blocking thread busy, neither node can finish on the calling task.
+        /// With the only blocking thread busy, no node can finish on the calling task.
         #[test]
         fn rows_are_converted_off_the_runtime() {
             use std::task::{Context, Poll, Waker};
@@ -901,7 +1013,17 @@ pub(super) mod tests {
                 let features = load(&f, with, &predictors().0, false).await;
                 let model = mock_model("m", &["t"]);
                 let model = graph(vec![node("m", &[(DATA, "http")], model)]);
-                for g in [features.unwrap(), model] {
+                let graphs = [
+                    features.unwrap(),
+                    model,
+                    #[cfg(feature = "validate")]
+                    graph(vec![node(
+                        "v",
+                        &[(DATA, "http")],
+                        rules(json!({"t": {"min": 0}})),
+                    )]),
+                ];
+                for g in graphs {
                     let (tx, rx) = std::sync::mpsc::channel::<()>();
                     let gate = tokio::task::spawn_blocking(move || rx.recv());
                     let mut fut: BoxFuture<'_, _> = Box::pin(process(&g, request()));

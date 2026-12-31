@@ -402,16 +402,6 @@ fn fit_encode(step: &EncodeStep, target: &str, train: &RecordBatch) -> Result<Fi
     })
 }
 
-/// Extracts an exact `i64` from a JSON number, accepting whole-number floats in `i64` range.
-pub(super) fn json_as_exact_i64(v: &serde_json::Value) -> Option<i64> {
-    if let Some(i) = v.as_i64() {
-        return Some(i);
-    }
-    let f = v.as_f64()?;
-    // The range check makes the cast exact for a whole-number f64.
-    (f.fract() == 0.0 && f >= (i64::MIN as f64) && f < -(i64::MIN as f64)).then_some(f as i64)
-}
-
 pub(super) fn build_batch(
     fields: Vec<Field>,
     arrays: Vec<ArrayRef>,

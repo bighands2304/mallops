@@ -97,8 +97,8 @@ The source is `std/source.http` or `std/source.grpc`; it decides how `mallops se
 `inference.package`, and [`mallops serve`](../reference/serve.md#inference-graph) runs it.
 
 !!! warning "Not everywhere yet"
-    `deploy`, `sign` and batch predictions cannot use this package, and `inference` cannot run rules, monitors or
-    scripts.
+    `deploy`, `sign` and batch predictions cannot use this package, and `inference` cannot run monitors or scripts.
+    [Validation rules](../reference/validate.md#on-live-requests) do run.
 
 ### Warnings
 

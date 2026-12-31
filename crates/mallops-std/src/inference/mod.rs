@@ -13,6 +13,8 @@ mod package;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+#[cfg(feature = "validate")]
+use std::sync::Arc;
 
 use mallops_core::{ArtifactKind, BlockRef, Error, Manifest, RelPath, ValidationError};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -467,7 +469,10 @@ enum Step {
         input: Vec<Column>,
         output: Vec<Column>,
     },
-    /// Rules and profiles: the rows do not change.
+    /// `std/validate.tabular`: the rows do not change.
+    #[cfg(feature = "validate")]
+    Rules(Arc<crate::validate::Rules>),
+    /// Profiles: the rows do not change.
     Check,
     Rows {
         config: Box<RowsConfig>,
@@ -495,7 +500,7 @@ impl Carried {
             }
             (ArtifactKind::Model, Some(_)) => model_step(manifest)?,
             (ArtifactKind::Transform, None) => tabular_step(manifest, dir)?,
-            (ArtifactKind::Transform, Some("mallops-rules")) => check_step(dir, "rules.json")?,
+            (ArtifactKind::Transform, Some("mallops-rules")) => rules_step(dir)?,
             (ArtifactKind::Transform, Some("mallops-profile")) => {
                 check_step(dir, crate::PROFILE_FILE)?
             }
@@ -559,8 +564,21 @@ fn target(_: &Path) -> Result<String, String> {
     )
 }
 
+#[cfg(feature = "validate")]
+fn rules_step(dir: &Path) -> Result<Step, String> {
+    use crate::validate::{RULES_FILE, Rules};
+    let file = RelPath::parse(RULES_FILE).map_err(|e| e.to_string())?;
+    let rules = Rules::from_file(&regular_file(dir, &file)?)?;
+    Ok(Step::Rules(Arc::new(rules)))
+}
+
+#[cfg(not(feature = "validate"))]
+fn rules_step(_: &Path) -> Result<Step, String> {
+    Err("validation rules need mallops-std built with the `validate` feature".into())
+}
+
 fn check_step(dir: &Path, file: &str) -> Result<Step, String> {
-    // ponytail: the document is read by who runs it (rules: #287, profiles: #290).
+    // ponytail: the document is read by who runs it (#290).
     regular_file(dir, &RelPath::parse(file).map_err(|e| e.to_string())?)?;
     Ok(Step::Check)
 }

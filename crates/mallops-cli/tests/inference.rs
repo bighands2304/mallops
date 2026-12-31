@@ -329,7 +329,8 @@ fn predict(addr: &str, body: &str) -> (u16, Value) {
     )
 }
 
-/// `mallops serve` with `env`: the process and the first `n` lines of its stdout.
+/// `mallops serve` with `env`: the process and the first `n` lines of its stdout. Its log goes to
+/// `serve.log`.
 #[cfg(unix)]
 fn start(wd: &WorkDir, args: &[&str], env: (&str, &str), n: usize) -> (Kill, Vec<String>) {
     use std::io::BufRead as _;
@@ -338,16 +339,90 @@ fn start(wd: &WorkDir, args: &[&str], env: (&str, &str), n: usize) -> (Kill, Vec
         Command::new(BIN)
             .current_dir(wd.path())
             .env(env.0, env.1)
+            .env("NO_COLOR", "1")
             .args(["serve", "--port", "0"])
             .args(args)
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
+            .stderr(std::fs::File::create(wd.path().join("serve.log")).unwrap())
             .spawn()
             .unwrap(),
     );
     let out = std::io::BufReader::new(child.stdout.take().unwrap());
     let lines = out.lines().take(n).map(Result::unwrap).collect();
     (child, lines)
+}
+
+#[cfg(unix)]
+#[test]
+fn the_rules_of_build_check_the_requests() {
+    let yaml = with(
+        "  validate:\n    use: std/validate.tabular\n    \
+         with: { min_rows: 9, checks: { tenure_months: { min: 0, max: 100, max_null_fraction: 0 } } }\n",
+        "  validate: { data: raw.dataset }\n",
+    )
+    .replace("target: y", "target: churned")
+    .replace("features: { data: raw.dataset }", "features: { data: validate.data }")
+    .replace(
+        "features: { data: http.rows }",
+        "validate: { data: http.rows }\n  features: { data: validate.rows }",
+    );
+    let wd = project(&yaml);
+    let rows = (0..40).map(|i| format!("{},{}.5,{}\n", i + 60 * (i % 2), i % 7, i % 2));
+    let data = String::from("tenure_months,charges,churned\n") + &rows.collect::<String>();
+    wd.write("d.csv", &data);
+    ok(&wd, &["run"]);
+    let (_server, lines) = start(&wd, &[], ("UNUSED", ""), 1);
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+
+    // The target is not there, and nothing after the rules needs it.
+    let good = r#"{"tenure_months": 5, "charges": 1.5}"#;
+    let (status, answer) = predict(addr, good);
+    assert_eq!(status, 200, "{answer}");
+    assert!(answer["prediction"].is_number(), "{answer}");
+
+    let refusal = |node: &str, index: usize, why: &str| {
+        let error = format!("row {index} refused by `{node}`: {why}");
+        (
+            400,
+            serde_json::json!({"error": error, "node": node, "index": index}),
+        )
+    };
+    let (min, max, null) = (
+        "checks.tenure_months.min: check failed",
+        "checks.tenure_months.max: check failed",
+        "checks.tenure_months.max_null_fraction: check failed",
+    );
+    // The answer is compared as a whole, so it cannot have the value.
+    for (value, why) in [
+        ("-500", min),
+        ("500", max),
+        ("-7350912684", min),
+        ("7350912684", max),
+        ("null", null),
+    ] {
+        let bad = format!(r#"{{"tenure_months": {value}, "charges": 1.5}}"#);
+        assert_eq!(predict(addr, &bad), refusal("validate", 0, why), "{value}");
+        let second = predict(addr, &format!("[{good},{bad}]"));
+        assert_eq!(second, refusal("validate", 1, why), "{value}");
+    }
+    let missing = predict(addr, r#"{"charges": 1.5}"#);
+    let why = "missing column 'tenure_months'";
+    assert_eq!(missing, refusal("features", 0, why));
+
+    let log = || std::fs::read_to_string(wd.path().join("serve.log")).unwrap();
+    let all = || log().matches("status=400").count() == 11;
+    assert!(wait_until(Duration::from_secs(10), all), "{}", log());
+    let log = log();
+    // Not `500` alone: a time or an id may have it.
+    assert!(
+        !log.contains("-500") && !log.contains("7350912684"),
+        "{log}"
+    );
+    assert_eq!(
+        log.matches("only_in_build=\"min_rows\"").count(),
+        1,
+        "{log}"
+    );
 }
 
 /// The message of the answer of `grpc.health.v1.Health/Check` with an empty request, over a

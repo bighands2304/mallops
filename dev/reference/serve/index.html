@@ -2463,7 +2463,8 @@ as for other packages. What differs:</p>
 </tr>
 </tbody>
 </table>
-<p>The graph can hold preprocessing and models. Rules, monitors and scripts cannot run yet.</p>
+<p>The graph can hold preprocessing, models and rules: a row that breaks a
+<a href="../validate/#on-live-requests"><code>std/validate.tabular</code> rule</a> gets a <code>400</code>. Monitors and scripts cannot run yet.</p>
 <h3 id="permissions">Permissions<a class="headerlink" href="#permissions" title="Permanent link">&para;</a></h3>
 <p>A package can ask for things of the machine that serves it. By default it gets nothing:</p>
 <table>
@@ -2594,7 +2595,7 @@ The <a href="#permissions">permissions</a> are checked too.</p>
 </tr>
 <tr>
 <td><code>400</code></td>
-<td>invalid JSON, wrong shape, or values the transform rejects (with a <a href="#inference-graph">graph</a>, also <code>node</code> and <code>index</code>)</td>
+<td>invalid JSON, wrong shape, or values the transform or the validation rules reject (with a <a href="#inference-graph">graph</a>, also <code>node</code> and <code>index</code>)</td>
 </tr>
 <tr>
 <td><code>401</code></td>

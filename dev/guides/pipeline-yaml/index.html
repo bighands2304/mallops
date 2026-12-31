@@ -2267,8 +2267,8 @@ A block in <code>build</code> and in <code>inference</code> must have exactly on
 <code>inference.package</code>, and <a href="../../reference/serve/#inference-graph"><code>mallops serve</code></a> runs it.</p>
 <div class="admonition warning">
 <p class="admonition-title">Not everywhere yet</p>
-<p><code>deploy</code>, <code>sign</code> and batch predictions cannot use this package, and <code>inference</code> cannot run rules, monitors or
-scripts.</p>
+<p><code>deploy</code>, <code>sign</code> and batch predictions cannot use this package, and <code>inference</code> cannot run monitors or scripts.
+<a href="../../reference/validate/#on-live-requests">Validation rules</a> do run.</p>
 </div>
 <h3 id="warnings">Warnings<a class="headerlink" href="#warnings" title="Permanent link">&para;</a></h3>
 <p>Warnings do not stop <code>validate</code>, which exits with <code>0</code>. Each is a line <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr.</p>

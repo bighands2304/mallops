@@ -1961,7 +1961,8 @@ mallops-edge<span class="w"> </span>-f<span class="w"> </span>edge.yaml<span cla
 <h2 id="inference-graph">Inference graph<a class="headerlink" href="#inference-graph" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
 <p>A package of the <a href="../package/#package-of-the-inference-section"><code>inference</code> section</a> is served as by
-<a href="../serve/#inference-graph"><code>mallops serve</code></a>. In the device file, put <code>inference: {}</code> instead of <code>serve:</code>:</p>
+<a href="../serve/#inference-graph"><code>mallops serve</code></a>, including the
+<a href="../validate/#on-live-requests">rules of <code>std/validate.tabular</code> on live requests</a>. In the device file, put <code>inference: {}</code> instead of <code>serve:</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">version</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">1</span>
 <span class="nt">name</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">churn</span>
 <span class="nt">blocks</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>

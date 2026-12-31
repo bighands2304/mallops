@@ -2451,7 +2451,7 @@ std/sink.reply               0.1.0    serve       data:dataset                  
 std/source.grpc              0.1.0    serve       -                                                   rows:dataset
 std/source.http              0.1.0    serve       -                                                   rows:dataset
 std/train.smartcore          0.2.0    train       train:features                                      model:model
-std/validate.tabular         0.2.0    preprocess  data:dataset                                        data:dataset,report:metrics
+std/validate.tabular         0.3.0    preprocess  data:dataset                                        data:dataset,report:metrics,step:transform
 </code></pre></div>
 <p>Ports are <code>name:kind</code>; <code>?</code> marks an optional input. <code>std/external</code> shows <code>-</code> because its ports come from its <code>with:</code>.</p>
 <p><code>--json</code> <span class="md-badge md-badge--new">New in v0.3.0</span> prints an array sorted by id instead: <code>{"id", "version", "stage", "inputs", "outputs", "config_schema"}</code> per block, ports as <code>{"name", "kind", "required"}</code>, <code>config_schema</code> is the JSON Schema (draft 2020-12, no <code>$ref</code>) of the block's <code>with:</code>: every <code>std/</code> block publishes one (the <code>mallops</code> binary always does); it is <code>null</code> for blocks that declare none, such as <code>core/noop</code> or plugins.</p>

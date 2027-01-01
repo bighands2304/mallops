@@ -18,8 +18,8 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0012](0012-plugin-distribution.md) | Plugin distribution via OCI registries | Accepted |
 | [0013](0013-store-delete-list-and-cas.md) | Artifact delete, list and create-only metadata writes | Accepted |
 | [0014](0014-http-control-api.md) | HTTP control API | Accepted |
-| [0015](0015-retrain-triggers.md) | Retrain triggers | Accepted |
-| [0016](0016-drift-trigger-by-push.md) | Drift trigger by push | Accepted |
+| [0015](0015-retrain-triggers.md) | Retrain triggers | Accepted, D1 and D6 superseded by 0025 |
+| [0016](0016-drift-trigger-by-push.md) | Drift trigger by push | Superseded by 0025 |
 | [0017](0017-mqtt-blocks-refinements.md) | MQTT blocks refinements | Accepted |
 | [0018](0018-mqtt-serving-transport.md) | MQTT serving transport | Accepted |
 | [0019](0019-shared-serve-command-in-mallops-edge.md) | Shared `serve` command in `mallops-edge` | Accepted |
@@ -28,3 +28,4 @@ Format: [MADR](https://adr.github.io/madr/) light. One decision per file, number
 | [0022](0022-project-files-in-the-api.md) | Project files in the control API | Accepted |
 | [0023](0023-large-project-files.md) | Project files of any type and size | Accepted |
 | [0024](0024-build-and-inference-pipelines.md) | Build and inference pipelines | Accepted |
+| [0025](0025-triggers-and-actions-as-blocks.md) | Triggers, actions and release steps as blocks | Accepted |

@@ -97,8 +97,9 @@ The source is `std/source.http` or `std/source.grpc`; it decides how `mallops se
 `inference.package`, and [`mallops serve`](../reference/serve.md#inference-graph) runs it.
 
 !!! warning "Not everywhere yet"
-    `sign` and batch predictions cannot use this package, and `inference` cannot run monitors or scripts.
-    [Validation rules](../reference/validate.md#on-live-requests) do run.
+    `sign` and batch predictions cannot use this package, and `inference` cannot run monitors.
+    [Validation rules](../reference/validate.md#on-live-requests) and
+    [scripts](../reference/external.md#inference-protocol) do run.
 
 ### Warnings
 
@@ -110,6 +111,7 @@ Warnings do not stop `validate`, which exits with `0`. Each is a line `warning: 
 | `NAME is not set` | unset variable in a block that is in neither section; its `with:` is not checked |
 | `NAME is a secret and is not read` | `${env:MALLOPS_SECRET_…}` in a block that is in neither section; its `with:` is not checked |
 | `NAME is not set, checked when the server starts` | unset variable in a block that is only in `inference` |
+| ``connected only in `build`: the script will not receive it in requests`` | an input of a shared `std/external` block is connected in `build` but not in `inference` (path `inference.<id>.<port>`) |
 
 ## `store`
 

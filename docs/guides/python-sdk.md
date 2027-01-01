@@ -194,10 +194,11 @@ if __name__ == "__main__":
 ```
 
 !!! note "Serving and batch prediction"
-    `mallops run` packs the script and `state/` into `inference.package`. Executing `std/external` inside
-    `mallops serve` and `std/predict.batch` is not available yet
-    ([#289](https://github.com/bighands2304/mallops/issues/289),
-    [#293](https://github.com/bighands2304/mallops/issues/293)).
+    `mallops run` packs the script and `state/` into `inference.package`, and `mallops serve --trust-unsafe-flavors`
+    runs it live (also pass `--trust-package-io` if the script uses `env`, `secrets` or `${env:…}` in `command`).
+    Running scripts in `std/predict.batch` is not available yet
+    ([#293](https://github.com/bighands2304/mallops/issues/293)), and `mallops-edge` does not run scripts
+    ([#319](https://github.com/bighands2304/mallops/issues/319)).
 
 The rules are the same as without the SDK (learn from training rows only, test the two phases together, no secrets in
 `ctx.state` and no values in `m.Reject`): see

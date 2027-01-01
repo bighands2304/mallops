@@ -242,3 +242,84 @@ fn deploy_docker_metrics_through_the_api() {
     assert_error(&api, "t", 409, "not_running");
     finish(api);
 }
+
+/// Deploying an HTTP `mallops-graph` package in Docker: predict, API `/metrics`, and stop.
+#[test]
+fn deploy_docker_graph_http_run_metrics_stop() {
+    if !docker_ok() {
+        eprintln!("skipped: docker is not available");
+        return;
+    }
+    let image = std::env::var("MALLOPS_TEST_DOCKER_IMAGE").unwrap_or_else(|_| host_image());
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    wd.write(
+        "mallops.yaml",
+        &format!(
+            r#"version: 1
+name: deploy-graph
+blocks:
+  raw: {{ use: std/ingest.csv, with: {{ path: d.csv }} }}
+  features:
+    use: std/preprocess.tabular
+    with: {{ target: y, steps: [ {{ split: {{ test: 0.25, seed: 1 }} }} ] }}
+  model:
+    use: std/train.smartcore
+    with: {{ algorithm: logistic_regression, target: y }}
+  src: {{ use: std/source.http }}
+  out: {{ use: std/sink.reply }}
+  deploy:
+    use: std/deploy.docker
+    with: {{ name: t, port: {port}, image: "{image}", mallops_bin: "{BIN}", ready_timeout_secs: 120 }}
+build:
+  raw: {{}}
+  features: {{ data: raw.dataset }}
+  model: {{ train: features.train }}
+  deploy: {{ package: inference.package }}
+inference:
+  src: {{}}
+  features: {{ data: src.rows }}
+  model: {{ data: features.rows }}
+  out: {{ data: model.rows }}
+"#
+        ),
+    );
+    let cleanup = Cleanup(&wd, Default::default());
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(
+        out.status.code(),
+        Some(0),
+        "{}{}",
+        stdout(&out),
+        stderr(&out)
+    );
+    let rec = record(&wd);
+    let name = rec["container"].as_str().unwrap().to_owned();
+    cleanup.1.borrow_mut().push(name.clone());
+
+    let body = r#"{"x1":0.5,"x2":0.1}"#;
+    let res = http(
+        &addr,
+        &format!(
+            "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+
+    let api = control_api(&wd, None);
+    let (st, body) = api_get(&api, "/v1/deployments/t/metrics");
+    assert_eq!(st, 200, "{body}");
+    let m: serde_json::Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(m["package"]["id"], rec["package"]);
+    assert_eq!(m["package"]["flavor"], "mallops-graph");
+    assert!(m["drift"].is_null(), "{m}");
+    finish(api);
+
+    let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(container_id(&name).is_none());
+}

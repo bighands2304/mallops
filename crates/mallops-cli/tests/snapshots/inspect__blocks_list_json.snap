@@ -113,6 +113,11 @@ expression: "String::from_utf8(out.stdout).unwrap()"
           ],
           "description": "Wire protocol (default: `serve.transport` if it is `grpc`, else `http`)."
         },
+        "trust_package_io": {
+          "default": false,
+          "description": "Allow a graph package to use variables, secrets, connections or TLS files of this machine.",
+          "type": "boolean"
+        },
         "trust_unsafe_flavors": {
           "default": false,
           "description": "Serve models whose flavor can execute code.",
@@ -203,6 +208,11 @@ expression: "String::from_utf8(out.stdout).unwrap()"
             }
           ],
           "description": "Wire protocol (default: `serve.transport` if it is `grpc`, else `http`)."
+        },
+        "trust_package_io": {
+          "default": false,
+          "description": "Allow a graph package to use variables, secrets, connections or TLS files of this machine.",
+          "type": "boolean"
         },
         "trust_unsafe_flavors": {
           "default": false,

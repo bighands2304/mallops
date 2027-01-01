@@ -2,7 +2,7 @@
 
 - Status: Accepted · 2026-12-31
 - Supersedes: [0015](0015-retrain-triggers.md) D1 (triggers are not blocks) and D6 (promotion only by hand); [0016](0016-drift-trigger-by-push.md) (`triggers.alerts`, body ignored, `--on-drift`)
-- Refines: [0008](0008-edge-build-profiles-and-on-device-training.md) and [0019](0019-shared-serve-command-in-mallops-edge.md) (the edge build), [0011](0011-model-registry.md) (who registers), [0014](0014-http-control-api.md) (a second token, `GET /v1/triggers`), [0015](0015-retrain-triggers.md) (D2, D3, D5: several triggers, where the cron parser lives), [0018](0018-mqtt-serving-transport.md) (`drift_topic`), [0020](0020-package-signing.md) (D4, who signs), [0024](0024-build-and-inference-pipelines.md) (D1, D3, D6, D8, D14, D15, D16, D18, `register`)
+- Refines: [0008](0008-edge-build-profiles-and-on-device-training.md) and [0019](0019-shared-serve-command-in-mallops-edge.md) (the edge build), [0011](0011-model-registry.md) (who registers), [0014](0014-http-control-api.md) (a second listener, `GET /v1/triggers`), [0015](0015-retrain-triggers.md) (D2, D3, D5: several triggers, where the cron parser lives), [0018](0018-mqtt-serving-transport.md) (`drift_topic`), [0020](0020-package-signing.md) (D4, who signs), [0024](0024-build-and-inference-pipelines.md) (D1, D3, D6, D8, D14, D15, D16, D18, `register`)
 
 ## Context
 
@@ -36,7 +36,9 @@ blocks:
   # new
   registered: { use: std/register, with: { model: churn } }
   nightly: { use: std/trigger.schedule, with: { cron: "@daily" } }
-  drifted: { use: std/trigger.alert }
+  drifted:
+    use: std/trigger.alert
+    with: { listen: "0.0.0.0:7701", path: /drift, token_secret: ALERT_TOKEN }
   retrain: { use: std/action.retrain, with: { cooldown: 6h } }
   notify:
     use: std/action.webhook
@@ -63,9 +65,9 @@ inference:
 ```bash
 # on both: MALLOPS_SECRET_ALERT_TOKEN, the same value
 # server
-mallops api --triggers --alert-token-secret ALERT_TOKEN
+mallops api --triggers        # the API stays on 127.0.0.1:7700; a proxy adds TLS in front of port 7701
 # device
-ALERT_URL=https://server/v1/triggers/alert DEVICE=press-07 mallops-edge serve --trust-package-io
+ALERT_URL=https://server.example/drift DEVICE=press-07 mallops-edge serve --trust-package-io
 ```
 
 ## Decision
@@ -117,11 +119,24 @@ ALERT_URL=https://server/v1/triggers/alert DEVICE=press-07 mallops-edge serve --
 |---|---|---|
 | `std/trigger.schedule` | `cron` | as ADR-0015 D5 |
 | `std/trigger.new_data` | none | as `triggers.new_data` today |
-| `std/trigger.alert` | `kind`, one value (default: any) | at each notification with `status: firing` |
+| `std/trigger.alert` | `kind`, one value (default: any); `listen`, `path`, `token_secret` | at each notification with `status: firing` |
 
 The cron parser moves from `mallops-cli` to `mallops-std`.
 
-**Notifications** arrive at `POST /v1/triggers/alert`, which works when `--triggers` is on and `build` has a `std/trigger.alert`; otherwise `404 triggers_off`. The answer stays `202 {"signalled": true|false}`: true if at least one trigger fired.
+**Where notifications arrive**
+
+| `with` | Address | Token |
+|---|---|---|
+| without `listen` | `POST /v1/triggers/alert` of the API, for use on the same machine | that of the API |
+| `listen: <address>:<port>` | `POST <path>` on a port of its own, where nothing else answers. `path` is `/v1/triggers/alert` if not given | `token_secret`, required |
+
+- With `listen`, devices reach only this address: the rest of the API can stay on a loopback host.
+- A notification reaches only the trigger of its address; those without `listen` share the one of the API. Several triggers can share a port with different `path`s, each with its own token, for example one for each site.
+- There is no TLS, as for the API: a proxy goes in front of it. The token is required, so the `Host` header is not checked.
+- A port that cannot be opened is treated as a missing variable (D2).
+- Without `--triggers`, or without a trigger that uses it, the address of the API answers `404 triggers_off`. The answer is otherwise `202 {"signalled": true|false}`: true if a trigger fired.
+
+**What a notification contains**
 
 - With `"v": 1` the body is an event of D3: `kind` and `status` are required, other fields are dropped. Any other JSON object, such as that of an alert manager, is an event of kind `alert`, of which only `status: "resolved"` is read. What is not a JSON object is `400`.
 - **The content is not trusted.** The server sets `id` and `time`. Text fields have at most 128 characters without control characters, `columns` at most 128 entries; an event outside these limits is `400`. A body above 64 KiB is `413`.
@@ -182,7 +197,8 @@ ADR-0008 and ADR-0024 D16 keep own code out of the edge build. This was a choice
 
 - `std/action.webhook` and `std/action.mqtt` in a package: their variables, secrets, connections and TLS files are in its summary (ADR-0024 D6, D14). The `url` of a webhook counts as a connection, also when it is literal. So the package needs a signature or `--trust-package-io`.
 - Triggers and actions of `build` are trusted like the rest of `mallops.yaml`, and run only with `--triggers`.
-- New option `mallops api --alert-token-secret NAME`: a token that opens **only** `POST /v1/triggers/alert`. The main token still opens everything. The option without `--triggers`, or with an empty secret, is an error at start.
+- Devices get the token of a `std/trigger.alert`, which opens **only** its address, never that of the API. An empty secret is an error at start.
+- The direction is always from the device to the server: a device needs no open port, for notifications or for updates (D10).
 - Whoever has that token can cause runs and can claim to be any device: `device` is declared, not proven. The gate, the single run at a time and `cooldown` limit the damage.
 
 ### D9 — Validation, API and what replaces what
@@ -195,7 +211,7 @@ ADR-0008 and ADR-0024 D16 keep own code out of the edge build. This was a choice
 | `inference.<id>` | `std/trigger.*` or `std/action.retrain` (for triggers, until v0.4) |
 | `blocks.<id>` | trigger or action used in both sections |
 | `blocks.<id>.cache`, `.seed` | no effect on a trigger or an action |
-| `blocks.<id>.with…` | invalid cron, URL or duration |
+| `blocks.<id>.with…` | invalid cron, URL, duration or address; `listen` without `token_secret`; `path` or `token_secret` without `listen`; the same `listen` and `path` in two triggers |
 
 **Warnings**: a trigger that nothing uses; an unset `${env:…}` of a trigger or an action.
 
@@ -221,7 +237,7 @@ v0.4 adds blocks and optional fields. **Files written for v0.3 stay valid.**
 | `std/trigger.schedule`, `std/trigger.external` in `inference`; `std/source.file`, `std/sink.file` | inference at a given time | the event starts a **source**, which gains the input `on` and reads the rows; there is still one source. Paths stay inside a folder chosen on the device. Lag and window steps must not be cut between two requests |
 | `std/sign`, `std/promote` | release without a person | steps of `build`: `std/sign` takes `package`, `std/promote` takes `version`. **Only a version with `created: true` is promoted**: otherwise, after a rollback by hand, a nightly run on unchanged data would put the bad version back in production |
 | `std/image` ([#119](https://github.com/bighands2304/mallops/issues/119)) | a container image of the package | one image for the whole graph, never one container for each block. The package is the last layer, so after a retrain only that is downloaded. Base image by digest. No secrets and no permissions inside |
-| `std/rollout` | the devices take the new version | needs its own ADR. After `std/image`: for images it relies on a container registry |
+| `std/rollout` | the devices take the new version | needs its own ADR. **The device asks for the new version; the server never contacts a device.** After `std/image`: for images it relies on a container registry |
 
 Also in v0.4: notifications kept on the disk of the device while it is offline, notifications received over MQTT, and events of kind `quality` from a monitor that receives the true values ([#250](https://github.com/bighands2304/mallops/issues/250)). NATS follows in v0.5 ([#82](https://github.com/bighands2304/mallops/issues/82), [#83](https://github.com/bighands2304/mallops/issues/83)).
 
@@ -239,6 +255,8 @@ Also in v0.4: notifications kept on the disk of the device while it is offline, 
 | | rows inside the event | a second way to move data; a source already reads them |
 | Alerts | aggregation on the devices | a device does not know the others |
 | | the token of the whole API for devices | who can notify could read and change everything |
+| | only a second token on the port of the API | the whole API would be reachable from the network of the devices |
+| Updates | the server sends the new version to the devices | each device would need an open port and credentials on the server, and one that is off would miss it |
 | Retry | trying again with another seed | sooner or later one passes the gate by chance |
 | Release | register, sign and promote as actions | they need the package, and an event carries no data |
 | | a special handle for the registry in `Context` | `ctx.store()` already gives access, and `std/evaluate` already reads the registry with it |

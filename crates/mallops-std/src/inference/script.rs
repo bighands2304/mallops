@@ -58,7 +58,9 @@ fn resolve_env_str(
             )));
         }
         let value = lookup(name).ok_or_else(|| {
-            Error::Config(format!("node `{node}`: missing environment variable `{name}`"))
+            Error::Config(format!(
+                "node `{node}`: missing environment variable `{name}`"
+            ))
         })?;
         out.push_str(&value);
         rest = &after[end + 1..];
@@ -329,7 +331,11 @@ impl Script {
         }
     }
 
-    fn build_inputs(&self, inputs: &BTreeMap<&str, Rows>, n: usize) -> Result<Vec<Value>, NodeError> {
+    fn build_inputs(
+        &self,
+        inputs: &BTreeMap<&str, Rows>,
+        n: usize,
+    ) -> Result<Vec<Value>, NodeError> {
         let mut batch = Vec::with_capacity(n);
         for i in 0..n {
             for (&port, rows) in inputs {
@@ -399,9 +405,12 @@ mod tests {
         };
         // Single pass: replaced text containing `${env:B}` is NOT expanded again.
         let env = lookup_from(&[("A", "${env:B}"), ("B", "expanded"), ("S", "ok.py")]);
-        let cfg =
-            resolve_inference_config("n", &base(json!(["python3", "./${env:S}", "${env:A}"])), &env)
-                .unwrap();
+        let cfg = resolve_inference_config(
+            "n",
+            &base(json!(["python3", "./${env:S}", "${env:A}"])),
+            &env,
+        )
+        .unwrap();
         assert_eq!(cfg.command, ["python3", "./ok.py", "${env:B}"]);
 
         // Missing variable fails naming node and variable.
@@ -470,5 +479,154 @@ mod tests {
             ]
         );
         assert_eq!(prep.secret_values, ["s3cr3t"]);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn workdir_layout_readonly_state_target_strip_and_single_input_shape() {
+        use std::os::unix::fs::PermissionsExt;
+
+        use mallops_core::CancelSource;
+
+        use super::super::{Column, ColumnType};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let pkg_dir = tmp.path().join("package");
+        let files_src = pkg_dir.join("files");
+        let state_src = pkg_dir.join("state");
+        std::fs::create_dir_all(&files_src).unwrap();
+        std::fs::create_dir_all(&state_src).unwrap();
+        std::fs::write(state_src.join("learned.txt"), "coef=42").unwrap();
+
+        // Direct executable script (no `sh` wrapper): proves `files/` is marked executable.
+        let py = r#"#!/usr/bin/env python3
+import json, os, sys
+from pathlib import Path
+
+cfg = json.loads(Path("config.json").read_text())
+state_val = Path("state/learned.txt").read_text()
+# Try writing to state/learned.txt — must fail (read-only).
+try:
+    Path("state/learned.txt").write_text("tamper")
+    ro = False
+except OSError:
+    ro = True
+
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    outs = []
+    for row in req["inputs"]:
+        outs.append({
+            "cwd": os.getcwd(),
+            "phase": cfg["phase"],
+            "run_id": cfg["run_id"],
+            "input_columns": cfg["input_columns"],
+            "state": state_val,
+            "ro": ro,
+            "row": row,
+        })
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+        std::fs::write(files_src.join("run.py"), py).unwrap();
+        // Deliberately non-executable in package source.
+        std::fs::set_permissions(
+            files_src.join("run.py"),
+            std::fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+
+        // Shared script with TWO inputs in build (`a`, `b`), but only ONE (`a`) connected here.
+        let step_cfg = ExternalConfig::parse(&json!({
+            "command": ["./run.py"],
+            "files": ["run.py"],
+            "inputs": {"a": "dataset", "b": "dataset"},
+            "outputs": {"data": "dataset"},
+            "target": "y",
+        }))
+        .unwrap();
+        let input_columns = BTreeMap::from([(
+            "a".to_owned(),
+            vec![Column {
+                name: "x".into(),
+                ty: ColumnType::Int64,
+            }],
+        )]);
+        let step = Step::Rows {
+            config: Box::new(step_cfg),
+            input_columns,
+            output_columns: None,
+        };
+        let node = Node {
+            r#use: "std/external".into(),
+            r#in: BTreeMap::from([("a".into(), "http.rows".into())]),
+            with: None,
+        };
+        let secrets = MemorySecretProvider::default();
+        let prep =
+            PreparedScript::prepare("s", &node, Some(&step), pkg_dir.clone(), &secrets, &|n| {
+                std::env::var(n).ok()
+            })
+            .unwrap();
+
+        let workdir = tmp.path().join("work").join("000");
+        let dir_guard: Arc<dyn Any + Send + Sync> = Arc::new(());
+        let script = prep.start(workdir.clone(), dir_guard).await.unwrap();
+        let cancel = CancelSource::new().token();
+
+        // Missing required column `x` is refused before calling the script.
+        let bad_row: Row = serde_json::from_value(json!({"z": 1})).unwrap();
+        let bad_inputs = BTreeMap::from([("a", Arc::new(vec![bad_row]))]);
+        match script.run(&bad_inputs, 1, &cancel).await {
+            Err(NodeError::Refused {
+                index: Some(0),
+                why,
+            }) => assert_eq!(why, "missing column 'x'"),
+            other => panic!("expected Refused, got {other:?}"),
+        }
+
+        // Good row with `target` (`y`) and extra column `extra`: `y` stripped, `extra` kept,
+        // single connected input sends row directly (not `{"a": row}`).
+        let good_row: Row =
+            serde_json::from_value(json!({"x": 7, "y": 99, "extra": "ok"})).unwrap();
+        let good_inputs = BTreeMap::from([("a", Arc::new(vec![good_row]))]);
+        let out = script.run(&good_inputs, 1, &cancel).await.unwrap();
+        assert_eq!(out.len(), 1);
+        let ans = &out[0];
+        assert_eq!(ans["phase"], "inference");
+        assert_eq!(ans["run_id"], Value::Null);
+        assert_eq!(
+            ans["input_columns"],
+            json!({"a": [{"name": "x", "type": "int64"}]})
+        );
+        assert_eq!(ans["state"], "coef=42");
+        assert_eq!(ans["ro"], true);
+        assert_eq!(ans["row"], json!({"x": 7, "extra": "ok"}));
+        let ran_in = PathBuf::from(ans["cwd"].as_str().unwrap());
+        assert!(
+            !ran_in.starts_with(&pkg_dir),
+            "must not run inside package copy"
+        );
+
+        // Drop script: worker stops and `state/learned.txt` becomes writable again so cleanup works.
+        drop(script);
+        std::fs::remove_dir_all(&workdir).unwrap();
+    }
+
+    #[test]
+    fn strip_target_applies_to_every_connected_input() {
+        let row = |v: Value| serde_json::from_value::<Row>(v).unwrap();
+        let inputs = BTreeMap::from([
+            ("a", Arc::new(vec![row(json!({"x": 1, "y": "secret_a"}))])),
+            ("b", Arc::new(vec![row(json!({"z": 2, "y": "secret_b"}))])),
+        ]);
+        let mut obj = Map::new();
+        for (&port, rows) in &inputs {
+            obj.insert(
+                port.to_owned(),
+                Value::Object(strip_target(&rows[0], Some("y"))),
+            );
+        }
+        assert_eq!(Value::Object(obj), json!({"a": {"x": 1}, "b": {"z": 2}}));
     }
 }

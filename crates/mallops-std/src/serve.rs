@@ -3932,6 +3932,101 @@ mod tests {
                 "  env: NEW\n  connections: mqtt://c (out)\n"
             );
         }
+
+        #[test]
+        fn serve_options_debug_hides_secrets() {
+            let provider =
+                MemorySecretProvider::default().with_secret("TOK", "SUPER_SECRET_VALUE_999");
+            let opts = ServeOptions {
+                secrets: Some(Arc::new(provider)),
+                ..ServeOptions::default()
+            };
+            let dbg = format!("{opts:?}");
+            assert!(!dbg.contains("SUPER_SECRET_VALUE_999"), "{dbg}");
+            assert!(!dbg.contains("TOK"), "{dbg}");
+        }
+
+        /// Builds a graph package with a single shared `std/external` script (with a file in
+        /// `state/` so read-only permissions are exercised) on `source`.
+        #[cfg(all(unix, feature = "external"))]
+        pub(super) async fn script_graph(
+            store: &Arc<dyn ArtifactStore>,
+            source: &str,
+            py: &str,
+            state_val: &str,
+        ) -> ArtifactId {
+            let mut f = Fixture::on(Arc::clone(store)).await;
+            let step = json!({
+                "v": 1,
+                "config": {
+                    "inputs": {"data": "dataset"},
+                    "outputs": {"data": "dataset"},
+                    "command": ["python3", "./s.py"],
+                    "files": ["s.py"],
+                },
+                "input_columns": {"data": []},
+                "output_columns": null,
+            })
+            .to_string();
+            let manifest =
+                Manifest::new(ArtifactKind::Transform, "dir").with_flavor("mallops-rows");
+            f.put(
+                "step.s",
+                manifest,
+                &[
+                    ("step.json", step.as_bytes()),
+                    ("files/s.py", py.as_bytes()),
+                    ("state/val.txt", state_val.as_bytes()),
+                ],
+            )
+            .await;
+            let mut with = chain(&[("s", "std/external", None)]);
+            with["nodes"]["http"]["use"] = json!(source);
+            f.package(with).await.unwrap().id()
+        }
+
+        #[cfg(all(unix, feature = "external"))]
+        #[tokio::test]
+        async fn swap_cleans_up_old_script_workdir_with_readonly_state() {
+            let py = r#"import json, os, sys
+from pathlib import Path
+val = Path("state/val.txt").read_text()
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    outs = [{"cwd": os.getcwd(), "state": val} for _ in req["inputs"]]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+            let store = new_store();
+            let id1 = script_graph(&store, "std/source.http", py, "v1").await;
+            let id2 = script_graph(&store, "std/source.http", py, "v2").await;
+            let s = serve(&store, &id1, trust(true, false)).await;
+
+            let (status, r1) = post(s.addr, &[], "{}").await;
+            assert_eq!(status, 200, "{r1}");
+            assert_eq!(r1["state"], "v1");
+            let old_cwd = PathBuf::from(r1["cwd"].as_str().unwrap());
+            // `old_cwd` is `<tempdir>/work/000`; `<tempdir>` is its grandparent.
+            let old_root = old_cwd.parent().unwrap().parent().unwrap().to_path_buf();
+            assert!(old_cwd.exists());
+
+            assert!(
+                s.handle
+                    .swap(store.as_ref(), &id2, &predictors())
+                    .await
+                    .unwrap()
+            );
+            let (status, r2) = post(s.addr, &[], "{}").await;
+            assert_eq!(status, 200, "{r2}");
+            assert_eq!(r2["state"], "v2");
+            let new_cwd = PathBuf::from(r2["cwd"].as_str().unwrap());
+            assert_ne!(new_cwd, old_cwd);
+            assert!(!old_cwd.exists(), "old workdir must be removed after swap");
+            assert!(
+                !old_root.exists(),
+                "old package tempdir must be removed after swap"
+            );
+        }
     }
 
     #[cfg(feature = "serve-grpc")]
@@ -4415,6 +4510,97 @@ mod tests {
                 "{:?}",
                 t0.elapsed()
             );
+        }
+
+        #[cfg(all(unix, feature = "external"))]
+        #[tokio::test]
+        async fn serve_grpc_script_null_errors_and_not_ready_metric() {
+            let py = r#"import json, sys, time
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = req["inputs"]
+    if any(r.get("sleep") for r in rows):
+        time.sleep(0.5)
+        print(json.dumps({"id": req["id"], "ok": True, "outputs": [None for _ in rows]}), flush=True)
+        continue
+    if any(r.get("err") for r in rows):
+        print(json.dumps({"id": req["id"], "ok": False, "error": "GRPC_ERR_42"}), flush=True)
+        continue
+    rej = next((i for i, r in enumerate(rows) if r.get("bad")), None)
+    if rej is not None:
+        print(json.dumps({"id": req["id"], "ok": False, "reject": {"index": rej, "message": "GRPC_REJ_99"}}), flush=True)
+        continue
+    outs = [None if r.get("wait") else {"ok": r.get("x")} for r in rows]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+            let store = new_store();
+            let id = graph::script_graph(&store, "std/source.grpc", py, "ok").await;
+            let opts = ServeOptions {
+                trust_unsafe_flavors: true,
+                timeout: Duration::from_millis(200),
+                ..ServeOptions::default()
+            };
+            let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
+                .await
+                .unwrap();
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let m = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (addr, maddr) = (l.local_addr().unwrap(), m.local_addr().unwrap());
+            let (stop, rx) = oneshot::channel();
+            let task = tokio::spawn(srv.run_grpc_with_metrics(l, m, async {
+                let _ = rx.await;
+            }));
+
+            // Single object -> `null`; array -> `[null, {"ok": 7}, null]`.
+            assert_eq!(
+                predict(addr, None, r#"{"wait": true}"#).await,
+                Ok(Value::Null)
+            );
+            assert_eq!(
+                predict(addr, None, r#"[{"wait": true}, {"x": 7}, {"wait": true}]"#).await,
+                Ok(json!([null, {"ok": 7}, null]))
+            );
+            let (_, _, text) = call(maddr, "GET", "/metrics", &[], "").await;
+            assert_eq!(
+                sample(&text, r#"mallops_serve_not_ready_total{node="s"}"#),
+                3.0
+            );
+
+            // Timed-out request (DeadlineExceeded) that returns `null` must NOT increment metric.
+            let (code, _) = predict(addr, None, r#"{"sleep": true}"#).await.unwrap_err();
+            assert_eq!(code, Code::DeadlineExceeded);
+            // Wait for the slow script call to finish (polling until a fast call succeeds).
+            let t0 = Instant::now();
+            let follow_up = loop {
+                match predict(addr, None, r#"{"x": 1}"#).await {
+                    Ok(v) => break Ok(v),
+                    Err((Code::DeadlineExceeded, _)) if t0.elapsed() < Duration::from_secs(5) => {}
+                    other => break other,
+                }
+            };
+            assert_eq!(follow_up, Ok(json!({"ok": 1})));
+            let (_, _, text) = call(maddr, "GET", "/metrics", &[], "").await;
+            assert_eq!(
+                sample(&text, r#"mallops_serve_not_ready_total{node="s"}"#),
+                3.0
+            );
+
+            // Script `error` and `reject`.
+            assert_eq!(
+                predict(addr, None, r#"{"err": true}"#).await,
+                Err((Code::Internal, "s: GRPC_ERR_42".into()))
+            );
+            assert_eq!(
+                predict(addr, None, r#"[{"x": 1}, {"bad": true}]"#).await,
+                Err((
+                    Code::InvalidArgument,
+                    "row 1 refused by `s`: GRPC_REJ_99".into()
+                ))
+            );
+
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
         }
     }
 }

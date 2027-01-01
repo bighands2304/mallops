@@ -12,12 +12,12 @@ use std::sync::Arc;
 use mallops_core::{Artifact, BoxFuture, CancelToken, Error, SecretProvider};
 use serde_json::{Map, Value};
 
+#[cfg(feature = "external")]
+use super::EXTERNAL;
 #[cfg(feature = "validate")]
 use super::columns::unrequired;
 #[cfg(feature = "external")]
 use super::script::{PreparedScript, Script};
-#[cfg(feature = "external")]
-use super::EXTERNAL;
 use super::{Carried, DATA, InferencePackage, Step, is_sink, is_source, upstream};
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
@@ -112,6 +112,7 @@ impl Failure {
 }
 
 /// Node-local failure before [`Graph::process`] remaps compact row indices to request indices.
+#[derive(Debug)]
 pub(super) enum NodeError {
     Refused {
         index: Option<usize>,
@@ -195,7 +196,9 @@ impl Work {
                 let rows = blocking(move || pick(&rows, columns.as_deref())).await?;
                 let rows = rows.into_iter().map(PredictInput::Json).collect();
                 let out = call(Arc::clone(model), rows).await;
-                let out = out.map_err(|e| NodeError::Failed(e.to_string()))?.into_iter();
+                let out = out
+                    .map_err(|e| NodeError::Failed(e.to_string()))?
+                    .into_iter();
                 let out = out
                     .map(|o| match o {
                         PredictInput::Json(v) => v,
@@ -449,14 +452,10 @@ impl Graph {
                     let payload_dir = dirs.remove(&id).ok_or_else(|| {
                         Error::Runtime(format!("node `{id}`: missing script directory"))
                     })?;
-                    let prep = PreparedScript::prepare(
-                        &id,
-                        node,
-                        None,
-                        payload_dir,
-                        secrets,
-                        &|name| std::env::var(name).ok(),
-                    )?;
+                    let prep =
+                        PreparedScript::prepare(&id, node, None, payload_dir, secrets, &|name| {
+                            std::env::var(name).ok()
+                        })?;
                     Checked::Script(Box::new(prep))
                 }
                 // Profiles (#290), and `std/external` without the `external` feature.
@@ -547,7 +546,11 @@ impl Graph {
                 return Err(Failure::stopped(&node.id));
             }
             let ready: Vec<usize> = (0..n)
-                .filter(|&i| node.inputs.values().all(|up| done[up.as_str()][i].is_some()))
+                .filter(|&i| {
+                    node.inputs
+                        .values()
+                        .all(|up| done[up.as_str()][i].is_some())
+                })
                 .collect();
             if ready.is_empty() {
                 done.insert(&node.id, Arc::new(vec![None; n]));
@@ -787,7 +790,15 @@ pub(super) mod tests {
         let dest = root.join("package");
         let pkg = InferencePackage::load(&*f.store, &id, &dest).await;
         let secrets = mallops_core::MemorySecretProvider::default();
-        Graph::load(pkg.unwrap(), Arc::new(dir), &root, predictors, &secrets, trust).await
+        Graph::load(
+            pkg.unwrap(),
+            Arc::new(dir),
+            &root,
+            predictors,
+            &secrets,
+            trust,
+        )
+        .await
     }
 
     #[tokio::test]
@@ -953,7 +964,10 @@ pub(super) mod tests {
         let e = process(&g, json!([{"skip": true}, {"z": 1}, {"x": 2}]))
             .await
             .unwrap_err();
-        assert_eq!((e.kind, &*e.node, e.index), (FailureKind::Refused, "m", Some(1)));
+        assert_eq!(
+            (e.kind, &*e.node, e.index),
+            (FailureKind::Refused, "m", Some(1))
+        );
         assert_eq!(e.message, "row 1 refused by `m`: missing column 'x'");
 
         // Mixed ready and not-ready rows keep positions and count `not_ready` on `s` only.

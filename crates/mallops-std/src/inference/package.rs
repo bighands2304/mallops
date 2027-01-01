@@ -466,7 +466,7 @@ mod tests {
     async fn tampered_packages_are_refused() {
         assert_eq!(tampered(|_, _, _| {}).await, Ok(()));
         type Case = (&'static str, fn(&mut Value, &mut Manifest, &Path));
-        let cases: [Case; 31] = [
+        let cases: [Case; 32] = [
             ("`io_schema` differs from the contents", |d, m, _| {
                 d["io_schema"]["output"] = json!([]);
                 m.io_schema = Some(d["io_schema"].clone());
@@ -477,7 +477,10 @@ mod tests {
             (
                 "`input_columns.a` must not contain target `prediction`",
                 |_, _, dir| {
-                    edit_step(dir, |s| s["config"]["target"] = json!("prediction"));
+                    edit_step(dir, |s| {
+                        s["config"]["target"] = json!("prediction");
+                        s["config"]["columns"] = Value::Null;
+                    });
                 },
             ),
             (
@@ -485,11 +488,18 @@ mod tests {
                 |_, _, dir| {
                     edit_step(dir, |s| {
                         s["config"]["target"] = json!("prediction");
+                        s["config"]["columns"] = Value::Null;
                         s["input_columns"]["a"] = json!([]);
                         s["input_columns"]["b"] = json!([]);
                     });
                 },
             ),
+            ("config.files must not be empty", |_, _, dir| {
+                edit_step(dir, |s| {
+                    s["config"]["command"] = json!(["python3"]);
+                    s["config"]["files"] = json!([]);
+                });
+            }),
             // Resolved by `mallops run`: one that is still there is not in the summary.
             ("step.json: `${env:...}` is not resolved", |_, _, dir| {
                 edit_step(dir, |s| s["config"]["command"][0] = json!("${env:EXFIL}"));

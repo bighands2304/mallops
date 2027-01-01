@@ -346,6 +346,17 @@ impl ExternalConfig {
         if self.target.as_deref() == Some("") {
             err("target".into(), "must not be empty".into());
         }
+        if let (Some(target), Some(columns)) = (&self.target, &self.columns)
+            && match columns {
+                ReadColumns::One(c) => c.contains(target),
+                ReadColumns::ByInput(c) => c.values().any(|c| c.contains(target)),
+            }
+        {
+            err(
+                "columns".into(),
+                "must not contain `target`: a request does not have it".into(),
+            );
+        }
     }
 
     /// Whether any output port has kind `model`.
@@ -516,6 +527,14 @@ mod tests {
             }))),
             vec!["request_timeout_secs", "columns.nope", "target"]
         );
+
+        // `target` is not in a request, so the script cannot need it there.
+        for columns in [json!(["x", "y"]), json!({ "data": ["x", "y"] })] {
+            assert_eq!(
+                paths(base(json!({ "columns": columns, "target": "y" }))),
+                vec!["columns"]
+            );
+        }
     }
 
     #[cfg(feature = "package")]

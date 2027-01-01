@@ -22,6 +22,9 @@ pub(crate) fn regular_file(root: &Path, rel: &RelPath) -> Result<PathBuf, String
         } else {
             meta.is_file()
         };
+        if meta.is_dir() && !expected {
+            return Err(format!("{rel}: not a regular file (it is a directory)"));
+        }
         if !expected {
             return Err(format!("{rel}: not a regular file (links are not allowed)"));
         }
@@ -78,4 +81,26 @@ pub(crate) fn hash_files(files: &BTreeMap<RelPath, Vec<u8>>) -> Digest {
         }
     }
     hasher.finalize()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_directory_in_files_is_named_as_such() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("lib")).unwrap();
+        match read_files(root.path(), &["lib".to_owned()], "") {
+            Err(Error::Validation(errs)) => {
+                assert_eq!(errs.len(), 1, "{errs:?}");
+                assert_eq!(errs[0].path, "files[0]");
+                assert_eq!(
+                    errs[0].message,
+                    "lib: not a regular file (it is a directory)"
+                );
+            }
+            other => panic!("expected Error::Validation, got {other:?}"),
+        }
+    }
 }

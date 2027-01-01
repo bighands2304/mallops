@@ -753,26 +753,29 @@ async fn external_parquet_output_rejects_csv_without_files() {
     );
 
     // Script points `format: parquet` to a file not named `data.parquet`.
-    let bad_parquet = json!({
-        "protocol_version": 1,
-        "status": "produced",
-        "outputs": {
-            "data": { "path": "config.json", "kind": "dataset", "format": "parquet" }
-        }
-    });
-    let p = pipeline(with_mode(
-        "raw",
-        json!({
-            "outputs": { "data": "dataset" },
-            "params": { "outputs": bad_parquet },
-        }),
-    ));
-    let summary = run_pipeline(env.config(), p).await;
-    let msg = runtime_error(&summary);
-    assert!(
-        msg.contains("data") && msg.contains("data.parquet"),
-        "{msg}"
-    );
+    // Also when the block reports `skipped`.
+    for status in ["produced", "skipped"] {
+        let bad_parquet = json!({
+            "protocol_version": 1,
+            "status": status,
+            "outputs": {
+                "data": { "path": "config.json", "kind": "dataset", "format": "parquet" }
+            }
+        });
+        let p = pipeline(with_mode(
+            "raw",
+            json!({
+                "outputs": { "data": "dataset" },
+                "params": { "outputs": bad_parquet },
+            }),
+        ));
+        let summary = run_pipeline(env.config(), p).await;
+        let msg = runtime_error(&summary);
+        assert!(
+            msg.contains("data") && msg.contains("data.parquet"),
+            "{status}: {msg}"
+        );
+    }
 }
 
 /// A fake `std/external` 0.1.0 block to verify 0.2.0 reruns over an existing 0.1.0 cache entry.

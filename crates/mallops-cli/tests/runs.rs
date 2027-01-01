@@ -281,7 +281,15 @@ fn only_with_env_is_recorded_and_secret_named_env_is_dropped() {
         .output()
         .unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stderr(&out).contains("${secret:"), "{}", stderr(&out));
+    let err = stderr(&out);
+    for part in [
+        "${env:MALLOPS_SECRET_TOK} is not recorded in the configuration of the run",
+        "its value is in the package if the block is also in `inference`",
+        "${secret:",
+    ] {
+        assert!(err.contains(part), "{err}");
+    }
+    assert!(!err.contains(SECRET), "{err}");
     let id = stdout(&out)
         .lines()
         .find_map(|l| l.strip_prefix("run "))

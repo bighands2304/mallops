@@ -617,7 +617,11 @@ fn used_env(raw: &PipelineConfig, read: BTreeMap<String, String>) -> BTreeMap<St
             }
             let secret = k.to_ascii_uppercase().starts_with("MALLOPS_SECRET_");
             if secret {
-                eprintln!("warning: ${{env:{k}}} is not recorded: use ${{secret:…}} for secrets");
+                eprintln!(
+                    "warning: ${{env:{k}}} is not recorded in the configuration of the run, but \
+                     its value is in the package if the block is also in `inference`: use \
+                     ${{secret:…}} (`secrets` of `std/external`) instead"
+                );
             }
             !secret
         })

@@ -31,10 +31,11 @@ def transform(
 ) -> Optional[dict[str, Any]]:
     """Encodes ``kind`` and computes the 3-hour rolling mean of ``temp`` per machine.
 
-    Readings are stored by hour (at most ``MAX_HISTORY`` kept per machine), so a
-    duplicate rewrites itself and produces the same answer, and a late reading is
-    never counted twice. Returns ``None`` until ``WINDOW`` readings up to the row's
-    hour are available.
+    Readings are stored by hour, so a duplicate rewrites itself and produces the same
+    answer, and a late reading is never counted twice. This holds only within the kept
+    history, the last ``MAX_HISTORY`` readings per machine: an older row gets ``None``,
+    so keep more than the longest delay you expect. Returns ``None`` also until
+    ``WINDOW`` readings up to the row's hour are available.
 
     Args:
         row: Input reading with ``machine``, ``kind``, ``hour`` and ``temp``.
@@ -90,23 +91,17 @@ def build(ctx: m.Context) -> dict[str, m.Output]:
     )
 
     memory: dict[str, dict[int, float]] = {}
-    train_rows: list[dict[str, Any]] = []
-    for row in train_raw:
-        feat = transform(row, memory, codes)
-        if feat is not None:
-            train_rows.append({**feat, "wear": float(row["wear"])})
-
-    test_rows: list[dict[str, Any]] = []
-    for row in test_raw:
-        feat = transform(row, memory, codes)
-        if feat is not None:
-            test_rows.append({**feat, "wear": float(row["wear"])})
-
-    train_out = m.write_table(_to_table(train_rows), ctx.out("train"), kind="features")
-    train_out.metadata = {"target": "wear"}
-    test_out = m.write_table(_to_table(test_rows), ctx.out("test"), kind="features")
-    test_out.metadata = {"target": "wear"}
-    return {"train": train_out, "test": test_out}
+    outputs: dict[str, m.Output] = {}
+    # Train first: the test rows continue its history.
+    for port, rows in (("train", train_raw), ("test", test_raw)):
+        features = [
+            {**feat, "wear": float(row["wear"])}
+            for row in rows
+            if (feat := transform(row, memory, codes)) is not None
+        ]
+        outputs[port] = m.write_table(_to_table(features), ctx.out(port), kind="features")
+        outputs[port].metadata = {"target": "wear"}
+    return outputs
 
 
 def inference(ctx: m.Context) -> Callable[[list[dict[str, Any]]], list[Optional[dict[str, Any]]]]:

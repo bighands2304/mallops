@@ -13,7 +13,7 @@ use super::contract::{
 };
 use super::files::{hash_files, read_files};
 use super::process::{ChildSpec, run_child};
-use super::step::{self, FILES_DIR, ROWS_FLAVOR, STATE_DIR};
+use super::step::{self, FILES_DIR, ROWS_FLAVOR, STATE_DIR, io_err};
 use crate::ingest::DATA_FILE;
 use crate::is_port_name;
 
@@ -108,10 +108,6 @@ fn path_string(path: &Path) -> Result<String, Error> {
     path.to_str()
         .map(str::to_owned)
         .ok_or_else(|| Error::Runtime(format!("path is not UTF-8: {}", path.display())))
-}
-
-fn io_err(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
-    move |e| Error::Runtime(format!("{}: {e}", path.display()))
 }
 
 /// BLAKE3 of each watched file's path and content, in path order (D13-10).
@@ -414,12 +410,27 @@ impl Block for External {
                     "outputs.json: output `step` is reserved when `files` is set".into(),
                 ));
             }
+            if has_files {
+                // `state/` is moved into the `step` output.
+                for (port, entry) in &outputs_file.outputs {
+                    let path = entry.path.trim_start_matches("./");
+                    if path.split('/').next() == Some(STATE_DIR) {
+                        return Err(Error::Runtime(format!(
+                            "output `{port}`: output path `{}`: outputs must not be in \
+                             `{STATE_DIR}/`, which goes into the package",
+                            entry.path
+                        )));
+                    }
+                }
+            }
             let outcome = outputs_file.into_outcome(workdir, cfg.flavor.as_deref())?;
             match outcome {
                 BlockOutcome::Produced(mut drafts) => {
                     let output_schemas = step::check_parquet_outputs(&cfg, &drafts)?;
                     step::check_target_in_schemas(
                         cfg.target.as_deref(),
+                        inputs.iter().count(),
+                        &drafts,
                         &input_schemas,
                         &output_schemas,
                     )?;
@@ -1783,5 +1794,86 @@ with open("outputs.json", "w") as f:
             s.nodes["prep"].error.as_ref().unwrap().to_string(),
             "runtime error: with.target: column `typo_col` is in no input nor output"
         );
+    }
+
+    #[tokio::test]
+    async fn external_target_is_not_checked_if_a_schema_is_unknown() {
+        let store = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("ok.py"), py_copy_script("")).unwrap();
+        let mut inputs = Inputs::new();
+        for (port, format, file, bytes) in [
+            ("data", "parquet", DATA_FILE, sample_parquet()),
+            ("lab", "csv", "lab.csv", b"id,wear\n1,2\n".to_vec()),
+        ] {
+            let manifest = Manifest::new(ArtifactKind::Dataset, format);
+            let files = BTreeMap::from([(
+                mallops_core::RelPath::parse(file).unwrap(),
+                bytes.as_slice(),
+            )]);
+            let id = store
+                .put(manifest.clone(), PayloadSource::Files(files))
+                .await
+                .unwrap();
+            inputs = inputs.with(port, Artifact::new(id, manifest));
+        }
+        let wd = tempfile::tempdir().unwrap();
+        let ctx = Context::new(
+            RunId::new(),
+            wd.path().to_path_buf(),
+            store,
+            json!({
+                "command": [PYTHON, "./ok.py"],
+                "files": ["ok.py"],
+                "inputs": { "data": "dataset", "lab": "dataset" },
+                "outputs": { "out": "dataset" },
+                // Only in the CSV, which mallops does not read.
+                "target": "wear",
+            }),
+            CancelSource::new().token(),
+            Arc::new(MemorySecretProvider::default()),
+        );
+        let block = External::with_root(root.path().to_path_buf());
+        let out = block.run(&ctx, inputs).await.unwrap();
+        assert!(matches!(out, BlockOutcome::Produced(_)));
+    }
+
+    #[tokio::test]
+    async fn external_files_rejects_outputs_in_state() {
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        for path in ["state/stats.json", "./state/stats.json", "state"] {
+            std::fs::write(
+                root.path().join("stats.py"),
+                format!(
+                    r#"import json
+open("state/stats.json", "w").write("{{}}")
+json.dump({{"protocol_version": 1, "status": "produced", "outputs": {{
+    "stats": {{"path": "{path}", "kind": "metrics", "format": "json"}}
+}}}}, open("outputs.json", "w"))
+"#
+                ),
+            )
+            .unwrap();
+            let s = run_files_pipeline(
+                &store,
+                root.path(),
+                sample_parquet(),
+                json!({
+                    "command": [PYTHON, "./stats.py"],
+                    "files": ["stats.py"],
+                    "inputs": { "data": "dataset" },
+                    "outputs": { "stats": "metrics" },
+                }),
+                false,
+                MemorySecretProvider::default(),
+            )
+            .await;
+            let msg = s.nodes["prep"].error.as_ref().unwrap().to_string();
+            assert!(
+                msg.contains("output `stats`") && msg.contains("must not be in `state/`"),
+                "{path}: {msg}"
+            );
+        }
     }
 }

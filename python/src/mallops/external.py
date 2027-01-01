@@ -136,21 +136,18 @@ class Context:
     run_id: Optional[str]
     inputs: dict[str, Input] = field(default_factory=dict)
     input_columns: dict[str, list[dict[str, str]]] = field(default_factory=dict)
-    _create_state: bool = field(default=True, init=False, repr=False, compare=False)
 
     @property
     def state(self) -> Path:
         """Returns the ``state`` directory carried from ``build`` to ``inference``.
 
-        In the ``build`` phase the relative directory ``state`` is created if
-        missing. In ``inference`` it is returned as-is (read-only).
+        Written in ``build``, only to be read in ``inference``.
 
         Returns:
-            The relative directory ``state``.
+            The relative directory ``state``, created if missing.
         """
         d = Path("state")
-        if self._create_state:
-            d.mkdir(parents=True, exist_ok=True)
+        d.mkdir(exist_ok=True)
         return d
 
     def out(self, port: str) -> Path:
@@ -189,15 +186,13 @@ def _build_context(cfg: dict[str, Any]) -> Context:
 
 
 def _inference_context(cfg: dict[str, Any]) -> Context:
-    ctx = Context(
+    return Context(
         params=cfg["params"],
         flavor=cfg.get("flavor"),
         run_id=cfg.get("run_id"),
         inputs={},
         input_columns=cfg.get("input_columns") or {},
     )
-    ctx._create_state = False
-    return ctx
 
 
 def _run_build(

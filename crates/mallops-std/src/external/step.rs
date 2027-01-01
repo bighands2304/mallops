@@ -30,7 +30,7 @@ pub(crate) const STATE_DIR: &str = "state";
 /// script executed in).
 const STEP_STAGING_DIR: &str = ".mallops-step";
 
-fn io_err(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
+pub(super) fn io_err(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
     move |e| Error::Runtime(format!("{}: {e}", path.display()))
 }
 
@@ -159,18 +159,31 @@ pub(crate) fn check_parquet_outputs(
     Ok(schemas)
 }
 
-/// When `with.target` is set and at least one Parquet input or output schema is known, requires
-/// that `target` appears in at least one of them (catching typos that would otherwise leak into
-/// inference requirements).
+/// When `with.target` is set, requires that it appears in at least one Parquet input or output
+/// (catching typos that would otherwise leak into inference requirements).
+///
+/// Checked only if the schema of every one of the `inputs` connected ports and of every `dataset`
+/// or `features` output is known: the target may be in one that mallops cannot read.
 pub(crate) fn check_target_in_schemas(
     target: Option<&str>,
+    inputs: usize,
+    drafts: &mallops_core::OutputDrafts,
     input_schemas: &BTreeMap<String, SchemaRef>,
     output_schemas: &BTreeMap<String, SchemaRef>,
 ) -> Result<(), Error> {
     let Some(target) = target else {
         return Ok(());
     };
-    if input_schemas.is_empty() && output_schemas.is_empty() {
+    let tabular = drafts.iter().filter(|(_, d)| {
+        matches!(
+            d.manifest.kind,
+            ArtifactKind::Dataset | ArtifactKind::Features
+        )
+    });
+    if input_schemas.is_empty() && output_schemas.is_empty()
+        || input_schemas.len() < inputs
+        || output_schemas.len() < tabular.count()
+    {
         return Ok(());
     }
     let found = input_schemas
@@ -185,74 +198,58 @@ pub(crate) fn check_target_in_schemas(
     Ok(())
 }
 
-/// Converts the Arrow schemas of Parquet inputs into `step.json` `input_columns` (excluding
-/// `target`; types outside `ColumnType` are omitted with a warning).
+/// Columns of `schema` sorted by name, without `target`, and whether all of them have a type that
+/// `step.json` can describe; the others are left out with a warning.
+fn step_columns(port: &str, schema: &SchemaRef, target: Option<&str>) -> (Vec<Column>, bool) {
+    let mut cols = Vec::new();
+    let mut complete = true;
+    for field in schema.fields() {
+        if target == Some(field.name().as_str()) {
+            continue;
+        }
+        if let Some(ty) = ColumnType::from_data_type(field.data_type()) {
+            cols.push(Column {
+                name: field.name().clone(),
+                ty,
+            });
+        } else {
+            complete = false;
+            tracing::warn!(
+                port = %port,
+                column = %field.name(),
+                data_type = %field.data_type(),
+                "step.json cannot describe this column: unsupported Arrow type"
+            );
+        }
+    }
+    cols.sort_by(|a, b| a.name.cmp(&b.name));
+    (cols, complete)
+}
+
+/// `input_columns` of `step.json`, by port.
 fn build_input_columns(
     input_schemas: &BTreeMap<String, SchemaRef>,
     target: Option<&str>,
 ) -> BTreeMap<String, Vec<Column>> {
-    let mut out = BTreeMap::new();
-    for (port, schema) in input_schemas {
-        let mut cols = Vec::new();
-        for field in schema.fields() {
-            if target == Some(field.name().as_str()) {
-                continue;
-            }
-            match ColumnType::from_data_type(field.data_type()) {
-                Some(ty) => cols.push(Column {
-                    name: field.name().clone(),
-                    ty,
-                }),
-                None => tracing::warn!(
-                    port = %port,
-                    column = %field.name(),
-                    data_type = %field.data_type(),
-                    "omitting column from step.json input_columns: unsupported Arrow type"
-                ),
-            }
-        }
-        cols.sort_by(|a, b| a.name.cmp(&b.name));
-        out.insert(port.clone(), cols);
-    }
-    out
+    input_schemas
+        .iter()
+        .map(|(port, schema)| (port.clone(), step_columns(port, schema, target).0))
+        .collect()
 }
 
-/// Converts the Arrow schemas of Parquet `dataset`/`features` outputs into `step.json`
-/// `output_columns` (excluding `target`): `Some` if there is at least one and all have identical
-/// representable columns; `None` (`null`) otherwise.
+/// `output_columns` of `step.json`: `Some` if there is at least one Parquet `dataset`/`features`
+/// output and all have the same columns, fully described; `None` (`null`) otherwise.
 fn build_output_columns(
     output_schemas: &BTreeMap<String, SchemaRef>,
     target: Option<&str>,
 ) -> Option<Vec<Column>> {
-    let mut common: Option<Vec<Column>> = None;
+    let mut common = None;
     for (port, schema) in output_schemas {
-        let mut cols = Vec::new();
-        for field in schema.fields() {
-            if target == Some(field.name().as_str()) {
-                continue;
-            }
-            match ColumnType::from_data_type(field.data_type()) {
-                Some(ty) => cols.push(Column {
-                    name: field.name().clone(),
-                    ty,
-                }),
-                None => {
-                    tracing::warn!(
-                        port = %port,
-                        column = %field.name(),
-                        data_type = %field.data_type(),
-                        "setting step.json output_columns to null: unsupported Arrow type"
-                    );
-                    return None;
-                }
-            }
+        let (cols, complete) = step_columns(port, schema, target);
+        if !complete || common.as_ref().is_some_and(|prev| *prev != cols) {
+            return None;
         }
-        cols.sort_by(|a, b| a.name.cmp(&b.name));
-        match &common {
-            None => common = Some(cols),
-            Some(prev) if prev != &cols => return None,
-            Some(_) => {}
-        }
+        common = Some(cols);
     }
     common
 }

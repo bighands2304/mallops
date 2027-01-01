@@ -1622,6 +1622,34 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#mallops.external.Reject" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reject
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reject">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mallops.external.Reject.__init__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __init__
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#mallops.external.Input" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1673,6 +1701,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#mallops.external.Context.state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        state
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#mallops.external.Context.out" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1693,6 +1732,17 @@
     <span class="md-ellipsis">
       
         block
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mallops.external.run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        run
       
     </span>
   </a>
@@ -1884,6 +1934,34 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#mallops.external.Reject" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Reject
+      
+    </span>
+  </a>
+  
+    <nav class="md-nav" aria-label="Reject">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#mallops.external.Reject.__init__" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        __init__
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#mallops.external.Input" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1935,6 +2013,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#mallops.external.Context.state" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        state
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#mallops.external.Context.out" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1955,6 +2044,17 @@
     <span class="md-ellipsis">
       
         block
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#mallops.external.run" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        run
       
     </span>
   </a>
@@ -2033,10 +2133,13 @@
     <div class="doc doc-contents first">
 
         <p>SDK for the <code>std/external</code> CLI contract v1.</p>
-<p>A block is a function decorated with :func:<code>block</code>. The decorated function reads
-<code>inputs.json</code> and <code>config.json</code> from the current directory (the mallops workdir)
-and writes <code>outputs.json</code> only when the function returns. Standard library only;
-<code>pyarrow</code> is imported lazily by :func:<code>read_table</code> and :func:<code>write_table</code>.</p>
+<p>A block is either a function decorated with :func:<code>block</code> (build-only) or a script
+calling :func:<code>run</code> with <code>build</code> and/or <code>inference</code> functions. In <code>build</code>,
+it reads <code>inputs.json</code> and <code>config.json</code> from the current directory (the
+mallops workdir) and writes <code>outputs.json</code> only when the function returns. In
+<code>inference</code>, it stays alive and answers one JSON line per <code>predict_batch</code>
+request. Standard library only; <code>pyarrow</code> is imported lazily by
+:func:<code>read_table</code> and :func:<code>write_table</code>.</p>
 <p>See https://bighands2304.github.io/mallops/latest/reference/external/.</p>
 
 
@@ -2107,6 +2210,153 @@ and writes <code>outputs.json</code> only when the function returns. Standard li
 
 
 
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-class">
+
+
+
+<h3 id="mallops.external.Reject" class="doc doc-heading">
+            <code>Reject</code>
+
+
+<a href="#mallops.external.Reject" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+            <p class="doc doc-class-bases">
+              Bases: <code><span title="Exception">Exception</span></code></p>
+
+
+
+        <p>Raised by an inference function to refuse a batch because of one row.</p>
+
+
+<p><span class="doc-section-title">Attributes:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td><code><span title="mallops.external.Reject.index">index</span></code></td>
+            <td>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Zero-based index of the offending row in the batch.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="mallops.external.Reject.message">message</span></code></td>
+            <td>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Human-readable reason, without row values.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-children">
+
+
+
+
+
+
+
+
+
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="mallops.external.Reject.__init__" class="doc doc-heading">
+            <code class="highlight language-python"><span class="fm">__init__</span><span class="p">(</span><span class="n">index</span><span class="p">:</span> <span class="nb">int</span><span class="p">,</span> <span class="n">message</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span></code>
+
+<a href="#mallops.external.Reject.__init__" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Creates a row rejection error.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>index</code>
+            </td>
+            <td>
+                  <code><span title="int">int</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Zero-based index of the offending row in the batch.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>message</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Human-readable reason, without row values.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    </div>
+
+</div>
+
+
+
+  </div>
 
     </div>
 
@@ -2472,11 +2722,11 @@ it; one outside raises :class:<code>ValueError</code>.</p>
           <tr class="doc-section-item">
             <td><code><span title="mallops.external.Context.run_id">run_id</span></code></td>
             <td>
-                  <code><span title="str">str</span></code>
+                  <code><span title="typing.Optional">Optional</span>[<span title="str">str</span>]</code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Id of the current run.</p>
+                <p>Id of the current run, or <code>None</code> in <code>inference</code>.</p>
               </div>
             </td>
           </tr>
@@ -2492,7 +2742,18 @@ it; one outside raises :class:<code>ValueError</code>.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Input artifacts by port name.</p>
+                <p>Input artifacts by port name (empty in <code>inference</code>).</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td><code><span title="mallops.external.Context.input_columns">input_columns</span></code></td>
+            <td>
+                  <code><span title="dict">dict</span>[<span title="str">str</span>, <span title="list">list</span>[<span title="dict">dict</span>[<span title="str">str</span>, <span title="str">str</span>]]]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Input column schemas by port name, as recorded in <code>build</code>.</p>
               </div>
             </td>
           </tr>
@@ -2516,6 +2777,52 @@ it; one outside raises :class:<code>ValueError</code>.</p>
 
 
 
+
+<div class="doc doc-object doc-attribute">
+
+
+
+<h4 id="mallops.external.Context.state" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">state</span><span class="p">:</span> <span class="n">Path</span></code>
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-property"><code>property</code></small>
+  </span>
+
+<a href="#mallops.external.Context.state" class="headerlink" title="Permanent link">&para;</a></h4>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Returns the <code>state</code> directory carried from <code>build</code> to <code>inference</code>.</p>
+<p>Written in <code>build</code>, only to be read in <code>inference</code>.</p>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="pathlib.Path">Path</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The relative directory <code>state</code>, created if missing.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+    </div>
+
+</div>
 
 
 
@@ -2715,6 +3022,138 @@ propagates (traceback on stderr, exit code 1, no <code>outputs.json</code>).</p>
 ... def main(ctx):
 ...     d = ctx.out("data")
 ...     return {"data": Output(d, kind="dataset", format="csv")}</p>
+</blockquote>
+</blockquote>
+</blockquote>
+</details>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h3 id="mallops.external.run" class="doc doc-heading">
+            <code class="highlight language-python"><span class="n">run</span><span class="p">(</span><span class="n">build</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="n">Context</span><span class="p">],</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Mapping</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Output</span><span class="p">]]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">,</span> <span class="n">inference</span><span class="p">:</span> <span class="n">Optional</span><span class="p">[</span><span class="n">Callable</span><span class="p">[[</span><span class="n">Context</span><span class="p">],</span> <span class="n">Callable</span><span class="p">[[</span><span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]],</span> <span class="n">Sequence</span><span class="p">[</span><span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]]]]]</span> <span class="o">=</span> <span class="kc">None</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span></code>
+
+<a href="#mallops.external.run" class="headerlink" title="Permanent link">&para;</a></h3>
+
+
+    <div class="doc doc-contents ">
+
+        <p>Runs a two-phase <code>std/external</code> script according to <code>config.json</code>.</p>
+<p>Reads <code>phase</code> from <code>config.json</code>:</p>
+<ul>
+<li><code>"build"</code> (or absent): runs <code>build(ctx)</code> and writes <code>outputs.json</code>,
+  identical to :func:<code>block</code>. <code>ctx.state</code> points to <code>state/</code>, created if
+  missing.</li>
+<li><code>"inference"</code>: redirects stdout (including fd 1) to stderr, calls
+  <code>inference(ctx)</code> once to obtain <code>predict(rows) -&gt; list[dict | None]</code>,
+  writes <code>{"v": 1, "type": "ready"}</code>, and answers one JSON line per
+  <code>predict_batch</code> request until stdin closes.</li>
+</ul>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>build</code>
+            </td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="typing.Callable">Callable</span>[[<a class="autorefs autorefs-internal" title="Context
+
+
+  
+      dataclass
+   (mallops.external.Context)" href="#mallops.external.Context">Context</a>], <span title="typing.Optional">Optional</span>[<span title="collections.abc.Mapping">Mapping</span>[<span title="str">str</span>, <a class="autorefs autorefs-internal" title="Output
+
+
+  
+      dataclass
+   (mallops.external.Output)" href="#mallops.external.Output">Output</a>]]]]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Function for the <code>build</code> phase, returning outputs by port name.</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                <code>inference</code>
+            </td>
+            <td>
+                  <code><span title="typing.Optional">Optional</span>[<span title="typing.Callable">Callable</span>[[<a class="autorefs autorefs-internal" title="Context
+
+
+  
+      dataclass
+   (mallops.external.Context)" href="#mallops.external.Context">Context</a>], <span title="typing.Callable">Callable</span>[[<span title="list">list</span>[<span title="dict">dict</span>[<span title="str">str</span>, <span title="typing.Any">Any</span>]]], <span title="collections.abc.Sequence">Sequence</span>[<span title="typing.Optional">Optional</span>[<span title="dict">dict</span>[<span title="str">str</span>, <span title="typing.Any">Any</span>]]]]]]</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Setup function for the <code>inference</code> phase, returning a
+callable that transforms a batch of row dicts into a list of row
+dicts or <code>None</code> (not ready).</p>
+              </div>
+            </td>
+            <td>
+                  <code>None</code>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="RuntimeError">RuntimeError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If <code>config.json</code> has an unsupported <code>protocol_version</code>
+or <code>phase</code>, or if the required phase function was not provided.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<details class="example" open>
+  <summary>Example</summary>
+  <blockquote>
+<blockquote>
+<blockquote>
+<p>def build(ctx):
+...     return {}
+def inference(ctx):
+...     return lambda rows: rows
+if <strong>name</strong> == "<strong>main</strong>":  # doctest: +SKIP
+...     run(build=build, inference=inference)</p>
 </blockquote>
 </blockquote>
 </blockquote>

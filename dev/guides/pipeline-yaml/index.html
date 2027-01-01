@@ -2585,11 +2585,11 @@ mallops<span class="w"> </span>serve<span class="w"> </span>-f<span class="w"> <
 <td>yes (ETag / version + size)</td>
 </tr>
 <tr>
-<td><code>std/external</code> with <code>watch_files</code></td>
+<td><code>std/external</code> with <code>files</code> or <code>watch_files</code></td>
 <td>yes (listed files)</td>
 </tr>
 <tr>
-<td><code>cache: false</code>, <code>std/external</code> without <code>watch_files</code>, remote ingest with <code>cache_by: content</code></td>
+<td><code>cache: false</code>, <code>std/external</code> without <code>files</code> or <code>watch_files</code>, remote ingest with <code>cache_by: content</code></td>
 <td>no (warning logged once)</td>
 </tr>
 </tbody>
@@ -2604,7 +2604,7 @@ mallops<span class="w"> </span>serve<span class="w"> </span>-f<span class="w"> <
 <li>Limits: a failed run is not retried until data changes again; changes while the API is stopped are missed; manual
   runs (<code>mallops run</code> and <code>POST /v1/runs</code>) do not update the baseline; with <code>cache_by: etag</code>, a weak or missing ETag
   causes a full download on every 60 s check; server replicas returning different ETags cause repeated runs; editing a
-  script in <code>watch_files</code> starts a run; files only (no directories); large local files are re-hashed every 60 s.</li>
+  script in <code>files</code> or <code>watch_files</code> starts a run; files only (no directories); large local files are re-hashed every 60 s.</li>
 </ul>
 <h2 id="a-full-example">A full example<a class="headerlink" href="#a-full-example" title="Permanent link">&para;</a></h2>
 <p><a href="https://github.com/bighands2304/mallops/blob/dev/examples/churn/mallops.yaml"><code>examples/churn/mallops.yaml</code></a>:</p>

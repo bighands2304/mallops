@@ -1978,7 +1978,9 @@ signed with a key you trust. Know the limits:</p>
 <h2 id="secrets">Secrets<a class="headerlink" href="#secrets" title="Permanent link">&para;</a></h2>
 <p>Use <code>${secret:NAME}</code> (value from <code>MALLOPS_SECRET_NAME</code>) for tokens and passwords: see
 <a href="../guides/pipeline-yaml/#environment-variables-and-secrets">Pipeline YAML</a>. Secrets are never written to the store,
-the cache, the lineage or the logs.</p>
+the cache, the lineage or the logs. In a <a href="../reference/external/"><code>std/external</code></a> block with <code>files:</code>, never write
+secrets into <code>state/</code> (it is copied into the package) and never include raw input values in <code>reject</code> or <code>error</code>
+messages.</p>
 <div class="admonition warning">
 <p class="admonition-title">Never put secrets in <code>${env:…}</code></p>
 <p><code>${env:NAME}</code> values are recorded with the run: they appear in <code>mallops runs</code> and are sent to MLflow.</p>

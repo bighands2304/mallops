@@ -2504,8 +2504,8 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <p>The check happens before the package is downloaded, before any secret is read and before any port is opened, and again
 at every reload. Read the names before you allow them: they come from whoever built the package.</p>
 <p>Graph packages <a href="../package/#signing">cannot be signed</a> yet, so today only <code>--trust-package-io</code> allows the second row.
-The script node <code>std/external.rows</code>, which asks for variables and secrets, does not run yet: with the options above its
-package passes the check and then fails with <code>this build cannot run `std/external.rows` (node `&lt;name&gt;`)</code>.</p>
+The script node <code>std/external</code>, which asks for variables and secrets, does not run in <code>serve</code> yet: with the options
+above its package passes the check and then fails with <code>this build cannot run `std/external` (node `&lt;name&gt;`)</code>.</p>
 <h3 id="reload-a-graph">Reload a graph<a class="headerlink" href="#reload-a-graph" title="Permanent link">&para;</a></h3>
 <p><code>SIGHUP</code> changes only what happens between the source and the reply. It is refused, and the old package stays in
 service, when the new package needs a restart:</p>

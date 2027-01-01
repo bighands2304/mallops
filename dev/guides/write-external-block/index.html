@@ -623,10 +623,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#4-environment-variables-and-secrets" class="md-nav__link">
+  <a href="#4-two-phase-blocks-build-and-inference" class="md-nav__link">
     <span class="md-ellipsis">
       
-        4. Environment variables and secrets
+        4. Two-phase blocks (build and inference)
       
     </span>
   </a>
@@ -634,10 +634,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#5-caching" class="md-nav__link">
+  <a href="#5-environment-variables-and-secrets" class="md-nav__link">
     <span class="md-ellipsis">
       
-        5. Caching
+        5. Environment variables and secrets
       
     </span>
   </a>
@@ -645,10 +645,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#6-run-it" class="md-nav__link">
+  <a href="#6-caching" class="md-nav__link">
     <span class="md-ellipsis">
       
-        6. Run it
+        6. Caching
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-run-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Run it
       
     </span>
   </a>
@@ -1869,10 +1880,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#4-environment-variables-and-secrets" class="md-nav__link">
+  <a href="#4-two-phase-blocks-build-and-inference" class="md-nav__link">
     <span class="md-ellipsis">
       
-        4. Environment variables and secrets
+        4. Two-phase blocks (build and inference)
       
     </span>
   </a>
@@ -1880,10 +1891,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#5-caching" class="md-nav__link">
+  <a href="#5-environment-variables-and-secrets" class="md-nav__link">
     <span class="md-ellipsis">
       
-        5. Caching
+        5. Environment variables and secrets
       
     </span>
   </a>
@@ -1891,10 +1902,21 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#6-run-it" class="md-nav__link">
+  <a href="#6-caching" class="md-nav__link">
     <span class="md-ellipsis">
       
-        6. Run it
+        6. Caching
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#7-run-it" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        7. Run it
       
     </span>
   </a>
@@ -2007,20 +2029,51 @@ Full schema: <a href="../../reference/external/#outputsjson"><code>outputs.json<
 <p>Export the model with <code>skl2onnx</code> and declare <code>flavor: "onnx"</code>: <code>mallops serve</code> then runs it natively, with no Python
 and no <code>--trust-unsafe-flavors</code>. Use <code>FloatTensorType</code> for the input and, for classifiers, disable <code>zipmap</code>
 (<code>options={id(model): {"zipmap": False}}</code>). Example: <a href="https://github.com/bighands2304/mallops/blob/dev/examples/onnx/train.py"><code>examples/onnx/train.py</code></a>.</p>
-<h2 id="4-environment-variables-and-secrets">4. Environment variables and secrets<a class="headerlink" href="#4-environment-variables-and-secrets" title="Permanent link">&para;</a></h2>
-<p>Your program starts with an <strong>empty environment</strong> except <code>PATH</code> (<code>SYSTEMROOT</code> on Windows) and <code>MALLOPS_PIPELINE_DIR</code>.
-Pass what it needs explicitly:</p>
+<h2 id="4-two-phase-blocks-build-and-inference">4. Two-phase blocks (<code>build</code> and <code>inference</code>)<a class="headerlink" href="#4-two-phase-blocks-build-and-inference" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>To run the same script in both <code>build</code> and <code>inference</code>, list its files in <code>files:</code> (instead of <code>watch_files:</code>).
+<code>config.json</code> tells the script which phase it is in (<code>"phase": "build"</code> or <code>"inference"</code>), and <code>state/</code> carries what
+<code>build</code> learned into <code>inference</code> (read-only).</p>
+<div class="admonition note">
+<p class="admonition-title">Serving and batch prediction</p>
+<p><code>mallops run</code> already packages two-phase scripts and their <code>state/</code> into <code>inference.package</code>. Running the script
+inside <code>mallops serve</code> and <code>std/predict.batch</code> is not available yet
+(<a href="https://github.com/bighands2304/mallops/issues/289">#289</a>,
+<a href="https://github.com/bighands2304/mallops/issues/293">#293</a>).</p>
+</div>
+<p>Keep both phases aligned:</p>
+<ul>
+<li><strong>One shared function.</strong> Put the row transformation in a single function called by both <code>build</code> and <code>inference</code> (see
+  <a href="https://github.com/bighands2304/mallops/blob/dev/examples/own-code/prep.py"><code>examples/own-code/prep.py</code></a>).</li>
+<li><strong>Learn from the training part only.</strong> Split by time or group first in <code>build</code>, fit encoders or statistics on the
+  training rows only, and save them under <code>state/</code>.</li>
+<li><strong>Duplicates and late rows.</strong> Live delivery is at least once and requests can be retried. If your script keeps recent
+  rows in memory (for example a rolling window), index them by timestamp and compute each answer from readings up to
+  that row's own timestamp: a duplicate rewrites itself and repeats its answer, and a late row is never counted twice.
+  This holds only within the history you keep: an older row no longer finds the rows it needs, so keep more than the
+  longest delay you expect. Return <code>null</code> when not enough history has arrived yet.</li>
+<li><strong>Test both phases together.</strong> Write a unit test that runs the real process in <code>build</code>, then starts it in <code>inference</code>
+  on the same directory, and asserts that row-by-row and batched outputs match the Parquet outputs, that duplicates and
+  late rows behave as expected, and that <code>state/</code> is unchanged when only test rows change
+  (<a href="https://github.com/bighands2304/mallops/blob/dev/examples/own-code/test_prep.py"><code>examples/own-code/test_prep.py</code></a>).</li>
+<li><strong>No secrets in <code>state/</code>, no values in <code>reject</code>.</strong> Everything in <code>state/</code> goes into the package. Never put raw input
+  values in <code>reject.message</code> or <code>error</code>, because they are returned to the caller.</li>
+</ul>
+<h2 id="5-environment-variables-and-secrets">5. Environment variables and secrets<a class="headerlink" href="#5-environment-variables-and-secrets" title="Permanent link">&para;</a></h2>
+<p>Your program starts with an <strong>empty environment</strong> except <code>PATH</code> (<code>SYSTEMROOT</code> on Windows), plus <code>MALLOPS_PIPELINE_DIR</code>
+when <code>files</code> is empty. Pass what it needs explicitly:</p>
 <div class="highlight"><pre><span></span><code><span class="w">    </span><span class="nt">with</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">env</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">OMP_NUM_THREADS</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">CUDA_VISIBLE_DEVICES</span><span class="p p-Indicator">]</span><span class="w">   </span><span class="c1"># copied from your shell</span>
 <span class="w">      </span><span class="nt">secrets</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">MLFLOW_TOKEN</span><span class="p p-Indicator">]</span><span class="w">                        </span><span class="c1"># from MALLOPS_SECRET_MLFLOW_TOKEN</span>
 </code></pre></div>
 <p>A secret arrives as an environment variable with its plain name (<code>os.environ["MLFLOW_TOKEN"]</code>) and is masked as <code>***</code>
-in the captured logs. Never write <code>${secret:…}</code> inside <code>with:</code> of this block. Details: <a href="../../reference/external/#environment-of-the-child">environment of the child</a>.</p>
-<h2 id="5-caching">5. Caching<a class="headerlink" href="#5-caching" title="Permanent link">&para;</a></h2>
-<p>Without <code>watch_files</code> the block runs every time. With it, the block is re-run only when its inputs, <code>with:</code> or the
-content of the listed files change.</p>
-<p>Installed packages are not tracked: add your <code>requirements.txt</code> or lock file to <code>watch_files</code>.</p>
-<h2 id="6-run-it">6. Run it<a class="headerlink" href="#6-run-it" title="Permanent link">&para;</a></h2>
+in the captured logs. Never write <code>${secret:…}</code> inside <code>with:</code> of this block, and never write secrets into <code>state/</code>.
+Details: <a href="../../reference/external/#environment-of-the-child">environment of the child</a>.</p>
+<h2 id="6-caching">6. Caching<a class="headerlink" href="#6-caching" title="Permanent link">&para;</a></h2>
+<p>With <code>files</code> or <code>watch_files</code>, the block is re-run only when its inputs, <code>with:</code> or the content of the listed files
+change. Without either, it runs every time.</p>
+<p>Installed packages are not tracked: add your <code>requirements.txt</code> or lock file to <code>watch_files</code> (or <code>files</code>).</p>
+<h2 id="7-run-it">7. Run it<a class="headerlink" href="#7-run-it" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>python3<span class="w"> </span>-m<span class="w"> </span>venv<span class="w"> </span>.venv<span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">source</span><span class="w"> </span>.venv/bin/activate<span class="w">   </span><span class="c1"># so python3 is the venv's</span>
 pip<span class="w"> </span>install<span class="w"> </span>-r<span class="w"> </span>requirements.txt
 mallops<span class="w"> </span>validate<span class="w">   </span><span class="c1"># checks the YAML, never runs your program</span>

@@ -678,6 +678,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#two-phase-blocks-build-and-inference" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Two-phase blocks (build and inference)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#complete-example-make-stats" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1899,6 +1910,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#two-phase-blocks-build-and-inference" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Two-phase blocks (build and inference)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#complete-example-make-stats" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2039,11 +2061,19 @@ The package ships type hints (<code>py.typed</code>), so mypy, pyright or ty che
 </tr>
 <tr>
 <td><code>ctx.run_id</code></td>
-<td>id of the current run</td>
+<td>id of the current run, or <code>None</code> in <code>inference</code></td>
 </tr>
 <tr>
 <td><code>ctx.inputs["port"]</code></td>
-<td><code>m.Input(id, path, manifest)</code>: <code>path</code> is a <code>pathlib.Path</code> relative to the workdir, <code>manifest</code> the artifact manifest dict</td>
+<td><code>m.Input(id, path, manifest)</code>: <code>path</code> is a <code>pathlib.Path</code> relative to the workdir, <code>manifest</code> the artifact manifest dict (empty in <code>inference</code>)</td>
+</tr>
+<tr>
+<td><code>ctx.input_columns</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>Parquet column schemas seen in <code>build</code>, by input port name</td>
+</tr>
+<tr>
+<td><code>ctx.state</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td><code>pathlib.Path("state")</code>: created in <code>build</code> to save learned parameters; read-only in <code>inference</code></td>
 </tr>
 <tr>
 <td><code>ctx.out("port")</code></td>
@@ -2054,8 +2084,16 @@ The package ships type hints (<code>py.typed</code>), so mypy, pyright or ty che
 <td>one declared output; keys left at <code>None</code> are omitted from <code>outputs.json</code></td>
 </tr>
 <tr>
+<td><code>m.run(build=..., inference=...)</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>entry point for two-phase blocks: dispatches on <code>phase</code> in <code>config.json</code></td>
+</tr>
+<tr>
 <td><code>raise m.Skip("reason")</code></td>
-<td>writes <code>{"status": "skipped", "skip_reason": …}</code>; downstream nodes with a required input are skipped</td>
+<td>in <code>build</code>, writes <code>{"status": "skipped", "skip_reason": …}</code>; downstream nodes with a required input are skipped</td>
+</tr>
+<tr>
+<td><code>raise m.Reject(index, "reason")</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>in <code>inference</code>, refuses the whole batch (HTTP 400) naming the offending row index; never include raw values in the message</td>
 </tr>
 </tbody>
 </table>
@@ -2112,6 +2150,52 @@ not depend on it):</p>
 </code></pre></div>
 <p>A validation error ends the block like any other exception: exit code 1, no <code>outputs.json</code>, and
 mallops reports the tail of stderr with the field that failed.</p>
+<h2 id="two-phase-blocks-build-and-inference">Two-phase blocks (<code>build</code> and <code>inference</code>)<a class="headerlink" href="#two-phase-blocks-build-and-inference" title="Permanent link">&para;</a></h2>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>Use <code>m.run(build=..., inference=...)</code> when a block runs in both <code>build</code> and <code>inference</code> (with <code>files:</code> in
+<code>mallops.yaml</code>). Put the row logic in <strong>one shared function</strong> so both phases compute the same features:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">typing</span><span class="w"> </span><span class="kn">import</span> <span class="n">Any</span><span class="p">,</span> <span class="n">Optional</span>
+
+<span class="kn">import</span><span class="w"> </span><span class="nn">mallops.external</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">m</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">transform</span><span class="p">(</span><span class="n">row</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">],</span> <span class="n">memory</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">]],</span> <span class="n">codes</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">int</span><span class="p">])</span> <span class="o">-&gt;</span> <span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]:</span>
+    <span class="o">...</span>  <span class="c1"># shared logic: return None when not enough history yet</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">build</span><span class="p">(</span><span class="n">ctx</span><span class="p">:</span> <span class="n">m</span><span class="o">.</span><span class="n">Context</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">m</span><span class="o">.</span><span class="n">Output</span><span class="p">]:</span>
+    <span class="c1"># 1. Split by time FIRST, then learn codes from the training part only</span>
+    <span class="c1"># 2. Save learned state in ctx.state (never secrets)</span>
+    <span class="c1"># 3. Call transform() on train and test rows and write Parquet outputs</span>
+    <span class="o">...</span>
+
+
+<span class="k">def</span><span class="w"> </span><span class="nf">inference</span><span class="p">(</span><span class="n">ctx</span><span class="p">:</span> <span class="n">m</span><span class="o">.</span><span class="n">Context</span><span class="p">):</span>
+    <span class="n">codes</span> <span class="o">=</span> <span class="n">json</span><span class="o">.</span><span class="n">loads</span><span class="p">((</span><span class="n">ctx</span><span class="o">.</span><span class="n">state</span> <span class="o">/</span> <span class="s2">"codes.json"</span><span class="p">)</span><span class="o">.</span><span class="n">read_text</span><span class="p">(</span><span class="n">encoding</span><span class="o">=</span><span class="s2">"utf-8"</span><span class="p">))</span>
+    <span class="n">memory</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">int</span><span class="p">,</span> <span class="nb">float</span><span class="p">]]</span> <span class="o">=</span> <span class="p">{}</span>
+
+    <span class="k">def</span><span class="w"> </span><span class="nf">predict</span><span class="p">(</span><span class="n">rows</span><span class="p">:</span> <span class="nb">list</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]])</span> <span class="o">-&gt;</span> <span class="nb">list</span><span class="p">[</span><span class="n">Optional</span><span class="p">[</span><span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="n">Any</span><span class="p">]]]:</span>
+        <span class="k">return</span> <span class="p">[</span><span class="n">transform</span><span class="p">(</span><span class="n">row</span><span class="p">,</span> <span class="n">memory</span><span class="p">,</span> <span class="n">codes</span><span class="p">)</span> <span class="k">for</span> <span class="n">row</span> <span class="ow">in</span> <span class="n">rows</span><span class="p">]</span>
+
+    <span class="k">return</span> <span class="n">predict</span>
+
+
+<span class="k">if</span> <span class="vm">__name__</span> <span class="o">==</span> <span class="s2">"__main__"</span><span class="p">:</span>
+    <span class="n">m</span><span class="o">.</span><span class="n">run</span><span class="p">(</span><span class="n">build</span><span class="o">=</span><span class="n">build</span><span class="p">,</span> <span class="n">inference</span><span class="o">=</span><span class="n">inference</span><span class="p">)</span>
+</code></pre></div>
+<div class="admonition note">
+<p class="admonition-title">Serving and batch prediction</p>
+<p><code>mallops run</code> packs the script and <code>state/</code> into <code>inference.package</code>. Executing <code>std/external</code> inside
+<code>mallops serve</code> and <code>std/predict.batch</code> is not available yet
+(<a href="https://github.com/bighands2304/mallops/issues/289">#289</a>,
+<a href="https://github.com/bighands2304/mallops/issues/293">#293</a>).</p>
+</div>
+<p>The rules are the same as without the SDK (learn from training rows only, test the two phases together, no secrets in
+<code>ctx.state</code> and no values in <code>m.Reject</code>): see
+<a href="../write-external-block/#4-two-phase-blocks-build-and-inference">Two-phase blocks</a>. In particular, a duplicate repeats its
+answer only within the history the script keeps: keep more than the longest delay you expect.</p>
+<p>Full runnable example and test: <a href="https://github.com/bighands2304/mallops/tree/dev/examples/own-code"><code>examples/own-code/</code></a>.</p>
 <h2 id="complete-example-make-stats">Complete example: <code>make</code> → <code>stats</code><a class="headerlink" href="#complete-example-make-stats" title="Permanent link">&para;</a></h2>
 <p><code>mallops.yaml</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
@@ -2120,7 +2204,7 @@ mallops reports the tail of stderr with the field that failed.</p>
 <span class="w">    </span><span class="nt">with</span><span class="p">:</span>
 <span class="w">      </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="s">"python3"</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="s">"./make.py"</span><span class="p p-Indicator">]</span>
 <span class="w">      </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
-<span class="w">      </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> kind</span><span class="p">:</span><span class="w"> </span><span class="nv">dataset</span><span class="p p-Indicator">,</span><span class="nt"> format</span><span class="p">:</span><span class="w"> </span><span class="nv">csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">      </span><span class="nt">params</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> rows</span><span class="p">:</span><span class="w"> </span><span class="nv">5</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">      </span><span class="nt">env</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">PYTHONPATH</span><span class="p p-Indicator">]</span>
 <span class="w">      </span><span class="nt">watch_files</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">make.py</span><span class="p p-Indicator">]</span>
@@ -2141,10 +2225,10 @@ mallops reports the tail of stderr with the field that failed.</p>
 exercised by the Rust test matrix: it runs the pipeline, then runs it again and expects
 <code>0 executed, 2 cached</code>.</p>
 <h2 id="caching">Caching<a class="headerlink" href="#caching" title="Permanent link">&para;</a></h2>
-<p>The block is cacheable only because of <code>watch_files</code>. The cache key hashes those files and
+<p>The block is cacheable when <code>files</code> or <code>watch_files</code> is set. The cache key hashes those files and
 nothing else of the Python side: <strong>the SDK itself and your installed dependencies are not seen</strong>.
 After upgrading <code>mallops-py</code>, <code>pyarrow</code> or any other package, either add a lock file to <code>watch_files</code>
-or change a value in <code>params</code>. See <a href="../../reference/external/#cache">Cache</a>.</p>
+(or <code>files</code>) or change a value in <code>params</code>. See <a href="../../reference/external/#cache">Cache</a>.</p>
 <div class="admonition tip">
 <p class="admonition-title">One file per block</p>
 <p>Keep each block in its own script, as in the example. <code>watch_files</code> hashes whole files, so

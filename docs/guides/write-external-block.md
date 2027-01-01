@@ -112,7 +112,8 @@ Keep both phases aligned:
 - **Duplicates and late rows.** Live delivery is at least once and requests can be retried. If your script keeps recent
   rows in memory (for example a rolling window), index them by timestamp and compute each answer from readings up to
   that row's own timestamp: a duplicate rewrites itself and repeats its answer, and a late row is never counted twice.
-  Return `null` when not enough history has arrived yet.
+  This holds only within the history you keep: an older row no longer finds the rows it needs, so keep more than the
+  longest delay you expect. Return `null` when not enough history has arrived yet.
 - **Test both phases together.** Write a unit test that runs the real process in `build`, then starts it in `inference`
   on the same directory, and asserts that row-by-row and batched outputs match the Parquet outputs, that duplicates and
   late rows behave as expected, and that `state/` is unchanged when only test rows change

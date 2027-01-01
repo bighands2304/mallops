@@ -199,17 +199,10 @@ if __name__ == "__main__":
     ([#289](https://github.com/bighands2304/mallops/issues/289),
     [#293](https://github.com/bighands2304/mallops/issues/293)).
 
-Rules for two-phase scripts:
-
-- **Learn from training rows only.** Split before fitting anything that goes into `ctx.state`.
-- **Handle duplicates and late rows.** Keep rolling history keyed by timestamp (bounded in size) and compute each
-  answer from readings up to that row's own timestamp, so a duplicate repeats its answer and a late row is not counted
-  twice.
-- **No secrets in `ctx.state`, no values in `m.Reject`.** `state/` is bundled into the package; `m.Reject(index, msg)`
-  is sent back to the caller.
-- **Test both phases together.** Start the real script in `build`, then in `inference` on the same workdir, and compare
-  row-by-row and batched answers against the Parquet outputs, plus duplicates, late rows, and `state/` invariance when
-  only test rows change.
+The rules are the same as without the SDK (learn from training rows only, test the two phases together, no secrets in
+`ctx.state` and no values in `m.Reject`): see
+[Two-phase blocks](write-external-block.md#4-two-phase-blocks-build-and-inference). In particular, a duplicate repeats its
+answer only within the history the script keeps: keep more than the longest delay you expect.
 
 Full runnable example and test: [`examples/own-code/`](https://github.com/bighands2304/mallops/tree/dev/examples/own-code).
 

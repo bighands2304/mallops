@@ -50,9 +50,10 @@ Runnable examples: [`examples/own-code/`](https://github.com/bighands2304/mallop
   another format (for example CSV), declare it explicitly (`outputs: { data: { kind: dataset, format: csv } }`) or write
   `data.parquet`.
 - <!-- md:since 0.3.0 --> With `files`, every path must be a regular file relative to `mallops.yaml` (no `..`, no
-  symlinks). `./a.py` and `a.py` are equivalent. Every `command` argument starting with `./` must be listed in `files`,
-  and `../` is refused. Without a `model` output, mallops automatically adds a `step` output (`kind: transform`,
-  `format: dir`, `flavor: mallops-rows`) carrying `files/` and `state/`. `outputs.json` must not declare `step`.
+  symlinks). A directory is an error: list its files one by one. `./a.py` and `a.py` are equivalent. Every `command`
+  argument starting with `./` must be listed in `files`, and `../` is refused. Without a `model` output, mallops
+  automatically adds a `step` output (`kind: transform`, `format: dir`, `flavor: mallops-rows`) carrying `files/` and
+  `state/`. `outputs.json` must not declare `step`.
 - Without `files`, `command` arguments starting with `./` or `../` are relative to `mallops.yaml`; bare names (`python3`)
   are looked up in `PATH`.
 - `${secret:…}` is not allowed in `with:`: list the name in `secrets:` instead.
@@ -77,6 +78,8 @@ outputs.json       written by the program (build phase)
 
 All paths are relative to that directory and use `/`. Every file has `"protocol_version": 1`; reject any other value.
 In `build`, the program must exit with `0`; otherwise the block fails and the error shows the end of its stderr.
+
+Empty folders in `state/` are not kept in the package: in `inference` the script must not expect them.
 
 With `files`, the working directory is the directory **above** `files/`, not the project directory or `files/` itself.
 Because of that, `python3 -m mymod` (looking up a module in the cwd) and `./.venv/bin/python` (outside `files`) do not
@@ -137,7 +140,8 @@ work: use an interpreter from `PATH` (`python3`) or an absolute path.
 
 - Each output needs `path`, `kind`, `format`; `flavor`, `io_schema`, `metadata` are optional. A `model` output without
   `flavor` gets `with.flavor`.
-- `path` is a file or a folder inside the working directory: no `..`, no absolute paths, no symlinks.
+- `path` is a file or a folder inside the working directory: no `..`, no absolute paths, no symlinks. With `files` it
+  cannot be in `state/`, which goes into the package.
 - `"status": "skipped"` (with an optional `"skip_reason"`) produces nothing: the blocks that need these outputs are skipped too.
 - For a pickle model: `"path": "out/model.pkl"`, `"format": "pickle"`, `"flavor": "sklearn-pickle"`.
 

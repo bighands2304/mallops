@@ -20,6 +20,8 @@ use crate::{
 pub(super) const NODE: &str = "inference";
 /// Block of the automatic node.
 pub(crate) const BLOCK: &str = "std/inference";
+/// External script block: its ports in `inference` may be a subset of those in `build`.
+const EXTERNAL: &str = "std/external";
 /// The only output of an inference node.
 const ROWS: &str = "rows";
 /// `std/explain.*` names this way an output of kind `metrics` that is not a gate (ADR-0024 D5).
@@ -443,6 +445,21 @@ fn add_node(
         let name = format!("step.{id}");
         r#in.insert(name.clone(), format!("{id}.{}", output.name));
         ports.inputs.push(Port::new(name, output.kind));
+        if output.kind != ArtifactKind::Model
+            && out
+                .ok
+                .get(*id)
+                .is_some_and(|n| n.block.spec().id.as_ref() == EXTERNAL)
+            && let Some(build_in) = out.nodes.get(*id).map(|n| &n.r#in)
+            && let Some(inf_in) = section.get(*id)
+        {
+            for port in build_in.keys().filter(|p| !inf_in.contains_key(*p)) {
+                out.warnings.push(ValidationError::new(
+                    format!("{NODE}.{id}.{port}"),
+                    "connected only in `build`: the script will not receive it in requests",
+                ));
+            }
+        }
     }
     for (id, output) in gate_metrics(&steps, &out.nodes, &out.ok) {
         let name = format!("metrics.{id}.{output}");
@@ -501,6 +518,13 @@ mod tests {
     impl Block for Fake {
         fn spec(&self) -> &BlockSpec {
             &self.0
+        }
+        fn resolve_ports(&self, with: &Value) -> Result<ResolvedPorts, Error> {
+            let mut ports = ResolvedPorts::new(self.0.inputs.clone(), self.0.outputs.clone());
+            if with["model"] == true {
+                ports.outputs = vec![Port::new("model", ArtifactKind::Model)];
+            }
+            Ok(ports)
         }
         fn validate_config(&self, with: &Value) -> Result<(), Error> {
             let errs = (self.1)(with);
@@ -692,6 +716,10 @@ mod tests {
                     vec![],
                     vec![Port::new("out", Blob)],
                 ),
+                none,
+            ),
+            (
+                spec("t/step", Stage::Custom, vec![ds("a")], vec![step()]),
                 none,
             ),
             (
@@ -1294,6 +1322,50 @@ inference: {{ {section} }}"
             "inference: { in: {}, out: { data: in.rows } }",
             &["inference"],
             "needs one `std/sink.reply`",
+        );
+    }
+
+    #[test]
+    fn external_input_connected_only_in_build_is_a_warning() {
+        let run = |extra_blocks: &str, build_node: &str, inf_node: &str| {
+            let src = file(
+                extra_blocks,
+                &format!(
+                    "build: {{ raw: {{}}, prep: {{ data: raw.dataset }}, {build_node} }}
+inference: {{ in: {{}}, prep: {{ data: in.rows }}, {inf_node}, out: {{ data: ext.rows }} }}"
+                ),
+            );
+            lines(ok(&src).warnings())
+        };
+        let ext = "  ext: { use: std/external }";
+        let build_ext = "ext: { a: raw.dataset, b: raw.dataset }";
+
+        // `b` is connected only in `build`: one warning.
+        assert_eq!(
+            run(ext, build_ext, "ext: { a: prep.rows }"),
+            [
+                "inference.ext.b: connected only in `build`: the script will not receive it in requests"
+            ]
+        );
+        // Both ports connected in `inference`: no warning.
+        assert!(run(ext, build_ext, "ext: { a: prep.rows, b: prep.rows }").is_empty());
+        // With a `model` output, inference runs the model, not the script: no warning.
+        assert!(
+            run(
+                "  ext: { use: std/external, with: { model: true } }",
+                build_ext,
+                "ext: { data: prep.rows }",
+            )
+            .is_empty()
+        );
+        // Other blocks always take `data` in `inference`: no warning even if `build` uses `a`.
+        assert!(
+            run(
+                "  ext: { use: t/step }",
+                "ext: { a: raw.dataset }",
+                "ext: { data: prep.rows }",
+            )
+            .is_empty()
         );
     }
 }

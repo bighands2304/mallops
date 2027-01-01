@@ -232,6 +232,37 @@ fn validate_reports_the_paths_of_the_inference_section() {
 }
 
 #[test]
+fn validate_warns_for_an_external_input_connected_only_in_build() {
+    let wd = project(
+        r#"version: 1
+name: ext-warn
+blocks:
+  raw: { use: std/ingest.csv, with: { path: d.csv } }
+  ext:
+    use: std/external
+    with:
+      inputs: { a: dataset, b: dataset }
+      outputs: { data: dataset }
+      command: [python3, ./step.py]
+      files: [step.py]
+  http: { use: std/source.http }
+  out: { use: std/sink.reply }
+build:
+  raw: {}
+  ext: { a: raw.dataset, b: raw.dataset }
+inference:
+  http: {}
+  ext: { a: http.rows }
+  out: { data: ext.rows }
+"#,
+    );
+    let out = run_cli(wd.path(), &["validate"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("warning: inference.ext.b:"), "{err}");
+}
+
+#[test]
 fn the_automatic_node_is_neither_a_source_nor_a_listed_block() {
     // No shared node: the automatic node has no inputs, as a source.
     let wd = project(

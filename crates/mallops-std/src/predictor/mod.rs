@@ -140,7 +140,11 @@ impl PredictorRegistry {
     }
 
     /// Whether a predictor handles `flavor` and executes code from the artifact.
-    #[cfg(feature = "serve-http")]
+    #[cfg(any(
+        feature = "serve-http",
+        feature = "deploy-local",
+        feature = "deploy-docker"
+    ))]
     pub(crate) fn executes_code(&self, flavor: &str) -> bool {
         self.by_flavor
             .get(flavor)

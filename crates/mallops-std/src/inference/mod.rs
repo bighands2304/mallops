@@ -10,6 +10,12 @@ mod columns;
 )]
 mod exec;
 mod package;
+#[cfg(any(
+    feature = "serve-http",
+    feature = "deploy-local",
+    feature = "deploy-docker"
+))]
+pub(crate) mod trust;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -27,7 +33,11 @@ pub(crate) use block::{Inference, ServeBlock};
 #[cfg(feature = "serve-http")]
 pub(crate) use exec::{Call, Failure, FailureKind, Graph, Model, Row};
 pub use package::InferencePackage;
-#[cfg(feature = "serve-http")]
+#[cfg(any(
+    feature = "serve-http",
+    feature = "deploy-local",
+    feature = "deploy-docker"
+))]
 pub(crate) use package::SUMMARY;
 #[cfg(all(test, feature = "serve-http"))]
 pub(crate) use {
@@ -35,7 +45,7 @@ pub(crate) use {
     exec::tests::chain,
 };
 
-const SOURCE_HTTP: &str = "std/source.http";
+pub(crate) const SOURCE_HTTP: &str = "std/source.http";
 pub(crate) const SOURCE_GRPC: &str = "std/source.grpc";
 const SINK_REPLY: &str = "std/sink.reply";
 const EXTERNAL: &str = "std/external";

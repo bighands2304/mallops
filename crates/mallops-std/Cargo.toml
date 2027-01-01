@@ -61,9 +61,9 @@ serve-mqtt = ["serve-http", "_mqtt"]
 # ed25519 signatures of packages (`signing` module, #210) and `ServeOptions::require_signature`.
 signing = ["dep:ring", "dep:rustls"]
 # `std/deploy.local` (`deploy` module, #117): detached `mallops serve`; register with `register_deploy`.
-deploy-local = ["dep:nix", "dep:tonic", "tonic/channel", "dep:tonic-health", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
+deploy-local = ["package", "dep:nix", "dep:tonic", "tonic/channel", "dep:tonic-health", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
 # `std/deploy.docker` (`deploy` module, #117): `docker run` of `mallops serve`; no nix.
-deploy-docker = ["dep:tonic", "tonic/channel", "dep:tonic-health", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
+deploy-docker = ["package", "dep:tonic", "tonic/channel", "dep:tonic-health", "tokio/process", "tokio/net", "tokio/time", "tokio/io-util"]
 # SQLite lineage sink (`lineage` module, #109); bundled SQLite, WAL.
 lineage-sqlite = ["dep:rusqlite"]
 # OpenLineage HTTP sink (`openlineage` module, #110); rustls + ring through `install_tls`.

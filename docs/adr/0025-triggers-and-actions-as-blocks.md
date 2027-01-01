@@ -199,7 +199,7 @@ ADR-0008 and ADR-0024 D16 keep own code out of the edge build. This was a choice
 - Triggers and actions of `build` are trusted like the rest of `mallops.yaml`, and run only with `--triggers`.
 - Devices get the token of a `std/trigger.alert`, which opens **only** its address, never that of the API. An empty secret is an error at start.
 - The direction is always from the device to the server: a device needs no open port, for notifications or for updates (D10).
-- Whoever has that token can cause runs and can claim to be any device: `device` is declared, not proven. The gate, the single run at a time and `cooldown` limit the damage.
+- Whoever has that token can cause runs and can claim to be any device: `device` is declared, not proven, until v0.4 (D10). The gate, the single run at a time and `cooldown` limit the damage.
 
 ### D9 — Validation, API and what replaces what
 
@@ -231,13 +231,13 @@ v0.4 adds blocks and optional fields. **Files written for v0.3 stay valid.**
 
 | Block | What it is for | Rules to respect |
 |---|---|---|
-| `std/trigger.alert` with `devices`, `within` | "5 devices in 24 hours" | counts **different** devices that are still firing. Only notifications about the package in production count, if the model has one. The history, and what each trigger has already used, are kept in the store for each pipeline and survive a restart |
+| `std/trigger.alert` with `devices`, `within` | "5 devices in 24 hours" | counts **different** devices that are still firing. **Each device can have its own token, and its name comes from the token**, not from the notification: a device cannot pass for another, and one can be shut out alone. Only notifications about the package in production count, if the model has one. The history, and what each trigger has already used, are kept in the store for each pipeline and survive a restart |
 | `std/trigger.external`, `std/action.external` | own rules and own actions | the program starts, reads a JSON file and ends. Processes, environment and `files` follow ADR-0024 D9 and D14: nothing inherited, code and secrets each with their permission. A trigger gets the history and the outcome of the last runs of this pipeline |
 | `std/trigger.run` | "the new model is worse, try again" | fires at the end of a run by outcome. A maximum number of attempts is required and survives a restart. On unchanged data a retrain gives the same model |
 | `std/trigger.schedule`, `std/trigger.external` in `inference`; `std/source.file`, `std/sink.file` | inference at a given time | the event starts a **source**, which gains the input `on` and reads the rows; there is still one source. Paths stay inside a folder chosen on the device. Lag and window steps must not be cut between two requests |
 | `std/sign`, `std/promote` | release without a person | steps of `build`: `std/sign` takes `package`, `std/promote` takes `version`. **Only a version with `created: true` is promoted**: otherwise, after a rollback by hand, a nightly run on unchanged data would put the bad version back in production |
 | `std/image` ([#119](https://github.com/bighands2304/mallops/issues/119)) | a container image of the package | one image for the whole graph, never one container for each block. The package is the last layer, so after a retrain only that is downloaded. Base image by digest. No secrets and no permissions inside |
-| `std/rollout` | the devices take the new version | needs its own ADR. **The device asks for the new version; the server never contacts a device.** After `std/image`: for images it relies on a container registry |
+| `std/rollout` | the devices take the new version | needs its own ADR. **The device asks for the new version; the server never contacts a device.** Its credentials can only read, and it activates only a version signed with a key that never leaves the server, images included: a device that is broken into cannot give a model to the others. After `std/image`: for images it relies on a container registry |
 
 Also in v0.4: notifications kept on the disk of the device while it is offline, notifications received over MQTT, and events of kind `quality` from a monitor that receives the true values ([#250](https://github.com/bighands2304/mallops/issues/250)). NATS follows in v0.5 ([#82](https://github.com/bighands2304/mallops/issues/82), [#83](https://github.com/bighands2304/mallops/issues/83)).
 

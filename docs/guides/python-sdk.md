@@ -81,11 +81,15 @@ The package ships type hints (`py.typed`), so mypy, pyright or ty check your blo
 |---|---|
 | `ctx.params` | `dict` from `with.params` |
 | `ctx.flavor` | configured `with.flavor`, or `None` |
-| `ctx.run_id` | id of the current run |
-| `ctx.inputs["port"]` | `m.Input(id, path, manifest)`: `path` is a `pathlib.Path` relative to the workdir, `manifest` the artifact manifest dict |
+| `ctx.run_id` | id of the current run, or `None` in `inference` |
+| `ctx.inputs["port"]` | `m.Input(id, path, manifest)`: `path` is a `pathlib.Path` relative to the workdir, `manifest` the artifact manifest dict (empty in `inference`) |
+| `ctx.input_columns` <!-- md:since 0.3.0 --> | Parquet column schemas seen in `build`, by input port name |
+| `ctx.state` <!-- md:since 0.3.0 --> | `pathlib.Path("state")`: created in `build` to save learned parameters; read-only in `inference` |
 | `ctx.out("port")` | creates and returns the relative directory `out/<port>` to write the payload into |
 | `m.Output(path, kind, format, flavor=None, io_schema=None, metadata=None)` | one declared output; keys left at `None` are omitted from `outputs.json` |
-| `raise m.Skip("reason")` | writes `{"status": "skipped", "skip_reason": …}`; downstream nodes with a required input are skipped |
+| `m.run(build=..., inference=...)` <!-- md:since 0.3.0 --> | entry point for two-phase blocks: dispatches on `phase` in `config.json` |
+| `raise m.Skip("reason")` | in `build`, writes `{"status": "skipped", "skip_reason": …}`; downstream nodes with a required input are skipped |
+| `raise m.Reject(index, "reason")` <!-- md:since 0.3.0 --> | in `inference`, refuses the whole batch (HTTP 400) naming the offending row index; never include raw values in the message |
 
 The function returns a dict `port -> m.Output`. Paths are written to `outputs.json` with `/`
 separators; an absolute path inside the workdir is made relative to it, and one outside raises
@@ -150,6 +154,65 @@ if __name__ == "__main__":
 A validation error ends the block like any other exception: exit code 1, no `outputs.json`, and
 mallops reports the tail of stderr with the field that failed.
 
+## Two-phase blocks (`build` and `inference`)
+
+<!-- md:since 0.3.0 -->
+
+Use `m.run(build=..., inference=...)` when a block runs in both `build` and `inference` (with `files:` in
+`mallops.yaml`). Put the row logic in **one shared function** so both phases compute the same features:
+
+```python
+import json
+from typing import Any, Optional
+
+import mallops.external as m
+
+
+def transform(row: dict[str, Any], memory: dict[str, dict[int, float]], codes: dict[str, int]) -> Optional[dict[str, Any]]:
+    ...  # shared logic: return None when not enough history yet
+
+
+def build(ctx: m.Context) -> dict[str, m.Output]:
+    # 1. Split by time FIRST, then learn codes from the training part only
+    # 2. Save learned state in ctx.state (never secrets)
+    # 3. Call transform() on train and test rows and write Parquet outputs
+    ...
+
+
+def inference(ctx: m.Context):
+    codes = json.loads((ctx.state / "codes.json").read_text(encoding="utf-8"))
+    memory: dict[str, dict[int, float]] = {}
+
+    def predict(rows: list[dict[str, Any]]) -> list[Optional[dict[str, Any]]]:
+        return [transform(row, memory, codes) for row in rows]
+
+    return predict
+
+
+if __name__ == "__main__":
+    m.run(build=build, inference=inference)
+```
+
+!!! note "Serving and batch prediction"
+    `mallops run` packs the script and `state/` into `inference.package`. Executing `std/external` inside
+    `mallops serve` and `std/predict.batch` is not available yet
+    ([#289](https://github.com/bighands2304/mallops/issues/289),
+    [#293](https://github.com/bighands2304/mallops/issues/293)).
+
+Rules for two-phase scripts:
+
+- **Learn from training rows only.** Split before fitting anything that goes into `ctx.state`.
+- **Handle duplicates and late rows.** Keep rolling history keyed by timestamp (bounded in size) and compute each
+  answer from readings up to that row's own timestamp, so a duplicate repeats its answer and a late row is not counted
+  twice.
+- **No secrets in `ctx.state`, no values in `m.Reject`.** `state/` is bundled into the package; `m.Reject(index, msg)`
+  is sent back to the caller.
+- **Test both phases together.** Start the real script in `build`, then in `inference` on the same workdir, and compare
+  row-by-row and batched answers against the Parquet outputs, plus duplicates, late rows, and `state/` invariance when
+  only test rows change.
+
+Full runnable example and test: [`examples/own-code/`](https://github.com/bighands2304/mallops/tree/dev/examples/own-code).
+
 ## Complete example: `make` → `stats`
 
 `mallops.yaml`:
@@ -161,7 +224,7 @@ blocks:
     with:
       command: ["python3", "./make.py"]
       inputs: {}
-      outputs: { data: dataset }
+      outputs: { data: { kind: dataset, format: csv } }
       params: { rows: 5 }
       env: [PYTHONPATH]
       watch_files: [make.py]
@@ -186,10 +249,10 @@ exercised by the Rust test matrix: it runs the pipeline, then runs it again and 
 
 ## Caching
 
-The block is cacheable only because of `watch_files`. The cache key hashes those files and
+The block is cacheable when `files` or `watch_files` is set. The cache key hashes those files and
 nothing else of the Python side: **the SDK itself and your installed dependencies are not seen**.
 After upgrading `mallops-py`, `pyarrow` or any other package, either add a lock file to `watch_files`
-or change a value in `params`. See [Cache](../reference/external.md#cache).
+(or `files`) or change a value in `params`. See [Cache](../reference/external.md#cache).
 
 !!! tip "One file per block"
     Keep each block in its own script, as in the example. `watch_files` hashes whole files, so

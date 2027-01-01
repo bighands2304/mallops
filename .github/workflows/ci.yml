@@ -355,9 +355,9 @@ jobs:
       - name: python SDK lint and type check
         working-directory: python
         run: |
-          uv run --locked --only-group dev ruff check . ../examples/python-sdk
-          uv run --locked --only-group dev ruff format --check . ../examples/python-sdk
-          uv run --locked --only-group dev ty check src tests ../examples/python-sdk
+          uv run --locked --only-group dev ruff check . ../examples/python-sdk ../examples/own-code
+          uv run --locked --only-group dev ruff format --check . ../examples/python-sdk ../examples/own-code
+          uv run --locked --only-group dev ty check src tests ../examples/python-sdk ../examples/own-code
       - run: cargo build --locked -p mallops-cli
       # The built wheel, not python/src: fresh venv.
       - name: python SDK example with the built wheel
@@ -371,6 +371,16 @@ jobs:
           python3 -c 'import sys, mallops.external as m; assert m.__file__.startswith(sys.prefix), m.__file__'
           target/debug/mallops run -f examples/python-sdk/mallops.yaml | tee "$RUNNER_TEMP/sdk.txt"
           grep -q '2 executed, 0 cached' "$RUNNER_TEMP/sdk.txt"
+      - name: own-code (python)
+        run: |
+          set -euo pipefail
+          python -m venv --system-site-packages "$RUNNER_TEMP/own-code-venv"
+          "$RUNNER_TEMP/own-code-venv/bin/pip" install --no-deps --no-index "$RUNNER_TEMP"/dist/*.whl
+          export PATH="$RUNNER_TEMP/own-code-venv/bin:$PATH"
+          python3 -m unittest -v examples/own-code/test_prep.py
+          target/debug/mallops run -f examples/own-code/mallops.yaml
+          target/debug/mallops run -f examples/own-code/mallops.yaml | tee "$RUNNER_TEMP/own-code2.txt"
+          grep -q '0 executed, 5 cached' "$RUNNER_TEMP/own-code2.txt"
       - name: churn (python)
         working-directory: examples/churn
         run: |

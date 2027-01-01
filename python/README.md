@@ -1,6 +1,7 @@
 # mallops-py (Python SDK)
 
-Pure-Python helper for the mallops `std/external` CLI contract v1: a block is a decorated function.
+Pure-Python helper for the mallops `std/external` CLI contract v1: a build-only block is a
+decorated function (`@m.block`), or a two-phase `build` + `inference` script uses `m.run(...)`.
 Requires Python 3.9 or later; no runtime dependencies (`pyarrow` is optional for table helpers).
 
 ```python
@@ -18,6 +19,12 @@ def main(ctx: m.Context):
 if __name__ == "__main__":
     main()
 ```
+
+For a two-phase script shared between `build` and `inference`, pass one shared transformation
+function to `m.run(build=..., inference=...)`, save learned state in `ctx.state` (from the training
+split only, never secrets), and raise `m.Reject(index, message)` without input values to refuse a
+bad row. See [`examples/own-code/`](https://github.com/bighands2304/mallops/tree/dev/examples/own-code).
+Running scripts inside `mallops serve` and `std/predict.batch` is not available yet (#289, #293).
 
 ## Install
 
@@ -41,7 +48,7 @@ Dev tools (ruff, ty) are in the `dev` dependency group, locked in `uv.lock`:
 ```sh
 cd python
 python3 -m unittest discover -s tests
-uv run ruff check . ../examples/python-sdk
-uv run ruff format --check . ../examples/python-sdk
-uv run ty check src tests ../examples/python-sdk
+uv run ruff check . ../examples/python-sdk ../examples/own-code
+uv run ruff format --check . ../examples/python-sdk ../examples/own-code
+uv run ty check src tests ../examples/python-sdk ../examples/own-code
 ```

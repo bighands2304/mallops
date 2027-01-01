@@ -318,7 +318,7 @@ std/evaluate.clustering      0.1.0    evaluate    model:model,test:features     
 std/evaluate.regression      0.1.0    evaluate    model:model,test:features                           metrics:metrics
 std/explain.package          0.1.0    evaluate    package:package,data:dataset                        explanation:metrics
 std/explain.permutation      0.2.0    evaluate    model:model,test:features                           explanation:metrics
-std/external                 0.1.0    custom      -                                                   -
+std/external                 0.2.0    custom      -                                                   -
 std/ingest.csv               0.2.0    ingest      -                                                   dataset:dataset
 std/ingest.parquet           0.2.0    ingest      -                                                   dataset:dataset
 std/join                     0.1.0    preprocess  left:dataset,right:dataset                          data:dataset

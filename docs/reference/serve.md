@@ -130,8 +130,8 @@ The check happens before the package is downloaded, before any secret is read an
 at every reload. Read the names before you allow them: they come from whoever built the package.
 
 Graph packages [cannot be signed](package.md#signing) yet, so today only `--trust-package-io` allows the second row.
-The script node `std/external.rows`, which asks for variables and secrets, does not run yet: with the options above its
-package passes the check and then fails with ``this build cannot run `std/external.rows` (node `<name>`)``.
+The script node `std/external`, which asks for variables and secrets, does not run in `serve` yet: with the options
+above its package passes the check and then fails with ``this build cannot run `std/external` (node `<name>`)``.
 
 ### Reload a graph
 

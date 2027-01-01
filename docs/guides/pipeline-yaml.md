@@ -315,8 +315,8 @@ mallops api -f mallops.yaml --triggers
 |---|---|
 | Local `std/ingest.csv` / `std/ingest.parquet` | yes (file content) |
 | Remote `std/ingest.csv` / `std/ingest.parquet` with `cache_by: etag` | yes (ETag / version + size) |
-| `std/external` with `watch_files` | yes (listed files) |
-| `cache: false`, `std/external` without `watch_files`, remote ingest with `cache_by: content` | no (warning logged once) |
+| `std/external` with `files` or `watch_files` | yes (listed files) |
+| `cache: false`, `std/external` without `files` or `watch_files`, remote ingest with `cache_by: content` | no (warning logged once) |
 
 - Sources are checked every 60 s. The state at API startup is the baseline (no initial run), and a change must match
   across two consecutive checks (~1 min extra delay) so half-written files do not trigger early.
@@ -327,7 +327,7 @@ mallops api -f mallops.yaml --triggers
 - Limits: a failed run is not retried until data changes again; changes while the API is stopped are missed; manual
   runs (`mallops run` and `POST /v1/runs`) do not update the baseline; with `cache_by: etag`, a weak or missing ETag
   causes a full download on every 60 s check; server replicas returning different ETags cause repeated runs; editing a
-  script in `watch_files` starts a run; files only (no directories); large local files are re-hashed every 60 s.
+  script in `files` or `watch_files` starts a run; files only (no directories); large local files are re-hashed every 60 s.
 
 ## A full example
 

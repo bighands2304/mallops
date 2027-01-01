@@ -89,10 +89,41 @@ Export the model with `skl2onnx` and declare `flavor: "onnx"`: `mallops serve` t
 and no `--trust-unsafe-flavors`. Use `FloatTensorType` for the input and, for classifiers, disable `zipmap`
 (`options={id(model): {"zipmap": False}}`). Example: [`examples/onnx/train.py`](https://github.com/bighands2304/mallops/blob/dev/examples/onnx/train.py).
 
-## 4. Environment variables and secrets
+## 4. Two-phase blocks (`build` and `inference`)
 
-Your program starts with an **empty environment** except `PATH` (`SYSTEMROOT` on Windows) and `MALLOPS_PIPELINE_DIR`.
-Pass what it needs explicitly:
+<!-- md:since 0.3.0 -->
+
+To run the same script in both `build` and `inference`, list its files in `files:` (instead of `watch_files:`).
+`config.json` tells the script which phase it is in (`"phase": "build"` or `"inference"`), and `state/` carries what
+`build` learned into `inference` (read-only).
+
+!!! note "Serving and batch prediction"
+    `mallops run` already packages two-phase scripts and their `state/` into `inference.package`. Running the script
+    inside `mallops serve` and `std/predict.batch` is not available yet
+    ([#289](https://github.com/bighands2304/mallops/issues/289),
+    [#293](https://github.com/bighands2304/mallops/issues/293)).
+
+Keep both phases aligned:
+
+- **One shared function.** Put the row transformation in a single function called by both `build` and `inference` (see
+  [`examples/own-code/prep.py`](https://github.com/bighands2304/mallops/blob/dev/examples/own-code/prep.py)).
+- **Learn from the training part only.** Split by time or group first in `build`, fit encoders or statistics on the
+  training rows only, and save them under `state/`.
+- **Duplicates and late rows.** Live delivery is at least once and requests can be retried. If your script keeps recent
+  rows in memory (for example a rolling window), index them by timestamp and compute each answer from readings up to
+  that row's own timestamp: a duplicate rewrites itself and repeats its answer, and a late row is never counted twice.
+  Return `null` when not enough history has arrived yet.
+- **Test both phases together.** Write a unit test that runs the real process in `build`, then starts it in `inference`
+  on the same directory, and asserts that row-by-row and batched outputs match the Parquet outputs, that duplicates and
+  late rows behave as expected, and that `state/` is unchanged when only test rows change
+  ([`examples/own-code/test_prep.py`](https://github.com/bighands2304/mallops/blob/dev/examples/own-code/test_prep.py)).
+- **No secrets in `state/`, no values in `reject`.** Everything in `state/` goes into the package. Never put raw input
+  values in `reject.message` or `error`, because they are returned to the caller.
+
+## 5. Environment variables and secrets
+
+Your program starts with an **empty environment** except `PATH` (`SYSTEMROOT` on Windows), plus `MALLOPS_PIPELINE_DIR`
+when `files` is empty. Pass what it needs explicitly:
 
 ```yaml
     with:
@@ -101,16 +132,17 @@ Pass what it needs explicitly:
 ```
 
 A secret arrives as an environment variable with its plain name (`os.environ["MLFLOW_TOKEN"]`) and is masked as `***`
-in the captured logs. Never write `${secret:…}` inside `with:` of this block. Details: [environment of the child](../reference/external.md#environment-of-the-child).
+in the captured logs. Never write `${secret:…}` inside `with:` of this block, and never write secrets into `state/`.
+Details: [environment of the child](../reference/external.md#environment-of-the-child).
 
-## 5. Caching
+## 6. Caching
 
-Without `watch_files` the block runs every time. With it, the block is re-run only when its inputs, `with:` or the
-content of the listed files change.
+With `files` or `watch_files`, the block is re-run only when its inputs, `with:` or the content of the listed files
+change. Without either, it runs every time.
 
-Installed packages are not tracked: add your `requirements.txt` or lock file to `watch_files`.
+Installed packages are not tracked: add your `requirements.txt` or lock file to `watch_files` (or `files`).
 
-## 6. Run it
+## 7. Run it
 
 ```bash
 python3 -m venv .venv && source .venv/bin/activate   # so python3 is the venv's

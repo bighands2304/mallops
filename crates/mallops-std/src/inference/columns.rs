@@ -151,7 +151,7 @@ fn script<'a>(node: &Node, step: Option<&'a Step>) -> Option<Cow<'a, ExternalCon
 }
 
 /// The columns that a node needs from `port`; `None` if it does not say.
-fn needs(
+pub(super) fn needs(
     script: Option<&ExternalConfig>,
     step: Option<&Step>,
     port: &str,

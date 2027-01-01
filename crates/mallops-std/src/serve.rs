@@ -73,6 +73,7 @@
 //! requests in flight finish on the old state, which is freed with its last reference. What needs a
 //! restart (another source, another sink, more of the machine) is refused.
 
+use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -88,11 +89,10 @@ use axum::{Extension, Router};
 #[cfg(feature = "preprocess-tabular")]
 use mallops_core::Manifest;
 #[cfg(feature = "serve-mqtt")]
-use mallops_core::SecretProvider;
-#[cfg(feature = "serve-mqtt")]
 use mallops_core::config::MqttConfig;
 use mallops_core::{
-    ArtifactId, ArtifactStore, BoxFuture, CancelSource, CancelToken, Error, Secret,
+    ArtifactId, ArtifactStore, BoxFuture, CancelSource, CancelToken, Error, MemorySecretProvider,
+    Secret, SecretProvider,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -117,7 +117,7 @@ use drift::Drift;
 use metrics::Metrics;
 
 /// Options of [`Server::new`] and [`Server::load`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct ServeOptions {
     /// Address to bind; [`Server`] does not use it (the caller binds the listener).
@@ -137,6 +137,9 @@ pub struct ServeOptions {
     pub trust_package_io: bool,
     /// Bearer token required by `/predict`, `/metrics` and `/monitor`; `None` disables auth.
     pub auth_token: Option<Secret>,
+    /// Provider for secrets required by graph nodes (such as `std/external` `secrets:`); `None`
+    /// resolves no secrets.
+    pub secrets: Option<Arc<dyn SecretProvider>>,
     /// Dynamic batching: most rows sent to the predictor in one call. `1` (default) disables it;
     /// `0` is rejected.
     pub max_batch_size: usize,
@@ -157,6 +160,28 @@ pub struct ServeOptions {
     pub require_signature: Option<crate::signing::TrustedKeys>,
 }
 
+impl fmt::Debug for ServeOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("ServeOptions");
+        s.field("host", &self.host)
+            .field("port", &self.port)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("timeout", &self.timeout)
+            .field("max_concurrency", &self.max_concurrency)
+            .field("trust_unsafe_flavors", &self.trust_unsafe_flavors)
+            .field("trust_package_io", &self.trust_package_io)
+            .field("auth_token", &self.auth_token)
+            .field("max_batch_size", &self.max_batch_size)
+            .field("max_batch_delay", &self.max_batch_delay);
+        #[cfg(feature = "serve-on-drift")]
+        s.field("on_drift", &self.on_drift)
+            .field("on_drift_token", &self.on_drift_token);
+        #[cfg(feature = "signing")]
+        s.field("require_signature", &self.require_signature);
+        s.finish_non_exhaustive()
+    }
+}
+
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
@@ -168,6 +193,7 @@ impl Default for ServeOptions {
             trust_unsafe_flavors: false,
             trust_package_io: false,
             auth_token: None,
+            secrets: None,
             max_batch_size: 1,
             max_batch_delay: Duration::from_millis(5),
             #[cfg(feature = "serve-on-drift")]
@@ -339,7 +365,17 @@ impl LoadedState {
                 });
             }
             let io_schema = pkg.io_schema().clone();
-            let graph = Graph::load(pkg, Arc::clone(&dir) as _, predictors, trust).await?;
+            let empty_secrets = MemorySecretProvider::default();
+            let secrets: &dyn SecretProvider = policy.secrets.as_deref().unwrap_or(&empty_secrets);
+            let graph = Graph::load(
+                pkg,
+                Arc::clone(&dir) as _,
+                dir.path(),
+                predictors,
+                secrets,
+                trust,
+            )
+            .await?;
             let form = Form::Graph {
                 graph: Arc::new(graph),
                 ends,
@@ -658,6 +694,7 @@ impl Server {
                 policy: ServeOptions {
                     trust_unsafe_flavors: opts.trust_unsafe_flavors,
                     trust_package_io: opts.trust_package_io,
+                    secrets: opts.secrets,
                     #[cfg(feature = "signing")]
                     require_signature: opts.require_signature,
                     ..ServeOptions::default()
@@ -934,6 +971,13 @@ impl From<Failure> for Fail {
                 error: f.message,
                 node: Some(f.node),
                 index: f.index,
+            },
+            #[cfg(feature = "external")]
+            FailureKind::ScriptError => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                error: f.message,
+                node: Some(f.node),
+                index: None,
             },
             FailureKind::Failed => internal(Error::Runtime(f.message)),
             FailureKind::Stopped => timed_out(),
@@ -1227,7 +1271,7 @@ async fn answer_graph(
     let (rows, single) = parsed?;
     let queue = h.0.queue.clone();
     // A task of its own, as above; `call` keeps the permit until the end.
-    let sinks = tokio::spawn(async move {
+    let out = tokio::spawn(async move {
         let token = cancel.clone();
         let call = move |model, inputs| -> BoxFuture<'static, _> {
             let (queue, permit) = (queue.clone(), Arc::clone(&permit));
@@ -1237,13 +1281,20 @@ async fn answer_graph(
     })
     .await
     .map_err(task_failed)??;
-    // `std/source.http` has exactly one sink, `std/sink.reply`.
-    let rows = sinks
+    // `std/source.http` / `std/source.grpc` has exactly one sink, `std/sink.reply`.
+    let rows = out
+        .sinks
         .into_values()
         .next()
         .ok_or_else(|| internal(Error::Runtime("the graph has no sink".into())))?;
+    h.0.metrics.not_ready(&out.not_ready);
     let rows = Arc::unwrap_or_clone(rows);
-    Ok((rows.into_iter().map(Value::Object).collect(), single))
+    Ok((
+        rows.into_iter()
+            .map(|r| r.map_or(Value::Null, Value::Object))
+            .collect(),
+        single,
+    ))
 }
 
 /// The rows of a `/predict` body and whether it was a single object.
@@ -3522,6 +3573,7 @@ mod tests {
             }
         }
 
+        #[cfg(not(feature = "external"))]
         const CANNOT_RUN: &str =
             "config error: this build cannot run `std/external` (node `clean`)";
 
@@ -3583,7 +3635,13 @@ mod tests {
                 assert_eq!(fetches, 0);
             }
             let (e, _) = spy.refusal(&id, &trust(true, true)).await;
+            #[cfg(not(feature = "external"))]
             assert_eq!(e, CANNOT_RUN);
+            #[cfg(feature = "external")]
+            assert!(
+                e.contains("missing environment variable") || e.contains("secret `TOKEN`"),
+                "{e}"
+            );
         }
 
         #[cfg(feature = "signing")]
@@ -3614,7 +3672,13 @@ mod tests {
             assert!(!e.contains("LANG"), "{e}");
             assert_eq!(fetches, 0);
             let (e, _) = spy.refusal(&id, &signed(true, false)).await;
+            #[cfg(not(feature = "external"))]
             assert_eq!(e, CANNOT_RUN);
+            #[cfg(feature = "external")]
+            assert!(
+                e.contains("missing environment variable") || e.contains("secret `TOKEN`"),
+                "{e}"
+            );
         }
 
         #[tokio::test]

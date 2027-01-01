@@ -10,8 +10,8 @@
 //! a blocked worker may survive.
 
 #![cfg_attr(
-    all(not(feature = "predict-external"), not(all(test, unix))),
-    expect(dead_code, reason = "used by 289b (std/external inference)")
+    not(any(feature = "predict-external", feature = "serve-http", all(test, unix))),
+    expect(dead_code, reason = "used by `std/predict.batch` (#293)")
 )]
 
 use std::future::Future;
@@ -335,15 +335,6 @@ impl RowsWorker {
                 CallError::Worker(message) => CallError::Worker(self.redactor.apply(&message)),
                 CallError::Failed(e) => CallError::Failed(self.redactor.error(e)),
             })
-    }
-
-    /// `e` with the secrets masked, for an error text made from an answer.
-    #[cfg_attr(
-        any(feature = "predict-external", all(test, unix)),
-        expect(dead_code, reason = "used by 289b (std/external inference)")
-    )]
-    pub(crate) fn redact(&self, e: Error) -> Error {
-        self.redactor.error(e)
     }
 
     async fn call_unredacted(

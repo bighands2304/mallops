@@ -6,14 +6,18 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use mallops_core::{Artifact, BoxFuture, CancelToken, Error};
+use mallops_core::{Artifact, BoxFuture, CancelToken, Error, SecretProvider};
 use serde_json::{Map, Value};
 
 #[cfg(feature = "validate")]
 use super::columns::unrequired;
+#[cfg(feature = "external")]
+use super::script::{PreparedScript, Script};
+#[cfg(feature = "external")]
+use super::EXTERNAL;
 use super::{Carried, DATA, InferencePackage, Step, is_sink, is_source, upstream};
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
@@ -26,11 +30,26 @@ pub(crate) type Row = Map<String, Value>;
 /// The rows that leave a node, shared by the branches that read them.
 pub(crate) type Rows = Arc<Vec<Row>>;
 
+/// Rows with `None` in the positions answered `null` ("not ready") by a script.
+pub(crate) type SparseRows = Arc<Vec<Option<Row>>>;
+
+/// Result of [`Graph::process`]: rows reaching each sink, plus how many `null` rows each node
+/// produced (for `mallops_serve_not_ready_total`).
+#[derive(Debug)]
+pub(crate) struct Output {
+    pub(crate) sinks: BTreeMap<String, SparseRows>,
+    pub(crate) not_ready: BTreeMap<String, u64>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FailureKind {
     /// The request is wrong (400).
     Refused,
-    /// The node did not do its job (500).
+    /// A script reported an application error (`ok: false, error: "..."`): 500 with its text to
+    /// the client, never logged (ADR-0024 D10, D12).
+    #[cfg(feature = "external")]
+    ScriptError,
+    /// The node did not do its job (500 generic to client, logged at WARN).
     Failed,
     /// The caller cancelled.
     Stopped,
@@ -38,9 +57,9 @@ pub(crate) enum FailureKind {
 
 /// Why [`Graph::process`] gave no rows.
 ///
-/// Only the message of [`FailureKind::Refused`] is for the client: it never has a value of the
-/// request. The one of [`FailureKind::Failed`] may quote the stderr of a script: it is only for the
-/// log.
+/// Only the message of [`FailureKind::Refused`] (and [`FailureKind::ScriptError`], which never
+/// enters the log) is for the client: it never has a value of the request. The one of
+/// [`FailureKind::Failed`] may quote the stderr of a script: it is only for the log.
 #[derive(Debug)]
 pub(crate) struct Failure {
     /// The node that refused or failed; for [`FailureKind::Stopped`], the next one, the one whose
@@ -63,6 +82,16 @@ impl Failure {
         }
     }
 
+    #[cfg(feature = "external")]
+    fn script_error(node: &str, why: &str) -> Self {
+        Self {
+            node: node.to_owned(),
+            index: None,
+            message: format!("{node}: {why}"),
+            kind: FailureKind::ScriptError,
+        }
+    }
+
     fn failed(node: &str, why: impl std::fmt::Display) -> Self {
         Self {
             node: node.to_owned(),
@@ -80,6 +109,23 @@ impl Failure {
             kind: FailureKind::Stopped,
         }
     }
+}
+
+/// Node-local failure before [`Graph::process`] remaps compact row indices to request indices.
+pub(super) enum NodeError {
+    Refused {
+        index: Option<usize>,
+        why: String,
+    },
+    #[cfg(feature = "external")]
+    ScriptError(String),
+    Failed(String),
+}
+
+enum NodeOut {
+    #[cfg(feature = "validate")]
+    PassThrough,
+    Rows(Vec<Option<Row>>),
 }
 
 /// A model in memory. The fields drop in this order: a predictor may work in the directory.
@@ -109,112 +155,120 @@ enum Work {
         columns: Option<Arc<[String]>>,
         model: Arc<Model>,
     },
-    /// Stands for the nodes with own code (#288, #289).
+    #[cfg(feature = "external")]
+    Script(Box<Script>),
     #[cfg(test)]
-    Fake(Box<Fake>),
+    Fake { f: Box<Fake>, allow_null: bool },
 }
 
 impl Work {
-    /// The answer of node `id` to the `n` rows of each of its input ports.
+    /// The answer of the node to the `n` ready rows of each of its input ports.
     async fn run(
         &self,
-        id: &str,
         inputs: &BTreeMap<&str, Rows>,
         n: usize,
+        cancel: &CancelToken,
         call: &Call,
-    ) -> Result<Rows, Failure> {
-        let out = match self {
+    ) -> Result<NodeOut, NodeError> {
+        #[cfg(not(feature = "external"))]
+        let _ = cancel;
+        let (out, allow_null) = match self {
             #[cfg(feature = "validate")]
             Self::Rules(rules) => {
                 let (rules, rows) = (Arc::clone(rules), Arc::clone(&inputs[DATA]));
-                let check = move |id: &str| match rules.check(&rows) {
-                    Ok(()) => Ok(rows),
-                    Err(r) => Err(Failure::refused(id, r.index, &r.message)),
+                let check = move || match rules.check(&rows) {
+                    Ok(()) => Ok(NodeOut::PassThrough),
+                    Err(r) => Err(NodeError::Refused {
+                        index: r.index,
+                        why: r.message,
+                    }),
                 };
-                return blocking(id, check).await;
+                return blocking(check).await;
             }
             #[cfg(feature = "preprocess-tabular")]
             Self::Tabular(transform) => {
                 let (t, rows) = (Arc::clone(transform), Arc::clone(&inputs[DATA]));
-                blocking(id, move |id| transformed(id, &t, &rows)).await?
+                (blocking(move || transformed(&t, &rows)).await?, false)
             }
             Self::Model { columns, model } => {
                 let (columns, rows) = (columns.clone(), Arc::clone(&inputs[DATA]));
-                let rows = blocking(id, move |id| pick(id, &rows, columns.as_deref())).await?;
+                let rows = blocking(move || pick(&rows, columns.as_deref())).await?;
                 let rows = rows.into_iter().map(PredictInput::Json).collect();
                 let out = call(Arc::clone(model), rows).await;
-                let out = out.map_err(|e| Failure::failed(id, e))?.into_iter();
-                out.map(|o| match o {
-                    PredictInput::Json(v) => v,
-                    // Not an object either: `objects` fails the node.
-                    PredictInput::Bytes { .. } => Value::Null,
-                })
-                .collect()
+                let out = out.map_err(|e| NodeError::Failed(e.to_string()))?.into_iter();
+                let out = out
+                    .map(|o| match o {
+                        PredictInput::Json(v) => v,
+                        // Not an object either: `objects` fails the node (`allow_null = false`).
+                        PredictInput::Bytes { .. } => Value::Null,
+                    })
+                    .collect();
+                (out, false)
             }
+            #[cfg(feature = "external")]
+            Self::Script(script) => (script.run(inputs, n, cancel).await?, true),
             #[cfg(test)]
-            Self::Fake(f) => f(inputs),
+            Self::Fake { f, allow_null } => (f(inputs), *allow_null),
         };
-        objects(id, out, n)
+        objects(out, n, allow_null).map(NodeOut::Rows)
     }
 }
 
 /// Runs the CPU-bound `f` on a blocking thread, so probes and timeouts keep running.
 async fn blocking<T: Send + 'static>(
-    id: &str,
-    f: impl FnOnce(&str) -> Result<T, Failure> + Send + 'static,
-) -> Result<T, Failure> {
-    let node = id.to_owned();
-    tokio::task::spawn_blocking(move || f(&node))
+    f: impl FnOnce() -> Result<T, NodeError> + Send + 'static,
+) -> Result<T, NodeError> {
+    tokio::task::spawn_blocking(f)
         .await
-        .unwrap_or_else(|e| Err(Failure::failed(id, e)))
+        .unwrap_or_else(|e| Err(NodeError::Failed(e.to_string())))
 }
 
 /// The transformed columns of `rows`, without the target.
 #[cfg(feature = "preprocess-tabular")]
-fn transformed(id: &str, t: &FittedTransform, rows: &[Row]) -> Result<Vec<Value>, Failure> {
-    let batch = t
-        .apply_rows(rows)
-        .map_err(|r| Failure::refused(id, r.index, &r.message))?;
+fn transformed(t: &FittedTransform, rows: &[Row]) -> Result<Vec<Value>, NodeError> {
+    let batch = t.apply_rows(rows).map_err(|r| NodeError::Refused {
+        index: r.index,
+        why: r.message,
+    })?;
     let schema = batch.schema();
     let names = schema.fields().iter().map(|f| f.name().clone());
     let names: Vec<_> = names.filter(|n| n != t.target()).collect();
-    crate::rows::rows(&batch, &names).map_err(|e| Failure::failed(id, e))
+    crate::rows::rows(&batch, &names).map_err(|e| NodeError::Failed(e.to_string()))
 }
 
 /// Only the `columns` of `rows`: a predictor may refuse the others.
-fn pick(id: &str, rows: &[Row], columns: Option<&[String]>) -> Result<Vec<Value>, Failure> {
+fn pick(rows: &[Row], columns: Option<&[String]>) -> Result<Vec<Value>, NodeError> {
     let Some(columns) = columns else {
         return Ok(rows.iter().cloned().map(Value::Object).collect());
     };
     let row = |(i, row): (usize, &Row)| {
         let cells = columns.iter().map(|c| match row.get(c) {
             Some(v) => Ok((c.clone(), v.clone())),
-            None => Err(Failure::refused(
-                id,
-                Some(i),
-                &format!("missing column '{c}'"),
-            )),
+            None => Err(NodeError::Refused {
+                index: Some(i),
+                why: format!("missing column '{c}'"),
+            }),
         });
         cells.collect::<Result<_, _>>().map(Value::Object)
     };
     rows.iter().enumerate().map(row).collect()
 }
 
-/// The answer of node `id` to `n` rows: one object per row, or a row would be lost.
-fn objects(id: &str, out: Vec<Value>, n: usize) -> Result<Rows, Failure> {
+/// The answer of a node to `n` rows: one object per row (or `null` when `allow_null`, for
+/// `std/external` scripts), or a row would be lost.
+fn objects(out: Vec<Value>, n: usize, allow_null: bool) -> Result<Vec<Option<Row>>, NodeError> {
     if out.len() != n {
         let why = format!("answered {} rows for {n}", out.len());
-        return Err(Failure::failed(id, why));
+        return Err(NodeError::Failed(why));
     }
     let row = |(i, v)| match v {
-        Value::Object(row) => Ok(row),
-        _ => Err(Failure::failed(
-            id,
-            format!("answer {i} is not a JSON object"),
-        )),
+        Value::Object(row) => Ok(Some(row)),
+        Value::Null if allow_null => Ok(None),
+        _ => Err(NodeError::Failed(format!(
+            "answer {i} is not a JSON object"
+        ))),
     };
-    let rows = out.into_iter().enumerate().map(row);
-    rows.collect::<Result<_, _>>().map(Arc::new)
+    out.into_iter().enumerate().map(row).collect()
 }
 
 struct GraphNode {
@@ -247,7 +301,7 @@ pub(crate) struct Graph {
     sinks: BTreeMap<String, String>,
 }
 
-/// A node that was checked; a model is loaded only when all of them are.
+/// A node that was checked; a model or script is started only when all of them are.
 enum Checked {
     #[cfg(any(feature = "preprocess-tabular", feature = "validate"))]
     Ready(Work),
@@ -257,21 +311,29 @@ enum Checked {
         artifact: Artifact,
         dir: PathBuf,
     },
+    #[cfg(feature = "external")]
+    Script(Box<PreparedScript>),
 }
 
 impl Graph {
-    /// Loads the nodes of `pkg`. Each model keeps `dir`, the owner of the directory of the package:
-    /// a predictor may work in it.
+    /// Loads the nodes of `pkg`. Each model and script keeps `dir`, the owner of the temporary
+    /// directory of the package, and scripts run in subdirectories of `work_root` (never inside
+    /// the verified package copy).
     ///
     /// # Errors
     ///
-    /// Before any model is loaded: [`Error::Config`] if this build cannot run a node, or if a
-    /// flavor has no predictor or executes code without `trust_unsafe_flavors`; [`Error::Runtime`]
-    /// if a model declares that it reads no columns. Then any [`Error`] of a predictor.
+    /// Before any model or script process is started: [`Error::Config`] if this build cannot run a
+    /// node, if a flavor or script executes code without `trust_unsafe_flavors`, if a flavor has
+    /// no predictor, or if a declared environment variable or `command` `${env:...}` is unset or
+    /// resolves outside `files`; [`Error::Secret`] if a declared secret cannot be resolved;
+    /// [`Error::Runtime`] if a model declares that it reads no columns. Then any [`Error`] of a
+    /// predictor or script startup.
     pub(crate) async fn load(
         pkg: InferencePackage,
         dir: Arc<dyn Any + Send + Sync>,
+        work_root: &Path,
         predictors: &PredictorRegistry,
+        secrets: &dyn SecretProvider,
         trust_unsafe_flavors: bool,
     ) -> Result<Self, Error> {
         let InferencePackage {
@@ -279,8 +341,14 @@ impl Graph {
             order,
             mut steps,
             mut artifacts,
+            #[cfg(feature = "external")]
+            mut dirs,
+            #[cfg(not(feature = "external"))]
+            dirs,
             ..
         } = pkg;
+        #[cfg(not(feature = "external"))]
+        let _ = (work_root, secrets, dirs);
         #[cfg(feature = "validate")]
         let unchecked = order
             .iter()
@@ -348,7 +416,50 @@ impl Graph {
                     }),
                     _,
                 ) => Checked::Ready(Work::Rules(rules)),
-                // Own code (#289) and profiles (#290).
+                #[cfg(feature = "external")]
+                (
+                    Some(Carried {
+                        step: step @ Step::Rows { .. },
+                        ..
+                    }),
+                    Some((_, payload_dir)),
+                ) => {
+                    if !trust_unsafe_flavors {
+                        return Err(Error::Config(format!(
+                            "node `{id}` runs its own code (`{EXTERNAL}`): pass --trust-unsafe-flavors"
+                        )));
+                    }
+                    let prep = PreparedScript::prepare(
+                        &id,
+                        node,
+                        Some(&step),
+                        payload_dir,
+                        secrets,
+                        &|name| std::env::var(name).ok(),
+                    )?;
+                    Checked::Script(Box::new(prep))
+                }
+                #[cfg(feature = "external")]
+                (None, None) if node.r#use == EXTERNAL => {
+                    if !trust_unsafe_flavors {
+                        return Err(Error::Config(format!(
+                            "node `{id}` runs its own code (`{EXTERNAL}`): pass --trust-unsafe-flavors"
+                        )));
+                    }
+                    let payload_dir = dirs.remove(&id).ok_or_else(|| {
+                        Error::Runtime(format!("node `{id}`: missing script directory"))
+                    })?;
+                    let prep = PreparedScript::prepare(
+                        &id,
+                        node,
+                        None,
+                        payload_dir,
+                        secrets,
+                        &|name| std::env::var(name).ok(),
+                    )?;
+                    Checked::Script(Box::new(prep))
+                }
+                // Profiles (#290), and `std/external` without the `external` feature.
                 _ => {
                     return Err(Error::Config(format!(
                         "this build cannot run `{}` (node `{id}`)",
@@ -360,6 +471,8 @@ impl Graph {
         }
 
         let mut nodes = Vec::with_capacity(checked.len());
+        #[cfg(feature = "external")]
+        let mut script_idx = 0usize;
         for (id, inputs, ready) in checked {
             let work = match ready {
                 #[cfg(any(feature = "preprocess-tabular", feature = "validate"))]
@@ -376,6 +489,12 @@ impl Graph {
                         _dir: Arc::clone(&dir),
                     }),
                 },
+                #[cfg(feature = "external")]
+                Checked::Script(prep) => {
+                    let workdir = work_root.join("work").join(format!("{script_idx:03}"));
+                    script_idx += 1;
+                    Work::Script(Box::new(prep.start(workdir, Arc::clone(&dir)).await?))
+                }
             };
             nodes.push(GraphNode { id, inputs, work });
         }
@@ -389,10 +508,13 @@ impl Graph {
     }
 
     /// Passes the rows of a request through every node and returns those for each sink, by id: as
-    /// many as `rows`, in the same order. No rows run no node. The models are called through `call`.
+    /// many as `rows`, in the same order (`None` in positions answered `null` by a script), plus
+    /// the count of `null` rows produced by each node. No rows run no node. The models are called
+    /// through `call`.
     ///
-    /// `cancel` is checked before each node and after the last: the work of a node is not
-    /// interrupted. After a cancel an error of `call` is a stop: it may have given up the work.
+    /// `cancel` is checked before each node, forwarded to scripts (queued requests are never sent),
+    /// and checked after the last: an already-started node is not interrupted. After a cancel an
+    /// error is a stop.
     ///
     /// # Errors
     ///
@@ -402,38 +524,87 @@ impl Graph {
         rows: Vec<Row>,
         cancel: &CancelToken,
         call: &Call,
-    ) -> Result<BTreeMap<String, Rows>, Failure> {
+    ) -> Result<Output, Failure> {
         let n = rows.len();
-        let rows = Arc::new(rows);
+        let rows: SparseRows = Arc::new(rows.into_iter().map(Some).collect());
         if n == 0 {
-            let sinks = self.sinks.keys();
-            return Ok(sinks.map(|id| (id.clone(), Arc::clone(&rows))).collect());
+            let sinks = self
+                .sinks
+                .keys()
+                .map(|id| (id.clone(), Arc::clone(&rows)))
+                .collect();
+            return Ok(Output {
+                sinks,
+                not_ready: BTreeMap::new(),
+            });
         }
         // ponytail: the rows of every node stay in memory until the end; drop them after their last
         // reader if the datasets of a batch (#293) need it.
-        let mut done = BTreeMap::from([(self.source.as_str(), rows)]);
+        let mut done: BTreeMap<&str, SparseRows> = BTreeMap::from([(self.source.as_str(), rows)]);
+        let mut not_ready: BTreeMap<String, u64> = BTreeMap::new();
         for node in &self.nodes {
             if cancel.is_cancelled() {
                 return Err(Failure::stopped(&node.id));
             }
-            let inputs = node.inputs.iter();
-            let inputs = inputs
-                .map(|(port, up)| (port.as_str(), Arc::clone(&done[up.as_str()])))
+            let ready: Vec<usize> = (0..n)
+                .filter(|&i| node.inputs.values().all(|up| done[up.as_str()][i].is_some()))
                 .collect();
-            let out = match node.work.run(&node.id, &inputs, n, call).await {
+            if ready.is_empty() {
+                done.insert(&node.id, Arc::new(vec![None; n]));
+                continue;
+            }
+            let inputs = node
+                .inputs
+                .iter()
+                .map(|(port, up)| {
+                    let src = &done[up.as_str()];
+                    let compact: Vec<Row> = ready.iter().filter_map(|&i| src[i].clone()).collect();
+                    (port.as_str(), Arc::new(compact))
+                })
+                .collect();
+            let out = match node.work.run(&inputs, ready.len(), cancel, call).await {
                 Err(_) if cancel.is_cancelled() => return Err(Failure::stopped(&node.id)),
-                out => out?,
+                Err(NodeError::Refused { index, why }) => {
+                    return Err(Failure::refused(&node.id, index.map(|i| ready[i]), &why));
+                }
+                #[cfg(feature = "external")]
+                Err(NodeError::ScriptError(why)) => {
+                    return Err(Failure::script_error(&node.id, &why));
+                }
+                Err(NodeError::Failed(why)) => return Err(Failure::failed(&node.id, why)),
+                Ok(out) => out,
             };
-            done.insert(&node.id, out);
+            let result = match out {
+                #[cfg(feature = "validate")]
+                NodeOut::PassThrough => Arc::clone(&done[node.inputs[DATA].as_str()]),
+                NodeOut::Rows(out) => {
+                    let newly_null = out.iter().filter(|r| r.is_none()).count() as u64;
+                    if newly_null > 0 {
+                        *not_ready.entry(node.id.clone()).or_default() += newly_null;
+                    }
+                    if ready.len() == n {
+                        Arc::new(out)
+                    } else {
+                        let mut full = vec![None; n];
+                        for (idx, row) in ready.into_iter().zip(out) {
+                            full[idx] = row;
+                        }
+                        Arc::new(full)
+                    }
+                }
+            };
+            done.insert(&node.id, result);
         }
         if cancel.is_cancelled() {
             let last = self.nodes.last().map_or(&self.source, |n| &n.id);
             return Err(Failure::stopped(last));
         }
-        let sinks = self.sinks.iter();
-        Ok(sinks
+        let sinks = self
+            .sinks
+            .iter()
             .map(|(id, up)| (id.clone(), Arc::clone(&done[up.as_str()])))
-            .collect())
+            .collect();
+        Ok(Output { sinks, not_ready })
     }
 }
 
@@ -537,7 +708,19 @@ pub(super) mod tests {
     }
 
     fn fake(f: impl Fn(&BTreeMap<&str, Rows>) -> Vec<Value> + Send + Sync + 'static) -> Work {
-        Work::Fake(Box::new(f))
+        Work::Fake {
+            f: Box::new(f),
+            allow_null: false,
+        }
+    }
+
+    fn fake_script(
+        f: impl Fn(&BTreeMap<&str, Rows>) -> Vec<Value> + Send + Sync + 'static,
+    ) -> Work {
+        Work::Fake {
+            f: Box::new(f),
+            allow_null: true,
+        }
     }
 
     /// `http` → `nodes` → `out`, which reads the last one.
@@ -564,8 +747,15 @@ pub(super) mod tests {
     async fn process(g: &Graph, input: Value) -> Result<Value, Failure> {
         let cancel = CancelSource::new().token();
         let mut out = g.process(rows(input), &cancel, &direct).await?;
-        assert_eq!(out.len(), 1);
-        Ok(json!(*out.remove("out").unwrap()))
+        assert_eq!(out.sinks.len(), 1);
+        let rows: Vec<Value> = out
+            .sinks
+            .remove("out")
+            .unwrap()
+            .iter()
+            .map(|r| r.clone().map_or(Value::Null, Value::Object))
+            .collect();
+        Ok(Value::Array(rows))
     }
 
     /// The `with` of `std/inference` for a chain `http` → `nodes` (id, `use`, `with`) → `out`.
@@ -593,9 +783,11 @@ pub(super) mod tests {
     ) -> Result<Graph, Error> {
         let id = f.package(with).await.unwrap().id();
         let dir = tempfile::tempdir().unwrap();
-        let dest = dir.path().join("p");
+        let root = dir.path().to_path_buf();
+        let dest = root.join("package");
         let pkg = InferencePackage::load(&*f.store, &id, &dest).await;
-        Graph::load(pkg.unwrap(), Arc::new(dir), predictors, trust).await
+        let secrets = mallops_core::MemorySecretProvider::default();
+        Graph::load(pkg.unwrap(), Arc::new(dir), &root, predictors, &secrets, trust).await
     }
 
     #[tokio::test]
@@ -648,6 +840,8 @@ pub(super) mod tests {
             (json!([{}]), "answered 1 rows for 2"),
             (json!([{}, {}, {}]), "answered 3 rows for 2"),
             (json!([{}, 1]), "answer 1 is not a JSON object"),
+            // `null` is allowed only from a script (`allow_null = true`), never from other nodes.
+            (json!([{}, null]), "answer 1 is not a JSON object"),
         ] {
             let answer = answer.as_array().unwrap().clone();
             let g = graph(vec![
@@ -736,6 +930,94 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
+    async fn not_ready_rows_skip_downstream_and_remap_refusal_index() {
+        // Row 0 is `null`, row 1 is `{"z": 1}` (missing `x` for model `m`), row 2 is `{"x": 2}`.
+        let filter = fake_script(|inputs| {
+            inputs[DATA]
+                .iter()
+                .map(|r| {
+                    if r.get("skip").is_some() {
+                        Value::Null
+                    } else {
+                        Value::Object(r.clone())
+                    }
+                })
+                .collect()
+        });
+        let g = graph(vec![
+            node("s", &[(DATA, "http")], filter),
+            node("m", &[(DATA, "s")], mock_model("M", &["x"])),
+        ]);
+
+        // Row 0 -> null, row 1 -> refused at original index 1 (both `index` and `message`).
+        let e = process(&g, json!([{"skip": true}, {"z": 1}, {"x": 2}]))
+            .await
+            .unwrap_err();
+        assert_eq!((e.kind, &*e.node, e.index), (FailureKind::Refused, "m", Some(1)));
+        assert_eq!(e.message, "row 1 refused by `m`: missing column 'x'");
+
+        // Mixed ready and not-ready rows keep positions and count `not_ready` on `s` only.
+        let cancel = CancelSource::new().token();
+        let out = g
+            .process(
+                rows(json!([{"skip": true}, {"x": 1}, {"skip": true}])),
+                &cancel,
+                &direct,
+            )
+            .await
+            .unwrap();
+        assert_eq!(out.not_ready, BTreeMap::from([("s".into(), 2)]));
+        let got: Vec<Value> = out.sinks["out"]
+            .iter()
+            .map(|r| r.clone().map_or(Value::Null, Value::Object))
+            .collect();
+        assert_eq!(
+            Value::Array(got),
+            json!([null, {"prediction": "M:{\"x\":1}"}, null])
+        );
+
+        // When no row is ready, downstream nodes do not run at all.
+        let g_all_null = graph(vec![
+            node("s", &[(DATA, "http")], fake_script(|_| vec![Value::Null])),
+            node("never", &[(DATA, "s")], fake(|_| panic!("must not run"))),
+        ]);
+        let out = g_all_null
+            .process(rows(json!([{"x": 1}])), &cancel, &direct)
+            .await
+            .unwrap();
+        assert_eq!(out.not_ready, BTreeMap::from([("s".into(), 1)]));
+        assert_eq!(out.sinks["out"].as_slice(), &[None]);
+
+        // Multi-input join: neither row has both branches ready, so join does not run.
+        let g_join = graph(vec![
+            node(
+                "a",
+                &[(DATA, "http")],
+                fake_script(|_| vec![Value::Null, json!({"v": 1})]),
+            ),
+            node(
+                "b",
+                &[(DATA, "http")],
+                fake_script(|_| vec![json!({"v": 2}), Value::Null]),
+            ),
+            node(
+                "join",
+                &[("a", "a"), ("b", "b")],
+                fake(|_| panic!("must not run")),
+            ),
+        ]);
+        let out = g_join
+            .process(rows(json!([{}, {}])), &cancel, &direct)
+            .await
+            .unwrap();
+        assert_eq!(
+            out.not_ready,
+            BTreeMap::from([("a".into(), 1), ("b".into(), 1)])
+        );
+        assert_eq!(out.sinks["out"].as_slice(), &[None, None]);
+    }
+
+    #[tokio::test]
     async fn no_rows_run_no_node() {
         let never = fake(|_| panic!("must not run"));
         let g = graph(vec![node("never", &[(DATA, "http")], never)]);
@@ -782,7 +1064,11 @@ pub(super) mod tests {
                 "clean",
                 "std/external",
                 Some(script),
-                "this build cannot run `std/external` (node `clean`)",
+                if cfg!(feature = "external") {
+                    "--trust-unsafe-flavors"
+                } else {
+                    "this build cannot run `std/external` (node `clean`)"
+                },
             ),
         ] {
             let with = chain(&[("model_a", "t/model", None), (id, r#use, with)]);
@@ -847,7 +1133,7 @@ pub(super) mod tests {
         let cancel = CancelSource::new().token();
         let input = rows(json!([{"x": 1, "extra": null}, {}]));
         let out = g.process(input, &cancel, &direct).await.unwrap();
-        assert!(Arc::ptr_eq(&out["out"], &out["raw"]));
+        assert!(Arc::ptr_eq(&out.sinks["out"], &out.sinks["raw"]));
     }
 
     #[cfg(feature = "preprocess-tabular")]

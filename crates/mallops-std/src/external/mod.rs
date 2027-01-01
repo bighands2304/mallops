@@ -13,4 +13,4 @@ pub(crate) mod process;
 pub(crate) mod step;
 
 #[cfg(feature = "external")]
-pub(crate) use block::External;
+pub(crate) use block::{External, WritableOnDrop, argv, child_env, set_files_readonly};

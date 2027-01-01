@@ -63,7 +63,7 @@ fn ports(cfg: &ExternalConfig) -> ResolvedPorts {
 
 /// argv with `./` and `../` arguments made absolute against `pipeline_dir` (D13-8), rebuilt
 /// from their components so the separators are native on every OS.
-fn argv(cfg: &ExternalConfig, pipeline_dir: &Path) -> Result<Vec<String>, Error> {
+pub(crate) fn argv(cfg: &ExternalConfig, pipeline_dir: &Path) -> Result<Vec<String>, Error> {
     cfg.command
         .iter()
         .map(|arg| {
@@ -82,7 +82,7 @@ fn argv(cfg: &ExternalConfig, pipeline_dir: &Path) -> Result<Vec<String>, Error>
 /// The child's environment without secrets (D13-4): `PATH` (+ `SYSTEMROOT` on Windows),
 /// `MALLOPS_PIPELINE_DIR` (only when `files` is empty), then each `env` name found by `lookup`
 /// (unset names are skipped).
-fn child_env(
+pub(crate) fn child_env(
     cfg: &ExternalConfig,
     pipeline_dir: &Path,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -141,7 +141,7 @@ fn hash_watch_files(files: &[PathBuf]) -> Result<Digest, Error> {
 }
 
 /// Sets or clears the read-only flag of every file under `dir`; directories stay writable.
-fn set_files_readonly(dir: &Path, readonly: bool) -> Result<(), Error> {
+pub(crate) fn set_files_readonly(dir: &Path, readonly: bool) -> Result<(), Error> {
     for entry in std::fs::read_dir(dir).map_err(io_err(dir))? {
         let path = entry.map_err(io_err(dir))?.path();
         let meta = std::fs::symlink_metadata(&path).map_err(io_err(&path))?;
@@ -159,7 +159,7 @@ fn set_files_readonly(dir: &Path, readonly: bool) -> Result<(), Error> {
 
 /// Makes the files under `inputs/` writable again on drop, whatever the outcome of the run:
 /// Windows cannot delete read-only files, so the run workdir cleanup would fail.
-struct WritableOnDrop(PathBuf);
+pub(crate) struct WritableOnDrop(pub(crate) PathBuf);
 
 impl Drop for WritableOnDrop {
     fn drop(&mut self) {
@@ -364,7 +364,8 @@ impl Block for External {
                 phase: "build",
                 flavor: cfg.flavor.clone(),
                 params: cfg.params.clone().unwrap_or_else(|| serde_json::json!({})),
-                run_id: ctx.run_id().to_string(),
+                run_id: Some(ctx.run_id().to_string()),
+                input_columns: None,
             };
             write_json(&workdir.join(INPUTS_FILE), &inputs_file)?;
             write_json(&workdir.join(CONFIG_FILE), &config_file)?;

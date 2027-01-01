@@ -10,6 +10,12 @@ mod columns;
 )]
 mod exec;
 mod package;
+#[cfg(feature = "external")]
+#[cfg_attr(
+    not(any(test, feature = "serve-http")),
+    expect(dead_code, reason = "used by `std/predict.batch` (#293)")
+)]
+mod script;
 #[cfg(any(
     feature = "serve-http",
     feature = "deploy-local",

@@ -394,10 +394,11 @@ New fields of `with`. The others keep their meaning in both phases, except where
 - **Inputs.** In `inference` a shared node connects only the inputs that come with a request. A table used only in `build`, such as the list of the machines, stays out: what the script needs of it is in `state/`. An input connected in `build` and not in `inference` is a warning. The kind in `inputs` counts only in `build`: between inference nodes there are always rows.
 - With one connected input the script receives the row itself, with several `{"<input>": row}`. It answers the **whole new row**. A missing column among those recorded in `build` is an error of the script (500); any other column is passed on.
 - `input_columns` of `step.json` is also in `config.json`, because JSON does not have all the types.
-- **Memory.** The process may keep recent rows. They are lost when it ends: restart, crash, timeout, new package. Two servers have two memories.
-- **Order.** A process gets one request at a time. A row that arrives twice or late gives wrong features to the next ones, without an error, and delivery is at least once (D11): a script with memory must discard what it has already seen, by time or by id.
+- **Memory.** The process may keep recent rows. They are lost when it ends: restart, crash, timeout, new package. The script is then not ready until enough rows have arrived: with hourly readings and a window of a day, for a day. Preloading the last rows is not decided here ([#85](https://github.com/bighands2304/mallops/issues/85) has it for the built-in steps). Two servers have two memories.
+- **Order.** A process gets one request at a time. A row can arrive late or twice: delivery is at least once (D11), and a client repeats a request that got 504 though the script completed it (D7). A script with memory must **not count such a row twice, but must answer it again**: with `null` the prediction would be lost. Keeping the rows by time, and computing each answer from the rows up to its own time, covers both.
 - The interpreter and its libraries come from the machine.
-- The two phases can give different results if the script computes them in two ways. mallops cannot see it: the guide shows one function used by both and a test that compares them.
+- **Learning.** What goes in `state/` must come from the training part only: a script that learns before it splits makes the metrics look better than they are. mallops cannot see it.
+- **The two phases can give different results**, and mallops does not compare them by itself. The guide shows one function used by both, and a check in `build` that sends raw test rows through `inference.package` with `std/predict.batch` and compares the result.
 
 ### D10 — Protocol of the processes
 

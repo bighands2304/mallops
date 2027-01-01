@@ -611,4 +611,96 @@ mod tests {
         ));
         assert!(strip_secret_var("MALLOPS_SECRET_OTHER", &cfg, &resolved));
     }
+
+    #[tokio::test]
+    async fn spawn_passes_trust_package_io_and_filters_secret_env() {
+        const GUARD: &str = "MALLOPS_DEPLOY_LOCAL_ENV_TEST";
+        if std::env::var_os(GUARD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "deploy::local::tests::spawn_passes_trust_package_io_and_filters_secret_env",
+                ])
+                .env(GUARD, "1")
+                .env("MALLOPS_SECRET_AUTH", "v-auth")
+                .env("MALLOPS_SECRET_GRAPH_KEY", "v-graph")
+                .env("MALLOPS_SECRET_FOREIGN", "v-foreign")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args");
+        let env_file = dir.path().join("env");
+        let script = format!(
+            "printf '%s\\n' \"$@\" > '{}'; env | cut -d= -f1 > '{}'; exit 1",
+            args_file.display(),
+            env_file.display()
+        );
+        let l = Launcher::new(
+            "sh".into(),
+            vec!["-c".into(), script, "sh".into()],
+            None,
+            None,
+        );
+        let resolved = Resolved {
+            package: "PKG".into(),
+            transport: Transport::Http,
+            is_graph: true,
+            env: Default::default(),
+            secrets: ["GRAPH_KEY".into()].into_iter().collect(),
+        };
+
+        let run = async |trust_io: bool| {
+            let cfg = Common::parse(&json!({
+                "name": "a",
+                "port": 1,
+                "auth_token_secret": "AUTH",
+                "trust_package_io": trust_io,
+                "ready_timeout_secs": 5,
+            }))
+            .unwrap();
+            let err = deploy(&l, dir.path(), &cfg, &resolved, &context(dir.path()))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("server exited"), "{err}");
+            let lines = |p: &Path| -> Vec<String> {
+                std::fs::read_to_string(p)
+                    .unwrap()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            };
+            (lines(&args_file), lines(&env_file))
+        };
+
+        let (argv, names) = run(true).await;
+        assert!(argv.iter().any(|a| a == "--trust-package-io"), "{argv:?}");
+        assert!(!argv.iter().any(|a| a == "--transport"), "{argv:?}");
+        assert!(
+            names.iter().any(|n| n == "MALLOPS_SECRET_AUTH"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "MALLOPS_SECRET_GRAPH_KEY"),
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n == "MALLOPS_SECRET_FOREIGN"),
+            "{names:?}"
+        );
+
+        let (argv_off, _) = run(false).await;
+        assert!(
+            !argv_off.iter().any(|a| a == "--trust-package-io"),
+            "{argv_off:?}"
+        );
+    }
 }

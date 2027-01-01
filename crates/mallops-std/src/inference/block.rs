@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use mallops_core::{
     Artifact, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context,
-    DraftPayload, Error, Hasher, Inputs, Manifest, OutputDraft, OutputDrafts, Port, RelPath, Stage,
+    DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, RelPath, Stage,
     ValidationError,
 };
 use serde::Deserialize;
@@ -16,10 +16,11 @@ use super::columns::io_schema;
 use super::package::{Descriptor, PackedNode, SCHEMA_VERSION, SUMMARY, metrics_dir, node_dir};
 use super::{
     Carried, DATA, EXTERNAL, FILES, Node, Nodes, SINK_REPLY, SOURCE_GRPC, SOURCE_HTTP, Steps,
-    check_graph, check_nodes, file_errors, regular_file, summary,
+    check_graph, check_nodes, file_errors, summary,
 };
 use crate::GRAPH_FLAVOR;
-use crate::external::config::{ExternalConfig, script_path};
+use crate::external::config::ExternalConfig;
+use crate::external::files::{hash_files, read_files};
 use crate::package::{DESCRIPTOR, Entry, check_config, gate_failed, without_config};
 
 const PACKAGE: &str = "package";
@@ -52,29 +53,11 @@ fn nodes_of(ctx: &Context) -> Result<Nodes, Error> {
 /// The scripts of the inference-only node `id`, read from `root`.
 // ponytail: sync reads in memory, a handful of scripts.
 fn scripts(root: &Path, id: &str, node: &Node) -> Result<BTreeMap<RelPath, Vec<u8>>, Error> {
-    let mut files = BTreeMap::new();
     let (EXTERNAL, Some(with)) = (node.r#use.as_str(), &node.with) else {
-        return Ok(files);
+        return Ok(BTreeMap::new());
     };
     let cfg = ExternalConfig::parse_inference(with).map_err(Error::Validation)?;
-    let mut errs = Vec::new();
-    for (i, f) in cfg.files.iter().enumerate() {
-        let rel = script_path(f)?;
-        let read = regular_file(root, &rel)
-            .and_then(|path| std::fs::read(path).map_err(|e| format!("{rel}: {e}")));
-        match read {
-            Ok(bytes) => _ = files.insert(rel, bytes),
-            Err(e) => errs.push(ValidationError::new(
-                format!("blocks.{id}.with.files[{i}]"),
-                e,
-            )),
-        }
-    }
-    if errs.is_empty() {
-        Ok(files)
-    } else {
-        Err(Error::Validation(errs))
-    }
+    read_files(root, &cfg.files, &format!("blocks.{id}.with."))
 }
 
 fn io_err(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
@@ -204,16 +187,8 @@ impl Block for Inference {
             if files.is_empty() {
                 return Ok(CachePolicy::default());
             }
-            let mut hasher = Hasher::new();
-            hasher.update(b"mallops/inference/files/v1");
-            for (rel, bytes) in &files {
-                for part in [rel.as_str().as_bytes(), bytes] {
-                    hasher.update(&(part.len() as u64).to_le_bytes());
-                    hasher.update(part);
-                }
-            }
             Ok(CachePolicy::Deterministic {
-                extra_hash: Some(hasher.finalize()),
+                extra_hash: Some(hash_files(&files)),
             })
         })
     }

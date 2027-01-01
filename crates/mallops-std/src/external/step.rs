@@ -3,18 +3,15 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, File};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use arrow_schema::SchemaRef;
-use mallops_core::{
-    ArtifactKind, Digest, DraftPayload, Error, Hasher, Manifest, OutputDraft, RelPath,
-    ValidationError,
-};
+use mallops_core::{ArtifactKind, DraftPayload, Error, Manifest, OutputDraft, RelPath};
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 use serde::Serialize;
 use serde_json::Value;
 
-use super::config::{ExternalConfig, ReadColumns, script_path};
+use super::config::{ExternalConfig, ReadColumns};
 use crate::ingest::{Column, ColumnType, DATA_FILE};
 
 /// Flavor of the automatic `step` output of `std/external` with `files` (ADR-0024 D2).
@@ -35,58 +32,6 @@ const STEP_STAGING_DIR: &str = ".mallops-step";
 
 fn io_err(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
     move |e| Error::Runtime(format!("{}: {e}", path.display()))
-}
-
-/// Validates and reads every path in `files` relative to `root` without following symlinks.
-///
-/// Every intermediate component must be a directory and the target must be a regular file. All
-/// errors are collected together under path `files[i]`.
-pub(crate) fn read_files(
-    root: &Path,
-    files: &[String],
-) -> Result<BTreeMap<RelPath, Vec<u8>>, Error> {
-    let mut out = BTreeMap::new();
-    let mut errs = Vec::new();
-    for (i, f) in files.iter().enumerate() {
-        let rel = match script_path(f) {
-            Ok(rel) => rel,
-            Err(e) => {
-                errs.push(ValidationError::new(format!("files[{i}]"), e.to_string()));
-                continue;
-            }
-        };
-        match regular_file(root, &rel)
-            .and_then(|path| fs::read(path).map_err(|e| format!("{rel}: {e}")))
-        {
-            Ok(bytes) => _ = out.insert(rel, bytes),
-            Err(msg) => errs.push(ValidationError::new(format!("files[{i}]"), msg)),
-        }
-    }
-    if errs.is_empty() {
-        Ok(out)
-    } else {
-        Err(Error::Validation(errs))
-    }
-}
-
-/// `root/rel` if every intermediate component is a real directory and the leaf is a regular file
-/// (no symlinks).
-fn regular_file(root: &Path, rel: &RelPath) -> Result<PathBuf, String> {
-    let mut path = root.to_path_buf();
-    let mut parts = rel.as_path().components().peekable();
-    while let Some(part) = parts.next() {
-        path.push(part);
-        let meta = fs::symlink_metadata(&path).map_err(|e| format!("{rel}: {e}"))?;
-        let expected = if parts.peek().is_some() {
-            meta.is_dir()
-        } else {
-            meta.is_file()
-        };
-        if !expected {
-            return Err(format!("{rel}: not a regular file (links are not allowed)"));
-        }
-    }
-    Ok(path)
 }
 
 /// Writes `files` under `dir`, creating parent directories as needed.
@@ -114,19 +59,6 @@ pub(crate) fn write_files(
         let _ = executable;
     }
     Ok(())
-}
-
-/// Deterministic BLAKE3 digest of `files` (relative path and bytes, in sorted path order).
-pub(crate) fn hash_files(files: &BTreeMap<RelPath, Vec<u8>>) -> Digest {
-    let mut hasher = Hasher::new();
-    hasher.update(b"mallops/external/files/v1");
-    for (rel, bytes) in files {
-        for part in [rel.as_str().as_bytes(), bytes] {
-            hasher.update(&(part.len() as u64).to_le_bytes());
-            hasher.update(part);
-        }
-    }
-    hasher.finalize()
 }
 
 /// Opens `path` without following symlinks and returns its Arrow schema if it is a readable
@@ -225,6 +157,32 @@ pub(crate) fn check_parquet_outputs(
         schemas.insert(port.clone(), schema);
     }
     Ok(schemas)
+}
+
+/// When `with.target` is set and at least one Parquet input or output schema is known, requires
+/// that `target` appears in at least one of them (catching typos that would otherwise leak into
+/// inference requirements).
+pub(crate) fn check_target_in_schemas(
+    target: Option<&str>,
+    input_schemas: &BTreeMap<String, SchemaRef>,
+    output_schemas: &BTreeMap<String, SchemaRef>,
+) -> Result<(), Error> {
+    let Some(target) = target else {
+        return Ok(());
+    };
+    if input_schemas.is_empty() && output_schemas.is_empty() {
+        return Ok(());
+    }
+    let found = input_schemas
+        .values()
+        .chain(output_schemas.values())
+        .any(|schema| schema.field_with_name(target).is_ok());
+    if !found {
+        return Err(Error::Runtime(format!(
+            "with.target: column `{target}` is in no input nor output"
+        )));
+    }
+    Ok(())
 }
 
 /// Converts the Arrow schemas of Parquet inputs into `step.json` `input_columns` (excluding

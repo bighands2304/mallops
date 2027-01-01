@@ -6,6 +6,7 @@ mod block;
 pub(crate) mod config;
 #[cfg(feature = "external")]
 pub(crate) mod contract;
+pub(crate) mod files;
 #[cfg(feature = "external")]
 pub(crate) mod process;
 #[cfg(feature = "external")]

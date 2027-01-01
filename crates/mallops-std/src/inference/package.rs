@@ -11,10 +11,11 @@ use serde_json::Value;
 use super::columns::{self, IoSchema};
 use super::{
     Carried, EXTERNAL, FILES, Node, Nodes, Steps, check_graph, check_nodes, file_errors, present,
-    regular_file, summary,
+    summary,
 };
 use crate::GRAPH_FLAVOR;
 use crate::external::config::{ExternalConfig, script_path};
+use crate::external::files::regular_file;
 use crate::package::{self, DESCRIPTOR, Entry, bad};
 
 pub(super) const SCHEMA_VERSION: u32 = 2;

@@ -12,7 +12,7 @@ mod exec;
 mod package;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 #[cfg(feature = "validate")]
 use std::sync::Arc;
 
@@ -21,6 +21,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
 use crate::external::config::{ExternalConfig, ReadColumns, env_names, script_path};
+use crate::external::files::regular_file;
 
 pub(crate) use block::{Inference, ServeBlock};
 #[cfg(feature = "serve-http")]
@@ -262,25 +263,6 @@ fn file_errors(errs: Vec<ValidationError>) -> Vec<ValidationError> {
     errs.into_iter()
         .map(|e| ValidationError::new(path(&e.path), e.message))
         .collect()
-}
-
-/// `root/rel`, if it is a regular file reached without links.
-fn regular_file(root: &Path, rel: &RelPath) -> Result<PathBuf, String> {
-    let mut path = root.to_path_buf();
-    let mut parts = rel.as_path().components().peekable();
-    while let Some(part) = parts.next() {
-        path.push(part);
-        let meta = std::fs::symlink_metadata(&path).map_err(|e| format!("{rel}: {e}"))?;
-        let expected = if parts.peek().is_some() {
-            meta.is_dir()
-        } else {
-            meta.is_file()
-        };
-        if !expected {
-            return Err(format!("{rel}: not a regular file (links are not allowed)"));
-        }
-    }
-    Ok(path)
 }
 
 /// `step.json` of `std/external` (ADR-0024 D2).

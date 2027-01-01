@@ -11,6 +11,7 @@ use super::config::ExternalConfig;
 use super::contract::{
     self, CONFIG_FILE, ConfigFile, INPUTS_FILE, InputEntry, InputsFile, PROTOCOL_VERSION,
 };
+use super::files::{hash_files, read_files};
 use super::process::{ChildSpec, run_child};
 use super::step::{self, FILES_DIR, ROWS_FLAVOR, STATE_DIR};
 use crate::ingest::DATA_FILE;
@@ -271,9 +272,9 @@ impl Block for External {
             let cfg = ExternalConfig::parse(ctx.config()).map_err(Error::Validation)?;
             if !cfg.files.is_empty() {
                 let root = self.files_root()?;
-                let files = step::read_files(&root, &cfg.files)?;
+                let files = read_files(&root, &cfg.files, "")?;
                 return Ok(CachePolicy::Deterministic {
-                    extra_hash: Some(step::hash_files(&files)),
+                    extra_hash: Some(hash_files(&files)),
                 });
             }
             if cfg.watch_files.is_empty() {
@@ -310,7 +311,7 @@ impl Block for External {
             let cwd = self.files_root()?;
 
             let files = if has_files {
-                let files = step::read_files(&cwd, &cfg.files)?;
+                let files = read_files(&cwd, &cfg.files, "")?;
                 step::write_files(&workdir.join(FILES_DIR), &files, true)?;
                 let state_dir = workdir.join(STATE_DIR);
                 std::fs::create_dir_all(&state_dir).map_err(io_err(&state_dir))?;
@@ -333,7 +334,8 @@ impl Block for External {
                 let dest = inputs_dir.join(port);
                 ctx.store().fetch(&artifact.id(), &dest).await?;
                 set_files_readonly(&dest, true)?;
-                if artifact.manifest().format == "parquet"
+                if (has_files || cfg.columns.is_some())
+                    && artifact.manifest().format == "parquet"
                     && matches!(
                         artifact.manifest().kind,
                         ArtifactKind::Dataset | ArtifactKind::Features
@@ -416,6 +418,11 @@ impl Block for External {
             match outcome {
                 BlockOutcome::Produced(mut drafts) => {
                     let output_schemas = step::check_parquet_outputs(&cfg, &drafts)?;
+                    step::check_target_in_schemas(
+                        cfg.target.as_deref(),
+                        &input_schemas,
+                        &output_schemas,
+                    )?;
                     if has_files && !cfg.has_model_output() {
                         let step_draft = step::build_step(
                             workdir,
@@ -1688,5 +1695,91 @@ with open("outputs.json", "w") as f:
             json!([{"name": "x", "type": "float64"}])
         );
         assert_eq!(step_json["output_columns"], serde_json::Value::Null);
+    }
+
+    #[tokio::test]
+    async fn external_without_files_accepts_parquet_input_without_data_parquet() {
+        let store = Arc::new(MemoryStore::new());
+        let manifest = Manifest::new(ArtifactKind::Dataset, "parquet");
+        let pq = sample_parquet();
+        let id = store
+            .put(
+                manifest.clone(),
+                PayloadSource::Files(BTreeMap::from([
+                    (
+                        mallops_core::RelPath::parse("part-0.parquet").unwrap(),
+                        pq.as_slice(),
+                    ),
+                    (
+                        mallops_core::RelPath::parse("part-1.parquet").unwrap(),
+                        pq.as_slice(),
+                    ),
+                ])),
+            )
+            .await
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("ok.py");
+        std::fs::write(
+            &script,
+            r#"import json, pathlib
+assert (pathlib.Path("inputs/data") / "part-0.parquet").is_file()
+assert (pathlib.Path("inputs/data") / "part-1.parquet").is_file()
+pathlib.Path("out.json").write_text("{}")
+with open("outputs.json", "w") as f:
+    json.dump({
+        "protocol_version": 1,
+        "status": "produced",
+        "outputs": {"m": {"path": "out.json", "kind": "metrics", "format": "json"}},
+    }, f)
+"#,
+        )
+        .unwrap();
+
+        let wd = tempfile::tempdir().unwrap();
+        let ctx = Context::new(
+            RunId::new(),
+            wd.path().to_path_buf(),
+            store,
+            json!({
+                "command": ["python3", script],
+                "inputs": { "data": "dataset" },
+                "outputs": { "m": "metrics" },
+            }),
+            CancelSource::new().token(),
+            Arc::new(MemorySecretProvider::default()),
+        );
+        let inputs = Inputs::new().with("data", Artifact::new(id, manifest));
+        let out = External::new().run(&ctx, inputs).await.unwrap();
+        assert!(matches!(out, BlockOutcome::Produced(_)));
+    }
+
+    #[tokio::test]
+    async fn external_target_typo_not_in_any_schema_fails() {
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("ok.py"), py_copy_script("")).unwrap();
+
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            json!({
+                "command": ["python3", "./ok.py"],
+                "files": ["ok.py"],
+                "inputs": { "data": "dataset" },
+                "outputs": { "out": "dataset" },
+                "target": "typo_col",
+            }),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert_eq!(s.nodes["prep"].status, mallops_core::Status::Failed);
+        assert_eq!(
+            s.nodes["prep"].error.as_ref().unwrap().to_string(),
+            "runtime error: with.target: column `typo_col` is in no input nor output"
+        );
     }
 }

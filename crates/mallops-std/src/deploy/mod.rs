@@ -89,7 +89,8 @@ pub struct Launcher {
     pub state_dir: Option<PathBuf>,
     /// Absolute directory of the local artifact store (`None` for other store kinds).
     pub store_dir: Option<PathBuf>,
-    /// Transport of blocks without `with.transport` (`http` unless the host sets it).
+    /// Transport of blocks without `with.transport` (`http` unless the host sets it); only for
+    /// packages of `std/package`.
     pub transport: Transport,
 }
 
@@ -182,7 +183,7 @@ pub(crate) struct Common {
     #[serde(default = "default_port")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub(crate) port: u16,
-    /// Wire protocol (default: `serve.transport` if it is `grpc`, else `http`).
+    /// Wire protocol (default: `serve.transport` if it is `grpc`, else `http`); only for packages of `std/package`.
     pub(crate) transport: Option<Transport>,
     /// Serve models whose flavor can execute code.
     #[serde(default)]
@@ -350,10 +351,7 @@ pub(crate) async fn prepare(
 ) -> Result<Resolved, Error> {
     let mut predictors = PredictorRegistry::new();
     register_std_predictors(&mut predictors)?;
-    prepare_with(l, cfg, package, ctx, is_docker, &predictors, |n| {
-        std::env::var(n)
-    })
-    .await
+    prepare_with(l, cfg, package, ctx, is_docker, &predictors).await
 }
 
 async fn prepare_with(
@@ -363,7 +361,6 @@ async fn prepare_with(
     ctx: &Context,
     is_docker: bool,
     predictors: &PredictorRegistry,
-    env_var: impl Fn(&str) -> Result<String, std::env::VarError>,
 ) -> Result<Resolved, Error> {
     let id = package.id();
     if package.manifest().flavor.as_deref() != Some(crate::GRAPH_FLAVOR) {
@@ -405,7 +402,7 @@ async fn prepare_with(
     let (summary, transport) = check(loaded.summary())?;
 
     // 3. Variables, secrets and (docker) host TLS files.
-    check_runtime_env(&summary, ctx, is_docker, &env_var)?;
+    check_runtime_env(&summary, ctx, is_docker, &|n| std::env::var(n))?;
 
     Ok(Resolved {
         package: id.to_string(),
@@ -1043,27 +1040,12 @@ mod tests {
         use mallops_core::{ArtifactId, ArtifactStore as _, PayloadSource};
         use serde_json::json;
 
-        use crate::predictor::{LoadedPredictor, Predictor};
-
-        struct CodeFlavor;
-        impl Predictor for CodeFlavor {
-            fn flavors(&self) -> &[&str] {
-                &["unsafe-pkl"]
-            }
-            fn executes_code(&self) -> bool {
-                true
-            }
-            fn load<'a>(
-                &'a self,
-                _: &'a Artifact,
-                _: &'a Path,
-            ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
-                unreachable!()
-            }
-        }
+        use crate::inference::trust::tests::CodeFlavor;
 
         let mut predictors = PredictorRegistry::new();
-        predictors.register(Arc::new(CodeFlavor)).unwrap();
+        predictors
+            .register(Arc::new(CodeFlavor("unsafe-pkl")))
+            .unwrap();
 
         let dir = tempfile::tempdir().unwrap();
         let store = Arc::new(MemoryStore::new());
@@ -1082,23 +1064,21 @@ mod tests {
             l.transport = t;
             l
         };
+        let run = |t: Transport, cfg: Common, artifact: Artifact| {
+            let l = launcher(t);
+            let ctx = ctx_with(MemorySecretProvider::default());
+            let preds = &predictors;
+            async move { prepare_with(&l, &cfg, &artifact, &ctx, false, preds).await }
+        };
 
         // 0.2 package: `launcher.transport` and `with.transport` work as before.
         let old_pkg = Artifact::new(
             ArtifactId::from_bytes([1; 32]),
             Manifest::new(ArtifactKind::Package, "dir").with_flavor("smartcore-logistic"),
         );
-        let r = prepare_with(
-            &launcher(Transport::Grpc),
-            &common("a", 80),
-            &old_pkg,
-            &ctx_with(MemorySecretProvider::default()),
-            false,
-            &predictors,
-            |_| Err(VarError::NotPresent),
-        )
-        .await
-        .unwrap();
+        let r = run(Transport::Grpc, common("a", 80), old_pkg)
+            .await
+            .unwrap();
         assert!(!r.is_graph);
         assert_eq!(r.transport, Transport::Grpc);
 
@@ -1126,64 +1106,36 @@ mod tests {
             ArtifactId::from_bytes([3; 32]),
             Manifest::new(ArtifactKind::Package, "dir").with_flavor(crate::GRAPH_FLAVOR),
         );
-        let e = prepare_with(
-            &launcher(Transport::Grpc),
-            &common("a", 80),
-            &bad_manifest,
-            &ctx_with(MemorySecretProvider::default()),
-            false,
-            &predictors,
-            |_| Err(VarError::NotPresent),
-        )
-        .await
-        .unwrap_err();
+        let e = run(Transport::Grpc, common("a", 80), bad_manifest)
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("`metadata.inference`"), "{e}");
 
         // 2. Unsupported source fails before permissions.
         let mut mqtt = base_summary();
         mqtt["source"] = json!("std/source.mqtt");
         mqtt["code"] = json!(["step"]);
-        let e = prepare_with(
-            &launcher(Transport::Http),
-            &common("a", 80),
-            &graph_artifact(mqtt),
-            &ctx_with(MemorySecretProvider::default()),
-            false,
-            &predictors,
-            |_| Err(VarError::NotPresent),
-        )
-        .await
-        .unwrap_err();
+        let e = run(Transport::Http, common("a", 80), graph_artifact(mqtt))
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("std/source.mqtt"), "{e}");
 
         // 3. `with.transport` is refused on a graph package.
         let mut with_t = common("a", 80);
         with_t.transport = Some(Transport::Http);
-        let e = prepare_with(
-            &launcher(Transport::Http),
-            &with_t,
-            &graph_artifact(base_summary()),
-            &ctx_with(MemorySecretProvider::default()),
-            false,
-            &predictors,
-            |_| Err(VarError::NotPresent),
-        )
-        .await
-        .unwrap_err();
+        let e = run(Transport::Http, with_t, graph_artifact(base_summary()))
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("remove `with.transport`"), "{e}");
 
         // 4. Permissions fail before `InferencePackage::load` (the artifact is not even in `store`).
         let mut unsafe_summary = base_summary();
         unsafe_summary["flavors"] = json!(["unsafe-pkl"]);
         unsafe_summary["env"] = json!(["NEEDED"]);
-        let e = prepare_with(
-            &launcher(Transport::Grpc),
-            &common("a", 80),
-            &graph_artifact(unsafe_summary),
-            &ctx_with(MemorySecretProvider::default()),
-            false,
-            &predictors,
-            |_| Err(VarError::NotPresent),
+        let e = run(
+            Transport::Grpc,
+            common("a", 80),
+            graph_artifact(unsafe_summary),
         )
         .await
         .unwrap_err()
@@ -1205,17 +1157,9 @@ mod tests {
             .await
             .unwrap();
         let stored = store.get(&id).await.unwrap().unwrap();
-        let e = prepare_with(
-            &launcher(Transport::Grpc),
-            &common("a", 80),
-            &stored,
-            &ctx_with(MemorySecretProvider::default()),
-            false,
-            &predictors,
-            |_| Ok("v".into()),
-        )
-        .await
-        .unwrap_err();
+        let e = run(Transport::Grpc, common("a", 80), stored)
+            .await
+            .unwrap_err();
         assert!(e.to_string().contains("package.json"), "{e}");
 
         // 6. Runtime env, secrets, and Docker `tls_files`.

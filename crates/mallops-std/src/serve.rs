@@ -94,8 +94,6 @@ use mallops_core::config::MqttConfig;
 use mallops_core::{
     ArtifactId, ArtifactStore, BoxFuture, CancelSource, CancelToken, Error, Secret,
 };
-#[cfg(test)]
-use serde::Deserialize;
 use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
@@ -3858,7 +3856,7 @@ mod tests {
         /// No node that uses the machine can run yet: a swap between two of them has no test.
         #[test]
         fn only_what_the_old_graph_does_not_use_is_more() {
-            let summary = |v: Value| Summary::deserialize(&v).unwrap();
+            let summary = |v: Value| Summary::parse(&v).unwrap();
             let all = summary(everything());
             assert_eq!(all.io_beyond(&all), "");
             assert_eq!(summary(nothing()).io_beyond(&all), "");

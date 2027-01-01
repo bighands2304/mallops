@@ -278,6 +278,24 @@ async fn deploy(
         .store_dir
         .as_deref()
         .ok_or_else(|| Error::Config("std/deploy.docker needs `store: { kind: local }`".into()))?;
+    let pipeline = state_file(state_dir, &cfg.name, "pipeline.yaml");
+    let bin: Option<PathBuf> = cfg
+        .mallops_bin
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(|e| Error::Config(format!("`mallops_bin`: {e}")))?;
+    // Built before stopping the old server so an invalid mount path never takes it down.
+    let args = run_args(&RunSpec {
+        cfg,
+        resolved,
+        image,
+        container: &container,
+        label: &label,
+        store_dir,
+        pipeline: &pipeline,
+        mallops_bin: bin.as_deref(),
+    })?;
 
     if let Some(old) = read_record(state_dir, &cfg.name)? {
         let same = old.same_config(&want)
@@ -294,25 +312,8 @@ async fn deploy(
 
     std::fs::create_dir_all(state_dir)
         .map_err(|e| Error::Runtime(format!("{}: {e}", state_dir.display())))?;
-    let pipeline = state_file(state_dir, &cfg.name, "pipeline.yaml");
     std::fs::write(&pipeline, PIPELINE)
         .map_err(|e| Error::Runtime(format!("{}: {e}", pipeline.display())))?;
-    let bin: Option<PathBuf> = cfg
-        .mallops_bin
-        .as_deref()
-        .map(std::path::absolute)
-        .transpose()
-        .map_err(|e| Error::Config(format!("`mallops_bin`: {e}")))?;
-    let args = run_args(&RunSpec {
-        cfg,
-        resolved,
-        image,
-        container: &container,
-        label: &label,
-        store_dir,
-        pipeline: &pipeline,
-        mallops_bin: bin.as_deref(),
-    })?;
     let (ok, _, err) = docker(&args).await?;
     if !ok {
         // `docker run` may have created the container before failing (e.g. port in use).
@@ -521,7 +522,6 @@ mod tests {
         };
         let a = run_args(&RunSpec {
             cfg: &graph_cfg,
-            resolved: &graph_res,
             ..spec(&graph_res, None)
         })
         .unwrap();
@@ -543,5 +543,39 @@ mod tests {
             ..spec(&grpc_res, None)
         };
         assert!(run_args(&bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn bad_mount_path_fails_before_stopping_old_deployment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        std::fs::create_dir(&store).unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let old = r#"{"target":"local","name":"api","package":"OLD","endpoint":"http://127.0.0.1:1","pid":999999}"#;
+        std::fs::write(state_file(&state, "api", "json"), old).unwrap();
+
+        let l = Launcher::new("p".into(), vec![], Some(state.clone()), Some(store));
+        let mut c = cfg();
+        c.mallops_bin = Some("/a,b/mallops".into());
+        let resolved = Resolved {
+            package: "NEW".into(),
+            transport: Transport::Http,
+            is_graph: true,
+            env: BTreeSet::new(),
+            secrets: BTreeSet::new(),
+        };
+        let e = deploy(
+            &l,
+            &state,
+            &c,
+            &resolved,
+            &super::super::tests::context(dir.path()),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("contains a comma"), "{e}");
+        // Old record is still intact: `stop` was never called.
+        assert_eq!(read_record(&state, "api").unwrap().unwrap().package, "OLD");
     }
 }

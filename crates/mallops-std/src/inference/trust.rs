@@ -117,7 +117,7 @@ pub(crate) fn line<'a>(kind: &str, names: impl IntoIterator<Item = &'a String>) 
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::path::Path;
     use std::sync::Arc;
 
@@ -127,7 +127,7 @@ mod tests {
     use super::*;
     use crate::predictor::{LoadedPredictor, Predictor};
 
-    struct CodeFlavor(&'static str);
+    pub(crate) struct CodeFlavor(pub(crate) &'static str);
 
     impl Predictor for CodeFlavor {
         fn flavors(&self) -> &[&str] {

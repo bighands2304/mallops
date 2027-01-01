@@ -20,6 +20,8 @@ use mallops_core::{ArtifactKind, BlockRef, Error, Manifest, RelPath, ValidationE
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 
+use crate::external::config::{ExternalConfig, ReadColumns, env_names, script_path};
+
 pub(crate) use block::{Inference, ServeBlock};
 #[cfg(feature = "serve-http")]
 pub(crate) use exec::{Call, Failure, FailureKind, Graph, Model, Row};
@@ -35,7 +37,7 @@ pub(crate) use {
 const SOURCE_HTTP: &str = "std/source.http";
 pub(crate) const SOURCE_GRPC: &str = "std/source.grpc";
 const SINK_REPLY: &str = "std/sink.reply";
-const EXTERNAL_ROWS: &str = "std/external.rows";
+const EXTERNAL: &str = "std/external";
 
 /// The input of a node with only one, and the suffix of every reference (ADR-0024 D3).
 const DATA: &str = "data";
@@ -107,53 +109,67 @@ fn check_nodes(nodes: &Nodes) -> Vec<ValidationError> {
             errs.push(ValidationError::new(at, e.to_string()));
             continue;
         }
-        let ports =
-            match (&node.with, name) {
-                (None, _) if is_source(name) || is_sink(name) => {
-                    errs.push(ValidationError::new(
-                        at,
-                        format!("`{name}` is a source or a sink: it carries nothing from `build`"),
-                    ));
+        let ports = match (&node.with, name) {
+            (None, _) if is_source(name) || is_sink(name) => {
+                errs.push(ValidationError::new(
+                    at,
+                    format!("`{name}` is a source or a sink: it carries nothing from `build`"),
+                ));
+                continue;
+            }
+            // Its ports are in `step.json`, which exists only after `build`: see `check_graph`.
+            (None, EXTERNAL) => continue,
+            (None, _) => vec![DATA.to_owned()],
+            (Some(with), SOURCE_HTTP | SOURCE_GRPC | SINK_REPLY) => {
+                if let Err(e) = crate::package::check_config(name, with) {
+                    let message = match e {
+                        Error::Config(m) => m,
+                        e => e.to_string(),
+                    };
+                    errs.push(ValidationError::new(format!("{at}.with"), message));
+                }
+                if name == SINK_REPLY {
+                    vec![DATA.to_owned()]
+                } else {
+                    Vec::new()
+                }
+            }
+            (Some(with), EXTERNAL) => match ExternalConfig::parse_inference(with) {
+                Ok(cfg) => {
+                    check_script_ports(
+                        &format!("{at}.in"),
+                        &at,
+                        &format!("{at}.with.columns"),
+                        node,
+                        &cfg,
+                        &mut errs,
+                    );
                     continue;
                 }
-                // Its ports are in `step.json`, which exists only after `build`: see `check_graph`.
-                (None, EXTERNAL_ROWS) => continue,
-                (None, _) => vec![DATA.to_owned()],
-                (Some(with), SOURCE_HTTP | SOURCE_GRPC | SINK_REPLY) => {
-                    if let Err(e) = crate::package::check_config(name, with) {
-                        let message = match e {
-                            Error::Config(m) => m,
-                            e => e.to_string(),
+                Err(e) => {
+                    errs.extend(e.into_iter().map(|e| {
+                        let path = if e.path.is_empty() {
+                            format!("{at}.with")
+                        } else {
+                            format!("{at}.with.{}", e.path)
                         };
-                        errs.push(ValidationError::new(format!("{at}.with"), message));
-                    }
-                    if name == SINK_REPLY {
-                        vec![DATA.to_owned()]
-                    } else {
-                        Vec::new()
-                    }
-                }
-                (Some(with), EXTERNAL_ROWS) => match RowsConfig::parse(with) {
-                    Ok(cfg) => cfg.ports(),
-                    Err(e) => {
-                        errs.extend(e.into_iter().map(|e| {
-                            ValidationError::new(format!("{at}.with{}", e.path), e.message)
-                        }));
-                        continue;
-                    }
-                },
-                (Some(_), _) => {
-                    errs.push(ValidationError::new(
-                        at,
-                        format!(
-                            "`{name}` must also be in `build`: only `{SOURCE_HTTP}`, \
-                         `{SOURCE_GRPC}`, `{SINK_REPLY}` and `{EXTERNAL_ROWS}` can be only in \
-                         `inference`"
-                        ),
-                    ));
+                        ValidationError::new(path, e.message)
+                    }));
                     continue;
                 }
-            };
+            },
+            (Some(_), _) => {
+                errs.push(ValidationError::new(
+                    at,
+                    format!(
+                        "`{name}` must also be in `build`: only `{SOURCE_HTTP}`, \
+                         `{SOURCE_GRPC}`, `{SINK_REPLY}` and `{EXTERNAL}` can be only in \
+                         `inference`"
+                    ),
+                ));
+                continue;
+            }
+        };
         check_ports(&format!("{at}.in"), node, &ports, &mut errs);
     }
     let count = |name: &str| nodes.values().filter(|n| n.r#use == name).count();
@@ -190,6 +206,42 @@ fn check_ports(at: &str, node: &Node, ports: &[String], errs: &mut Vec<Validatio
     }
 }
 
+/// Reports unknown ports, no connected port, and `columns` as a list with two or more connected
+/// inputs on a `std/external` script node (ADR-0024 D3, D9).
+fn check_script_ports(
+    at_in: &str,
+    at_node: &str,
+    at_columns: &str,
+    node: &Node,
+    cfg: &ExternalConfig,
+    errs: &mut Vec<ValidationError>,
+) {
+    for port in node.r#in.keys().filter(|p| !cfg.inputs.contains_key(*p)) {
+        let expected = if cfg.inputs.is_empty() {
+            "it has no inputs".to_owned()
+        } else {
+            let names: Vec<_> = cfg.inputs.keys().map(String::as_str).collect();
+            format!("expected `{}`", names.join("`, `"))
+        };
+        errs.push(ValidationError::new(
+            format!("{at_in}.{port}"),
+            format!("unknown port of `{}`: {expected}", node.r#use),
+        ));
+    }
+    if node.r#in.is_empty() {
+        errs.push(ValidationError::new(
+            at_node,
+            format!("`{}` needs at least one connected input port", node.r#use),
+        ));
+    }
+    if node.r#in.len() >= 2 && matches!(cfg.columns, Some(ReadColumns::One(_))) {
+        errs.push(ValidationError::new(
+            at_columns,
+            "must be a map of lists when two or more inputs are connected",
+        ));
+    }
+}
+
 /// The errors of [`check_nodes`] with the paths of the pipeline file.
 // ponytail: same rule as the private `inference_path` of the core, which rewrites only the errors
 // of `validate_config`, not those of `run` and `cache_policy`.
@@ -212,220 +264,6 @@ fn file_errors(errs: Vec<ValidationError>) -> Vec<ValidationError> {
         .collect()
 }
 
-/// `with` of `std/external.rows` (ADR-0024 D9).
-#[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RowsConfig {
-    command: Vec<String>,
-    #[serde(default)]
-    files: Vec<String>,
-    #[serde(default)]
-    inputs: Option<Vec<String>>,
-    #[serde(default)]
-    columns: Option<ReadColumns>,
-    #[serde(default)]
-    schema: Vec<Column>,
-    #[serde(default)]
-    target: Option<String>,
-    #[serde(default)]
-    env: Vec<String>,
-    #[serde(default)]
-    secrets: Vec<String>,
-    #[serde(default)]
-    timeout_secs: Option<u64>,
-}
-
-/// The columns a script reads: a list, or one for each input.
-#[derive(Debug, Clone, Deserialize)]
-#[serde(untagged)]
-enum ReadColumns {
-    One(Vec<String>),
-    ByInput(BTreeMap<String, Vec<String>>),
-}
-
-impl RowsConfig {
-    /// Deserializes and checks `with`; the paths of the errors are relative to it (`.files[0]`).
-    fn parse(with: &Value) -> Result<Self, Vec<ValidationError>> {
-        let cfg = Self::deserialize(with)
-            .map_err(|e| vec![ValidationError::new("", format!("`{EXTERNAL_ROWS}`: {e}"))])?;
-        let mut errs = Vec::new();
-        // A name that is only known when the server starts could not be checked, hashed or shown
-        // in the summary of the package.
-        for (field, v) in with.as_object().into_iter().flatten() {
-            if field != "command" && !env_names(v).is_empty() {
-                errs.push(ValidationError::new(
-                    format!(".{field}"),
-                    "`${env:...}` is allowed only in `command`",
-                ));
-            }
-        }
-        if errs.is_empty() {
-            cfg.check(with, &mut errs);
-        }
-        if errs.is_empty() { Ok(cfg) } else { Err(errs) }
-    }
-
-    fn check(&self, with: &Value, errs: &mut Vec<ValidationError>) {
-        let mut err = |path: String, message: String| {
-            errs.push(ValidationError::new(path, message));
-        };
-        if crate::has_secret_ref(with) {
-            let message = "`${secret:...}` is not resolved here, use `secrets`";
-            err(String::new(), message.into());
-        }
-
-        let mut files = BTreeSet::new();
-        for (i, f) in self.files.iter().enumerate() {
-            match script_path(f) {
-                Ok(p) => _ = files.insert(p),
-                Err(e) => err(format!(".files[{i}]"), e.to_string()),
-            }
-        }
-        if self.command.first().is_none_or(String::is_empty) {
-            err(".command".into(), "needs a program".into());
-        }
-        for (i, arg) in self.command.iter().enumerate() {
-            let vars = env_names(&json!(arg));
-            for name in &vars {
-                if name.to_ascii_uppercase().starts_with("MALLOPS_SECRET_") {
-                    err(
-                        format!(".command[{i}]"),
-                        format!("`${{env:{name}}}` is a secret: name it in `secrets`"),
-                    );
-                }
-            }
-            // With a variable, the server checks it when it starts.
-            if arg.starts_with("./")
-                && vars.is_empty()
-                && !script_path(arg).is_ok_and(|p| files.contains(&p))
-            {
-                err(
-                    format!(".command[{i}]"),
-                    format!("`{arg}` is not in `files`"),
-                );
-            }
-        }
-
-        if let Some(inputs) = &self.inputs {
-            if inputs.len() < 2 {
-                err(".inputs".into(), "needs two or more names".into());
-            }
-            for (i, name) in inputs.iter().enumerate() {
-                if !is_port_name(name) {
-                    err(
-                        format!(".inputs[{i}]"),
-                        format!("`{name}` must match [a-z][a-z0-9_]*"),
-                    );
-                } else if inputs[..i].contains(name) {
-                    err(
-                        format!(".inputs[{i}]"),
-                        format!("`{name}` is listed more than once"),
-                    );
-                }
-            }
-            if self.schema.is_empty() {
-                err(".schema".into(), "is required with `inputs`".into());
-            }
-        }
-        match (&self.inputs, &self.columns) {
-            (Some(_), Some(ReadColumns::One(_))) => err(
-                ".columns".into(),
-                "with `inputs` must be a map of lists, one for each input".into(),
-            ),
-            (None, Some(ReadColumns::ByInput(_))) => err(
-                ".columns".into(),
-                "must be a list: there are no `inputs`".into(),
-            ),
-            (Some(inputs), Some(ReadColumns::ByInput(columns))) => {
-                for name in columns.keys().filter(|n| !inputs.contains(n)) {
-                    err(format!(".columns.{name}"), "is not one of `inputs`".into());
-                }
-            }
-            _ => {}
-        }
-        for (i, c) in self.schema.iter().enumerate() {
-            if c.name.is_empty() || self.schema[..i].iter().any(|o| o.name == c.name) {
-                err(
-                    format!(".schema[{i}]"),
-                    format!("column name `{}` is empty or repeated", c.name),
-                );
-            }
-        }
-        if self.target.as_deref() == Some("") {
-            err(".target".into(), "must not be empty".into());
-        }
-
-        let mut seen = BTreeSet::new();
-        for (field, names) in [("env", &self.env), ("secrets", &self.secrets)] {
-            for (i, name) in names.iter().enumerate() {
-                let upper = name.to_ascii_uppercase();
-                let message = if !is_env_name(name) {
-                    "is not a valid variable name ([A-Za-z_][A-Za-z0-9_]*)"
-                } else if upper == "PATH" || upper == "SYSTEMROOT" || upper.starts_with("MALLOPS_")
-                {
-                    "is reserved and set by mallops"
-                } else if !seen.insert(upper) {
-                    "is listed more than once in `env` and `secrets`"
-                } else {
-                    continue;
-                };
-                err(format!(".{field}[{i}]"), format!("`{name}` {message}"));
-            }
-        }
-        if self.timeout_secs == Some(0) {
-            err(".timeout_secs".into(), "must be greater than 0".into());
-        }
-    }
-
-    fn ports(&self) -> Vec<String> {
-        self.inputs.clone().unwrap_or_else(|| vec![DATA.to_owned()])
-    }
-
-    /// The columns read from `port`, if declared.
-    fn reads(&self, port: &str) -> Option<&[String]> {
-        match self.columns.as_ref()? {
-            ReadColumns::One(c) => Some(c),
-            ReadColumns::ByInput(c) => c.get(port).map(Vec::as_slice),
-        }
-    }
-}
-
-// ponytail: these two repeat `external/mod.rs`, private to a feature that `package` does not have;
-// one copy is enough once `std/external.rows` exists (#288).
-/// `[A-Za-z_][A-Za-z0-9_]*`
-fn is_env_name(name: &str) -> bool {
-    !name.starts_with(|c: char| c.is_ascii_digit())
-        && !name.is_empty()
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
-}
-
-/// `[a-z][a-z0-9_]*`
-fn is_port_name(name: &str) -> bool {
-    name.starts_with(|c: char| c.is_ascii_lowercase())
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
-}
-
-/// Names of every `${env:NAME}` in the strings of `v`.
-fn env_names(v: &Value) -> BTreeSet<String> {
-    match v {
-        Value::String(s) => s
-            .split("${env:")
-            .skip(1)
-            .filter_map(|part| Some(part.split_once('}')?.0.to_owned()))
-            .collect(),
-        Value::Array(a) => a.iter().flat_map(env_names).collect(),
-        Value::Object(o) => o.values().flat_map(env_names).collect(),
-        _ => BTreeSet::new(),
-    }
-}
-
-/// An item of `files`: `./a.py` and `a.py` are the same file.
-fn script_path(file: &str) -> Result<RelPath, Error> {
-    RelPath::parse(file.trim_start_matches("./"))
-}
-
 /// `root/rel`, if it is a regular file reached without links.
 fn regular_file(root: &Path, rel: &RelPath) -> Result<PathBuf, String> {
     let mut path = root.to_path_buf();
@@ -445,14 +283,14 @@ fn regular_file(root: &Path, rel: &RelPath) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// `step.json` of `std/external.rows` (ADR-0024 D2).
+/// `step.json` of `std/external` (ADR-0024 D2).
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct RowsStep {
     v: u32,
     config: Value,
     input_columns: BTreeMap<String, Vec<Column>>,
-    output_columns: Vec<Column>,
+    output_columns: Option<Vec<Column>>,
 }
 
 /// What a shared node carries from `build`, as far as the graph needs to know it.
@@ -475,9 +313,9 @@ enum Step {
     /// Profiles: the rows do not change.
     Check,
     Rows {
-        config: Box<RowsConfig>,
+        config: Box<ExternalConfig>,
         input_columns: BTreeMap<String, Vec<Column>>,
-        output_columns: Vec<Column>,
+        output_columns: Option<Vec<Column>>,
     },
 }
 
@@ -594,13 +432,35 @@ fn rows_step(dir: &Path) -> Result<Step, String> {
     if !env_names(&step.config).is_empty() {
         return Err(format!("{STEP_FILE}: `${{env:...}}` is not resolved"));
     }
-    let config = RowsConfig::parse(&step.config).map_err(|errs| {
+    let config = ExternalConfig::parse(&step.config).map_err(|errs| {
         let errs: Vec<_> = errs
             .iter()
-            .map(|e| format!("{STEP_FILE}: config{}: {}", e.path, e.message))
+            .map(|e| {
+                let dot = if e.path.is_empty() { "" } else { "." };
+                format!("{STEP_FILE}: config{dot}{}: {}", e.path, e.message)
+            })
             .collect();
         errs.join("; ")
     })?;
+    if config.files.is_empty() {
+        return Err(format!("{STEP_FILE}: config.files must not be empty"));
+    }
+    if let Some(target) = config.target.as_deref() {
+        for (port, cols) in &step.input_columns {
+            if cols.iter().any(|c| c.name == target) {
+                return Err(format!(
+                    "{STEP_FILE}: `input_columns.{port}` must not contain target `{target}`"
+                ));
+            }
+        }
+        if let Some(cols) = &step.output_columns
+            && cols.iter().any(|c| c.name == target)
+        {
+            return Err(format!(
+                "{STEP_FILE}: `output_columns` must not contain target `{target}`"
+            ));
+        }
+    }
     for f in &config.files {
         let rel = script_path(f).map_err(|e| e.to_string())?;
         regular_file(&dir.join(FILES), &rel)?;
@@ -632,7 +492,37 @@ fn check_graph<'a>(nodes: &'a Nodes, steps: &Steps) -> Result<Vec<&'a str>, Vec<
             errs.push(ValidationError::new(at.clone(), message));
         }
         match steps.get(id).map(|c| &c.step) {
-            Some(Step::Rows { config, .. }) => check_ports(&at, node, &config.ports(), &mut errs),
+            Some(Step::Rows {
+                config,
+                input_columns,
+                ..
+            }) => {
+                check_script_ports(
+                    &at,
+                    &at,
+                    &format!("blocks.{id}.with.columns"),
+                    node,
+                    config,
+                    &mut errs,
+                );
+                // When `build` had multiple inputs and `columns` is a list, the block could not
+                // know which port would be connected in `inference` (ADR-0024 D4).
+                if config.inputs.len() > 1
+                    && node.r#in.len() == 1
+                    && let Some(ReadColumns::One(cols)) = &config.columns
+                    && let Some(port) = node.r#in.keys().next()
+                    && let Some(seen) = input_columns.get(port)
+                {
+                    for col in cols {
+                        if !seen.iter().any(|c| c.name == *col) {
+                            errs.push(ValidationError::new(
+                                format!("blocks.{id}.with.columns"),
+                                format!("column `{col}` is not in input `{port}` from `build`"),
+                            ));
+                        }
+                    }
+                }
+            }
             Some(_) => check_ports(&at, node, &[DATA.to_owned()], &mut errs),
             None => {}
         }
@@ -689,8 +579,8 @@ fn summary(nodes: &Nodes, steps: &Steps) -> Value {
             (_, Some(Step::Rows { config, .. })) => Some((**config).clone()),
             (Some(with), _) => {
                 env.extend(env_names(with));
-                (node.r#use == EXTERNAL_ROWS)
-                    .then(|| RowsConfig::parse(with).ok())
+                (node.r#use == EXTERNAL)
+                    .then(|| ExternalConfig::parse_inference(with).ok())
                     .flatten()
             }
             _ => None,
@@ -717,7 +607,7 @@ fn summary(nodes: &Nodes, steps: &Steps) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use super::block::fixture::{col, graph};
+    use super::block::fixture::graph;
     use super::*;
 
     fn check(with: Value) -> Vec<(String, String)> {
@@ -754,6 +644,38 @@ mod tests {
     }
 
     #[test]
+    fn inference_only_external_ports_and_columns() {
+        // Unknown port.
+        let mut g = graph();
+        g["nodes"]["clean"]["in"] = json!({"nope": "http.rows"});
+        assert_eq!(
+            check(g).iter().map(|(p, _)| &**p).collect::<Vec<_>>(),
+            ["nodes.clean.in.nope"]
+        );
+
+        // No connected input port.
+        let mut g = graph();
+        g["nodes"]["clean"]["in"] = json!({});
+        let errs = check(g);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "nodes.clean");
+        assert!(errs[0].1.contains("at least one"), "{errs:?}");
+
+        // Subset of `inputs` connected is allowed, even with `columns` as a list.
+        let mut g = graph();
+        g["nodes"]["clean"]["with"]["inputs"] = json!({"a": "dataset", "b": "dataset"});
+        g["nodes"]["clean"]["in"] = json!({"a": "http.rows"});
+        assert_eq!(check(g.clone()), []);
+
+        // Two or more connected inputs with `columns` as a list is an error.
+        g["nodes"]["clean"]["in"] = json!({"a": "http.rows", "b": "http.rows"});
+        let errs = check(g);
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "nodes.clean.with.columns");
+        assert!(errs[0].1.contains("map of lists"), "{errs:?}");
+    }
+
+    #[test]
     fn a_grpc_source_has_the_rules_of_http() {
         for source in [SOURCE_HTTP, SOURCE_GRPC] {
             let mut g = graph();
@@ -781,70 +703,76 @@ mod tests {
     #[test]
     fn script_configuration() {
         let paths = |with: Value| -> Vec<String> {
-            match RowsConfig::parse(&with) {
+            match ExternalConfig::parse_inference(&with) {
                 Ok(_) => Vec::new(),
                 Err(errs) => errs.into_iter().map(|e| e.path).collect(),
             }
         };
-        let schema = [col("p", "float64")];
+        let base = |extra: Value| {
+            let mut cfg = json!({
+                "command": ["sh", "./a.sh"],
+                "files": ["a.sh"],
+                "inputs": {"data": "dataset"},
+                "outputs": {},
+            });
+            cfg.as_object_mut()
+                .unwrap()
+                .extend(extra.as_object().unwrap().clone());
+            cfg
+        };
         for (with, expected) in [
-            (json!({"command": ["sh"]}), vec![]),
+            (base(json!({})), vec![]),
             (
-                json!({"command": ["sh", "./a.sh", "./${env:X}"], "files": ["a.sh"], "target": "y",
-                       "timeout_secs": 5}),
+                base(json!({
+                    "command": ["sh", "./a.sh", "./${env:X}"],
+                    "target": "y",
+                    "request_timeout_secs": 5,
+                })),
                 vec![],
             ),
             (
-                json!({"command": ["sh"], "inputs": ["a", "b"], "schema": schema,
-                       "columns": {"a": ["x"]}}),
+                base(json!({
+                    "inputs": {"a": "dataset", "b": "dataset"},
+                    "columns": {"a": ["x"]},
+                })),
                 vec![],
             ),
             (Value::Null, vec![""]),
-            (json!({"command": ["sh"], "extra": 1}), vec![""]),
-            (json!({"command": ["${secret:X}"]}), vec![""]),
-            (json!({"command": []}), vec![".command"]),
-            (json!({"command": [""]}), vec![".command"]),
-            (json!({"command": ["sh", "./a.sh"]}), vec![".command[1]"]),
+            (base(json!({"extra": 1})), vec![""]),
+            (base(json!({"command": ["${secret:X}"]})), vec!["command"]),
+            (base(json!({"command": []})), vec!["command"]),
+            (base(json!({"command": [""]})), vec!["command[0]"]),
             (
-                json!({"command": ["${env:mallops_secret_x}"]}),
-                vec![".command[0]"],
+                base(json!({"command": ["sh", "./b.sh"]})),
+                vec!["command[1]"],
             ),
             (
-                json!({"command": ["sh"], "columns": ["${env:X}"]}),
-                vec![".columns"],
+                base(json!({"command": ["${env:mallops_secret_x}"]})),
+                vec!["command[0]"],
+            ),
+            (base(json!({"columns": ["${env:X}"]})), vec!["columns"]),
+            (
+                base(json!({"files": [], "outputs": {"d": "dataset"}})),
+                vec!["files", "outputs"],
             ),
             (
-                json!({"command": ["sh"], "inputs": ["a"], "schema": schema}),
-                vec![".inputs"],
+                base(json!({"inputs": {"a": "dataset", "B": "dataset"}})),
+                vec!["inputs.B"],
             ),
             (
-                json!({"command": ["sh"], "inputs": ["a", "a", "B"], "schema": schema}),
-                vec![".inputs[1]", ".inputs[2]"],
+                base(json!({
+                    "inputs": {"a": "dataset", "b": "dataset"},
+                    "columns": {"c": []},
+                })),
+                vec!["columns.c"],
             ),
             (
-                json!({"command": ["sh"], "inputs": ["a", "b"], "columns": ["x"]}),
-                vec![".schema", ".columns"],
+                base(json!({"env": ["A", "1B"], "secrets": ["a", "MALLOPS_X"]})),
+                vec!["env[1]", "secrets[0]", "secrets[1]"],
             ),
             (
-                json!({"command": ["sh"], "columns": {"a": ["x"]}}),
-                vec![".columns"],
-            ),
-            (
-                json!({"command": ["sh"], "inputs": ["a", "b"], "schema": schema,
-                       "columns": {"c": []}}),
-                vec![".columns.c"],
-            ),
-            (
-                json!({"command": ["sh"], "schema": [schema[0], schema[0]]}),
-                vec![".schema[1]"],
-            ),
-            (
-                json!({"command": ["sh"], "env": ["A", "1B"], "secrets": ["a", "MALLOPS_X"]}),
-                vec![".env[1]", ".secrets[0]", ".secrets[1]"],
-            ),
-            (
-                json!({"command": ["sh"], "target": "", "timeout_secs": 0}),
-                vec![".target", ".timeout_secs"],
+                base(json!({"target": "", "request_timeout_secs": 0})),
+                vec!["request_timeout_secs", "target"],
             ),
         ] {
             assert_eq!(paths(with.clone()), expected, "{with}");

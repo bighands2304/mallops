@@ -3592,7 +3592,7 @@ mod tests {
         }
 
         const CANNOT_RUN: &str =
-            "config error: this build cannot run `std/external.rows` (node `clean`)";
+            "config error: this build cannot run `std/external` (node `clean`)";
 
         #[tokio::test]
         async fn what_a_graph_uses_is_refused_before_the_download() {

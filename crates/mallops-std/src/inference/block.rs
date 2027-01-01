@@ -15,10 +15,11 @@ use serde_json::Value;
 use super::columns::io_schema;
 use super::package::{Descriptor, PackedNode, SCHEMA_VERSION, SUMMARY, metrics_dir, node_dir};
 use super::{
-    Carried, DATA, EXTERNAL_ROWS, FILES, Node, Nodes, RowsConfig, SINK_REPLY, SOURCE_GRPC,
-    SOURCE_HTTP, Steps, check_graph, check_nodes, file_errors, regular_file, script_path, summary,
+    Carried, DATA, EXTERNAL, FILES, Node, Nodes, SINK_REPLY, SOURCE_GRPC, SOURCE_HTTP, Steps,
+    check_graph, check_nodes, file_errors, regular_file, summary,
 };
 use crate::GRAPH_FLAVOR;
+use crate::external::config::{ExternalConfig, script_path};
 use crate::package::{DESCRIPTOR, Entry, check_config, gate_failed, without_config};
 
 const PACKAGE: &str = "package";
@@ -52,10 +53,10 @@ fn nodes_of(ctx: &Context) -> Result<Nodes, Error> {
 // ponytail: sync reads in memory, a handful of scripts.
 fn scripts(root: &Path, id: &str, node: &Node) -> Result<BTreeMap<RelPath, Vec<u8>>, Error> {
     let mut files = BTreeMap::new();
-    let (EXTERNAL_ROWS, Some(with)) = (node.r#use.as_str(), &node.with) else {
+    let (EXTERNAL, Some(with)) = (node.r#use.as_str(), &node.with) else {
         return Ok(files);
     };
-    let cfg = RowsConfig::parse(with).map_err(Error::Validation)?;
+    let cfg = ExternalConfig::parse_inference(with).map_err(Error::Validation)?;
     let mut errs = Vec::new();
     for (i, f) in cfg.files.iter().enumerate() {
         let rel = script_path(f)?;
@@ -315,12 +316,13 @@ pub(super) mod fixture {
     pub(crate) fn graph() -> Value {
         json!({"nodes": {
             "http": {"use": SOURCE_HTTP, "in": {}, "with": null},
-            "clean": {"use": EXTERNAL_ROWS, "in": {"data": "http.rows"}, "with": {
+            "clean": {"use": EXTERNAL, "in": {"data": "http.rows"}, "with": {
                 "command": ["${env:PYTHON}", "./clean.py"], "files": ["./clean.py"],
+                "inputs": {"data": "dataset"}, "outputs": {},
                 "columns": ["x"], "env": ["LANG"]}},
             "model_a": {"use": "t/model", "in": {"data": "clean.rows"}},
             "model_b": {"use": "t/model", "in": {"data": "clean.rows"}},
-            "media": {"use": EXTERNAL_ROWS, "in": {"a": "model_a.rows", "b": "model_b.rows"}},
+            "media": {"use": EXTERNAL, "in": {"a": "model_a.rows", "b": "model_b.rows"}},
             "out": {"use": SINK_REPLY, "in": {"data": "media.rows"}, "with": {}},
         }})
     }
@@ -330,9 +332,11 @@ pub(super) mod fixture {
         json!({
             "v": 1,
             "config": {
-                "inputs": ["a", "b"], "command": ["python3", "./media.py"], "files": ["media.py"],
+                "inputs": {"a": "dataset", "b": "dataset"},
+                "outputs": {"data": "dataset"},
+                "command": ["python3", "./media.py"], "files": ["media.py"],
                 "columns": {"a": ["prediction"], "b": ["prediction", "probability"]},
-                "schema": [col("prediction", "float64")], "secrets": ["TOKEN"],
+                "secrets": ["TOKEN"],
             },
             "input_columns": {"a": seen, "b": seen},
             "output_columns": [col("prediction", "float64")],
@@ -483,7 +487,7 @@ mod tests {
         assert_eq!((m.kind, &*m.format), (ArtifactKind::Package, "dir"));
         assert_eq!(m.flavor.as_deref(), Some("mallops-graph"));
         let io = json!({
-            "input": [col("x", "float64"), col("z", "int64")],
+            "input": [],
             "output": [col("prediction", "float64")],
         });
         assert_eq!(m.io_schema, Some(io.clone()));
@@ -617,16 +621,58 @@ mod tests {
     #[tokio::test]
     async fn ports_of_a_shared_script_are_checked_by_the_run() {
         let f = Fixture::new().await;
+        // Unknown port is refused.
         let mut g = graph();
         g["nodes"]["media"]["in"] = json!({"a": "model_a.rows", "c": "model_b.rows"});
         assert!(f.block().validate_config(&g).is_ok());
         let errs = errors(f.package(g).await.unwrap_err());
         let paths: Vec<_> = errs.iter().map(|e| &*e.0).collect();
-        assert_eq!(
-            paths,
-            ["inference.media.c", "inference.media.b"],
-            "{errs:?}"
-        );
+        assert_eq!(paths, ["inference.media.c"], "{errs:?}");
+
+        // Connecting a subset of `inputs` is allowed.
+        let mut g = graph();
+        g["nodes"]["media"]["in"] = json!({"a": "model_a.rows"});
+        assert!(f.package(g).await.is_ok());
+
+        // Connecting no input port is refused.
+        let mut g = graph();
+        g["nodes"]["media"]["in"] = json!({});
+        let errs = errors(f.package(g).await.unwrap_err());
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert_eq!(errs[0].0, "inference.media");
+        assert!(errs[0].1.contains("at least one"), "{errs:?}");
+
+        // `columns` as a list with 2+ connected inputs is refused.
+        let mut f = Fixture::new().await;
+        let mut step = step_json();
+        step["config"]["columns"] = json!(["prediction"]);
+        f.put_media(&step).await;
+        let errs = errors(f.package(graph()).await.unwrap_err());
+        assert_eq!(errs[0].0, "blocks.media.with.columns", "{errs:?}");
+        assert!(errs[0].1.contains("map of lists"), "{errs:?}");
+
+        // `columns` as a list with 1 connected input is checked against `input_columns` of that
+        // port when `build` had multiple inputs.
+        let mut g = graph();
+        g["nodes"]["media"]["in"] = json!({"a": "model_a.rows"});
+        assert!(f.package(g.clone()).await.is_ok());
+        step["config"]["columns"] = json!(["missing_in_build"]);
+        f.put_media(&step).await;
+        let errs = errors(f.package(g).await.unwrap_err());
+        assert_eq!(errs[0].0, "blocks.media.with.columns", "{errs:?}");
+        assert!(errs[0].1.contains("missing_in_build"), "{errs:?}");
+
+        // A shared `std/external` whose step is a model behaves as a model node (port `data`).
+        let mut f = Fixture::new().await;
+        f.put(
+            "step.media",
+            model(json!([col("prediction", "int64")])),
+            &[("m.json", b"m")],
+        )
+        .await;
+        let mut g = graph();
+        g["nodes"]["media"]["in"] = json!({"data": "model_a.rows"});
+        assert!(f.package(g).await.is_ok());
     }
 
     #[tokio::test]
@@ -755,9 +801,8 @@ mod tests {
                     gate => BlockOutcome::Produced(one("metrics", metrics(gate != Some("failed")))),
                 },
             ),
-            // Declared by #288; here it is only in `inference`, where no block runs.
             Fake(
-                BlockSpec::new(EXTERNAL_ROWS, "1", Stage::Custom),
+                BlockSpec::new(EXTERNAL, "1", Stage::Custom),
                 |_| unreachable!(),
             ),
         ];
@@ -789,9 +834,14 @@ mod tests {
             .with(json!({"gate": gate}));
         b.inference("model").input("data", "clean.rows");
         b.inference_block("http", SOURCE_HTTP.parse().unwrap());
-        b.inference_block("clean", EXTERNAL_ROWS.parse().unwrap())
+        b.inference_block("clean", EXTERNAL.parse().unwrap())
             .input("data", "http.rows")
-            .with(json!({"command": [python, "./clean.py"], "files": ["clean.py"]}));
+            .with(json!({
+                "command": [python, "./clean.py"],
+                "files": ["clean.py"],
+                "inputs": {"data": "dataset"},
+                "outputs": {},
+            }));
         b.inference_block("out", SINK_REPLY.parse().unwrap())
             .input("data", "model.rows");
         b

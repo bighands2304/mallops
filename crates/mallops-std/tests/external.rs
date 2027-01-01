@@ -595,7 +595,10 @@ async fn external_block_custom_ports_dataset_to_features_and_metrics() {
         "analyze",
         json!({
             "inputs": { "dataset": "dataset" },
-            "outputs": { "features": "features", "metrics": "metrics" },
+            "outputs": {
+                "features": { "kind": "features", "format": "csv" },
+                "metrics": "metrics",
+            },
         }),
     );
     let pipeline = pipeline_from("test/dataset", ArtifactKind::Dataset, "dataset", with);
@@ -660,10 +663,44 @@ fn external_block_validate_config_rejects_bad_ports() {
         empty_outputs,
     ] {
         assert!(
-            matches!(block.validate_config(&bad), Err(Error::Config(_))),
+            matches!(block.validate_config(&bad), Err(Error::Validation(_))),
             "{bad}"
         );
     }
+}
+
+#[cfg(feature = "train-smartcore")]
+#[test]
+fn external_features_output_connects_to_train_smartcore_in_validate() {
+    let mut registry = BlockRegistry::new();
+    mallops_std::register_std(&mut registry).unwrap();
+
+    // Default `features` format is `parquet`, matching `std/train.smartcore`'s `train` port.
+    let mut b = PipelineBuilder::new("ext-train");
+    b.block("prep", "std/external".parse().unwrap())
+        .with(json!({
+            "command": ["python3", "./prep.py"],
+            "files": ["prep.py"],
+            "inputs": {},
+            "outputs": { "features": "features" },
+        }));
+    b.block("train", "std/train.smartcore".parse().unwrap())
+        .input("train", "prep.features")
+        .with(json!({ "algorithm": "logistic_regression" }));
+    b.build(&registry).unwrap();
+
+    // Declaring `format: csv` is refused because `std/train.smartcore` requires `parquet`.
+    let mut bad = PipelineBuilder::new("ext-train-csv");
+    bad.block("prep", "std/external".parse().unwrap())
+        .with(json!({
+            "command": ["python3", "./prep.py"],
+            "inputs": {},
+            "outputs": { "features": { "kind": "features", "format": "csv" } },
+        }));
+    bad.block("train", "std/train.smartcore".parse().unwrap())
+        .input("train", "prep.features")
+        .with(json!({ "algorithm": "logistic_regression" }));
+    assert!(matches!(bad.build(&registry), Err(Error::Validation(_))));
 }
 
 #[tokio::test]

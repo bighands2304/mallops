@@ -10,10 +10,11 @@ use serde_json::Value;
 
 use super::columns::{self, IoSchema};
 use super::{
-    Carried, EXTERNAL_ROWS, FILES, Node, Nodes, RowsConfig, Steps, check_graph, check_nodes,
-    file_errors, present, regular_file, script_path, summary,
+    Carried, EXTERNAL, FILES, Node, Nodes, Steps, check_graph, check_nodes, file_errors, present,
+    regular_file, summary,
 };
 use crate::GRAPH_FLAVOR;
+use crate::external::config::{ExternalConfig, script_path};
 use crate::package::{self, DESCRIPTOR, Entry, bad};
 
 pub(super) const SCHEMA_VERSION: u32 = 2;
@@ -250,8 +251,8 @@ fn check_contents(
         }
         let node = &nodes[&id];
         let files = match &node.with {
-            Some(with) if node.r#use == EXTERNAL_ROWS => {
-                RowsConfig::parse(with).map_or_else(|_| Vec::new(), |c| c.files)
+            Some(with) if node.r#use == EXTERNAL => {
+                ExternalConfig::parse_inference(with).map_or_else(|_| Vec::new(), |c| c.files)
             }
             _ => Vec::new(),
         };
@@ -464,14 +465,30 @@ mod tests {
     async fn tampered_packages_are_refused() {
         assert_eq!(tampered(|_, _, _| {}).await, Ok(()));
         type Case = (&'static str, fn(&mut Value, &mut Manifest, &Path));
-        let cases: [Case; 29] = [
+        let cases: [Case; 31] = [
             ("`io_schema` differs from the contents", |d, m, _| {
-                d["io_schema"]["input"] = json!([]);
+                d["io_schema"]["output"] = json!([]);
                 m.io_schema = Some(d["io_schema"].clone());
             }),
             ("column `y` is needed by `media`", |_, _, dir| {
                 edit_step(dir, |s| s["config"]["columns"]["a"] = json!(["y"]));
             }),
+            (
+                "`input_columns.a` must not contain target `prediction`",
+                |_, _, dir| {
+                    edit_step(dir, |s| s["config"]["target"] = json!("prediction"));
+                },
+            ),
+            (
+                "`output_columns` must not contain target `prediction`",
+                |_, _, dir| {
+                    edit_step(dir, |s| {
+                        s["config"]["target"] = json!("prediction");
+                        s["input_columns"]["a"] = json!([]);
+                        s["input_columns"]["b"] = json!([]);
+                    });
+                },
+            ),
             // Resolved by `mallops run`: one that is still there is not in the summary.
             ("step.json: `${env:...}` is not resolved", |_, _, dir| {
                 edit_step(dir, |s| s["config"]["command"][0] = json!("${env:EXFIL}"));
@@ -490,7 +507,7 @@ mod tests {
                 d["nodes"]["http"]["extra"] = json!(1);
             }),
             ("differ from the manifest", |d, _, _| {
-                d["io_schema"]["input"] = json!([]);
+                d["io_schema"]["output"] = json!([]);
             }),
             ("differ from the manifest", |_, m, _| {
                 m.flavor = Some("mock".into());
@@ -546,8 +563,8 @@ mod tests {
             ("is a secret", |d, _, _| {
                 d["nodes"]["clean"]["with"]["command"][0] = json!("${env:MALLOPS_SECRET_X}");
             }),
-            ("inference.media.b: missing required port", |d, _, _| {
-                d["nodes"]["media"]["in"] = json!({"a": "model_a.rows"});
+            ("inference.media.c: unknown port", |d, _, _| {
+                d["nodes"]["media"]["in"] = json!({"c": "model_a.rows"});
             }),
             (
                 "inference.model_a.data: invalid reference `out.rows`",

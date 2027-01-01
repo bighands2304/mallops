@@ -638,7 +638,7 @@ mod tests {
             ),
             (
                 spec(
-                    "std/external.rows",
+                    "std/external",
                     Stage::Custom,
                     vec![ds("a"), ds("b")],
                     vec![ds("data"), step()],
@@ -784,7 +784,7 @@ blocks:
   model_b: { use: std/train.smartcore, with: { algorithm: decision_tree_classifier } }
   eval_a: { use: std/evaluate.classification }
   eval_b: { use: std/evaluate.classification }
-  media: { use: std/external.rows, with: { inputs: [a, b] } }
+  media: { use: std/external, with: { inputs: { a: dataset, b: dataset }, outputs: { data: dataset } } }
   watch: { use: std/monitor.profile }
   out:
     use: std/sink.mqtt
@@ -842,7 +842,7 @@ register: { model: churn }
         assert_eq!(nodes.as_object().unwrap().len(), 8);
         assert_eq!(
             nodes["media"],
-            json!({ "use": "std/external.rows", "in": { "a": "model_a.rows", "b": "model_b.rows" } })
+            json!({ "use": "std/external", "in": { "a": "model_a.rows", "b": "model_b.rows" } })
         );
         assert_eq!(
             nodes["mqtt"]["with"]["connection"]["url"],
@@ -869,7 +869,7 @@ register: { model: churn }
                 .map(|id| format!("blocks.{id}: defined but not used in `build` or `inference`"))
         );
         let src = file(
-            "  own: { use: std/external.rows }",
+            "  own: { use: std/external }",
             "inference: { in: {}, own: { data: in.rows }, out: { data: own.rows } }",
         );
         let p = ok(&src);

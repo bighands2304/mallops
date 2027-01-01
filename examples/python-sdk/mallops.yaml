@@ -7,7 +7,7 @@ blocks:
     with:
       command: ["python3", "./make.py"]
       inputs: {}
-      outputs: { data: dataset }
+      outputs: { data: { kind: dataset, format: csv } }
       params: { rows: 5 }
       env: [PYTHONPATH]
       watch_files: [make.py]

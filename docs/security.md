@@ -63,7 +63,9 @@ signed with a key you trust. Know the limits:
 
 Use `${secret:NAME}` (value from `MALLOPS_SECRET_NAME`) for tokens and passwords: see
 [Pipeline YAML](guides/pipeline-yaml.md#environment-variables-and-secrets). Secrets are never written to the store,
-the cache, the lineage or the logs.
+the cache, the lineage or the logs. In a [`std/external`](reference/external.md) block with `files:`, never write
+secrets into `state/` (it is copied into the package) and never include raw input values in `reject` or `error`
+messages.
 
 !!! warning "Never put secrets in `${env:…}`"
     `${env:NAME}` values are recorded with the run: they appear in `mallops runs` and are sent to MLflow.

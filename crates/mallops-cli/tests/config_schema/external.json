@@ -7,17 +7,37 @@
       "env": ["HOME"],
       "secrets": ["API_TOKEN"],
       "timeout_secs": 60,
+      "request_timeout_secs": 15,
       "log_cap_bytes": 4096,
       "watch_files": ["train.py"],
       "inputs": { "train": "features" },
       "outputs": { "model": "model" }
+    },
+    {
+      "command": ["python3", "./prep.py"],
+      "files": ["prep.py"],
+      "columns": ["x", "y"],
+      "target": "y",
+      "inputs": { "data": "dataset" },
+      "outputs": { "out": { "kind": "dataset", "format": "csv" } }
+    },
+    {
+      "command": ["python3", "./join.py"],
+      "files": ["join.py"],
+      "columns": { "a": ["x"], "b": ["y"] },
+      "inputs": { "a": "dataset", "b": "dataset" },
+      "outputs": {}
     },
     { "command": ["true"], "flavor": null, "params": null, "timeout_secs": null, "inputs": {}, "outputs": { "out": "blob" } }
   ],
   "invalid": [
     { "command": "true", "inputs": {}, "outputs": { "out": "blob" } },
     { "command": ["true"], "inputs": {}, "outputs": { "out": "tensor" } },
+    { "command": ["true"], "inputs": {}, "outputs": { "out": { "kind": "dataset" } } },
+    { "command": ["true"], "inputs": {}, "outputs": { "out": { "kind": "dataset", "format": "csv", "extra": 1 } } },
     { "command": ["true"], "params": [1], "inputs": {}, "outputs": { "out": "blob" } },
+    { "command": ["true"], "request_timeout_secs": 0, "inputs": {}, "outputs": { "out": "blob" } },
+    { "command": ["true"], "columns": 42, "inputs": {}, "outputs": { "out": "blob" } },
     { "command": ["true"], "outputs": { "out": "blob" } }
   ]
 }

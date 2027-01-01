@@ -752,7 +752,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
   },
   {
     "id": "std/external",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "stage": "custom",
     "inputs": [],
     "outputs": [],
@@ -760,8 +760,38 @@ expression: "String::from_utf8(out.stdout).unwrap()"
       "$schema": "https://json-schema.org/draft/2020-12/schema",
       "additionalProperties": false,
       "properties": {
+        "columns": {
+          "anyOf": [
+            {
+              "anyOf": [
+                {
+                  "description": "Column names for the single connected input port.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                {
+                  "additionalProperties": {
+                    "items": {
+                      "type": "string"
+                    },
+                    "type": "array"
+                  },
+                  "description": "Column names for each connected input port.",
+                  "type": "object"
+                }
+              ],
+              "description": "Columns the script needs in an inference request: a list, or a map from input port name to list."
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Columns the script needs in an inference request: a list, or a map from input port to list."
+        },
         "command": {
-          "description": "Program and arguments; those starting with `./` or `../` are resolved against mallops'\nworking directory.",
+          "description": "Program and arguments; those starting with `./` or `../` are resolved against mallops'\nworking directory (or against `files` when `files` is set).",
           "items": {
             "type": "string"
           },
@@ -770,6 +800,14 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         "env": {
           "default": [],
           "description": "Host environment variable names passed to the child.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "files": {
+          "default": [],
+          "description": "Files next to `mallops.yaml` that go into the package (relative regular paths).",
           "items": {
             "type": "string"
           },
@@ -824,7 +862,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
               }
             ]
           },
-          "description": "Input ports (name → kind), all required; may be empty.",
+          "description": "Input ports (name → kind), all required in `build`; may be empty.",
           "type": "object"
         },
         "log_cap_bytes": {
@@ -839,46 +877,106 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         },
         "outputs": {
           "additionalProperties": {
-            "description": "Artifact kind of the port.",
-            "oneOf": [
+            "anyOf": [
               {
-                "const": "dataset",
-                "description": "Raw or curated dataset (e.g. Parquet, Arrow IPC, CSV, JSON, images).",
-                "type": "string"
+                "description": "Artifact kind of the port.",
+                "oneOf": [
+                  {
+                    "const": "dataset",
+                    "description": "Raw or curated dataset (e.g. Parquet, Arrow IPC, CSV, JSON, images).",
+                    "type": "string"
+                  },
+                  {
+                    "const": "features",
+                    "description": "Preprocessed feature splits derived from a dataset.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "transform",
+                    "description": "Fitted preprocessor (scaler, imputer, encoder) reused by packaging and serving.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "model",
+                    "description": "Trained model artifact; `flavor` selects a compatible predictor.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "metrics",
+                    "description": "Evaluation metrics and optional diagnostic outputs.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "package",
+                    "description": "Deployable bundle combining a model, transforms, and manifest.",
+                    "type": "string"
+                  },
+                  {
+                    "const": "blob",
+                    "description": "Opaque escape-hatch artifact for arbitrary payloads.",
+                    "type": "string"
+                  }
+                ]
               },
               {
-                "const": "features",
-                "description": "Preprocessed feature splits derived from a dataset.",
-                "type": "string"
-              },
-              {
-                "const": "transform",
-                "description": "Fitted preprocessor (scaler, imputer, encoder) reused by packaging and serving.",
-                "type": "string"
-              },
-              {
-                "const": "model",
-                "description": "Trained model artifact; `flavor` selects a compatible predictor.",
-                "type": "string"
-              },
-              {
-                "const": "metrics",
-                "description": "Evaluation metrics and optional diagnostic outputs.",
-                "type": "string"
-              },
-              {
-                "const": "package",
-                "description": "Deployable bundle combining a model, transforms, and manifest.",
-                "type": "string"
-              },
-              {
-                "const": "blob",
-                "description": "Opaque escape-hatch artifact for arbitrary payloads.",
-                "type": "string"
+                "additionalProperties": false,
+                "description": "Explicit artifact kind and format.",
+                "properties": {
+                  "format": {
+                    "description": "Artifact format of the port (e.g. `parquet`, `csv`, `json`).",
+                    "type": "string"
+                  },
+                  "kind": {
+                    "description": "Artifact kind of the port.",
+                    "oneOf": [
+                      {
+                        "const": "dataset",
+                        "description": "Raw or curated dataset (e.g. Parquet, Arrow IPC, CSV, JSON, images).",
+                        "type": "string"
+                      },
+                      {
+                        "const": "features",
+                        "description": "Preprocessed feature splits derived from a dataset.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "transform",
+                        "description": "Fitted preprocessor (scaler, imputer, encoder) reused by packaging and serving.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "model",
+                        "description": "Trained model artifact; `flavor` selects a compatible predictor.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "metrics",
+                        "description": "Evaluation metrics and optional diagnostic outputs.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "package",
+                        "description": "Deployable bundle combining a model, transforms, and manifest.",
+                        "type": "string"
+                      },
+                      {
+                        "const": "blob",
+                        "description": "Opaque escape-hatch artifact for arbitrary payloads.",
+                        "type": "string"
+                      }
+                    ]
+                  }
+                },
+                "required": [
+                  "kind",
+                  "format"
+                ],
+                "type": "object"
               }
-            ]
+            ],
+            "description": "Output port declaration: a bare artifact kind, or `{ kind, format }` to set an explicit format."
           },
-          "description": "Output ports (name → kind), all required; at least one.",
+          "description": "Output ports (name → kind or `{ kind, format }`), all required in `build`; `{}` only with\n`files`.",
           "type": "object"
         },
         "params": {
@@ -890,6 +988,13 @@ expression: "String::from_utf8(out.stdout).unwrap()"
             "null"
           ]
         },
+        "request_timeout_secs": {
+          "default": 30,
+          "description": "Timeout in seconds for startup and each request in `inference` (default 30).",
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
         "secrets": {
           "default": [],
           "description": "Secret names, passed to the command as environment variables of the same name.",
@@ -898,9 +1003,17 @@ expression: "String::from_utf8(out.stdout).unwrap()"
           },
           "type": "array"
         },
+        "target": {
+          "default": null,
+          "description": "Target column present only in `build`, excluded from inference requests.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "timeout_secs": {
           "default": null,
-          "description": "Kill the command after this many seconds.",
+          "description": "Kill the command in `build` after this many seconds.",
           "format": "uint64",
           "minimum": 0,
           "type": [
@@ -910,7 +1023,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
         },
         "watch_files": {
           "default": [],
-          "description": "Files (relative to mallops' working directory) whose path and content make the block cacheable.",
+          "description": "Files (relative to mallops' working directory) whose path and content make the block\ncacheable; cannot be combined with `files`.",
           "items": {
             "type": "string"
           },

@@ -753,7 +753,13 @@ pub(super) mod tests {
         let watch = Manifest::new(ArtifactKind::Transform, "json").with_flavor("mallops-profile");
         f.put("step.watch", watch, &[(crate::PROFILE_FILE, b"{}")])
             .await;
-        let script = json!({"command": ["python3"], "columns": ["prediction"]});
+        let script = json!({
+            "command": ["python3", "./clean.py"],
+            "files": ["clean.py"],
+            "inputs": {"data": "dataset"},
+            "outputs": {},
+            "columns": ["prediction"],
+        });
 
         let (predictors, loads) = predictors();
         // Each comes after `model_a`, which can run.
@@ -774,9 +780,9 @@ pub(super) mod tests {
             ),
             (
                 "clean",
-                "std/external.rows",
+                "std/external",
                 Some(script),
-                "this build cannot run `std/external.rows` (node `clean`)",
+                "this build cannot run `std/external` (node `clean`)",
             ),
         ] {
             let with = chain(&[("model_a", "t/model", None), (id, r#use, with)]);

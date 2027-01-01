@@ -93,7 +93,8 @@ impl ColumnType {
     #[cfg(any(
         feature = "preprocess-tabular",
         feature = "train-smartcore",
-        feature = "validate"
+        feature = "validate",
+        feature = "external"
     ))]
     pub(crate) fn from_data_type(dt: &DataType) -> Option<Self> {
         Some(match dt {

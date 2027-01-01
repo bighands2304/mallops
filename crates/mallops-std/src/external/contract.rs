@@ -38,10 +38,12 @@ pub(crate) struct InputEntry {
     pub(crate) manifest: Manifest,
 }
 
-/// `config.json`: `with.flavor`, `with.params` and the run id. Never contains resolved secrets.
+/// `config.json`: `phase`, `with.flavor`, `with.params` and the run id. Never contains resolved
+/// secrets.
 #[derive(Debug, Serialize)]
 pub(crate) struct ConfigFile {
     pub(crate) protocol_version: u32,
+    pub(crate) phase: &'static str,
     pub(crate) flavor: Option<String>,
     /// `with.params` (an object; `{}` when absent).
     pub(crate) params: serde_json::Value,

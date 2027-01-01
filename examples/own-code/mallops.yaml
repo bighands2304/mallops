@@ -1,0 +1,42 @@
+version: 1
+name: own-code
+store: { path: .mallops/own-code }
+blocks:
+  raw:
+    use: std/ingest.csv
+    with: { path: data/readings.csv }
+  http:
+    use: std/source.http
+  prep:
+    use: std/external
+    with:
+      command: ["python3", "./prep.py"]
+      files: [prep.py]
+      inputs: { data: dataset }
+      outputs:
+        train: features
+        test: features
+      target: wear
+      params: { test_fraction: 0.25 }
+  model:
+    use: std/train.smartcore
+    with:
+      algorithm: ridge
+      target: wear
+  eval:
+    use: std/evaluate.regression
+    with:
+      target: wear
+      gate: { metric: r2, min: 0.8 }
+  reply:
+    use: std/sink.reply
+build:
+  raw: {}
+  prep: { data: raw.dataset }
+  model: { train: prep.train }
+  eval: { model: model.model, test: prep.test }
+inference:
+  http: {}
+  prep: { data: http.rows }
+  model: { data: prep.rows }
+  reply: { data: model.rows }

@@ -9,7 +9,7 @@ pub mod deploy;
 mod evaluate;
 #[cfg(feature = "explain")]
 mod explain;
-#[cfg(feature = "external")]
+#[cfg(any(feature = "external", feature = "package"))]
 mod external;
 #[cfg(feature = "package")]
 mod inference;
@@ -271,6 +271,23 @@ pub(crate) async fn enqueue_and_drain<M>(
 ))]
 pub(crate) fn has_secret_ref(value: &impl serde::Serialize) -> bool {
     serde_json::to_string(value).is_ok_and(|json| json.contains("${secret:"))
+}
+
+/// Whether `name` is `[A-Za-z_][A-Za-z0-9_]*`, a variable name.
+#[cfg(any(feature = "external", feature = "package"))]
+pub(crate) fn is_env_name(name: &str) -> bool {
+    !name.starts_with(|c: char| c.is_ascii_digit())
+        && !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// Whether `name` is `[a-z][a-z0-9_]*`, a port name.
+#[cfg(any(feature = "external", feature = "package"))]
+pub(crate) fn is_port_name(name: &str) -> bool {
+    name.starts_with(|c: char| c.is_ascii_lowercase())
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// Non-empty `metadata.target` string of `manifest`, if present.

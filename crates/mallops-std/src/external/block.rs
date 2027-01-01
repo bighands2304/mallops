@@ -465,6 +465,8 @@ mod tests {
 
     use super::*;
 
+    const PYTHON: &str = if cfg!(windows) { "python" } else { "python3" };
+
     fn config_errs(config: serde_json::Value) -> Vec<ValidationError> {
         match External::new().validate_config(&config) {
             Err(Error::Validation(errs)) => errs,
@@ -738,7 +740,7 @@ mod tests {
     fn external_resolve_ports_adds_step_with_files_and_no_model() {
         let ports = External::new()
             .resolve_ports(&json!({
-                "command": ["python3", "./prep.py"],
+                "command": [PYTHON, "./prep.py"],
                 "files": ["prep.py"],
                 "inputs": { "data": "dataset" },
                 "outputs": { "features": "features" },
@@ -755,7 +757,7 @@ mod tests {
         // With a model output, no `step` output is added.
         let ports = External::new()
             .resolve_ports(&json!({
-                "command": ["python3", "./train.py"],
+                "command": [PYTHON, "./train.py"],
                 "files": ["train.py"],
                 "inputs": { "train": "features" },
                 "outputs": { "model": "model" },
@@ -767,7 +769,7 @@ mod tests {
         // With `files` and `outputs: {}`, only `step` is declared.
         let ports = External::new()
             .resolve_ports(&json!({
-                "command": ["python3", "./fit.py"],
+                "command": [PYTHON, "./fit.py"],
                 "files": ["fit.py"],
                 "inputs": { "data": "dataset" },
                 "outputs": {},
@@ -798,7 +800,7 @@ mod tests {
     #[test]
     fn external_child_env_omits_pipeline_dir_with_files() {
         let cfg = ExternalConfig::parse(&json!({
-            "command": ["python3", "./a.py"],
+            "command": [PYTHON, "./a.py"],
             "files": ["a.py"],
             "inputs": {},
             "outputs": {},
@@ -1105,7 +1107,7 @@ with open("outputs.json", "w") as f:
         )
         .unwrap();
         let with = json!({
-            "command": ["python3", "./prep.py"],
+            "command": [PYTHON, "./prep.py"],
             "files": ["prep.py"],
             "inputs": { "data": "dataset" },
             "outputs": { "out": "dataset" },
@@ -1145,7 +1147,7 @@ with open("state/fitted.json", "w") as f:
         );
         std::fs::write(root.path().join("prep.py"), &original).unwrap();
         let with = json!({
-            "command": ["python3", "./prep.py"],
+            "command": [PYTHON, "./prep.py"],
             "files": ["prep.py", "helper.py"],
             "inputs": { "data": "dataset" },
             "outputs": { "out": "dataset" },
@@ -1268,7 +1270,7 @@ pathlib.Path("state/n.txt").write_text(str(n))
         )
         .unwrap();
         let with = json!({
-            "command": ["python3", "./prep.py"],
+            "command": [PYTHON, "./prep.py"],
             "files": ["prep.py"],
             "inputs": { "data": "dataset" },
             "outputs": { "out": "dataset" },
@@ -1325,7 +1327,7 @@ pathlib.Path("state/n.txt").write_text(str(n))
         b.block("prep", "std/external".parse().unwrap())
             .input("data", "src.data")
             .with(json!({
-                "command": ["python3", "./prep.py"],
+                "command": [PYTHON, "./prep.py"],
                 "files": ["prep.py"],
                 "inputs": { "data": "dataset" },
                 "outputs": { "out": "dataset" },
@@ -1409,7 +1411,7 @@ sys.exit(2)
         )
         .unwrap();
         let fail_with = json!({
-            "command": ["python3", "./fail.py"],
+            "command": [PYTHON, "./fail.py"],
             "files": ["fail.py"],
             "secrets": ["API_SECRET"],
             "inputs": { "data": "dataset" },
@@ -1437,7 +1439,7 @@ sys.exit(2)
         )
         .unwrap();
         let ok_with = json!({
-            "command": ["python3", "./ok.py"],
+            "command": [PYTHON, "./ok.py"],
             "files": ["ok.py"],
             "secrets": ["API_SECRET"],
             "inputs": { "data": "dataset" },
@@ -1476,7 +1478,7 @@ sys.exit(2)
         let wd = tempfile::tempdir().unwrap();
         let ctx = ctx_with(
             json!({
-                "command": ["python3", "./link.py"],
+                "command": [PYTHON, "./link.py"],
                 "files": ["link.py"],
                 "inputs": {},
                 "outputs": {},
@@ -1506,7 +1508,7 @@ sys.exit(2)
             root.path(),
             sample_parquet(),
             json!({
-                "command": ["python3", "./bad_state.py"],
+                "command": [PYTHON, "./bad_state.py"],
                 "files": ["bad_state.py"],
                 "inputs": { "data": "dataset" },
                 "outputs": { "out": "dataset" },
@@ -1538,7 +1540,7 @@ sys.exit(2)
             root.path(),
             sample_parquet(),
             json!({
-                "command": ["python3", "./swap_state.py"],
+                "command": [PYTHON, "./swap_state.py"],
                 "files": ["swap_state.py"],
                 "inputs": { "data": "dataset" },
                 "outputs": { "out": "dataset" },
@@ -1618,7 +1620,7 @@ with open("outputs.json", "w") as f:
             root.path(),
             sample_parquet(),
             json!({
-                "command": ["python3", "./smuggle.py"],
+                "command": [PYTHON, "./smuggle.py"],
                 "files": ["smuggle.py"],
                 "inputs": { "data": "dataset" },
                 "outputs": {},
@@ -1645,7 +1647,7 @@ with open("outputs.json", "w") as f:
                 root.path(),
                 sample_parquet(),
                 json!({
-                    "command": ["python3", "./ok.py"],
+                    "command": [PYTHON, "./ok.py"],
                     "files": ["ok.py"],
                     "inputs": { "data": "dataset" },
                     "outputs": { "out": "dataset" },
@@ -1667,7 +1669,7 @@ with open("outputs.json", "w") as f:
             root.path(),
             parquet_with_unsupported_type(),
             json!({
-                "command": ["python3", "./ok.py"],
+                "command": [PYTHON, "./ok.py"],
                 "files": ["ok.py"],
                 "inputs": { "data": "dataset" },
                 "outputs": { "out": "dataset" },
@@ -1743,7 +1745,7 @@ with open("outputs.json", "w") as f:
             wd.path().to_path_buf(),
             store,
             json!({
-                "command": ["python3", script],
+                "command": [PYTHON, script],
                 "inputs": { "data": "dataset" },
                 "outputs": { "m": "metrics" },
             }),
@@ -1766,7 +1768,7 @@ with open("outputs.json", "w") as f:
             root.path(),
             sample_parquet(),
             json!({
-                "command": ["python3", "./ok.py"],
+                "command": [PYTHON, "./ok.py"],
                 "files": ["ok.py"],
                 "inputs": { "data": "dataset" },
                 "outputs": { "out": "dataset" },

@@ -154,7 +154,7 @@ In `build`, ports are those of the block. In `inference` they are always these, 
 |---|---|---|
 | `std/source.*` | none | `rows` |
 | `std/sink.*` | `data` | none |
-| `std/external` | one per name in `inputs` | `rows` |
+| `std/external` | the names in `inputs` that are connected, at least one | `rows` |
 | any other | `data` | `rows` |
 
 New blocks and outputs, as declared in their `BlockSpec`:
@@ -214,7 +214,7 @@ In `build` and in batch the block fails with the same text. A row is never dropp
 | rules, profile | none | those received |
 | preprocessing | `io_schema.input` without the target | `io_schema.output` without the target |
 | model | `io_schema.input` | `prediction`. The manifest does not say if there are `probability`, `probabilities` or `scores`: needing one is accepted here and checked on the request |
-| `std/external`, shared | `with.columns`, else those of its inputs in `build`, without the target | those of its Parquet outputs in `build`, without the target, if they are all equal; else unknown |
+| `std/external`, shared | `with.columns`, else those that its connected inputs have in `build`, without the target | those of its Parquet outputs in `build`, without the target, if they are all equal; else unknown |
 | `std/external`, inference-only | `with.columns`, else not checked | unknown |
 
 After a source, and after a node whose output is unknown, a missing column is found on the request (400). In `build`, `with.columns` is checked against the real datasets, if they are Parquet.
@@ -382,7 +382,7 @@ New fields of `with`. The others keep their meaning in both phases, except where
 | `with` | Default | Meaning |
 |---|---|---|
 | `files` | `[]` | files next to `mallops.yaml` that go in the package: regular files, relative paths, no links. `./a.py` and `a.py` are the same; `..` is refused. `mallops run` checks that they exist. Required in `inference` |
-| `columns` | see D4 | columns the script needs in a request: a list, or `{<input>: [names]}` with several inputs |
+| `columns` | see D4 | columns the script needs in a request: a list, or `{<input>: [names]}` with several connected inputs |
 | `target` | none | column that exists only in `build`: a request does not need it, and if it has it the script does not receive it |
 | `request_timeout_secs` | 30 | in `inference`, for each request and for the start. `timeout_secs` counts only in `build` |
 
@@ -391,7 +391,8 @@ New fields of `with`. The others keep their meaning in both phases, except where
 - A block with one model output carries the model (D2): in `inference` the model runs, not the script.
 - Without `files` the block works as in 0.2, but for the format of its outputs (D3).
 - In `inference` the only output is `rows`, whatever is in `outputs`. An inference-only node has no `state/`, and its `outputs` is `{}`.
-- With one input the script receives the row itself, with several `{"<input>": row}`. It answers the **whole new row**. A missing column among those recorded in `build` is an error of the script (500); any other column is passed on.
+- **Inputs.** In `inference` a shared node connects only the inputs that come with a request. A table used only in `build`, such as the list of the machines, stays out: what the script needs of it is in `state/`. An input connected in `build` and not in `inference` is a warning. The kind in `inputs` counts only in `build`: between inference nodes there are always rows.
+- With one connected input the script receives the row itself, with several `{"<input>": row}`. It answers the **whole new row**. A missing column among those recorded in `build` is an error of the script (500); any other column is passed on.
 - `input_columns` of `step.json` is also in `config.json`, because JSON does not have all the types.
 - **Memory.** The process may keep recent rows. They are lost when it ends: restart, crash, timeout, new package. Two servers have two memories.
 - **Order.** A process gets one request at a time. A row that arrives twice or late gives wrong features to the next ones, without an error, and delivery is at least once (D11): a script with memory must discard what it has already seen, by time or by id.
@@ -585,7 +586,7 @@ All errors are reported together, each with its path. **C** = core, during `vali
 | `inference.<id>` | shared node with no output, or more than one, of kind `model` or `transform` | C |
 | `inference.<id>.<port>` | the reference is not `<node>.rows`, the node is not in `inference`, or is a sink; cycle | C |
 | `inference.<id>.<port>` | unknown or missing port (D3), except of a `std/external` that is also in `build` | I |
-| `inference.<id>.<port>` | unknown or missing port of a `std/external` that is also in `build`, read from its `step.json` | R |
+| `inference.<id>.<port>` | unknown port, or no port, of a `std/external` that is also in `build`, read from its `step.json` | R |
 | `inference` | no source, more than one source, or no sink | C |
 | `blocks.<id>.with.files` | required for an inference-only `std/external`. A shared one without `files` and without a model has nothing to carry: it is the error above | I |
 | `inference` | http and grpc need exactly one `std/sink.reply`; the others allow none | I |
@@ -595,7 +596,7 @@ All errors are reported together, each with its path. **C** = core, during `vali
 | `register` | needs `inference` | C |
 | `inference.<id>.<port>` | ``column `x` is needed by `model_a` but `features` does not give it`` | R |
 
-**Warnings** do not change the exit code: a block defined and never used (`blocks.<id>`); an unset `${env:…}` of an inference-only node. They need a new channel: `ValidatedPipeline::warnings()`, lines `warning: <path>: <message>` on stderr, and `"warnings":[{"path","message"}]` in `mallops validate --json` and the API.
+**Warnings** do not change the exit code: a block defined and never used (`blocks.<id>`); an input of a shared `std/external` connected only in `build` (`inference.<id>.<port>`); an unset `${env:…}` of an inference-only node. They need a new channel: `ValidatedPipeline::warnings()`, lines `warning: <path>: <message>` on stderr, and `"warnings":[{"path","message"}]` in `mallops validate --json` and the API.
 
 ### D19 — What changes from 0.2
 

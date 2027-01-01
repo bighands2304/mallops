@@ -1772,10 +1772,10 @@
 </li>
         
           <li class="md-nav__item">
-  <a href="#d9-own-code-stdexternalrows" class="md-nav__link">
+  <a href="#d9-own-code-stdexternal" class="md-nav__link">
     <span class="md-ellipsis">
       
-        D9 — Own code: std/external.rows
+        D9 — Own code: std/external
       
     </span>
   </a>
@@ -1957,7 +1957,7 @@
 
 <h1 id="0024-build-and-inference-pipelines">0024 — Build and inference pipelines<a class="headerlink" href="#0024-build-and-inference-pipelines" title="Permanent link">&para;</a></h1>
 <ul>
-<li>Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for <a href="https://github.com/bighands2304/mallops/issues/302">#302</a>: the file keeps <code>version: 1</code>); amended for #284: the ports of a shared <code>std/external.rows</code> are in <code>step.json</code>, which exists only after <code>build</code>, so <code>mallops run</code> checks them (D18)</li>
+<li>Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for <a href="https://github.com/bighands2304/mallops/issues/302">#302</a>: the file keeps <code>version: 1</code>); amended for #284: the ports of a shared script are in <code>step.json</code>, which exists only after <code>build</code>, so <code>mallops run</code> checks them (D18); amended for #288, before its release: <code>std/external.rows</code> is replaced by <code>std/external</code> itself, which learns from the whole dataset in <code>build</code> and keeps what it learned in the package (D2–D4, D9, D10, D17, D18)</li>
 <li>Refines: <a href="../0004-agnostic-artifacts-and-flavors/">0004</a> (package contents), <a href="../0007-core-contracts-revision/">0007</a> (D5, D7), <a href="../0011-model-registry/">0011</a> (<code>register</code>), <a href="../0015-retrain-triggers/">0015</a> (<code>new_data</code>), <a href="../0009-mqtt-blocks-and-serve-transport/">0009</a> and <a href="../0018-mqtt-serving-transport/">0018</a> (MQTT settings and delivery), <a href="../0014-http-control-api/">0014</a> (additive fields), <a href="../0016-drift-trigger-by-push/">0016</a> (drift at a node), <a href="../0019-shared-serve-command-in-mallops-edge/">0019</a> (start order, flags), <a href="../0020-package-signing/">0020</a> (what a signature allows), <a href="../0021-deployment-metrics-in-the-api/">0021</a> (drift by node)</li>
 </ul>
 <h2 id="context">Context<a class="headerlink" href="#context" title="Permanent link">&para;</a></h2>
@@ -2000,12 +2000,12 @@
 <span class="w">  </span><span class="nt">eval_a</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/evaluate.classification</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> gate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> metric</span><span class="p">:</span><span class="w"> </span><span class="nv">f1</span><span class="p p-Indicator">,</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.65</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">  </span><span class="nt">eval_b</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/evaluate.classification</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> gate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> metric</span><span class="p">:</span><span class="w"> </span><span class="nv">f1</span><span class="p p-Indicator">,</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.65</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">  </span><span class="nt">media</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/external.rows</span>
+<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/external</span>
 <span class="w">    </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">      </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">a</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">b</span><span class="p p-Indicator">]</span>
+<span class="w">      </span><span class="nt">inputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> a</span><span class="p">:</span><span class="w"> </span><span class="nv">dataset</span><span class="p p-Indicator">,</span><span class="nt"> b</span><span class="p">:</span><span class="w"> </span><span class="nv">dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">      </span><span class="nt">outputs</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">      </span><span class="nt">command</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">python3</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">./media.py</span><span class="p p-Indicator">]</span>
 <span class="w">      </span><span class="nt">files</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">media.py</span><span class="p p-Indicator">]</span>
-<span class="w">      </span><span class="nt">schema</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[{</span><span class="nt"> name</span><span class="p">:</span><span class="w"> </span><span class="nv">prediction</span><span class="p p-Indicator">,</span><span class="nt"> type</span><span class="p">:</span><span class="w"> </span><span class="nv">float64</span><span class="w"> </span><span class="p p-Indicator">}]</span>
 <span class="w">  </span><span class="nt">watch</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/monitor.profile</span><span class="w"> </span><span class="p p-Indicator">}</span>
 <span class="w">  </span><span class="nt">out</span><span class="p">:</span>
 <span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/sink.mqtt</span>
@@ -2034,7 +2034,6 @@
 <span class="nt">register</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">churn</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w">      </span><span class="c1"># the package is `inference.package`</span>
 </code></pre></div>
 <div class="highlight"><pre><span></span><code><span class="gp">$ </span>mallops<span class="w"> </span>validate
-<span class="go">warning: blocks.media.with.columns: not set, so the columns `media` reads from `model_a` and `model_b` are not checked</span>
 <span class="go">warning: blocks.mqtt.with.connection.url: BROKER_URL is not set, checked when the server starts</span>
 <span class="go">warning: blocks.out.with.connection.url: BROKER_URL is not set, checked when the server starts</span>
 <span class="go">ok: churn (10 blocks)</span>
@@ -2102,7 +2101,7 @@
 <td>none (as today)</td>
 </tr>
 <tr>
-<td><code>std/train.*</code>, <code>std/external</code> and any block with one model output</td>
+<td><code>std/train.*</code>, <code>std/external</code> with a model output, and any block with one model output</td>
 <td>its model</td>
 <td>the model's</td>
 </tr>
@@ -2117,7 +2116,7 @@
 <td><code>mallops-profile</code></td>
 </tr>
 <tr>
-<td><code>std/external.rows</code></td>
+<td><code>std/external</code> with <code>files</code> and no model output</td>
 <td><code>step</code> (new)</td>
 <td><code>mallops-rows</code> (runs code)</td>
 </tr>
@@ -2125,7 +2124,7 @@
 </table>
 <ul>
 <li>None or more than one such output: the block cannot be in <code>inference</code>.</li>
-<li>Only <code>std/source.*</code>, <code>std/sink.*</code> and <code>std/external.rows</code> may be inference-only.</li>
+<li>Only <code>std/source.*</code>, <code>std/sink.*</code> and <code>std/external</code> may be inference-only.</li>
 <li>A transform with an unknown flavor, or without flavor and not loadable by <code>std/preprocess.tabular</code>, fails when the package is <strong>created</strong>. A model may have any flavor: custom predictors are known only to the server.</li>
 </ul>
 <p>Contents of the steps (<code>kind: transform</code>):</p>
@@ -2151,7 +2150,7 @@
 <tr>
 <td><code>mallops-rows</code></td>
 <td><code>dir</code></td>
-<td><code>step.json</code>: <code>{"v":1,"config":&lt;with&gt;,"input_columns":{"&lt;port&gt;":[…]},"output_columns":[…]}</code> (never the <code>target</code>), and the scripts under <code>files/</code></td>
+<td><code>step.json</code>: <code>{"v":1,"config":&lt;with&gt;,"input_columns":{"&lt;port&gt;":[{"name","type"}]},"output_columns":[{"name","type"}]}</code> (never the <code>target</code>; <code>output_columns</code> is <code>null</code> if not known), the scripts under <code>files/</code> and what they learned under <code>state/</code> (D9)</td>
 </tr>
 </tbody>
 </table>
@@ -2177,8 +2176,8 @@
 <td>none</td>
 </tr>
 <tr>
-<td><code>std/external.rows</code> with <code>inputs</code></td>
-<td>one per name in <code>inputs</code></td>
+<td><code>std/external</code></td>
+<td>the names in <code>inputs</code> that are connected, at least one</td>
 <td><code>rows</code></td>
 </tr>
 <tr>
@@ -2212,10 +2211,10 @@
 <td>none</td>
 </tr>
 <tr>
-<td><code>std/external.rows</code></td>
-<td><code>custom</code></td>
-<td><code>data</code>, or the names in <code>inputs</code> (<code>dataset</code>, <code>parquet</code>)</td>
-<td><code>data</code> (<code>dataset</code>, <code>parquet</code>), <code>step</code> (<code>transform</code>, <code>dir</code>)</td>
+<td><code>std/external</code> 0.2.0</td>
+<td></td>
+<td>as today: those in <code>inputs</code></td>
+<td>those in <code>outputs</code>; adds <code>step</code> (<code>transform</code>, <code>dir</code>) with <code>files</code> and no model output</td>
 </tr>
 <tr>
 <td><code>std/validate.tabular</code> 0.3.0</td>
@@ -2248,11 +2247,11 @@
 <li><code>predictions</code> has the rows of <code>test</code>, in the same order, with the columns <code>prediction</code> (type of the target for classification, <code>float64</code> for regression, <code>int64</code> for clustering) and, for binary models that give it, <code>probability</code> (<code>float64</code>). With a failed gate and <code>on_fail: skip</code> it is stored like <code>metrics</code>, and the nodes that need it are skipped.</li>
 <li><code>predictions</code> never has <code>probabilities</code> or <code>scores</code>: a script after a multiclass model receives them in <code>inference</code> but not in <code>build</code>, so it must not rely on them.</li>
 <li><code>std/monitor.profile</code> gains <code>with.input: dataset | features</code> (default <code>dataset</code>), the kind that <code>data</code> accepts, set by <code>resolve_ports</code>. With <code>features</code> the target is left out. In <code>inference</code> it has no effect.</li>
-<li>In <code>build</code> the inputs of <code>std/external.rows</code> are datasets: <code>features.train</code> and <code>features.test</code> do not fit.</li>
+<li>An output <code>dataset</code> or <code>features</code> of <code>std/external</code> is Parquet unless it says otherwise: <code>{ kind: dataset, format: csv }</code>. Today its format is not declared, so it cannot be connected to the other blocks, which accept only Parquet. mallops checks the format when the program ends.</li>
 </ul>
 <h3 id="d4-rows">D4 — Rows<a class="headerlink" href="#d4-rows" title="Permanent link">&para;</a></h3>
 <ul>
-<li>Between inference nodes travel <strong>rows</strong>: JSON objects. A request is a list of rows; every node answers <strong>one row per row, in the same order</strong>, so branches rejoin by position.</li>
+<li>Between inference nodes travel <strong>rows</strong>: JSON objects. A request is a list of rows; every node answers <strong>one row per row, in the same order</strong>, so branches rejoin by position. The one exception is the answer "not ready" of a script, which keeps the position (below).</li>
 <li>Types are written as in <code>/predict</code>: dates <code>YYYY-MM-DD</code>, timestamps RFC 3339, <code>NaN</code> and infinities as <code>null</code>.</li>
 <li>Nodes run one after the other, in topological order.</li>
 </ul>
@@ -2281,8 +2280,8 @@
 <td>only what the predictor answers: <code>prediction</code>, and for some models <code>probability</code>, <code>probabilities</code> or <code>scores</code>. The node picks the model's input columns; the others are ignored</td>
 </tr>
 <tr>
-<td><code>std/external.rows</code></td>
-<td>the row answered by the script (D9)</td>
+<td><code>std/external</code></td>
+<td>the row answered by the script, or <code>null</code>: not ready (D9)</td>
 </tr>
 </tbody>
 </table>
@@ -2290,6 +2289,33 @@
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"error"</span><span class="p">:</span><span class="w"> </span><span class="s2">"row 3 refused by `validate`: checks.tenure_months.max: check failed"</span><span class="p">,</span><span class="w"> </span><span class="nt">"node"</span><span class="p">:</span><span class="w"> </span><span class="s2">"validate"</span><span class="p">,</span><span class="w"> </span><span class="nt">"index"</span><span class="p">:</span><span class="w"> </span><span class="mi">3</span><span class="p">}</span>
 </code></pre></div>
 <p>In <code>build</code> and in batch the block fails with the same text. A row is never dropped silently.</p>
+<p><strong>Rows that are not ready.</strong> A script that needs past rows may answer <code>null</code> in place of a row. The next nodes do not receive that row, and a node with several inputs does not receive it if one of them is not ready.</p>
+<table>
+<thead>
+<tr>
+<th>Where it arrives</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>std/sink.reply</code></td>
+<td><code>null</code> in its position, with status 200</td>
+</tr>
+<tr>
+<td>another sink</td>
+<td>nothing is written; the source is acknowledged</td>
+</tr>
+<tr>
+<td><code>std/predict.batch</code></td>
+<td>the row stays, with null in the columns of the output</td>
+</tr>
+<tr>
+<td>metrics</td>
+<td><code>mallops_serve_not_ready_total{node}</code></td>
+</tr>
+</tbody>
+</table>
 <p><strong>Columns.</strong> <code>mallops validate</code> checks ports, names and cycles. <code>mallops run</code> checks the columns before it creates the package:</p>
 <table>
 <thead>
@@ -2321,23 +2347,18 @@
 <td><code>prediction</code>. The manifest does not say if there are <code>probability</code>, <code>probabilities</code> or <code>scores</code>: needing one is accepted here and checked on the request</td>
 </tr>
 <tr>
-<td><code>external.rows</code>, shared, one input</td>
-<td><code>with.columns</code></td>
-<td>those seen in <code>build</code>, without the ones that did not arrive</td>
+<td><code>std/external</code>, shared</td>
+<td><code>with.columns</code>, else those that its connected inputs have in <code>build</code>, without the target</td>
+<td>those of its Parquet outputs in <code>build</code>, without the target, if they are all equal; else unknown</td>
 </tr>
 <tr>
-<td><code>external.rows</code>, inference-only, one input</td>
-<td><code>with.columns</code></td>
-<td>those received plus <code>schema</code></td>
-</tr>
-<tr>
-<td><code>external.rows</code>, several inputs</td>
-<td><code>with.columns</code></td>
-<td>exactly <code>schema</code></td>
+<td><code>std/external</code>, inference-only</td>
+<td><code>with.columns</code>, else not checked</td>
+<td>unknown</td>
 </tr>
 </tbody>
 </table>
-<p>After a source, and after a node whose output is unknown, a missing column is found on the request (400). In <code>build</code>, <code>with.columns</code> is checked against the real datasets.</p>
+<p>After a source, and after a node whose output is unknown, a missing column is found on the request (400). In <code>build</code>, <code>with.columns</code> is checked against the real datasets, if they are Parquet.</p>
 <p><strong>Rules on live rows.</strong> The rows become a table with the types of <code>rules.json</code>; a value of another type is refused (400) with node and index. The function of <code>std/validate.tabular</code> then checks the whole table, and only if something fails runs again row by row to find the first index.</p>
 <table>
 <thead>
@@ -2398,7 +2419,7 @@ metrics/000/…
 <span class="w">  </span><span class="nt">"nodes"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"features"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/preprocess.tabular"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"validate.rows"</span><span class="p">},</span>
 <span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"07e6…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transform"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/000"</span><span class="p">}},</span>
-<span class="w">    </span><span class="nt">"media"</span><span class="p">:</span><span class="w">    </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/external.rows"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model_a.rows"</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model_b.rows"</span><span class="p">},</span>
+<span class="w">    </span><span class="nt">"media"</span><span class="p">:</span><span class="w">    </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/external"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"a"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model_a.rows"</span><span class="p">,</span><span class="w"> </span><span class="nt">"b"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model_b.rows"</span><span class="p">},</span>
 <span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"5c1d…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"transform"</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"mallops-rows"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/001"</span><span class="p">}},</span>
 <span class="w">    </span><span class="nt">"model_a"</span><span class="p">:</span><span class="w">  </span><span class="p">{</span><span class="nt">"use"</span><span class="p">:</span><span class="w"> </span><span class="s2">"std/train.smartcore"</span><span class="p">,</span><span class="w"> </span><span class="nt">"in"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"data"</span><span class="p">:</span><span class="w"> </span><span class="s2">"features.rows"</span><span class="p">},</span>
 <span class="w">                 </span><span class="nt">"artifact"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="w"> </span><span class="s2">"39a3…"</span><span class="p">,</span><span class="w"> </span><span class="nt">"manifest"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="nt">"kind"</span><span class="p">:</span><span class="w"> </span><span class="s2">"model"</span><span class="p">,</span><span class="w"> </span><span class="nt">"flavor"</span><span class="p">:</span><span class="w"> </span><span class="s2">"smartcore-logistic"</span><span class="p">,</span><span class="w"> </span><span class="nt">"…"</span><span class="p">:</span><span class="w"> </span><span class="s2">"…"</span><span class="p">},</span><span class="w"> </span><span class="nt">"path"</span><span class="p">:</span><span class="w"> </span><span class="s2">"nodes/002"</span><span class="p">}},</span>
@@ -2469,7 +2490,7 @@ metrics/000/…
 <p>Two phases. <strong>Process</strong>: the rows go through all nodes up to the sinks' inputs. A request past <code>--timeout</code> stops there: no other node, no sink, no count. <strong>Confirm</strong>: the sinks are called, and only when all accept are the drift windows updated and the source acknowledged. <code>sink.reply</code> is called last.</p>
 <p><code>std/predict.batch</code>:</p>
 <ul>
-<li><code>data</code> replaces the source, and <strong>no sink and no source is started</strong>. Every node receives the whole dataset, as <code>lag</code> and <code>window</code> need; only scripts get it in chunks (D9).</li>
+<li><code>data</code> replaces the source, and <strong>no sink and no source is started</strong>. Every node receives the whole dataset, as <code>lag</code> and <code>window</code> need; only scripts get it in chunks, in order and to one process (D9).</li>
 <li>The output is the row that would reach the sink, with all its fields, plus <code>keep_columns</code>; a name in both is an error. If the sinks read different nodes, <code>with.output: &lt;node&gt;</code> is required.</li>
 <li>Column types: the declared ones where known, else <code>bool</code>, <code>int64</code>, <code>float64</code> or <code>string</code>; nested values become JSON text. They are decided on all the rows before writing.</li>
 <li>Code runs without a flag: a pipeline is trusted code (<a href="../0007-core-contracts-revision/">ADR-0007</a> D7).</li>
@@ -2526,7 +2547,40 @@ metrics/000/…
 <li>A resolved <code>error_topic</code>, <code>drift_topic</code> or sink <code>topic</code> that can match the source <code>topic</code> on the same broker is refused, as in ADR-0018: in the configuration if it can be known there, else on the request (400). Two connections of a package to the same broker need different <code>client_id</code>s, or it would disconnect them in turn. Same broker means same host, port (default included) and TLS.</li>
 <li><code>${env:NAME}</code> of an inference-only node stays literal in the package and is resolved when the server starts. Until then the checks on that value are skipped, those on the other fields are not; <code>serve</code> repeats them all. That of a shared or build-only node is resolved by <code>mallops run</code>, as today, and <strong>its value ends in the package</strong>.</li>
 </ul>
-<h3 id="d9-own-code-stdexternalrows">D9 — Own code: <code>std/external.rows</code><a class="headerlink" href="#d9-own-code-stdexternalrows" title="Permanent link">&para;</a></h3>
+<h3 id="d9-own-code-stdexternal">D9 — Own code: <code>std/external</code><a class="headerlink" href="#d9-own-code-stdexternal" title="Permanent link">&para;</a></h3>
+<p>A usual preprocessing needs the row, what was learned in training (the codes of the categories) and the rows before (a rolling mean). The same <code>std/external</code>, with the same <code>command</code>, covers all three: it is started in two ways, and <code>config.json</code> says which in the new field <code>phase</code>.</p>
+<table>
+<thead>
+<tr>
+<th></th>
+<th><code>build</code></th>
+<th><code>inference</code></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>The process</td>
+<td>starts, works, ends: the contract v1 of today</td>
+<td>starts with the server and stays on (D10)</td>
+</tr>
+<tr>
+<td>It receives</td>
+<td>every input whole, as files, target included</td>
+<td>the rows of a request</td>
+</tr>
+<tr>
+<td>It gives</td>
+<td>its <code>outputs</code>, as files: it may learn, sort, drop rows, split</td>
+<td>one answer for each row, in the same order</td>
+</tr>
+<tr>
+<td><code>state/</code></td>
+<td>empty, to be written</td>
+<td>as <code>build</code> left it, read-only</td>
+</tr>
+</tbody>
+</table>
+<p>New fields of <code>with</code>. The others keep their meaning in both phases, except where the table says so:</p>
 <table>
 <thead>
 <tr>
@@ -2537,63 +2591,52 @@ metrics/000/…
 </thead>
 <tbody>
 <tr>
-<td><code>command</code></td>
-<td>required</td>
-<td>list of arguments, never a shell</td>
-</tr>
-<tr>
 <td><code>files</code></td>
 <td><code>[]</code></td>
-<td>files next to <code>mallops.yaml</code> that go in the package: regular files, relative paths, no links. <code>./a.py</code> and <code>a.py</code> are the same; <code>..</code> is refused. <code>mallops run</code> checks that they exist</td>
-</tr>
-<tr>
-<td><code>inputs</code></td>
-<td>none: one input <code>data</code></td>
-<td>names <code>[a-z][a-z0-9_]*</code>, two or more</td>
+<td>files next to <code>mallops.yaml</code> that go in the package: regular files, relative paths, no links. <code>./a.py</code> and <code>a.py</code> are the same; <code>..</code> is refused. <code>mallops run</code> checks that they exist. Required in <code>inference</code></td>
 </tr>
 <tr>
 <td><code>columns</code></td>
-<td>none, with a warning</td>
-<td>columns the script reads: a list, or <code>{&lt;input&gt;: [names]}</code> with <code>inputs</code></td>
-</tr>
-<tr>
-<td><code>schema</code></td>
-<td><code>[]</code>; required with <code>inputs</code></td>
-<td><code>[{name, type}]</code> of the columns the script adds or changes</td>
+<td>see D4</td>
+<td>columns the script needs in a request: a list, or <code>{&lt;input&gt;: [names]}</code> with several connected inputs</td>
 </tr>
 <tr>
 <td><code>target</code></td>
 <td>none</td>
-<td>column that exists only in <code>build</code>: the script never receives it</td>
+<td>column that exists only in <code>build</code>: a request does not need it, and if it has it the script does not receive it</td>
 </tr>
 <tr>
-<td><code>env</code>, <code>secrets</code></td>
-<td><code>[]</code></td>
-<td>names, with the rules of <code>std/external</code>: no duplicates, no <code>PATH</code>, <code>SYSTEMROOT</code> or <code>MALLOPS_*</code></td>
-</tr>
-<tr>
-<td><code>timeout_secs</code></td>
+<td><code>request_timeout_secs</code></td>
 <td>30</td>
-<td>for each request to the script, and for its start</td>
+<td>in <code>inference</code>, for each request and for the start. <code>timeout_secs</code> counts only in <code>build</code></td>
 </tr>
 </tbody>
 </table>
 <ul>
-<li>The script runs in a <strong>copy</strong> of <code>files</code>, which is also its working directory, already in <code>build</code>. Every argument that starts with <code>./</code> must be in <code>files</code>. The interpreter and its libraries come from the machine.</li>
-<li>The script answers the <strong>whole new row</strong>. A key it did not receive and that is not in <code>schema</code> is an error, and so is another type for a received column that is not in <code>schema</code>. A received column that is missing from the answer is removed; in <code>build</code>, if only some rows miss it, it is null there.</li>
-<li><strong>One input</strong>: <code>target</code> and, with <code>columns</code>, every column not listed are kept aside and put back after the answer. An answer that contains one of them is an error.</li>
-<li><strong>Several inputs</strong>: the script receives <code>{"&lt;input&gt;": row}</code> and only <code>schema</code> comes out. In <code>build</code> the inputs must have the same number of rows, else the block fails.</li>
-<li><code>build</code>, batch and <code>serve</code> behave in the same way. <code>build</code> and batch send chunks of 1000 rows.</li>
+<li>With <code>files</code> the program runs in a <strong>copy</strong> of them, already in <code>build</code>, and every argument that starts with <code>./</code> must be one of them: a file that is used but not listed is an error in <code>mallops run</code>. They make the block cacheable: the cache sees their bytes. <code>watch_files</code> stays for blocks without <code>files</code>; both together are an error.</li>
+<li><strong><code>state/</code></strong> is the folder for what the program learned. It goes in the package; mallops never reads it. It must not contain secrets.</li>
+<li>A block with one model output carries the model (D2): in <code>inference</code> the model runs, not the script.</li>
+<li>Without <code>files</code> the block works as in 0.2, but for the format of its outputs (D3).</li>
+<li>In <code>inference</code> the only output is <code>rows</code>, whatever is in <code>outputs</code>. An inference-only node has no <code>state/</code>, and its <code>outputs</code> is <code>{}</code>.</li>
+<li><strong>Inputs.</strong> In <code>inference</code> a shared node connects only the inputs that come with a request. A table used only in <code>build</code>, such as the list of the machines, stays out: what the script needs of it is in <code>state/</code>. An input connected in <code>build</code> and not in <code>inference</code> is a warning. The kind in <code>inputs</code> counts only in <code>build</code>: between inference nodes there are always rows.</li>
+<li>With one connected input the script receives the row itself, with several <code>{"&lt;input&gt;": row}</code>. It answers the <strong>whole new row</strong>. A missing column among those recorded in <code>build</code> is an error of the script (500); any other column is passed on.</li>
+<li><code>input_columns</code> of <code>step.json</code> is also in <code>config.json</code>, because JSON does not have all the types.</li>
+<li><strong>Memory.</strong> The process may keep recent rows. They are lost when it ends: restart, crash, timeout, new package. The script is then not ready until enough rows have arrived: with hourly readings and a window of a day, for a day. Preloading the last rows is not decided here (<a href="https://github.com/bighands2304/mallops/issues/85">#85</a> has it for the built-in steps). Two servers have two memories.</li>
+<li><strong>Order.</strong> A process gets one request at a time. A row can arrive late or twice: delivery is at least once (D11), and a client repeats a request that got 504 though the script completed it (D7). A script with memory must <strong>not count such a row twice, but must answer it again</strong>: with <code>null</code> the prediction would be lost. Keeping the rows by time, and computing each answer from the rows up to its own time, does this. Answers given before a late row arrived stay as they were.</li>
+<li>The interpreter and its libraries come from the machine.</li>
+<li><strong>Learning.</strong> What goes in <code>state/</code> must come from the training part only: a script that learns before it splits makes the metrics look better than they are. mallops cannot see it.</li>
+<li><strong>The two phases can give different results</strong>, and mallops does not compare them by itself. The guide shows one function used by both, and a check in <code>build</code> that sends raw test rows through <code>inference.package</code> with <code>std/predict.batch</code> and compares the result.</li>
 </ul>
 <h3 id="d10-protocol-of-the-processes">D10 — Protocol of the processes<a class="headerlink" href="#d10-protocol-of-the-processes" title="Permanent link">&para;</a></h3>
 <p>One UTF-8 JSON object per line, stdin and stdout, logs on stderr: the protocol of the Python predictor (<a href="../../reference/predictor/">reference</a>), with the additions below. Every process first writes <code>{"v":1,"type":"ready"}</code>. Unknown fields are ignored, also in <code>ready</code> (the predictor of today refuses them there), another <code>v</code> or an unknown <code>type</code> is an error.</p>
-<p><strong>Step</strong> (<code>std/external.rows</code>), one request at a time, always <code>predict_batch</code>:</p>
+<p><strong>Step</strong> (<code>std/external</code>), one request at a time, always <code>predict_batch</code>:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"predict_batch"</span><span class="p">,</span><span class="nt">"inputs"</span><span class="p">:[{</span><span class="nt">"a"</span><span class="p">:{</span><span class="nt">"prediction"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"probability"</span><span class="p">:</span><span class="mf">0.9</span><span class="p">},</span><span class="nt">"b"</span><span class="p">:{</span><span class="nt">"prediction"</span><span class="p">:</span><span class="mi">0</span><span class="p">,</span><span class="nt">"probability"</span><span class="p">:</span><span class="mf">0.4</span><span class="p">}}]}</span>
 <span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">true</span><span class="p">,</span><span class="nt">"outputs"</span><span class="p">:[{</span><span class="nt">"prediction"</span><span class="p">:</span><span class="mf">0.65</span><span class="p">}]}</span>
+<span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">true</span><span class="p">,</span><span class="nt">"outputs"</span><span class="p">:[</span><span class="kc">null</span><span class="p">]}</span>
 <span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">false</span><span class="p">,</span><span class="nt">"reject"</span><span class="p">:{</span><span class="nt">"index"</span><span class="p">:</span><span class="mi">0</span><span class="p">,</span><span class="nt">"message"</span><span class="p">:</span><span class="s2">"`a` has no probability"</span><span class="p">}}</span>
 <span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">false</span><span class="p">,</span><span class="nt">"error"</span><span class="p">:</span><span class="s2">"division by zero"</span><span class="p">}</span>
 </code></pre></div>
-<p>The first line is from mallops, the others are the three possible answers. With one input, each element of <code>inputs</code> is the row itself. <code>reject</code> refuses the data (400); <code>error</code> is a failure of the script (500). <code>ok: false</code> with both, with neither, or with an <code>index</code> out of range is an invalid answer.</p>
+<p>The first line is from mallops, the others are the four possible answers; <code>null</code> is "not ready" (D4). With one input, each element of <code>inputs</code> is the row itself. <code>reject</code> refuses the data (400); <code>error</code> is a failure of the script (500). <code>ok: false</code> with both, with neither, or with an <code>index</code> out of range is an invalid answer.</p>
 <p><strong>Source</strong> (<code>std/source.external</code>): the process sends when it wants, mallops answers in any order.</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"message"</span><span class="p">,</span><span class="nt">"id"</span><span class="p">:</span><span class="s2">"42"</span><span class="p">,</span><span class="nt">"rows"</span><span class="p">:[{</span><span class="nt">"tenure_months"</span><span class="p">:</span><span class="mi">15</span><span class="p">,</span><span class="nt">"monthly_charges"</span><span class="p">:</span><span class="mf">87.84</span><span class="p">,</span><span class="nt">"support_calls"</span><span class="p">:</span><span class="mi">2</span><span class="p">,</span><span class="nt">"contract"</span><span class="p">:</span><span class="s2">"year"</span><span class="p">}]}</span>
 <span class="p">{</span><span class="nt">"type"</span><span class="p">:</span><span class="s2">"ack"</span><span class="p">,</span><span class="nt">"id"</span><span class="p">:</span><span class="s2">"42"</span><span class="p">}</span>
@@ -2633,7 +2676,7 @@ metrics/000/…
 <td>when the package is loaded</td>
 </tr>
 <tr>
-<td><code>ready</code> missing after 30 s (steps and sinks: <code>timeout_secs</code>)</td>
+<td><code>ready</code> missing after 30 s (steps: <code>request_timeout_secs</code>, sinks: <code>timeout_secs</code>)</td>
 <td>load fails</td>
 <td>load fails</td>
 <td>load fails</td>
@@ -2691,7 +2734,7 @@ metrics/000/…
 <td>mallops stops reading</td>
 </tr>
 <tr>
-<td>Step crashes, answers badly or exceeds <code>timeout_secs</code>; model error</td>
+<td>Step crashes, answers badly or exceeds <code>request_timeout_secs</code>; model error</td>
 <td>500, not retried</td>
 <td><code>error_topic</code> 500, then ack</td>
 <td><code>reject</code> 500</td>
@@ -2790,7 +2833,7 @@ metrics/000/…
 <tr>
 <td>Start and request of a script</td>
 <td>30 s</td>
-<td><code>with.timeout_secs</code>; fixed for <code>source.external</code></td>
+<td><code>with.request_timeout_secs</code>, for a sink <code>with.timeout_secs</code>; fixed for <code>source.external</code></td>
 </tr>
 <tr>
 <td>Line of the protocol</td>
@@ -2803,7 +2846,7 @@ metrics/000/…
 <td>fixed</td>
 </tr>
 <tr>
-<td>Chunk in <code>build</code> and batch</td>
+<td>Chunk in batch</td>
 <td>1000 rows</td>
 <td>fixed</td>
 </tr>
@@ -2936,9 +2979,9 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <li>They run <code>Package::load</code>, then use its summary: the transport to check from <code>source</code> (<code>with.transport</code> is removed), and <code>env</code> and <code>secrets</code> to pass to the server by name.</li>
 <li>New field <code>trust_package_io</code>, next to <code>trust_unsafe_flavors</code>; it is also in the deployment record, and a change restarts the server. A missing permission, an unset variable or secret, TLS files with docker, and any source but http and grpc are errors <strong>before</strong> the old server is stopped.</li>
 </ul>
-<p><code>mallops-edge</code> runs what is pure Rust: http and MQTT sources, <code>sink.reply</code>, <code>sink.mqtt</code>, rules, preprocessing, <code>smartcore-*</code> and <code>onnx</code> models, monitors. For the rest it exits at start: <code>this build cannot run `std/external.rows` (node `media`)</code>.</p>
+<p><code>mallops-edge</code> runs what is pure Rust: http and MQTT sources, <code>sink.reply</code>, <code>sink.mqtt</code>, rules, preprocessing, <code>smartcore-*</code> and <code>onnx</code> models, monitors. For the rest it exits at start: <code>this build cannot run `std/external` (node `media`)</code>.</p>
 <h3 id="d17-serve-stays-a-command">D17 — <code>serve</code> stays a command<a class="headerlink" href="#d17-serve-stays-a-command" title="Permanent link">&para;</a></h3>
-<p>ADR-0007 D5 is refined, not reversed: <code>inference</code> is packed by the DAG and run by <code>mallops serve</code>. mallops does not become a streaming engine: no windows, no state between requests, no joins between messages.</p>
+<p>ADR-0007 D5 is refined, not reversed: <code>inference</code> is packed by the DAG and run by <code>mallops serve</code>. mallops does not become a streaming engine: no windows, no state between requests, no joins between messages. A script may keep its own rows in memory (D9); mallops does not know them.</p>
 <h3 id="d18-validation">D18 — Validation<a class="headerlink" href="#d18-validation" title="Permanent link">&para;</a></h3>
 <p>All errors are reported together, each with its path. <strong>C</strong> = core, during <code>validate()</code>, which knows sources and sinks as blocks of stage <code>serve</code> without inputs or without outputs; <strong>I</strong> = <code>std/inference</code>, whose paths the core rewrites from <code>blocks.inference.with.nodes.&lt;id&gt;…</code> to <code>inference.&lt;id&gt;…</code>; <strong>R</strong> = <code>mallops run</code>, before the package is created.</p>
 <table>
@@ -3027,18 +3070,23 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 <tr>
 <td><code>inference.&lt;id&gt;.&lt;port&gt;</code></td>
-<td>unknown or missing port (D3), except of a <code>std/external.rows</code> that is also in <code>build</code></td>
+<td>unknown or missing port (D3), except of a <code>std/external</code> that is also in <code>build</code></td>
 <td>I</td>
 </tr>
 <tr>
 <td><code>inference.&lt;id&gt;.&lt;port&gt;</code></td>
-<td>unknown or missing port of a <code>std/external.rows</code> that is also in <code>build</code>, read from its <code>step.json</code></td>
+<td>unknown port, or no port, of a <code>std/external</code> that is also in <code>build</code>, read from its <code>step.json</code></td>
 <td>R</td>
 </tr>
 <tr>
 <td><code>inference</code></td>
 <td>no source, more than one source, or no sink</td>
 <td>C</td>
+</tr>
+<tr>
+<td><code>blocks.&lt;id&gt;.with.files</code></td>
+<td>required for an inference-only <code>std/external</code>. A shared one without <code>files</code> and without a model has nothing to carry: it is the error above</td>
+<td>I</td>
 </tr>
 <tr>
 <td><code>inference</code></td>
@@ -3072,7 +3120,7 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 </tbody>
 </table>
-<p><strong>Warnings</strong> do not change the exit code: a block defined and never used (<code>blocks.&lt;id&gt;</code>); <code>std/external.rows</code> without <code>columns</code>; an unset <code>${env:…}</code> of an inference-only node. They need a new channel: <code>ValidatedPipeline::warnings()</code>, lines <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr, and <code>"warnings":[{"path","message"}]</code> in <code>mallops validate --json</code> and the API.</p>
+<p><strong>Warnings</strong> do not change the exit code: a block defined and never used (<code>blocks.&lt;id&gt;</code>); an input of a shared <code>std/external</code> connected only in <code>build</code> (<code>inference.&lt;id&gt;.&lt;port&gt;</code>); an unset <code>${env:…}</code> of an inference-only node. They need a new channel: <code>ValidatedPipeline::warnings()</code>, lines <code>warning: &lt;path&gt;: &lt;message&gt;</code> on stderr, and <code>"warnings":[{"path","message"}]</code> in <code>mallops validate --json</code> and the API.</p>
 <h3 id="d19-what-changes-from-02">D19 — What changes from 0.2<a class="headerlink" href="#d19-what-changes-from-02" title="Permanent link">&para;</a></h3>
 <p><strong>No compatibility</strong>: 0.3 does not read the pipeline files and packages of 0.2, and has no conversion command. There is one error for each, and a migration page in the docs. A file of 0.2 is recognised by <code>in:</code>, <code>std/package</code> or <code>serve:</code>; this error comes with <a href="https://github.com/bighands2304/mallops/issues/300">#300</a>, until then 0.3 still reads it.</p>
 <div class="highlight"><pre><span></span><code>mallops.yaml: `blocks.&lt;id&gt;.in`, `std/package` and `serve:` are the format of mallops 0.2: see &lt;docs&gt;/guides/migrate-0.3
@@ -3195,7 +3243,7 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 <tr>
 <td><code>media</code></td>
-<td><code>a</code>, <code>b</code> ← predictions of the same <code>test</code>, so the same number of rows → <code>data</code></td>
+<td><code>a</code>, <code>b</code> ← predictions of the same <code>test</code>, so the script can join them by position → <code>data</code></td>
 <td><code>a</code>, <code>b</code> ← rows of the two models</td>
 <td><code>step</code></td>
 </tr>
@@ -3331,6 +3379,21 @@ Sign it and use --require-signature, or pass --trust-package-io.
 </tr>
 <tr>
 <td></td>
+<td>a second block, <code>std/external.rows</code>, with rows in chunks also in <code>build</code></td>
+<td>the two phases could not differ, but nothing can be learned from the whole dataset nor kept in the package</td>
+</tr>
+<tr>
+<td></td>
+<td>a field <code>mode</code> for the role of the program</td>
+<td>the section already tells it</td>
+</tr>
+<tr>
+<td></td>
+<td>memory kept by mallops</td>
+<td>it needs keys, order and size: it is <a href="https://github.com/bighands2304/mallops/issues/85">#85</a>, for the built-in steps</td>
+</tr>
+<tr>
+<td></td>
 <td>using the script of the machine</td>
 <td>not the one that was built; the package would not be complete</td>
 </tr>
@@ -3408,7 +3471,7 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <li>Duplicates are possible with MQTT and external sources: consumers must accept them.</li>
 </ul>
 <p><strong>Not in 0.3</strong>: several sources; rows multiplied or dropped; memory between requests (<a href="https://github.com/bighands2304/mallops/issues/85">#85</a>); WASM and gRPC blocks (<a href="https://github.com/bighands2304/mallops/issues/122">#122</a>, <a href="https://github.com/bighands2304/mallops/issues/123">#123</a>); third-party Rust nodes; installing Python libraries; deploy blocks for sources other than http and grpc.</p>
-<p><strong>To update with the implementation</strong>: SPEC §3.7, §3.9, §3.10, §3.11, §3.13, §3.15, §4.1, §5 and §5.1; ARCHITECTURE §3, §4, §5, §7, §7.1, §7.2 and §8; the guides <code>pipeline-yaml</code>, <code>getting-started</code> and <code>python-sdk</code>; the page <code>package</code> becomes the one of <code>inference</code>, and a new page explains the migration; the references <code>serve</code>, <code>deploy</code>, <code>external</code>, <code>predictor</code>, <code>predict-batch</code>, <code>predict-forecast</code>, <code>explain</code>, <code>validate</code>, <code>profile</code>, <code>evaluate</code>, <code>edge</code>, <code>api</code>, <code>cli</code> and <code>lineage</code>, and new pages for sources, sinks and <code>external.rows</code>; the feature lists and the edge dependency check in CI.</p>
+<p><strong>To update with the implementation</strong>: SPEC §3.7, §3.9, §3.10, §3.11, §3.13, §3.15, §4.1, §5 and §5.1; ARCHITECTURE §3, §4, §5, §7, §7.1, §7.2 and §8; the guides <code>pipeline-yaml</code>, <code>getting-started</code> and <code>python-sdk</code>; the page <code>package</code> becomes the one of <code>inference</code>, and a new page explains the migration; the references <code>serve</code>, <code>deploy</code>, <code>external</code>, <code>predictor</code>, <code>predict-batch</code>, <code>predict-forecast</code>, <code>explain</code>, <code>validate</code>, <code>profile</code>, <code>evaluate</code>, <code>edge</code>, <code>api</code>, <code>cli</code> and <code>lineage</code>, and new pages for sources and sinks; the feature lists and the edge dependency check in CI.</p>
 
 
 

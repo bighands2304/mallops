@@ -8,6 +8,8 @@ pub(crate) mod config;
 pub(crate) mod contract;
 #[cfg(feature = "external")]
 pub(crate) mod process;
+#[cfg(feature = "external")]
+pub(crate) mod step;
 
 #[cfg(feature = "external")]
 pub(crate) use block::External;

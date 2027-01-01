@@ -12,13 +12,12 @@ use super::contract::{
     self, CONFIG_FILE, ConfigFile, INPUTS_FILE, InputEntry, InputsFile, PROTOCOL_VERSION,
 };
 use super::process::{ChildSpec, run_child};
+use super::step::{self, FILES_DIR, ROWS_FLAVOR, STATE_DIR};
+use crate::ingest::DATA_FILE;
 use crate::is_port_name;
 
 /// Default `log_cap_bytes` (per stream).
 pub(crate) const DEFAULT_LOG_CAP: usize = 1024 * 1024;
-
-/// Flavor of the automatic `step` output of `std/external` with `files` (ADR-0024 D2).
-const ROWS_FLAVOR: &str = "mallops-rows";
 
 /// Declared ports, all required; `flavor` is set on every `model` port, `dataset`/`features`
 /// outputs default to `parquet`, and `files` without a `model` output adds `step`
@@ -79,8 +78,9 @@ fn argv(cfg: &ExternalConfig, pipeline_dir: &Path) -> Result<Vec<String>, Error>
         .collect()
 }
 
-/// The child's environment without secrets (D13-4): `PATH` (+ `SYSTEMROOT` on Windows) and
-/// `MALLOPS_PIPELINE_DIR`, then each `env` name found by `lookup` (unset names are skipped).
+/// The child's environment without secrets (D13-4): `PATH` (+ `SYSTEMROOT` on Windows),
+/// `MALLOPS_PIPELINE_DIR` (only when `files` is empty), then each `env` name found by `lookup`
+/// (unset names are skipped).
 fn child_env(
     cfg: &ExternalConfig,
     pipeline_dir: &Path,
@@ -97,7 +97,9 @@ fn child_env(
         .chain(cfg.env.iter().map(String::as_str))
         .filter_map(|name| lookup(name).map(|v| (name.to_owned(), v)))
         .collect();
-    env.push(("MALLOPS_PIPELINE_DIR".into(), path_string(pipeline_dir)?));
+    if cfg.files.is_empty() {
+        env.push(("MALLOPS_PIPELINE_DIR".into(), path_string(pipeline_dir)?));
+    }
     Ok(env)
 }
 
@@ -209,21 +211,47 @@ fn config_schema() -> serde_json::Value {
 }
 
 /// The `std/external` block.
-pub(crate) struct External(BlockSpec);
+pub(crate) struct External {
+    spec: BlockSpec,
+    /// Where `with.files` are read from; `None` uses the working directory (`mallops.yaml`).
+    #[cfg(test)]
+    root: Option<PathBuf>,
+}
 
 impl External {
     pub(crate) fn new() -> Self {
         // No static ports: they come from `with.inputs` / `with.outputs`.
-        let spec = BlockSpec::new("std/external", "0.1.0", Stage::Custom);
+        let spec = BlockSpec::new("std/external", "0.2.0", Stage::Custom);
         #[cfg(feature = "schema")]
         let spec = spec.with_config_schema(config_schema());
-        Self(spec)
+        Self {
+            spec,
+            #[cfg(test)]
+            root: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_root(root: PathBuf) -> Self {
+        Self {
+            root: Some(root),
+            ..Self::new()
+        }
+    }
+
+    fn files_root(&self) -> Result<PathBuf, Error> {
+        #[cfg(test)]
+        if let Some(root) = &self.root {
+            return Ok(root.clone());
+        }
+        std::env::current_dir()
+            .map_err(|e| Error::Runtime(format!("cannot resolve the pipeline dir: {e}")))
     }
 }
 
 impl Block for External {
     fn spec(&self) -> &BlockSpec {
-        &self.0
+        &self.spec
     }
 
     fn validate_config(&self, config: &serde_json::Value) -> Result<(), Error> {
@@ -241,6 +269,13 @@ impl Block for External {
     fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
         Box::pin(async move {
             let cfg = ExternalConfig::parse(ctx.config()).map_err(Error::Validation)?;
+            if !cfg.files.is_empty() {
+                let root = self.files_root()?;
+                let files = step::read_files(&root, &cfg.files)?;
+                return Ok(CachePolicy::Deterministic {
+                    extra_hash: Some(step::hash_files(&files)),
+                });
+            }
             if cfg.watch_files.is_empty() {
                 return Ok(CachePolicy::Uncacheable);
             }
@@ -261,11 +296,7 @@ impl Block for External {
                 return Err(Error::Cancelled);
             }
             let cfg = ExternalConfig::parse(ctx.config()).map_err(Error::Validation)?;
-            if !cfg.files.is_empty() {
-                return Err(Error::Runtime(
-                    "`std/external` with `files` cannot run yet".into(),
-                ));
-            }
+            let has_files = !cfg.files.is_empty();
             // ponytail: sync fs calls on the async thread, a handful of small files and dirs.
             let workdir = ctx.workdir();
             #[cfg(unix)]
@@ -276,13 +307,23 @@ impl Block for External {
             }
             // Already absolute; no `canonicalize`, its `\\?\` prefix on Windows disables `/`
             // and `..` handling in the paths joined to it.
-            let cwd = std::env::current_dir()
-                .map_err(|e| Error::Runtime(format!("cannot resolve the pipeline dir: {e}")))?;
+            let cwd = self.files_root()?;
+
+            let files = if has_files {
+                let files = step::read_files(&cwd, &cfg.files)?;
+                step::write_files(&workdir.join(FILES_DIR), &files, true)?;
+                let state_dir = workdir.join(STATE_DIR);
+                std::fs::create_dir_all(&state_dir).map_err(io_err(&state_dir))?;
+                files
+            } else {
+                BTreeMap::new()
+            };
 
             let inputs_dir = workdir.join("inputs");
             std::fs::create_dir_all(&inputs_dir).map_err(io_err(&inputs_dir))?;
             let _writable = WritableOnDrop(inputs_dir.clone());
             let mut entries = BTreeMap::new();
+            let mut input_schemas = BTreeMap::new();
             for (port, artifact) in inputs.iter() {
                 // Library callers bypass the pipeline validation: never join an unchecked name.
                 if !is_port_name(port) {
@@ -292,6 +333,19 @@ impl Block for External {
                 let dest = inputs_dir.join(port);
                 ctx.store().fetch(&artifact.id(), &dest).await?;
                 set_files_readonly(&dest, true)?;
+                if artifact.manifest().format == "parquet"
+                    && matches!(
+                        artifact.manifest().kind,
+                        ArtifactKind::Dataset | ArtifactKind::Features
+                    )
+                {
+                    let schema = step::parquet_schema(&dest.join(DATA_FILE)).map_err(|e| {
+                        Error::Runtime(format!(
+                            "input `{port}`: `{DATA_FILE}` is not a readable Parquet file: {e}"
+                        ))
+                    })?;
+                    input_schemas.insert(port.to_owned(), schema);
+                }
                 entries.insert(
                     port.to_owned(),
                     InputEntry {
@@ -301,12 +355,15 @@ impl Block for External {
                     },
                 );
             }
+            step::check_columns_against_inputs(&cfg, &input_schemas)?;
+
             let inputs_file = InputsFile {
                 protocol_version: PROTOCOL_VERSION,
                 inputs: entries,
             };
             let config_file = ConfigFile {
                 protocol_version: PROTOCOL_VERSION,
+                phase: "build",
                 flavor: cfg.flavor.clone(),
                 params: cfg.params.clone().unwrap_or_else(|| serde_json::json!({})),
                 run_id: ctx.run_id().to_string(),
@@ -319,8 +376,13 @@ impl Block for External {
                 .iter()
                 .map(|name| Ok((name.clone(), ctx.secret(name)?)))
                 .collect::<Result<Vec<_>, Error>>()?;
+            let argv_base = if has_files {
+                workdir.join(FILES_DIR)
+            } else {
+                cwd.clone()
+            };
             let spec = ChildSpec {
-                argv: argv(&cfg, &cwd)?,
+                argv: argv(&cfg, &argv_base)?,
                 cwd: workdir.to_path_buf(),
                 env: child_env(&cfg, &cwd, &|name| std::env::var(name).ok())?,
                 secret_env,
@@ -344,7 +406,35 @@ impl Block for External {
                     tail(&out.stderr, STDERR_TAIL)
                 )));
             }
-            contract::read_outputs(workdir)?.into_outcome(workdir, cfg.flavor.as_deref())
+            let outputs_file = contract::read_outputs(workdir)?;
+            if has_files && outputs_file.outputs.contains_key("step") {
+                return Err(Error::Runtime(
+                    "outputs.json: output `step` is reserved when `files` is set".into(),
+                ));
+            }
+            let outcome = outputs_file.into_outcome(workdir, cfg.flavor.as_deref())?;
+            match outcome {
+                BlockOutcome::Produced(mut drafts) => {
+                    let output_schemas = step::check_parquet_outputs(&cfg, &drafts)?;
+                    if has_files && !cfg.has_model_output() {
+                        let step_draft = step::build_step(
+                            workdir,
+                            ctx.config(),
+                            cfg.target.as_deref(),
+                            &files,
+                            &input_schemas,
+                            &output_schemas,
+                        )?;
+                        drafts = drafts.with("step", step_draft);
+                    }
+                    Ok(BlockOutcome::Produced(drafts))
+                }
+                BlockOutcome::Skipped { reason, outputs } => {
+                    step::check_parquet_outputs(&cfg, &outputs)?;
+                    Ok(BlockOutcome::Skipped { reason, outputs })
+                }
+                other => Ok(other),
+            }
         })
     }
 }
@@ -400,7 +490,7 @@ mod tests {
         let block = External::new();
         let spec = block.spec();
         assert_eq!(spec.id, "std/external");
-        assert_eq!(spec.version, "0.1.0");
+        assert_eq!(spec.version, "0.2.0");
         assert_eq!(spec.stage, Stage::Custom);
         assert!(spec.inputs.is_empty() && spec.outputs.is_empty());
     }
@@ -698,23 +788,24 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn external_run_with_files_returns_clear_error() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = ctx_with(
-            json!({
-                "command": ["python3", "./prep.py"],
-                "files": ["prep.py"],
-                "inputs": {},
-                "outputs": {},
-            }),
-            dir.path(),
-        );
-        let err = External::new().run(&ctx, Inputs::new()).await.unwrap_err();
-        assert!(
-            matches!(&err, Error::Runtime(m) if m.contains("`files`")),
-            "{err:?}"
-        );
+    #[test]
+    fn external_child_env_omits_pipeline_dir_with_files() {
+        let cfg = ExternalConfig::parse(&json!({
+            "command": ["python3", "./a.py"],
+            "files": ["a.py"],
+            "inputs": {},
+            "outputs": {},
+            "env": ["HOME"],
+        }))
+        .unwrap();
+        let lookup = |name: &str| match name {
+            "PATH" => Some("/usr/bin".to_owned()),
+            "HOME" => Some("/home/u".to_owned()),
+            _ => None,
+        };
+        let env = child_env(&cfg, Path::new("/pipe"), &lookup).unwrap();
+        let names: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+        assert_eq!(names, ["PATH", "HOME"]);
     }
 
     /// Runs the block with one stored input bound to `port` and a command that cannot spawn.
@@ -862,5 +953,740 @@ mod tests {
         assert!(!ro("sub"));
         // Cleanup still works.
         std::fs::remove_dir_all(dir.path().join("sub")).unwrap();
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Running `std/external` with `files`, `state/`, `step` and Parquet checks (#288)
+    // -----------------------------------------------------------------------------------------
+
+    /// Builds a valid Parquet file with the given Arrow fields and returns its bytes.
+    fn parquet_bytes(
+        fields: Vec<arrow_schema::Field>,
+        arrays: Vec<arrow_array::ArrayRef>,
+    ) -> Vec<u8> {
+        use std::sync::Arc;
+        let schema = Arc::new(arrow_schema::Schema::new(fields));
+        let batch = arrow_array::RecordBatch::try_new(Arc::clone(&schema), arrays).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(DATA_FILE);
+        let reader = arrow_array::RecordBatchIterator::new(vec![Ok(batch)], schema);
+        crate::ingest::write_parquet(reader, &path, &path, &CancelSource::new().token()).unwrap();
+        std::fs::read(&path).unwrap()
+    }
+
+    fn sample_parquet() -> Vec<u8> {
+        use arrow_array::{Float64Array, Int64Array, StringArray};
+        use arrow_schema::{DataType, Field};
+        use std::sync::Arc;
+        parquet_bytes(
+            vec![
+                Field::new("x", DataType::Float64, false),
+                Field::new("cat", DataType::Utf8, false),
+                Field::new("y", DataType::Int64, false),
+            ],
+            vec![
+                Arc::new(Float64Array::from(vec![1.0, 2.0])),
+                Arc::new(StringArray::from(vec!["a", "b"])),
+                Arc::new(Int64Array::from(vec![0, 1])),
+            ],
+        )
+    }
+
+    fn parquet_with_unsupported_type() -> Vec<u8> {
+        use arrow_array::{Float64Array, Int32Array};
+        use arrow_schema::{DataType, Field};
+        use std::sync::Arc;
+        parquet_bytes(
+            vec![
+                Field::new("x", DataType::Float64, false),
+                Field::new("small", DataType::Int32, false),
+            ],
+            vec![
+                Arc::new(Float64Array::from(vec![1.0])),
+                Arc::new(Int32Array::from(vec![7])),
+            ],
+        )
+    }
+
+    struct ParquetSource(BlockSpec, Vec<u8>);
+
+    impl Block for ParquetSource {
+        fn spec(&self) -> &BlockSpec {
+            &self.0
+        }
+        fn run<'a>(
+            &'a self,
+            ctx: &'a Context,
+            _: Inputs,
+        ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+            let bytes = self.1.clone();
+            let kind = self.0.outputs[0].kind;
+            Box::pin(async move {
+                let path = ctx.workdir().join(DATA_FILE);
+                std::fs::write(&path, bytes).unwrap();
+                let draft = mallops_core::OutputDraft::new(
+                    Manifest::new(kind, "parquet"),
+                    mallops_core::DraftPayload::File(path),
+                );
+                Ok(BlockOutcome::Produced(
+                    mallops_core::OutputDrafts::new().with("data", draft),
+                ))
+            })
+        }
+    }
+
+    /// Runs a pipeline with `src` (Parquet dataset) -> `prep` (`External::with_root(root)`).
+    async fn run_files_pipeline(
+        store: &Arc<dyn ArtifactStore>,
+        root: &Path,
+        parquet: Vec<u8>,
+        with: serde_json::Value,
+        use_cache: bool,
+        secrets: MemorySecretProvider,
+    ) -> mallops_core::RunSummary {
+        use mallops_core::{BlockRegistry, PipelineBuilder, Runtime, RuntimeConfig};
+        let mut reg = BlockRegistry::new();
+        let src_spec = BlockSpec::new("test/parquet", "1", Stage::Ingest)
+            .with_output(Port::new("data", ArtifactKind::Dataset).with_format("parquet"));
+        reg.register(Arc::new(ParquetSource(src_spec, parquet)))
+            .unwrap();
+        reg.register(Arc::new(External::with_root(root.to_path_buf())))
+            .unwrap();
+        let mut b = PipelineBuilder::new("ext-files");
+        b.block("src", "test/parquet".parse().unwrap());
+        b.block("prep", "std/external".parse().unwrap())
+            .input("data", "src.data")
+            .with(with);
+        let pipeline = b.build(&reg).unwrap();
+        let wd = tempfile::tempdir().unwrap();
+        let mut rcfg = RuntimeConfig::new(Arc::clone(store));
+        rcfg.workdir_root = wd.path().to_path_buf();
+        rcfg.no_cache = !use_cache;
+        rcfg.secret_provider = Arc::new(secrets);
+        Runtime::new(rcfg).run(&pipeline).await.unwrap()
+    }
+
+    /// Python script that copies `inputs/data/data.parquet` to `out/data.parquet` and writes
+    /// `outputs.json`. Optional extra body runs before emitting outputs.
+    fn py_copy_script(extra: &str) -> String {
+        format!(
+            r#"import json, os, shutil, pathlib
+{extra}
+out = pathlib.Path("out")
+out.mkdir(exist_ok=True)
+shutil.copyfile("inputs/data/data.parquet", out / "data.parquet")
+with open("outputs.json", "w") as f:
+    json.dump({{
+        "protocol_version": 1,
+        "status": "produced",
+        "outputs": {{
+            "out": {{"path": "out", "kind": "dataset", "format": "parquet"}}
+        }}
+    }}, f)
+"#
+        )
+    }
+
+    #[tokio::test]
+    async fn external_files_unlisted_module_import_fails() {
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("helper.py"), "VAL = 42\n").unwrap();
+        std::fs::write(
+            root.path().join("prep.py"),
+            py_copy_script("import helper\nassert helper.VAL == 42"),
+        )
+        .unwrap();
+        let with = json!({
+            "command": ["python3", "./prep.py"],
+            "files": ["prep.py"],
+            "inputs": { "data": "dataset" },
+            "outputs": { "out": "dataset" },
+        });
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            with,
+            true,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        let node = &s.nodes["prep"];
+        assert_eq!(node.status, mallops_core::Status::Failed);
+        let msg = node.error.as_ref().unwrap().to_string();
+        assert!(msg.contains("ModuleNotFoundError"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn external_files_same_step_id_without_pycache_and_original_bytes_packed() {
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("helper.py"), "VAL = 42\n").unwrap();
+        let original = py_copy_script(
+            r##"import helper
+assert helper.VAL == 42
+assert "MALLOPS_PIPELINE_DIR" not in os.environ
+with open("config.json") as cf:
+    assert json.load(cf)["phase"] == "build"
+# Self-rewrite the working copy; the packed step must keep the original bytes.
+with open(__file__, "w") as sf:
+    sf.write("# tampered\n")
+with open("state/fitted.json", "w") as f:
+    json.dump({"v": helper.VAL}, f)
+"##,
+        );
+        std::fs::write(root.path().join("prep.py"), &original).unwrap();
+        let with = json!({
+            "command": ["python3", "./prep.py"],
+            "files": ["prep.py", "helper.py"],
+            "inputs": { "data": "dataset" },
+            "outputs": { "out": "dataset" },
+            "target": "y",
+        });
+
+        // Two runs with cache disabled -> identical `step` id, no `__pycache__`, original script.
+        let s1 = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            with.clone(),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        let s2 = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            with.clone(),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert_eq!(s1.nodes["prep"].status, mallops_core::Status::Succeeded);
+        assert_eq!(s2.nodes["prep"].status, mallops_core::Status::Succeeded);
+        let step1 = s1.nodes["prep"].outputs["step"];
+        let step2 = s2.nodes["prep"].outputs["step"];
+        assert_eq!(step1, step2, "step id must be deterministic across runs");
+
+        let dest = tempfile::tempdir().unwrap();
+        let dir = store.fetch(&step1, &dest.path().join("s")).await.unwrap();
+        assert!(!dir.join("files/__pycache__").exists(), "no __pycache__");
+        assert_eq!(
+            std::fs::read_to_string(dir.join("files/prep.py")).unwrap(),
+            original,
+            "original bytes read before execution must be packed"
+        );
+        assert_eq!(
+            std::fs::read_to_string(dir.join("state/fitted.json")).unwrap(),
+            "{\"v\": 42}"
+        );
+        let step_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("step.json")).unwrap()).unwrap();
+        assert_eq!(step_json["v"], 1);
+        assert_eq!(
+            step_json["input_columns"]["data"],
+            json!([
+                {"name": "cat", "type": "string"},
+                {"name": "x", "type": "float64"}
+            ]),
+            "target `y` must be excluded from input_columns"
+        );
+        assert_eq!(
+            step_json["output_columns"],
+            json!([
+                {"name": "cat", "type": "string"},
+                {"name": "x", "type": "float64"}
+            ]),
+            "target `y` must be excluded from output_columns"
+        );
+
+        // With cache enabled: first run populates the cache, second hits it, 1-byte change reruns.
+        let s3 = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            with.clone(),
+            true,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert!(!s3.nodes["prep"].cached, "first cached run populates cache");
+        let s3b = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            with.clone(),
+            true,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert!(s3b.nodes["prep"].cached, "unchanged files hit cache");
+        std::fs::write(root.path().join("helper.py"), "VAL = 43\n").unwrap();
+        std::fs::write(
+            root.path().join("prep.py"),
+            original.replace("helper.VAL == 42", "helper.VAL == 43"),
+        )
+        .unwrap();
+        let s4 = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            with,
+            true,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert!(!s4.nodes["prep"].cached, "changed file must re-execute");
+        assert_ne!(s4.nodes["prep"].outputs["step"], step1);
+    }
+
+    #[tokio::test]
+    async fn external_files_different_state_gives_different_step_id() {
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        let counter = root.path().join("n.txt");
+        std::fs::write(&counter, "0").unwrap();
+        std::fs::write(
+            root.path().join("prep.py"),
+            py_copy_script(&format!(
+                r#"p = pathlib.Path({:?})
+n = int(p.read_text()) + 1
+p.write_text(str(n))
+pathlib.Path("state/n.txt").write_text(str(n))
+"#,
+                counter.to_str().unwrap()
+            )),
+        )
+        .unwrap();
+        let with = json!({
+            "command": ["python3", "./prep.py"],
+            "files": ["prep.py"],
+            "inputs": { "data": "dataset" },
+            "outputs": { "out": "dataset" },
+        });
+        let s1 = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            with.clone(),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        let s2 = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            with,
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert_ne!(
+            s1.nodes["prep"].outputs["step"],
+            s2.nodes["prep"].outputs["step"]
+        );
+    }
+
+    #[cfg(feature = "package")]
+    #[tokio::test]
+    async fn external_files_empty_state_packs_and_reloads_via_inference() {
+        use mallops_core::{BlockRegistry, PipelineBuilder, Runtime, RuntimeConfig};
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        // Leaves `state/` completely empty.
+        std::fs::write(root.path().join("prep.py"), py_copy_script("")).unwrap();
+
+        let mut reg = BlockRegistry::new();
+        let src_spec = BlockSpec::new("test/parquet", "1", Stage::Ingest)
+            .with_output(Port::new("data", ArtifactKind::Dataset).with_format("parquet"));
+        reg.register(Arc::new(ParquetSource(src_spec, sample_parquet())))
+            .unwrap();
+        reg.register(Arc::new(External::with_root(root.path().to_path_buf())))
+            .unwrap();
+        reg.register(Arc::new(crate::inference::Inference::new()))
+            .unwrap();
+        reg.register(Arc::new(crate::inference::ServeBlock::source_http()))
+            .unwrap();
+        reg.register(Arc::new(crate::inference::ServeBlock::sink_reply()))
+            .unwrap();
+
+        let mut b = PipelineBuilder::new("ext-inf");
+        b.block("src", "test/parquet".parse().unwrap());
+        b.block("prep", "std/external".parse().unwrap())
+            .input("data", "src.data")
+            .with(json!({
+                "command": ["python3", "./prep.py"],
+                "files": ["prep.py"],
+                "inputs": { "data": "dataset" },
+                "outputs": { "out": "dataset" },
+                "target": "y",
+            }));
+        b.inference_block("http", "std/source.http".parse().unwrap());
+        b.inference("prep").input("data", "http.rows");
+        b.inference_block("reply", "std/sink.reply".parse().unwrap())
+            .input("data", "prep.rows");
+
+        let pipeline = b.build(&reg).unwrap();
+        let wd = tempfile::tempdir().unwrap();
+        let mut rcfg = RuntimeConfig::new(Arc::clone(&store));
+        rcfg.workdir_root = wd.path().to_path_buf();
+        let summary = Runtime::new(rcfg).run(&pipeline).await.unwrap();
+        assert_eq!(
+            summary.nodes["inference"].status,
+            mallops_core::Status::Succeeded,
+            "{:?}",
+            summary.nodes["inference"].error
+        );
+        let pkg_id = summary.nodes["inference"].outputs["package"];
+        let dest = tempfile::tempdir().unwrap();
+        let loaded = crate::InferencePackage::load(&*store, &pkg_id, &dest.path().join("p"))
+            .await
+            .unwrap();
+        assert_eq!(
+            loaded.io_schema(),
+            &json!({
+                "input": [
+                    {"name": "cat", "type": "string"},
+                    {"name": "x", "type": "float64"},
+                ],
+                "output": [
+                    {"name": "cat", "type": "string"},
+                    {"name": "x", "type": "float64"},
+                ],
+            })
+        );
+
+        // Changing `state/` produces a different package id.
+        std::fs::write(
+            root.path().join("prep.py"),
+            py_copy_script("pathlib.Path('state/learned.txt').write_text('v1')"),
+        )
+        .unwrap();
+        let wd2 = tempfile::tempdir().unwrap();
+        let mut rcfg2 = RuntimeConfig::new(Arc::clone(&store));
+        rcfg2.workdir_root = wd2.path().to_path_buf();
+        let summary2 = Runtime::new(rcfg2).run(&pipeline).await.unwrap();
+        assert_eq!(
+            summary2.nodes["inference"].status,
+            mallops_core::Status::Succeeded
+        );
+        let pkg_id2 = summary2.nodes["inference"].outputs["package"];
+        assert_ne!(
+            pkg_id, pkg_id2,
+            "different state/ must give a new package id"
+        );
+        let dest2 = tempfile::tempdir().unwrap();
+        crate::InferencePackage::load(&*store, &pkg_id2, &dest2.path().join("p"))
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn external_files_secret_never_leaks_into_error_config_or_step() {
+        const SECRET: &str = "top-secret-999";
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+
+        // Failing script prints secret on stdout AND stderr.
+        std::fs::write(
+            root.path().join("fail.py"),
+            r#"import os, sys
+s = os.environ["API_SECRET"]
+print("stdout=" + s)
+print("stderr=" + s, file=sys.stderr)
+sys.exit(2)
+"#,
+        )
+        .unwrap();
+        let fail_with = json!({
+            "command": ["python3", "./fail.py"],
+            "files": ["fail.py"],
+            "secrets": ["API_SECRET"],
+            "inputs": { "data": "dataset" },
+            "outputs": {},
+        });
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            fail_with,
+            false,
+            MemorySecretProvider::default().with_secret("API_SECRET", SECRET),
+        )
+        .await;
+        let msg = s.nodes["prep"].error.as_ref().unwrap().to_string();
+        assert!(!msg.contains(SECRET), "secret leaked in error");
+        assert!(msg.contains("stderr=***"), "{msg}");
+
+        // Succeeding script: neither `config.json` nor `step.json` contains the secret.
+        std::fs::write(
+            root.path().join("ok.py"),
+            py_copy_script(&format!(
+                "assert {SECRET:?} not in pathlib.Path('config.json').read_text()"
+            )),
+        )
+        .unwrap();
+        let ok_with = json!({
+            "command": ["python3", "./ok.py"],
+            "files": ["ok.py"],
+            "secrets": ["API_SECRET"],
+            "inputs": { "data": "dataset" },
+            "outputs": { "out": "dataset" },
+        });
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            ok_with,
+            false,
+            MemorySecretProvider::default().with_secret("API_SECRET", SECRET),
+        )
+        .await;
+        assert_eq!(s.nodes["prep"].status, mallops_core::Status::Succeeded);
+        let dest = tempfile::tempdir().unwrap();
+        let dir = store
+            .fetch(&s.nodes["prep"].outputs["step"], &dest.path().join("s"))
+            .await
+            .unwrap();
+        let step_text = std::fs::read_to_string(dir.join("step.json")).unwrap();
+        assert!(!step_text.contains(SECRET), "secret leaked in step.json");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_files_rejects_symlinks_in_files_and_state() {
+        use std::os::unix::fs::symlink;
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        std::fs::write(root.path().join("real.py"), py_copy_script("")).unwrap();
+        symlink("real.py", root.path().join("link.py")).unwrap();
+
+        // Symlink in `with.files` -> Error::Validation with path `files[0]`.
+        let block = External::with_root(root.path().to_path_buf());
+        let wd = tempfile::tempdir().unwrap();
+        let ctx = ctx_with(
+            json!({
+                "command": ["python3", "./link.py"],
+                "files": ["link.py"],
+                "inputs": {},
+                "outputs": {},
+            }),
+            wd.path(),
+        );
+        for err in [
+            block.cache_policy(&ctx).await.unwrap_err(),
+            block.run(&ctx, Inputs::new()).await.unwrap_err(),
+        ] {
+            match err {
+                Error::Validation(errs) => assert_eq!(errs[0].path, "files[0]"),
+                other => panic!("expected Error::Validation, got {other:?}"),
+            }
+        }
+
+        // Symlink created inside `state/` -> Error::Runtime.
+        std::fs::write(
+            root.path().join("bad_state.py"),
+            py_copy_script(
+                "pathlib.Path('t.txt').write_text('x')\nos.symlink('../t.txt', 'state/link')",
+            ),
+        )
+        .unwrap();
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            json!({
+                "command": ["python3", "./bad_state.py"],
+                "files": ["bad_state.py"],
+                "inputs": { "data": "dataset" },
+                "outputs": { "out": "dataset" },
+            }),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert_eq!(s.nodes["prep"].status, mallops_core::Status::Failed);
+        assert!(
+            s.nodes["prep"]
+                .error
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains("symlink")
+        );
+
+        // Replacing `state/` itself with a symlink -> Error::Runtime.
+        std::fs::write(
+            root.path().join("swap_state.py"),
+            py_copy_script(
+                "os.rmdir('state')\npathlib.Path('alt').mkdir()\nos.symlink('alt', 'state')",
+            ),
+        )
+        .unwrap();
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            json!({
+                "command": ["python3", "./swap_state.py"],
+                "files": ["swap_state.py"],
+                "inputs": { "data": "dataset" },
+                "outputs": { "out": "dataset" },
+            }),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert_eq!(s.nodes["prep"].status, mallops_core::Status::Failed);
+        assert!(
+            s.nodes["prep"]
+                .error
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains("directory")
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn external_files_without_exec_bit_runs_as_dot_slash() {
+        use std::os::unix::fs::PermissionsExt;
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+        let script = root.path().join("run.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\nprintf '{\"protocol_version\":1,\"status\":\"produced\",\"outputs\":{}}' > outputs.json\n",
+        )
+        .unwrap();
+        // Explicitly clear executable bits.
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            json!({
+                "command": ["./run.sh"],
+                "files": ["run.sh"],
+                "inputs": { "data": "dataset" },
+                "outputs": {},
+            }),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert_eq!(
+            s.nodes["prep"].status,
+            mallops_core::Status::Succeeded,
+            "{:?}",
+            s.nodes["prep"].error
+        );
+    }
+
+    #[tokio::test]
+    async fn external_files_rejects_step_in_outputs_json_and_checks_columns_and_types() {
+        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+        let root = tempfile::tempdir().unwrap();
+
+        // 1. Script writing `step` in outputs.json is refused.
+        std::fs::write(
+            root.path().join("smuggle.py"),
+            r#"import json, pathlib
+pathlib.Path("fake").mkdir()
+pathlib.Path("fake/step.json").write_text("{}")
+with open("outputs.json", "w") as f:
+    json.dump({"protocol_version": 1, "status": "produced", "outputs": {
+        "step": {"path": "fake", "kind": "transform", "format": "dir"}
+    }}, f)
+"#,
+        )
+        .unwrap();
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            sample_parquet(),
+            json!({
+                "command": ["python3", "./smuggle.py"],
+                "files": ["smuggle.py"],
+                "inputs": { "data": "dataset" },
+                "outputs": {},
+            }),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert_eq!(s.nodes["prep"].status, mallops_core::Status::Failed);
+        assert!(
+            s.nodes["prep"]
+                .error
+                .as_ref()
+                .unwrap()
+                .to_string()
+                .contains("`step` is reserved")
+        );
+
+        // 2. `with.columns` checked against real Parquet schema (list with 1 input, and map).
+        std::fs::write(root.path().join("ok.py"), py_copy_script("")).unwrap();
+        for cols in [json!(["missing"]), json!({"data": ["x", "missing"]})] {
+            let s = run_files_pipeline(
+                &store,
+                root.path(),
+                sample_parquet(),
+                json!({
+                    "command": ["python3", "./ok.py"],
+                    "files": ["ok.py"],
+                    "inputs": { "data": "dataset" },
+                    "outputs": { "out": "dataset" },
+                    "columns": cols,
+                }),
+                false,
+                MemorySecretProvider::default(),
+            )
+            .await;
+            assert_eq!(s.nodes["prep"].status, mallops_core::Status::Failed);
+            let msg = s.nodes["prep"].error.as_ref().unwrap().to_string();
+            assert!(msg.contains("missing") && msg.contains("data"), "{msg}");
+        }
+
+        // 3. Unsupported Arrow type (`Int32`): `with.columns` accepts it (checked against real
+        // schema), `input_columns` omits it, and `output_columns` becomes `null`.
+        let s = run_files_pipeline(
+            &store,
+            root.path(),
+            parquet_with_unsupported_type(),
+            json!({
+                "command": ["python3", "./ok.py"],
+                "files": ["ok.py"],
+                "inputs": { "data": "dataset" },
+                "outputs": { "out": "dataset" },
+                "columns": ["x", "small"],
+            }),
+            false,
+            MemorySecretProvider::default(),
+        )
+        .await;
+        assert_eq!(
+            s.nodes["prep"].status,
+            mallops_core::Status::Succeeded,
+            "{:?}",
+            s.nodes["prep"].error
+        );
+        let dest = tempfile::tempdir().unwrap();
+        let dir = store
+            .fetch(&s.nodes["prep"].outputs["step"], &dest.path().join("s"))
+            .await
+            .unwrap();
+        let step_json: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(dir.join("step.json")).unwrap()).unwrap();
+        assert_eq!(
+            step_json["input_columns"]["data"],
+            json!([{"name": "x", "type": "float64"}])
+        );
+        assert_eq!(step_json["output_columns"], serde_json::Value::Null);
     }
 }

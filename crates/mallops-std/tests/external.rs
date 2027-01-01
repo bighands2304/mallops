@@ -114,6 +114,10 @@ fn child_entry() {
             }));
         }
         "leak" => {
+            println!(
+                "out_token={}",
+                std::env::var("TRAIN_TOKEN").unwrap_or_default()
+            );
             eprint!("token={}", std::env::var("TRAIN_TOKEN").unwrap_or_default());
             std::process::exit(3);
         }
@@ -141,6 +145,13 @@ fn child_entry() {
                 .unwrap();
             writeln!(f, "run").unwrap();
             produced(json!({ "model": model() }));
+        }
+        "fake_parquet" => {
+            std::fs::create_dir_all("out").unwrap();
+            std::fs::write("out/data.parquet", "x,y\n1,2\n").unwrap();
+            produced(json!({
+                "data": { "path": "out", "kind": "dataset", "format": "parquet" },
+            }));
         }
         other => panic!("unknown mode {other}"),
     }
@@ -321,9 +332,10 @@ async fn external_contract_v1_files_inputs_and_manifest() {
     let echo = env.echo(&summary).await;
     let features = summary.nodes["features"].outputs["out"];
 
-    // config.json: version, flavor, params, run id.
+    // config.json: version, phase, flavor, params, run id.
     let config = &echo["config"];
     assert_eq!(config["protocol_version"], 1);
+    assert_eq!(config["phase"], "build");
     assert_eq!(config["flavor"], "onnx");
     assert_eq!(config["params"], json!({ "mode": "contract", "lr": 0.1 }));
     assert_eq!(config["run_id"], summary.run_id.to_string());
@@ -601,8 +613,8 @@ async fn external_block_custom_ports_dataset_to_features_and_metrics() {
             },
         }),
     );
-    let pipeline = pipeline_from("test/dataset", ArtifactKind::Dataset, "dataset", with);
-    let summary = run_pipeline(env.config(), pipeline).await;
+    let p = pipeline_from("test/dataset", ArtifactKind::Dataset, "dataset", with);
+    let summary = run_pipeline(env.config(), p).await;
     let node = train(&summary);
     assert_eq!(node.status, Status::Succeeded, "{node:?}");
     assert_eq!(node.outputs.len(), 2);
@@ -709,4 +721,165 @@ async fn external_block_nonzero_exit_fails_node() {
     let summary = env.run(with_mode("noisy", json!({}))).await;
     let msg = runtime_error(&summary);
     assert!(msg.contains("failed"), "{msg}");
+}
+
+/// CSV written to a `dataset` or `features` port declared with default Parquet format is refused.
+#[tokio::test]
+async fn external_parquet_output_rejects_csv_without_files() {
+    let env = Env::new();
+    // Script emits CSV (`format: csv`) while `outputs` declares bare `features` (default parquet).
+    let with = with_mode(
+        "analyze",
+        json!({
+            "inputs": { "dataset": "dataset" },
+            "outputs": { "features": "features", "metrics": "metrics" },
+        }),
+    );
+    let p = pipeline_from("test/dataset", ArtifactKind::Dataset, "dataset", with);
+    let summary = run_pipeline(env.config(), p).await;
+    let msg = runtime_error(&summary);
+    assert!(msg.contains("features"), "{msg}");
+
+    // Script writes CSV bytes into `out/data.parquet` and claims `format: parquet` -> unreadable.
+    let p = pipeline(with_mode(
+        "fake_parquet",
+        json!({ "outputs": { "data": "dataset" } }),
+    ));
+    let summary = run_pipeline(env.config(), p).await;
+    let msg = runtime_error(&summary);
+    assert!(
+        msg.contains("data") && msg.contains("not a readable Parquet file"),
+        "{msg}"
+    );
+
+    // Script points `format: parquet` to a file not named `data.parquet`.
+    let bad_parquet = json!({
+        "protocol_version": 1,
+        "status": "produced",
+        "outputs": {
+            "data": { "path": "config.json", "kind": "dataset", "format": "parquet" }
+        }
+    });
+    let p = pipeline(with_mode(
+        "raw",
+        json!({
+            "outputs": { "data": "dataset" },
+            "params": { "outputs": bad_parquet },
+        }),
+    ));
+    let summary = run_pipeline(env.config(), p).await;
+    let msg = runtime_error(&summary);
+    assert!(
+        msg.contains("data") && msg.contains("data.parquet"),
+        "{msg}"
+    );
+}
+
+/// A fake `std/external` 0.1.0 block to verify 0.2.0 reruns over an existing 0.1.0 cache entry.
+struct OldExternal(BlockSpec);
+
+impl Block for OldExternal {
+    fn spec(&self) -> &BlockSpec {
+        &self.0
+    }
+
+    fn resolve_ports(&self, _: &Value) -> Result<ResolvedPorts, Error> {
+        Ok(ResolvedPorts::new(
+            vec![],
+            vec![Port::new("model", ArtifactKind::Model)],
+        ))
+    }
+
+    fn cache_policy<'a>(&'a self, ctx: &'a Context) -> BoxFuture<'a, Result<CachePolicy, Error>> {
+        Box::pin(async move {
+            let mut h = blake3::Hasher::new();
+            h.update(b"mallops/external/watch_files/v1");
+            for path in ctx.config()["watch_files"].as_array().unwrap() {
+                let p = Path::new(path.as_str().unwrap());
+                let bytes = std::fs::read(p).unwrap();
+                let name = p.as_os_str().as_encoded_bytes();
+                h.update(&(name.len() as u64).to_le_bytes());
+                h.update(name);
+                h.update(&(bytes.len() as u64).to_le_bytes());
+                h.update(&bytes);
+            }
+            Ok(CachePolicy::Deterministic {
+                extra_hash: Some(Digest::from_bytes(*h.finalize().as_bytes())),
+            })
+        })
+    }
+
+    fn run<'a>(&'a self, _: &'a Context, _: Inputs) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+        Box::pin(async {
+            let draft = OutputDraft::new(
+                Manifest::new(ArtifactKind::Model, "bin"),
+                DraftPayload::Bytes(b"old".to_vec()),
+            );
+            Ok(BlockOutcome::Produced(
+                OutputDrafts::new().with("model", draft),
+            ))
+        })
+    }
+}
+
+#[tokio::test]
+async fn external_reruns_over_a_cache_entry_of_0_1_0() {
+    let env = Env::new();
+    let dir = tempfile::tempdir().unwrap();
+    let script = dir.path().join("train.py");
+    std::fs::write(&script, "v1").unwrap();
+    let counter = dir.path().join("count");
+    let with = with_mode(
+        "count",
+        json!({
+            "inputs": {},
+            "outputs": { "model": "model" },
+            "params": { "counter": counter },
+            "watch_files": [script],
+        }),
+    );
+
+    let build_with = |block: Arc<dyn Block>| {
+        let mut reg = BlockRegistry::new();
+        reg.register(block).unwrap();
+        let mut b = PipelineBuilder::new("ext-cache");
+        b.block("train", "std/external".parse().unwrap())
+            .with(with.clone());
+        b.build(&reg).unwrap()
+    };
+
+    // Populate and confirm a cache entry under block version 0.1.0.
+    let old = || {
+        Arc::new(OldExternal(BlockSpec::new(
+            "std/external",
+            "0.1.0",
+            Stage::Custom,
+        )))
+    };
+    let s1 = run_pipeline(env.config(), build_with(old())).await;
+    assert!(!train(&s1).cached);
+    let s2 = run_pipeline(env.config(), build_with(old())).await;
+    assert!(train(&s2).cached, "0.1.0 entry is in the cache");
+
+    // 0.2.0 must miss the 0.1.0 cache entry, run, and then hit its own cache entry.
+    let mut reg = BlockRegistry::new();
+    mallops_std::register_std(&mut reg).unwrap();
+    let mut b = PipelineBuilder::new("ext-cache");
+    b.block("train", "std/external".parse().unwrap())
+        .with(with.clone());
+    let p = b.build(&reg).unwrap();
+    let s3 = run_pipeline(env.config(), p).await;
+    assert_eq!(train(&s3).status, Status::Succeeded);
+    assert!(
+        !train(&s3).cached,
+        "0.2.0 must rerun over 0.1.0 cache entry"
+    );
+    assert_eq!(runs(&counter), 1);
+
+    let mut b = PipelineBuilder::new("ext-cache");
+    b.block("train", "std/external".parse().unwrap()).with(with);
+    let p = b.build(&reg).unwrap();
+    let s4 = run_pipeline(env.config(), p).await;
+    assert!(train(&s4).cached, "0.2.0 hits its own cache entry");
+    assert_eq!(runs(&counter), 1);
 }

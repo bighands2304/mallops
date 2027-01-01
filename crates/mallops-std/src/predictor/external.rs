@@ -94,6 +94,7 @@ impl Predictor for ExternalPythonPredictor {
                 env: worker_env(&model, &features, &|name| std::env::var(name).ok())?,
                 cwd: dir,
                 timeout: self.timeout,
+                secrets: Vec::new(),
             };
             Ok(Box::new(RowsWorker::start(spec).await?) as Box<dyn LoadedPredictor>)
         })
@@ -146,7 +147,7 @@ fn json_input(input: PredictInput) -> Result<Value, Error> {
 impl LoadedPredictor for RowsWorker {
     fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
         Box::pin(async move {
-            let out = self.call(false, json_input(input)?).await?;
+            let out = self.call(false, json_input(input)?, None).await?;
             Ok(PredictInput::Json(out))
         })
     }
@@ -163,7 +164,7 @@ impl LoadedPredictor for RowsWorker {
                 .into_iter()
                 .map(json_input)
                 .collect::<Result<Vec<_>, _>>()?;
-            let Value::Array(outs) = self.call(true, Value::Array(inputs)).await? else {
+            let Value::Array(outs) = self.call(true, Value::Array(inputs), None).await? else {
                 return Err(Error::Runtime(
                     "invalid worker reply to `predict_batch`".into(),
                 ));

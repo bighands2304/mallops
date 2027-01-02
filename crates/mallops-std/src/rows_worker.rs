@@ -824,7 +824,10 @@ mod tests {
             assert!(!seen.contains("after-restart"), "{seen}");
             assert!(worker.call(true, json!(["ok"]), None).await.is_ok());
             let count = std::fs::read_to_string(&spawns).unwrap().lines().count();
-            assert_eq!(count, 2, "restarted worker must be reused without a third spawn");
+            assert_eq!(
+                count, 2,
+                "restarted worker must be reused without a third spawn"
+            );
         });
     }
 

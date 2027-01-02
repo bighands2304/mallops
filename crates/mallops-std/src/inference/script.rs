@@ -141,7 +141,11 @@ impl PreparedScript {
                 }),
                 _,
             ) => ((**config).clone(), true, input_columns.clone()),
-            (None, Some(with)) => (resolve_inference_config(with, lookup)?, false, BTreeMap::new()),
+            (None, Some(with)) => (
+                resolve_inference_config(with, lookup)?,
+                false,
+                BTreeMap::new(),
+            ),
             _ => {
                 return Err(Error::Runtime("missing script configuration".into()));
             }
@@ -516,7 +520,10 @@ mod tests {
     fn build_inputs_strips_target_from_every_connected_input() {
         let row = |v: Value| serde_json::from_value::<Row>(v).unwrap();
         let spec = InputSpec {
-            required: BTreeMap::from([("a".into(), vec!["x".into()]), ("b".into(), vec!["z".into()])]),
+            required: BTreeMap::from([
+                ("a".into(), vec!["x".into()]),
+                ("b".into(), vec!["z".into()]),
+            ]),
             target: Some("y".into()),
         };
         let inputs = vec![
@@ -548,7 +555,10 @@ mod tests {
             inputs[0].clone(),
             (
                 "b".into(),
-                Arc::new(vec![row(json!({"z": 10})), row(json!({"y": "only_target"}))]),
+                Arc::new(vec![
+                    row(json!({"z": 10})),
+                    row(json!({"y": "only_target"})),
+                ]),
             ),
         ];
         match spec.build_inputs(&bad_inputs, 2) {
@@ -642,11 +652,10 @@ for line in sys.stdin:
             with: None,
         };
         let secrets = MemorySecretProvider::default();
-        let prep =
-            PreparedScript::prepare(&node, Some(&step), pkg_dir.clone(), &secrets, &|n| {
-                std::env::var(n).ok()
-            })
-            .unwrap();
+        let prep = PreparedScript::prepare(&node, Some(&step), pkg_dir.clone(), &secrets, &|n| {
+            std::env::var(n).ok()
+        })
+        .unwrap();
 
         let workdir = tmp.path().join("work").join("000");
         let dir_guard: Arc<dyn Any + Send + Sync> = Arc::new(());
@@ -729,11 +738,10 @@ for line in sys.stdin:
             with: None,
         };
         let secrets = MemorySecretProvider::default();
-        let prep =
-            PreparedScript::prepare(&node, Some(&step), pkg_dir, &secrets, &|n| {
-                std::env::var(n).ok()
-            })
-            .unwrap();
+        let prep = PreparedScript::prepare(&node, Some(&step), pkg_dir, &secrets, &|n| {
+            std::env::var(n).ok()
+        })
+        .unwrap();
 
         let workdir = root.join("work").join("000");
         let dir_guard: Arc<dyn Any + Send + Sync> = Arc::new(tmp);

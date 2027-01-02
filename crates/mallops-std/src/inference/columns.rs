@@ -187,6 +187,21 @@ pub(super) fn needs(
     }
 }
 
+/// Single input port name and its upstream rows (empty if zero or multiple inputs).
+fn received<'a>(node: &'a Node, rows: &BTreeMap<&str, Rows>) -> (Option<&'a str>, Rows) {
+    let Some((port, r)) = (node.r#in.len() == 1)
+        .then(|| node.r#in.iter().next())
+        .flatten()
+    else {
+        return (None, Rows::default());
+    };
+    let got = upstream(r)
+        .and_then(|u| rows.get(u))
+        .cloned()
+        .unwrap_or_default();
+    (Some(port), got)
+}
+
 /// Computes the rows leaving a non-sink `node`, given the rows already computed for its upstreams.
 fn node_rows(
     node: &Node,
@@ -195,13 +210,7 @@ fn node_rows(
     rows: &BTreeMap<&str, Rows>,
 ) -> Rows {
     // Received rows come from the only connected port, whatever its name.
-    let single_in = (node.r#in.len() == 1)
-        .then(|| node.r#in.iter().next())
-        .flatten();
-    let received = single_in
-        .and_then(|(_, r)| rows.get(upstream(r)?))
-        .cloned()
-        .unwrap_or_default();
+    let (single_port, received) = received(node, rows);
     match (step, script) {
         (Some(Step::Model { prediction, .. }), _) => Rows {
             columns: BTreeMap::from([(
@@ -223,8 +232,8 @@ fn node_rows(
                 ..
             }),
             _,
-        ) => match single_in {
-            Some((port, _)) => {
+        ) => match single_port {
+            Some(port) => {
                 let seen = input_columns.get(port).map(Vec::as_slice).unwrap_or(&[]);
                 received.after_script(seen, output_columns)
             }
@@ -290,13 +299,7 @@ pub(super) fn io_schema(
         }
 
         if step.is_none() && script.is_none() && is_sink(&node.r#use) {
-            let received = (node.r#in.len() == 1)
-                .then(|| node.r#in.values().next())
-                .flatten()
-                .and_then(|r| rows.get(upstream(r)?))
-                .cloned()
-                .unwrap_or_default();
-            sinks.push(received);
+            sinks.push(received(node, &rows).1);
             continue;
         }
         rows.insert(id, node_rows(node, step, script, &rows));
@@ -334,8 +337,8 @@ pub(super) fn io_schema(
     })
 }
 
-/// The columns that can reach monitor node `id`, or `None` when every column of its profile
-/// should be monitored (ADR-0024 D15).
+/// The columns that can reach each monitor node (`Step::Check`), or `None` when every column of
+/// its profile should be monitored (ADR-0024 D15).
 ///
 /// `io_input` is the set of column names in the package's `io_schema.input` (empty when unknown).
 #[cfg(any(test, feature = "serve-http"))]
@@ -344,9 +347,9 @@ pub(super) fn watched(
     order: &[String],
     steps: &Steps,
     io_input: &BTreeSet<String>,
-    id: &str,
-) -> Option<BTreeSet<String>> {
+) -> BTreeMap<String, Option<BTreeSet<String>>> {
     let mut rows: BTreeMap<&str, Rows> = BTreeMap::new();
+    let mut out_map = BTreeMap::new();
     for at in order {
         let node = &nodes[at];
         let step = steps.get(at).map(|c| &c.step);
@@ -355,18 +358,25 @@ pub(super) fn watched(
             continue;
         }
         let out = node_rows(node, step, script.as_deref(), &rows);
-        if at == id {
-            if out.unknown {
-                return None;
-            }
-            if out.open {
-                return (!io_input.is_empty()).then(|| io_input.clone());
-            }
-            return Some(out.columns.into_keys().chain(out.maybe).collect());
+        if matches!(step, Some(Step::Check(_))) {
+            let keep = if out.unknown {
+                None
+            } else if out.open {
+                (!io_input.is_empty()).then(|| io_input.clone())
+            } else {
+                Some(
+                    out.columns
+                        .keys()
+                        .cloned()
+                        .chain(out.maybe.iter().cloned())
+                        .collect(),
+                )
+            };
+            out_map.insert(at.clone(), keep);
         }
         rows.insert(at, out);
     }
-    None
+    out_map
 }
 
 /// Which columns of a rules node reach a downstream node unchanged.
@@ -481,8 +491,8 @@ mod tests {
     use super::super::{Carried, DATA, EXTERNAL, SINK_REPLY, SOURCE_HTTP, check_graph};
     use super::*;
 
-    /// A chain `src` → each node → `out`; a node is `(port_name, step_or_inference_only_with)`.
-    fn chain_ports(list: Vec<(&str, Result<Step, Value>)>) -> Result<Value, Vec<(String, String)>> {
+    /// Builds `src` → each `(id, port, step_or_with)` → `out` and validates the graph.
+    fn build_chain(list: Vec<(String, &str, Result<Step, Value>)>) -> (Nodes, Steps, Vec<String>) {
         let node = |used: &str, in_port: Option<(&str, &str)>, with: Option<Value>| Node {
             r#use: used.into(),
             r#in: in_port
@@ -494,8 +504,7 @@ mod tests {
         let mut nodes = Nodes::from([("src".into(), node(SOURCE_HTTP, None, Some(Value::Null)))]);
         let mut steps = Steps::new();
         let mut up = "src".to_owned();
-        for (i, (port, item)) in list.into_iter().enumerate() {
-            let id = format!("n{i}");
+        for (id, port, item) in list {
             match item {
                 Ok(step) => {
                     let used = if matches!(step, Step::Rows { .. }) {
@@ -516,8 +525,24 @@ mod tests {
             "out".into(),
             node(SINK_REPLY, Some((DATA, &up)), Some(Value::Null)),
         );
-        let order = check_graph(&nodes, &steps).unwrap();
-        io_schema(&nodes, &order, &steps)
+        let order = check_graph(&nodes, &steps)
+            .unwrap()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        (nodes, steps, order)
+    }
+
+    /// A chain `src` → each node → `out`; a node is `(port_name, step_or_inference_only_with)`.
+    fn chain_ports(list: Vec<(&str, Result<Step, Value>)>) -> Result<Value, Vec<(String, String)>> {
+        let (nodes, steps, order) = build_chain(
+            list.into_iter()
+                .enumerate()
+                .map(|(i, (port, item))| (format!("n{i}"), port, item))
+                .collect(),
+        );
+        let refs: Vec<&str> = order.iter().map(String::as_str).collect();
+        io_schema(&nodes, &refs, &steps)
             .map(|io| serde_json::to_value(io).unwrap())
             .map_err(|e| errors(mallops_core::Error::Validation(e)))
     }
@@ -616,42 +641,19 @@ mod tests {
 
     #[test]
     fn watched_columns_cover_open_known_maybe_and_unknown() {
-        // Builds `src` → `list` → `out`, runs `io_schema` and returns `watched` for `target_id`.
+        // Builds `src` → `list` → `out`, runs `io_schema` and returns `watched` for `target`.
         let watched_at = |list: Vec<(&str, Result<Step, Value>)>, target: &str| {
-            let mk = |used: &str, up: Option<&str>, with: Option<Value>| Node {
-                r#use: used.into(),
-                r#in: up
-                    .map(|u| (DATA.to_owned(), format!("{u}.rows")))
-                    .into_iter()
+            let (nodes, steps, order) = build_chain(
+                list.into_iter()
+                    .map(|(id, item)| (id.to_owned(), DATA, item))
                     .collect(),
-                with,
-            };
-            let mut nodes = Nodes::from([("src".into(), mk(SOURCE_HTTP, None, Some(Value::Null)))]);
-            let mut steps = Steps::new();
-            let mut up = "src".to_owned();
-            for (id, item) in list {
-                match item {
-                    Ok(step) => {
-                        let used = if matches!(step, Step::Rows { .. }) {
-                            EXTERNAL
-                        } else {
-                            "t/any"
-                        };
-                        nodes.insert(id.into(), mk(used, Some(&up), None));
-                        steps.insert(id.into(), Carried { flavor: None, step });
-                    }
-                    Err(with) => {
-                        nodes.insert(id.into(), mk(EXTERNAL, Some(&up), Some(with)));
-                    }
-                }
-                up = id.into();
-            }
-            nodes.insert("out".into(), mk(SINK_REPLY, Some(&up), Some(Value::Null)));
-            let order = check_graph(&nodes, &steps).unwrap();
-            let io = io_schema(&nodes, &order, &steps).unwrap();
+            );
+            let refs: Vec<&str> = order.iter().map(String::as_str).collect();
+            let io = io_schema(&nodes, &refs, &steps).unwrap();
             let io_input: BTreeSet<String> = io.input.into_iter().map(|c| c.name).collect();
-            let order: Vec<String> = order.into_iter().map(str::to_owned).collect();
-            watched(&nodes, &order, &steps, &io_input, target)
+            watched(&nodes, &order, &steps, &io_input)
+                .remove(target)
+                .unwrap()
         };
         let set = |names: &[&str]| Some(names.iter().map(|s| (*s).to_owned()).collect());
         let (x, z) = (col("x", "float64"), col("z", "float64"));

@@ -60,6 +60,15 @@ pub(crate) struct Profile {
 }
 
 impl Profile {
+    /// Reads, deserializes and validates a `profile.json` file.
+    #[cfg(any(feature = "package", feature = "serve-http"))]
+    pub(crate) fn read(path: &std::path::Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+        let profile: Self = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+        profile.validate()?;
+        Ok(profile)
+    }
+
     /// Checks the invariants a consumer relies on; the message names the broken one.
     pub(crate) fn validate(&self) -> Result<(), String> {
         if self.schema_version != SCHEMA_VERSION {

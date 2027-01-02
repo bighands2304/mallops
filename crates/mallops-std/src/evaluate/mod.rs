@@ -17,7 +17,6 @@ use std::sync::Arc;
 use arrow_array::{
     ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchIterator, StringArray,
 };
-use arrow_schema::{DataType, Field, Schema};
 use mallops_core::{
     ArtifactId, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, CancelToken,
     Context, Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port,
@@ -548,63 +547,49 @@ pub(crate) fn load_truth(task: Task, batch: &RecordBatch, name: &str) -> Result<
 /// Builds the typed `prediction` column for `truth`, checking every value against the expected
 /// type. Errors name the index and expected type, never the value.
 fn prediction_array(truth: &Truth, values: &[Value]) -> Result<ArrayRef, Error> {
-    let err = |i: usize, want: &str| {
-        Error::Runtime(format!("prediction {i} has wrong type: expected {want}"))
+    fn typed<'a, T>(
+        values: &'a [Value],
+        f: impl Fn(&'a Value) -> Option<T>,
+        err: impl Fn(usize) -> Error,
+    ) -> Result<Vec<T>, Error> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| f(v).ok_or_else(|| err(i)))
+            .collect()
+    }
+    let wrong = |want: &'static str| {
+        move |i| Error::Runtime(format!("prediction {i} has wrong type: expected {want}"))
     };
     Ok(match truth {
         Truth::Classification(y_true) => match y_true.first() {
-            Some(Label::I64(_)) => {
-                let out = values
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| v.as_i64().ok_or_else(|| err(i, "int64")))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Arc::new(Int64Array::from(out))
-            }
-            Some(Label::Bool(_)) => {
-                let out = values
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| v.as_bool().ok_or_else(|| err(i, "bool")))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Arc::new(BooleanArray::from(out))
-            }
-            Some(Label::Str(_)) => {
-                let out = values
-                    .iter()
-                    .enumerate()
-                    .map(|(i, v)| v.as_str().ok_or_else(|| err(i, "string")))
-                    .collect::<Result<Vec<_>, _>>()?;
-                Arc::new(StringArray::from(out))
-            }
+            Some(Label::I64(_)) => Arc::new(Int64Array::from(typed(
+                values,
+                Value::as_i64,
+                wrong("int64"),
+            )?)),
+            Some(Label::Bool(_)) => Arc::new(BooleanArray::from(typed(
+                values,
+                Value::as_bool,
+                wrong("bool"),
+            )?)),
+            Some(Label::Str(_)) => Arc::new(StringArray::from(typed(
+                values,
+                Value::as_str,
+                wrong("string"),
+            )?)),
             None => return Err(Error::Runtime("the test set has no rows".into())),
         },
-        Truth::Regression(_) => {
-            let out = values
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    v.as_f64()
-                        .filter(|x| x.is_finite())
-                        .ok_or_else(|| err(i, "finite float64"))
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Arc::new(Float64Array::from(out))
-        }
-        Truth::Clustering(_) => {
-            let out = values
-                .iter()
-                .enumerate()
-                .map(|(i, v)| {
-                    v.as_i64().ok_or_else(|| {
-                        Error::Runtime(format!(
-                            "clustering prediction {i} must be an integer cluster id (int64)"
-                        ))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Arc::new(Int64Array::from(out))
-        }
+        Truth::Regression(_) => Arc::new(Float64Array::from(typed(
+            values,
+            |v| v.as_f64().filter(|x| x.is_finite()),
+            wrong("finite float64"),
+        )?)),
+        Truth::Clustering(_) => Arc::new(Int64Array::from(typed(values, Value::as_i64, |i| {
+            Error::Runtime(format!(
+                "clustering prediction {i} must be an integer cluster id (int64)"
+            ))
+        })?)),
     })
 }
 
@@ -615,17 +600,19 @@ fn write_predictions(
     path: &Path,
     cancel: &CancelToken,
 ) -> Result<u64, Error> {
-    let mut fields = vec![Field::new(PREDICTION, values.data_type().clone(), false)];
-    let mut cols = vec![values];
+    let mut cols = vec![(PREDICTION, values, false)];
     if let Some(p) = proba {
-        fields.push(Field::new(PROBABILITY, DataType::Float64, false));
-        cols.push(Arc::new(Float64Array::from(p)));
+        cols.push((PROBABILITY, Arc::new(Float64Array::from(p)), false));
     }
-    let schema = Arc::new(Schema::new(fields));
-    let out = RecordBatch::try_new(Arc::clone(&schema), cols)
+    let out = RecordBatch::try_from_iter_with_nullable(cols)
         .map_err(|e| Error::Runtime(format!("cannot build the predictions batch: {e}")))?;
-    let reader = RecordBatchIterator::new([Ok(out)], schema);
-    write_parquet(reader, path, path, cancel)
+    let schema = out.schema();
+    write_parquet(
+        RecordBatchIterator::new([Ok(out)], schema),
+        path,
+        path,
+        cancel,
+    )
 }
 
 pub(crate) fn score(
@@ -2429,106 +2416,69 @@ mod tests {
     #[tokio::test]
     async fn evaluate_predictions_wrong_type_omits_value() {
         let cls = Evaluate::classification(registry(false));
-        // int64 target, string prediction
-        let bad_i64 = RecordBatch::try_from_iter([
-            (
-                "p",
-                Arc::new(StringArray::from(vec!["secret_a", "secret_b"])) as ArrayRef,
-            ),
-            ("y", Arc::new(Int64Array::from(vec![0, 1])) as _),
-        ])
-        .unwrap();
-        let e = run_with(&cls, &bad_i64, Some("y"), json!({}))
-            .await
-            .unwrap_err();
-        let msg = e.to_string();
-        assert!(matches!(e, Error::Runtime(_)), "{msg}");
-        assert!(msg.contains("0") && msg.contains("int64"), "{msg}");
-        assert!(!msg.contains("secret_a"), "{msg}");
-
-        // int64 target, null at row 1
-        let null_at_1 = RecordBatch::try_from_iter([
-            (
-                "p",
-                Arc::new(Int64Array::from(vec![Some(0), None])) as ArrayRef,
-            ),
-            ("y", Arc::new(Int64Array::from(vec![0, 1])) as _),
-        ])
-        .unwrap();
-        let e = run_with(&cls, &null_at_1, Some("y"), json!({}))
-            .await
-            .unwrap_err();
-        let msg = e.to_string();
-        assert!(matches!(e, Error::Runtime(_)), "{msg}");
-        assert!(msg.contains("1") && msg.contains("int64"), "{msg}");
-        assert!(!msg.contains("null"), "{msg}");
-
-        // bool target, int64 prediction
-        let bad_bool = RecordBatch::try_from_iter([
-            ("p", Arc::new(Int64Array::from(vec![99, 100])) as ArrayRef),
-            ("y", Arc::new(BooleanArray::from(vec![false, true])) as _),
-        ])
-        .unwrap();
-        let e = run_with(&cls, &bad_bool, Some("y"), json!({}))
-            .await
-            .unwrap_err();
-        let msg = e.to_string();
-        assert!(matches!(e, Error::Runtime(_)), "{msg}");
-        assert!(msg.contains("0") && msg.contains("bool"), "{msg}");
-        assert!(!msg.contains("99"), "{msg}");
-
-        // string target, bool prediction
-        let bad_str = RecordBatch::try_from_iter([
-            (
-                "p",
-                Arc::new(BooleanArray::from(vec![true, false])) as ArrayRef,
-            ),
-            ("y", Arc::new(StringArray::from(vec!["a", "b"])) as _),
-        ])
-        .unwrap();
-        let e = run_with(&cls, &bad_str, Some("y"), json!({}))
-            .await
-            .unwrap_err();
-        let msg = e.to_string();
-        assert!(matches!(e, Error::Runtime(_)), "{msg}");
-        assert!(msg.contains("0") && msg.contains("string"), "{msg}");
-        assert!(!msg.contains("true"), "{msg}");
-
-        // regression, string prediction
         let reg = Evaluate::regression(registry(false));
-        let bad_reg = RecordBatch::try_from_iter([
-            (
-                "p",
-                Arc::new(StringArray::from(vec!["secret_reg", "other"])) as ArrayRef,
-            ),
-            ("y", Arc::new(Float64Array::from(vec![1.0, 2.0])) as _),
-        ])
-        .unwrap();
-        let e = run_with(&reg, &bad_reg, Some("y"), json!({}))
-            .await
-            .unwrap_err();
-        let msg = e.to_string();
-        assert!(matches!(e, Error::Runtime(_)), "{msg}");
-        assert!(msg.contains("0") && msg.contains("float64"), "{msg}");
-        assert!(!msg.contains("secret_reg"), "{msg}");
-
-        // clustering, string prediction
         let clu = Evaluate::clustering(registry(false));
-        let bad_clu = RecordBatch::try_from_iter([
+        let strs = |v: [&str; 2]| Arc::new(StringArray::from(v.to_vec())) as ArrayRef;
+        let ints = |v: [i64; 2]| Arc::new(Int64Array::from(v.to_vec())) as ArrayRef;
+        let bools = |v: [bool; 2]| Arc::new(BooleanArray::from(v.to_vec())) as ArrayRef;
+        let floats = |v: [f64; 2]| Arc::new(Float64Array::from(v.to_vec())) as ArrayRef;
+        let null_int = Arc::new(Int64Array::from(vec![Some(0), None])) as ArrayRef;
+        let cases = [
             (
-                "p",
-                Arc::new(StringArray::from(vec!["secret_clu", "other"])) as ArrayRef,
+                &cls,
+                strs(["secret_a", "secret_b"]),
+                ints([0, 1]),
+                "0",
+                "int64",
+                "secret_a",
             ),
-            ("lbl", Arc::new(Int64Array::from(vec![0, 1])) as _),
-        ])
-        .unwrap();
-        let e = run_with(&clu, &bad_clu, None, json!({ "label": "lbl" }))
-            .await
-            .unwrap_err();
-        let msg = e.to_string();
-        assert!(matches!(e, Error::Runtime(_)), "{msg}");
-        assert!(msg.contains("0") && msg.contains("int64"), "{msg}");
-        assert!(!msg.contains("secret_clu"), "{msg}");
+            (&cls, null_int, ints([0, 1]), "1", "int64", "null"),
+            (
+                &cls,
+                ints([99, 100]),
+                bools([false, true]),
+                "0",
+                "bool",
+                "99",
+            ),
+            (
+                &cls,
+                bools([true, false]),
+                strs(["a", "b"]),
+                "0",
+                "string",
+                "true",
+            ),
+            (
+                &reg,
+                strs(["secret_reg", "other"]),
+                floats([1.0, 2.0]),
+                "0",
+                "float64",
+                "secret_reg",
+            ),
+            (
+                &clu,
+                strs(["secret_clu", "other"]),
+                ints([0, 1]),
+                "0",
+                "int64",
+                "secret_clu",
+            ),
+        ];
+        for (block, p, y, idx, want, secret) in cases {
+            let (y_col, target, with) = if block.task == Task::Clustering {
+                ("lbl", None, json!({ "label": "lbl" }))
+            } else {
+                ("y", Some("y"), json!({}))
+            };
+            let batch = RecordBatch::try_from_iter([("p", p), (y_col, y)]).unwrap();
+            let e = run_with(block, &batch, target, with).await.unwrap_err();
+            let msg = e.to_string();
+            assert!(matches!(e, Error::Runtime(_)), "{msg}");
+            assert!(msg.contains(idx) && msg.contains(want), "{msg}");
+            assert!(!msg.contains(secret), "{msg}");
+        }
     }
 
     async fn pred_consumer_run(

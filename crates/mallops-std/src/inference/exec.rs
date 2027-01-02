@@ -6,8 +6,6 @@
 
 use std::any::Any;
 use std::collections::BTreeMap;
-#[cfg(feature = "serve-http")]
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -27,7 +25,9 @@ use super::{Carried, DATA, InferencePackage, Step, is_sink, is_source, upstream}
 use crate::FittedTransform;
 use crate::predictor::{LoadedPredictor, PredictInput, Predictor, PredictorRegistry};
 #[cfg(feature = "serve-http")]
-use crate::serve::drift::{Drift, Event, Flags};
+use crate::serve::drift::{Drift, Event, Flags, input_names};
+#[cfg(not(feature = "serve-http"))]
+type Flags = ();
 #[cfg(feature = "validate")]
 use crate::validate::Rules;
 
@@ -180,10 +180,7 @@ pub(super) enum NodeError {
 }
 
 enum NodeOut {
-    PassThrough {
-        #[cfg(feature = "serve-http")]
-        drift: Option<Flags>,
-    },
+    PassThrough(Option<Flags>),
     Dense(Rows),
     Sparse(Vec<Option<Row>>),
 }
@@ -241,10 +238,7 @@ impl Work {
             Self::Rules(rules) => {
                 let (rules, rows) = (Arc::clone(rules), Arc::clone(&inputs[DATA]));
                 let check = move || match rules.check(&rows) {
-                    Ok(()) => Ok(NodeOut::PassThrough {
-                        #[cfg(feature = "serve-http")]
-                        drift: None,
-                    }),
+                    Ok(()) => Ok(NodeOut::PassThrough(None)),
                     Err(r) => Err(NodeError::Refused {
                         index: r.index,
                         why: r.message,
@@ -255,15 +249,10 @@ impl Work {
             #[cfg(feature = "serve-http")]
             Self::Monitor(drift) => {
                 let (drift, rows) = (Arc::clone(drift), Arc::clone(&inputs[DATA]));
-                return blocking(move || {
-                    Ok(NodeOut::PassThrough {
-                        drift: Some(drift.check(&rows)),
-                    })
-                })
-                .await;
+                return blocking(move || Ok(NodeOut::PassThrough(Some(drift.check(&rows))))).await;
             }
             #[cfg(not(feature = "serve-http"))]
-            Self::Monitor => return Ok(NodeOut::PassThrough {}),
+            Self::Monitor => return Ok(NodeOut::PassThrough(None)),
             #[cfg(feature = "preprocess-tabular")]
             Self::Tabular(transform) => {
                 let (t, rows) = (Arc::clone(transform), Arc::clone(&inputs[DATA]));
@@ -446,14 +435,7 @@ impl Graph {
         trust_unsafe_flavors: bool,
     ) -> Result<Self, Error> {
         #[cfg(feature = "serve-http")]
-        let io_input: BTreeSet<String> = pkg
-            .io_schema()
-            .get("input")
-            .and_then(Value::as_array)
-            .into_iter()
-            .flatten()
-            .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_owned))
-            .collect();
+        let io_input = input_names(pkg.io_schema()).unwrap_or_default();
         let InferencePackage {
             nodes,
             order,
@@ -483,16 +465,7 @@ impl Graph {
             })
             .collect();
         #[cfg(feature = "serve-http")]
-        let mut watched_cols: BTreeMap<String, Option<BTreeSet<String>>> = order
-            .iter()
-            .filter(|id| {
-                matches!(
-                    steps.get(id.as_str()).map(|c| &c.step),
-                    Some(Step::Check(_))
-                )
-            })
-            .map(|id| (id.clone(), watched(&nodes, &order, &steps, &io_input, id)))
-            .collect();
+        let mut watched_cols = watched(&nodes, &order, &steps, &io_input);
         let (mut source, mut sinks) = (String::new(), BTreeMap::new());
         let mut checked = Vec::new();
         for id in order {
@@ -742,14 +715,13 @@ impl Graph {
                 Ok(out) => out,
             };
             let result = match out {
-                NodeOut::PassThrough {
-                    #[cfg(feature = "serve-http")]
-                        drift: flags,
-                } => {
+                NodeOut::PassThrough(flags) => {
                     #[cfg(feature = "serve-http")]
                     if let Some(flags) = flags {
                         drift.insert(node.id.clone(), flags);
                     }
+                    #[cfg(not(feature = "serve-http"))]
+                    let _ = flags;
                     done[node.inputs[DATA].as_str()].clone()
                 }
                 NodeOut::Dense(rows) => match ready {

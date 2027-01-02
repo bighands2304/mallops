@@ -66,6 +66,17 @@ pub(crate) struct Event {
     pub(crate) consecutive: usize,
 }
 
+/// Extracts column names from `io_schema.input`, or `None` if absent.
+pub(crate) fn input_names(io_schema: &Value) -> Option<BTreeSet<String>> {
+    let inputs = io_schema.get("input")?.as_array()?;
+    Some(
+        inputs
+            .iter()
+            .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_owned))
+            .collect(),
+    )
+}
+
 impl Drift {
     /// Builds a drift check from a validated `profile`, keeping only columns in `keep` (or all
     /// when `None`). Logs a warning naming `node` (when set) if no column remains.
@@ -80,20 +91,11 @@ impl Drift {
             .filter(|(name, _)| keep.is_none_or(|k| k.contains(name)))
             .collect();
         if columns.is_empty() {
-            match node {
-                Some(node) => {
-                    // Not with `%`: the node id comes from the package and must be escaped.
-                    tracing::warn!(
-                        node,
-                        "no column of the profile reaches this node: nothing to monitor"
-                    );
-                }
-                None => {
-                    tracing::warn!(
-                        "no column of the input profile is a package input: nothing to monitor"
-                    );
-                }
-            }
+            // Not with `%`: the node id comes from the package and must be escaped.
+            tracing::warn!(
+                node,
+                "no column of the profile reaches this point: nothing to monitor"
+            );
         }
         let state = State {
             rows: 0,
@@ -115,18 +117,9 @@ impl Drift {
     ///
     /// [`Error::Config`] if the file cannot be read or is not a valid profile.
     pub(super) fn load(dir: &Path, io_schema: Option<&Value>) -> Result<Self, Error> {
-        let bad = |m: String| Error::Config(format!("invalid input profile: {m}"));
-        let bytes = std::fs::read(dir.join(PROFILE_FILE)).map_err(|e| bad(e.to_string()))?;
-        let profile: Profile = serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
-        profile.validate().map_err(bad)?;
-        let keep: Option<BTreeSet<String>> = io_schema
-            .and_then(|s| s.get("input")?.as_array())
-            .map(|inputs| {
-                inputs
-                    .iter()
-                    .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_owned))
-                    .collect()
-            });
+        let profile = Profile::read(&dir.join(PROFILE_FILE))
+            .map_err(|m| Error::Config(format!("invalid input profile: {m}")))?;
+        let keep = io_schema.and_then(input_names);
         Ok(Self::new(profile, keep.as_ref(), None))
     }
 
@@ -220,12 +213,6 @@ impl Drift {
             })
             .collect();
         json!({ "window": self.window, "rows": state.rows, "columns": columns })
-    }
-
-    /// The body of `GET /monitor` for a package of 0.2 (`{"package":…,"nodes":{"profile":…}}`);
-    /// `out` and `missing` are `null` until a window has closed.
-    pub(super) fn report(&self, package: &ArtifactId) -> Value {
-        json!({ "package": package, "nodes": { "profile": self.node_report() } })
     }
 }
 
@@ -418,19 +405,16 @@ pub(super) mod tests {
     }
 
     fn report(d: &Drift) -> Value {
-        d.report(&ArtifactId::from_bytes([1; 32]))["nodes"]["profile"]["columns"]["x"].clone()
+        d.node_report()["columns"]["x"].clone()
     }
 
     #[cfg(any(feature = "deploy-local", feature = "deploy-docker"))]
     #[tokio::test]
     async fn report_is_read_as_the_deployment_type() {
         let d = drift(&["x"], json!({"window": 10, "consecutive": 1}), None).await;
-        let id = ArtifactId::from_bytes([1; 32]);
         let read = || {
-            let body = d.report(&id);
-            assert_eq!(body["package"], json!(id));
             serde_json::from_value::<std::collections::BTreeMap<String, crate::deploy::NodeDrift>>(
-                body["nodes"].clone(),
+                json!({ "profile": d.node_report() }),
             )
             .unwrap()
         };
@@ -511,10 +495,7 @@ pub(super) mod tests {
         assert_eq!(columns(&d), [""; 0]);
         // nothing to monitor, rows are still counted
         assert_eq!(feed(&d, 15, -1.0), []);
-        assert_eq!(
-            d.report(&ArtifactId::from_bytes([1; 32]))["nodes"]["profile"]["rows"],
-            5
-        );
+        assert_eq!(d.node_report()["rows"], 5);
     }
 
     /// Same distribution as the training data: no false alarm in a million rows.

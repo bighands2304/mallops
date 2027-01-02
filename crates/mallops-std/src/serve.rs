@@ -1101,16 +1101,14 @@ async fn monitor(State(h): State<ServeHandle>) -> Response {
     let Some(state) = h.current() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "package not loaded");
     };
-    match &state.form {
-        Form::Graph { graph, .. } => {
-            axum::Json(json!({ "package": state.id, "nodes": graph.monitor_report() }))
-                .into_response()
-        }
+    let nodes = match &state.form {
+        Form::Graph { graph, .. } => Value::Object(graph.monitor_report()),
         Form::Package(p) => match &p.drift {
-            Some(d) => axum::Json(d.report(&state.id)).into_response(),
-            None => axum::Json(json!({ "package": state.id, "nodes": {} })).into_response(),
+            Some(d) => json!({ "profile": d.node_report() }),
+            None => json!({}),
         },
-    }
+    };
+    axum::Json(json!({ "package": state.id, "nodes": nodes })).into_response()
 }
 
 impl Guard {

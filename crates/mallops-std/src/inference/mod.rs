@@ -415,10 +415,8 @@ fn rules_step(_: &Path) -> Result<Step, String> {
 
 fn check_step(dir: &Path, file: &str) -> Result<Step, String> {
     let path = regular_file(dir, &RelPath::parse(file).map_err(|e| e.to_string())?)?;
-    let bytes = std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?;
-    let profile: crate::monitor::profile::Profile =
-        serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
-    profile.validate().map_err(|e| format!("{file}: {e}"))?;
+    let profile =
+        crate::monitor::profile::Profile::read(&path).map_err(|e| format!("{file}: {e}"))?;
     Ok(Step::Check(Box::new(profile)))
 }
 

@@ -241,8 +241,6 @@ pub async fn metrics(
 
 #[derive(Deserialize)]
 struct MonitorBody {
-    #[allow(dead_code)]
-    package: String,
     nodes: BTreeMap<String, NodeDrift>,
 }
 

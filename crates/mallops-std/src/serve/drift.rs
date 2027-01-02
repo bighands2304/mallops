@@ -222,14 +222,10 @@ impl Drift {
         json!({ "window": self.window, "rows": state.rows, "columns": columns })
     }
 
-    /// The body of `GET /monitor` for a package of 0.2; `out` and `missing` are `null` until a
-    /// window has closed.
+    /// The body of `GET /monitor` for a package of 0.2 (`{"package":…,"nodes":{"profile":…}}`);
+    /// `out` and `missing` are `null` until a window has closed.
     pub(super) fn report(&self, package: &ArtifactId) -> Value {
-        let mut body = self.node_report();
-        if let Some(obj) = body.as_object_mut() {
-            obj.insert("package".into(), json!(package));
-        }
-        body
+        json!({ "package": package, "nodes": { "profile": self.node_report() } })
     }
 }
 
@@ -422,7 +418,7 @@ pub(super) mod tests {
     }
 
     fn report(d: &Drift) -> Value {
-        d.report(&ArtifactId::from_bytes([1; 32]))["columns"]["x"].clone()
+        d.report(&ArtifactId::from_bytes([1; 32]))["nodes"]["profile"]["columns"]["x"].clone()
     }
 
     #[cfg(any(feature = "deploy-local", feature = "deploy-docker"))]
@@ -430,11 +426,19 @@ pub(super) mod tests {
     async fn report_is_read_as_the_deployment_type() {
         let d = drift(&["x"], json!({"window": 10, "consecutive": 1}), None).await;
         let id = ArtifactId::from_bytes([1; 32]);
-        let read = || serde_json::from_value::<crate::deploy::InputDrift>(d.report(&id)).unwrap();
-        assert_eq!(read().columns["x"].out, None);
+        let read = || {
+            let body = d.report(&id);
+            assert_eq!(body["package"], json!(id));
+            serde_json::from_value::<std::collections::BTreeMap<String, crate::deploy::NodeDrift>>(
+                body["nodes"].clone(),
+            )
+            .unwrap()
+        };
+        assert_eq!(read()["profile"].columns["x"].out, None);
         feed(&d, 12, 20_000.0);
-        let r = read();
-        assert_eq!((r.package, r.window, r.rows), (id.to_string(), 10, 2));
+        let nodes = read();
+        let r = &nodes["profile"];
+        assert_eq!((r.window, r.rows), (10, 2));
         let x = &r.columns["x"];
         assert_eq!(
             (x.out, x.missing, x.consecutive, x.drifting),
@@ -507,7 +511,10 @@ pub(super) mod tests {
         assert_eq!(columns(&d), [""; 0]);
         // nothing to monitor, rows are still counted
         assert_eq!(feed(&d, 15, -1.0), []);
-        assert_eq!(d.report(&ArtifactId::from_bytes([1; 32]))["rows"], 5);
+        assert_eq!(
+            d.report(&ArtifactId::from_bytes([1; 32]))["nodes"]["profile"]["rows"],
+            5
+        );
     }
 
     /// Same distribution as the training data: no false alarm in a million rows.

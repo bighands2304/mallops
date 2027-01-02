@@ -333,8 +333,7 @@ fn api_reads_metrics_and_drift_of_a_deployment() {
     assert_eq!(buckets.len(), 13);
     assert_eq!(buckets[12]["count"], 3);
     assert_eq!((&m["in_flight"], &m["swaps"]["ok"]), (&0.into(), &1.into()));
-    let drift = &m["drift"];
-    assert_eq!(drift["package"], rec["package"]);
+    let drift = &m["drift"]["profile"];
     assert_eq!((&drift["window"], &drift["rows"]), (&10.into(), &2.into()));
     assert_eq!(drift["columns"]["x1"]["out"], 1.0);
     assert_eq!(drift["columns"]["x1"]["drifting"], true);
@@ -409,7 +408,7 @@ inference:
     )
 }
 
-/// Deploying an HTTP `mallops-graph` package: predict, API `/metrics` (`drift: null`), idempotent
+/// Deploying an HTTP `mallops-graph` package: predict, API `/metrics` (`drift: {}`), idempotent
 /// redeploy, restart on `trust_package_io` change, and stop.
 #[test]
 fn deploy_local_graph_http_metrics_redeploy_and_trust_package_io() {
@@ -450,7 +449,7 @@ fn deploy_local_graph_http_metrics_redeploy_and_trust_package_io() {
     );
     assert!(res.starts_with("HTTP/1.1 200"), "{res}");
 
-    // `GET /v1/deployments/t/metrics` handles the graph `/monitor` response (`nodes`) as `drift: null`.
+    // `GET /v1/deployments/t/metrics` returns `drift: {}` for a graph without monitors.
     let api = control_api(&wd, Some(SERVE_TOKEN));
     let (st, body) = api_get(&api, "/v1/deployments/t/metrics");
     assert_eq!(st, 200, "{body}");
@@ -462,7 +461,7 @@ fn deploy_local_graph_http_metrics_redeploy_and_trust_package_io() {
         m["requests"],
         serde_json::json!([{ "route": "/predict", "status": "200", "count": 1 }])
     );
-    assert!(m["drift"].is_null(), "{m}");
+    assert_eq!(m["drift"], serde_json::json!({}));
     finish(api);
 
     // Nothing changed: same pid.
@@ -496,6 +495,80 @@ fn deploy_local_graph_http_metrics_redeploy_and_trust_package_io() {
             .is_err()),
         "timed out: port closed"
     );
+}
+
+/// `GET /v1/deployments/{name}/metrics` returns the per-node drift map for a monitored graph.
+#[test]
+fn deploy_local_graph_with_monitor_reports_drift_map_in_api() {
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    wd.write(
+        "mallops.yaml",
+        &format!(
+            r#"version: 1
+name: deploy-graph-monitor
+blocks:
+  raw: {{ use: std/ingest.csv, with: {{ path: d.csv }} }}
+  watch:
+    use: std/monitor.profile
+    with: {{ window: 10, consecutive: 1 }}
+  features:
+    use: std/preprocess.tabular
+    with: {{ target: y, steps: [ {{ split: {{ test: 0.25, seed: 1 }} }} ] }}
+  model:
+    use: std/train.smartcore
+    with: {{ algorithm: logistic_regression, target: y }}
+  src: {{ use: std/source.http }}
+  out: {{ use: std/sink.reply }}
+  deploy:
+    use: std/deploy.local
+    with: {{ name: t, port: {port}, ready_timeout_secs: 90 }}
+build:
+  raw: {{}}
+  watch: {{ data: raw.dataset }}
+  features: {{ data: raw.dataset }}
+  model: {{ train: features.train }}
+  deploy: {{ package: inference.package }}
+inference:
+  src: {{}}
+  watch: {{ data: src.rows }}
+  features: {{ data: watch.rows }}
+  model: {{ data: features.rows }}
+  out: {{ data: model.rows }}
+"#
+        ),
+    );
+    let _stop = Stop(wd.path());
+    let out = run_cli(wd.path(), &["run"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let rec = record(&wd);
+
+    let rows = [r#"{"x1":100.0,"x2":0.1}"#; 12].join(",");
+    let body = format!("[{rows}]");
+    let res = http(
+        &addr,
+        &format!(
+            "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+
+    let api = control_api(&wd, None);
+    let (st, body) = api_get(&api, "/v1/deployments/t/metrics");
+    assert_eq!(st, 200, "{body}");
+    let m: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(m["package"]["id"], rec["package"]);
+    assert_eq!(m["package"]["flavor"], "mallops-graph");
+    let watch = &m["drift"]["watch"];
+    assert_eq!((&watch["window"], &watch["rows"]), (&10.into(), &2.into()));
+    assert_eq!(watch["columns"]["x1"]["out"], 1.0);
+    assert_eq!(watch["columns"]["x1"]["drifting"], true);
+    assert_eq!(watch["columns"]["x2"]["drifting"], false);
+    finish(api);
 }
 
 /// Deploying a gRPC `mallops-graph` package: no `with.transport`, idempotent redeploy, stop.

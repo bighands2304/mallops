@@ -30,9 +30,10 @@
 //!   Bearer token as `/predict` when set, but no timeout, concurrency permit or `/predict` count.
 //!   Labels come from closed sets only, never from request data. Over gRPC the endpoint is a separate
 //!   HTTP listener ([`Server::run_grpc_with_metrics`]).
-//! - `GET /monitor` → input drift of a package with a profile (see `docs/reference/serve.md`); same
-//!   token and listener as `/metrics`. `503` while no package is loaded, `404` without a profile;
-//!   for a graph `{"package":ID,"nodes":{"<id>":…}}` (`"nodes":{}` without monitors).
+//! - `GET /monitor` → drift state by monitor node: `{"package":ID,"nodes":{"<id>":…}}`
+//!   (`"nodes":{}` without monitors; node `"profile"` for a 0.2 package with a profile, see
+//!   `docs/reference/serve.md`); same token and listener as `/metrics`. `503` while no package is
+//!   loaded.
 //!
 //! Input drift: the accepted `/predict` rows, before the transform, are counted in windows against
 //! the profile's bounds; a column that starts or stops drifting is logged at WARN.
@@ -1106,7 +1107,7 @@ async fn monitor(State(h): State<ServeHandle>) -> Response {
         }
         Form::Package(p) => match &p.drift {
             Some(d) => axum::Json(d.report(&state.id)).into_response(),
-            None => error(StatusCode::NOT_FOUND, "the package has no input profile"),
+            None => axum::Json(json!({ "package": state.id, "nodes": {} })).into_response(),
         },
     }
 }
@@ -2692,7 +2693,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status(&[]).await, 401);
-        assert_eq!(status(&ok).await, 404);
+        let (st, _, body) = call(s.addr, "GET", "/monitor", &ok, "").await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"package": id, "nodes": {}})
+        );
         // the other routes are those of a server without the check
         assert_eq!(post(s.addr, &ok, "{}").await, (200, json!({"answer": "A"})));
         assert_eq!(health(s.addr).await["package"], json!(id));
@@ -2799,23 +2805,23 @@ mod tests {
             let s = serve(&store, &a, ServeOptions::default()).await;
             assert_eq!(
                 report(s.addr).await,
-                json!({"package": a, "window": 10, "rows": 0, "columns": {
+                json!({"package": a, "nodes": {"profile": {"window": 10, "rows": 0, "columns": {
                     "x": {"out": null, "missing": null, "consecutive": 0, "drifting": false}
-                }})
+                }}}})
             );
             let rows = serde_json::to_string(&vec![json!({"x": -5}); 13]).unwrap();
             assert_eq!(post(s.addr, &[], &rows).await.0, 200);
             let v = report(s.addr).await;
-            assert_eq!(v["rows"], 3);
+            assert_eq!(v["nodes"]["profile"]["rows"], 3);
             assert_eq!(
-                v["columns"]["x"],
+                v["nodes"]["profile"]["columns"]["x"],
                 json!({"out": 1.0, "missing": 0.0, "consecutive": 1, "drifting": true})
             );
             // not rows: not counted
             for body in ["{", "1", "[1]", "[]"] {
                 post(s.addr, &[], body).await;
             }
-            assert_eq!(report(s.addr).await["rows"], 3);
+            assert_eq!(report(s.addr).await["nodes"]["profile"]["rows"], 3);
 
             s.handle
                 .swap(store.as_ref(), &b, &predictors())
@@ -2823,7 +2829,11 @@ mod tests {
                 .unwrap();
             let v = report(s.addr).await;
             assert_eq!(
-                (&v["package"], &v["rows"], &v["columns"]["x"]["drifting"]),
+                (
+                    &v["package"],
+                    &v["nodes"]["profile"]["rows"],
+                    &v["nodes"]["profile"]["columns"]["x"]["drifting"]
+                ),
                 (&json!(b), &json!(0), &json!(false))
             );
             s.stop.send(()).unwrap();
@@ -3034,7 +3044,7 @@ mod tests {
             assert_eq!(post(s.addr, &[], r#"{"x": 1}"#).await.0, 200);
             let (status, v) = post(s.addr, &[], r#"[{"x": 2}, {"x": "a"}]"#).await;
             assert_eq!(status, 400, "{v}");
-            assert_eq!(report(s.addr).await["rows"], 1);
+            assert_eq!(report(s.addr).await["nodes"]["profile"]["rows"], 1);
             s.stop.send(()).unwrap();
             s.task.await.unwrap().unwrap();
         }
@@ -4843,7 +4853,12 @@ for line in sys.stdin:
 
             // only /metrics and /monitor, with the same token
             assert_eq!(call(maddr, "GET", "/monitor", &[], "").await.0, 401);
-            assert_eq!(call(maddr, "GET", "/monitor", &ok, "").await.0, 404);
+            let (st, _, mon) = call(maddr, "GET", "/monitor", &ok, "").await;
+            assert_eq!(st, 200);
+            assert_eq!(
+                serde_json::from_str::<Value>(&mon).unwrap(),
+                json!({"package": id, "nodes": {}})
+            );
             assert_eq!(call(maddr, "GET", "/metrics", &[], "").await.0, 401);
             assert_eq!(call(maddr, "GET", "/health", &ok, "").await.0, 404);
             let (status, _, t) = call(maddr, "GET", "/metrics", &ok, "").await;

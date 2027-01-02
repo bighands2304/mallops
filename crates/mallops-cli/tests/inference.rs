@@ -1512,3 +1512,139 @@ inference:
     );
     assert_eq!(child.wait().unwrap().code(), Some(0));
 }
+
+#[cfg(unix)]
+#[test]
+fn three_monitors_detect_drift_independently_in_monitor_and_log() {
+    let wd = WorkDir::new();
+    let mut data = String::from("x1,x2,x3,y\n");
+    for i in 0..400usize {
+        let x1 = (i % 17) as f64;
+        let x2 = ((i / 17) % 19) as f64;
+        let x3 = ((i * 7 + 3) % 23) as f64;
+        data.push_str(&format!("{x1},{x2},{x3},{x3}\n"));
+    }
+    wd.write("d.csv", &data);
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: three-monitors
+blocks:
+  raw: { use: std/ingest.csv, with: { path: d.csv } }
+  watch_raw:
+    use: std/monitor.profile
+    with: { columns: [x1], window: 10, consecutive: 1 }
+  features:
+    use: std/preprocess.tabular
+    with:
+      target: y
+      steps:
+        - split: { test: 0.25, seed: 1 }
+        - scale: { method: standard }
+  watch_feat:
+    use: std/monitor.profile
+    with: { input: features, columns: [x2], window: 10, consecutive: 1 }
+  model:
+    use: std/train.smartcore
+    with: { algorithm: linear_regression, target: y }
+  eval: { use: std/evaluate.regression, with: {} }
+  watch_pred:
+    use: std/monitor.profile
+    with: { window: 10, consecutive: 1 }
+  http: { use: std/source.http }
+  out: { use: std/sink.reply }
+build:
+  raw: {}
+  watch_raw: { data: raw.dataset }
+  features: { data: raw.dataset }
+  watch_feat: { data: features.train }
+  model: { train: features.train }
+  eval: { model: model.model, test: features.test }
+  watch_pred: { data: eval.predictions }
+inference:
+  http: {}
+  watch_raw: { data: http.rows }
+  features: { data: watch_raw.rows }
+  watch_feat: { data: features.rows }
+  model: { data: watch_feat.rows }
+  watch_pred: { data: model.rows }
+  out: { data: watch_pred.rows }
+"#,
+    );
+    ok(&wd, &["run"]);
+    let (mut server, lines) = start(&wd, &[], ("UNUSED", ""), 1);
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+
+    let monitor = || -> Value {
+        let res = common::http(
+            addr,
+            "GET /monitor HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+        );
+        let (head, body) = res.split_once("\r\n\r\n").unwrap();
+        assert_eq!(&head[9..12], "200", "{res}");
+        serde_json::from_str(body).unwrap()
+    };
+    let send = |x1: f64, x2: f64, x3: f64| {
+        let body =
+            serde_json::to_string(&vec![serde_json::json!({"x1": x1, "x2": x2, "x3": x3}); 10])
+                .unwrap();
+        let (st, _) = predict(addr, &body);
+        assert_eq!(st, 200);
+    };
+    let drifting = |m: &Value| {
+        (
+            m["nodes"]["watch_raw"]["columns"]["x1"]["drifting"].as_bool(),
+            m["nodes"]["watch_feat"]["columns"]["x2"]["drifting"].as_bool(),
+            m["nodes"]["watch_pred"]["columns"]["prediction"]["drifting"].as_bool(),
+        )
+    };
+
+    // Normal rows: no monitor drifts.
+    send(8.0, 9.0, 11.0);
+    assert_eq!(
+        drifting(&monitor()),
+        (Some(false), Some(false), Some(false))
+    );
+
+    // Shift x1 only: only watch_raw drifts.
+    send(1000.0, 9.0, 11.0);
+    assert_eq!(drifting(&monitor()), (Some(true), Some(false), Some(false)));
+
+    // Recover x1, shift x2 only: only watch_feat drifts.
+    send(8.0, 1000.0, 11.0);
+    assert_eq!(drifting(&monitor()), (Some(false), Some(true), Some(false)));
+
+    // Recover x2, shift x3 only: only watch_pred drifts.
+    send(8.0, 9.0, 1000.0);
+    assert_eq!(drifting(&monitor()), (Some(false), Some(false), Some(true)));
+
+    let st = Command::new("kill")
+        .args(["-TERM", &server.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert!(
+        wait_until(Duration::from_secs(10), || server
+            .try_wait()
+            .unwrap()
+            .is_some()),
+        "server did not exit"
+    );
+
+    let log = std::fs::read_to_string(wd.path().join("serve.log")).unwrap();
+    for (node, col) in [
+        ("watch_raw", "x1"),
+        ("watch_feat", "x2"),
+        ("watch_pred", "prediction"),
+    ] {
+        let want_node = format!("node=\"{node}\"");
+        let want_col = format!("column=\"{col}\"");
+        assert!(
+            log.lines().any(|l| l.contains("input drift detected")
+                && l.contains(&want_node)
+                && l.contains(&want_col)),
+            "missing drift log for {node}/{col}:\n{log}"
+        );
+    }
+    assert!(!log.contains("1000"), "raw values in log:\n{log}");
+}

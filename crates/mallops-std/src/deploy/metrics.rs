@@ -1,6 +1,6 @@
-//! Metrics and input drift of a deployment (issue #269), read from the server itself: `GET
-//! /metrics` (Prometheus text) and `GET /monitor`, asked only after the server at the recorded
-//! address was confirmed to be the recorded one.
+//! Metrics and drift of a deployment (issue #269), read from the server itself: `GET /metrics`
+//! (Prometheus text) and `GET /monitor` (`{"package":…,"nodes":{"<node>":…}}`, ADR-0024 D15),
+//! asked only after the server at the recorded address was confirmed to be the recorded one.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -32,8 +32,9 @@ pub struct DeploymentMetrics {
     pub in_flight: u64,
     /// Package loads and swaps since the server started.
     pub swaps: SwapCounts,
-    /// Input drift; `null` when the package has no input profile or is still loading.
-    pub drift: Option<InputDrift>,
+    /// Drift by monitor node (`{}` when the package has no monitors); `null` while loading (`503`)
+    /// or with a server without `/monitor` (`404`).
+    pub drift: Option<BTreeMap<String, NodeDrift>>,
 }
 
 /// The package a server serves.
@@ -95,13 +96,11 @@ pub struct SwapCounts {
     pub error: u64,
 }
 
-/// The document of `GET /monitor`. Its windows restart when the package changes.
+/// Drift state of one monitor node. Its windows restart when the package changes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
 #[non_exhaustive]
-pub struct InputDrift {
-    /// Package artifact id the windows belong to.
-    pub package: String,
+pub struct NodeDrift {
     /// Rows per window.
     pub window: u64,
     /// Rows in the open window.
@@ -228,8 +227,8 @@ pub async fn metrics(
         .await
         .map_err(no_answer)?;
     let drift = match status {
-        200 => parse_monitor(&body)?,
-        // No input profile, or still loading.
+        200 => Some(parse_monitor(&body)?),
+        // Still loading, or a server without `/monitor`.
         404 | 503 => None,
         other => return Err(refused(other)),
     };
@@ -240,17 +239,18 @@ pub async fn metrics(
     })
 }
 
-/// Body of `GET /monitor`: either the 0.2 single-profile document or the per-node graph document
-/// (`{"package":…,"nodes":{…}}`, ADR-0024 D15), which maps to `None` until #290.
-fn parse_monitor(body: &str) -> Result<Option<InputDrift>, MetricsError> {
-    let bad = |_| MetricsError::BadResponse { status: None };
-    let v: serde_json::Value = serde_json::from_str(body).map_err(bad)?;
-    if v.get("package").is_some_and(serde_json::Value::is_string)
-        && v.get("nodes").is_some_and(serde_json::Value::is_object)
-    {
-        return Ok(None);
-    }
-    serde_json::from_value(v).map(Some).map_err(bad)
+#[derive(Deserialize)]
+struct MonitorBody {
+    #[allow(dead_code)]
+    package: String,
+    nodes: BTreeMap<String, NodeDrift>,
+}
+
+/// Body of `GET /monitor`: `{"package":…,"nodes":{"<node>":{window,rows,columns}}}` (ADR-0024 D15).
+fn parse_monitor(body: &str) -> Result<BTreeMap<String, NodeDrift>, MetricsError> {
+    let parsed: MonitorBody =
+        serde_json::from_str(body).map_err(|_| MetricsError::BadResponse { status: None })?;
+    Ok(parsed.nodes)
 }
 
 fn refused(status: u16) -> MetricsError {
@@ -579,8 +579,8 @@ mod tests {
 
         #[tokio::test]
         async fn a_confirmed_server_gets_the_token_and_is_read() {
-            let drift = r#"{"package":"P","window":10,"rows":1,"columns":{"x":
-                {"out":null,"missing":null,"consecutive":0,"drifting":false}}}"#;
+            let drift = r#"{"package":"P","nodes":{"watch":{"window":10,"rows":1,"columns":{"x":
+                {"out":null,"missing":null,"consecutive":0,"drifting":false}}}}}"#;
             let a = Answers {
                 monitor: (200, drift.into()),
                 ..answers()
@@ -588,7 +588,7 @@ mod tests {
             let (result, seen) = ask(a, Some(TOKEN)).await;
             let m = result.unwrap();
             assert_eq!(m.package.unwrap().id, "P");
-            assert_eq!(m.drift.unwrap().columns["x"].out, None);
+            assert_eq!(m.drift.unwrap()["watch"].columns["x"].out, None);
             let header = format!("Authorization: Bearer {TOKEN}\r\n");
             for r in &seen {
                 let health = r.starts_with("GET /health");
@@ -611,8 +611,11 @@ mod tests {
             let rejected: Check = |r| matches!(r, Err(MetricsError::TokenRejected));
             let bad: Check = |r| matches!(r, Err(MetricsError::BadResponse { .. }));
             let no_drift: Check = |r| matches!(r, Ok(m) if m.drift.is_none());
+            let empty_drift: Check =
+                |r| matches!(r, Ok(m) if m.drift.as_ref().is_some_and(BTreeMap::is_empty));
             let huge = format!("{TEXT}# {}\n", "x".repeat(LIMIT));
-            let cases: [(Answers, Check); 12] = [
+            let legacy = r#"{"package":"P","window":10,"rows":1,"columns":{}}"#;
+            let cases: [(Answers, Check); 13] = [
                 (metrics(401, TOKEN), rejected),
                 (monitor(401, TOKEN), rejected),
                 (metrics(404, ""), |r| {
@@ -623,7 +626,8 @@ mod tests {
                 (metrics(200, &huge), bad),
                 (metrics(200, &TEXT.replace("0.25", "inf")), bad),
                 (monitor(200, TOKEN), bad),
-                (monitor(200, r#"{"package":"P","nodes":{}}"#), no_drift),
+                (monitor(200, legacy), bad),
+                (monitor(200, r#"{"package":"P","nodes":{}}"#), empty_drift),
                 (monitor(200, r#"{"package":"P","nodes":[]}"#), bad),
                 (monitor(503, ""), no_drift),
                 (monitor(404, ""), no_drift),

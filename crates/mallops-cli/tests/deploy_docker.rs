@@ -316,7 +316,7 @@ inference:
     let m: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(m["package"]["id"], rec["package"]);
     assert_eq!(m["package"]["flavor"], "mallops-graph");
-    assert!(m["drift"].is_null(), "{m}");
+    assert_eq!(m["drift"], serde_json::json!({}));
     finish(api);
 
     let out = run_cli(wd.path(), &["deploy", "stop", "t"]);

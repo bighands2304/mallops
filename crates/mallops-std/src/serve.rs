@@ -1288,13 +1288,7 @@ async fn answer_graph(
         .next()
         .ok_or_else(|| internal(Error::Runtime("the graph has no sink".into())))?;
     h.0.metrics.not_ready(&out.not_ready);
-    let rows = Arc::unwrap_or_clone(rows);
-    Ok((
-        rows.into_iter()
-            .map(|r| r.map_or(Value::Null, Value::Object))
-            .collect(),
-        single,
-    ))
+    Ok((rows.into_values(), single))
 }
 
 /// The rows of a `/predict` body and whether it was a single object.

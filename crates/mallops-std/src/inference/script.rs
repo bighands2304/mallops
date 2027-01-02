@@ -16,7 +16,7 @@ use mallops_core::{CancelToken, Error, SecretProvider};
 use serde_json::{Map, Value, json};
 
 use super::columns::needs;
-use super::exec::{NodeError, Row, Rows};
+use super::exec::{NodeError, Row, Rows, blocking};
 use super::{Column, FILES, Node, Step};
 use crate::external::config::{ExternalConfig, script_path};
 use crate::external::contract::{CONFIG_FILE, ConfigFile, PROTOCOL_VERSION};
@@ -30,11 +30,7 @@ fn io_err(path: &Path) -> impl Fn(std::io::Error) -> Error + '_ {
 }
 
 /// Replaces `${env:NAME}` in `s` in a single pass, without re-scanning replaced text.
-fn resolve_env_str(
-    node: &str,
-    s: &str,
-    lookup: &dyn Fn(&str) -> Option<String>,
-) -> Result<String, Error> {
+fn resolve_env_str(s: &str, lookup: &dyn Fn(&str) -> Option<String>) -> Result<String, Error> {
     const PREFIX: &str = "${env:";
     let mut out = String::with_capacity(s.len());
     let mut rest = s;
@@ -42,26 +38,23 @@ fn resolve_env_str(
         out.push_str(&rest[..pos]);
         let after = &rest[pos + PREFIX.len()..];
         let Some(end) = after.find('}') else {
-            return Err(Error::Config(format!(
-                "node `{node}`: unterminated `${{env:...}}` reference in `command`"
-            )));
+            return Err(Error::Config(
+                "unterminated `${env:...}` reference in `command`".into(),
+            ));
         };
         let name = &after[..end];
         if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') {
             return Err(Error::Config(format!(
-                "node `{node}`: invalid environment variable name `{name}` in `command`"
+                "invalid environment variable name `{name}` in `command`"
             )));
         }
         if name.to_ascii_uppercase().starts_with("MALLOPS_SECRET_") {
             return Err(Error::Config(format!(
-                "node `{node}`: `${{env:{name}}}` is a secret: name it in `secrets`"
+                "`${{env:{name}}}` is a secret: name it in `secrets`"
             )));
         }
-        let value = lookup(name).ok_or_else(|| {
-            Error::Config(format!(
-                "node `{node}`: missing environment variable `{name}`"
-            ))
-        })?;
+        let value = lookup(name)
+            .ok_or_else(|| Error::Config(format!("missing environment variable `{name}`")))?;
         out.push_str(&value);
         rest = &after[end + 1..];
     }
@@ -72,7 +65,6 @@ fn resolve_env_str(
 /// Resolves `${env:...}` in `with.command` (single pass) and re-validates the resolved `with`
 /// against `files`.
 fn resolve_inference_config(
-    node: &str,
     with: &Value,
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<ExternalConfig, Error> {
@@ -80,13 +72,13 @@ fn resolve_inference_config(
     if let Some(args) = resolved.get_mut("command").and_then(Value::as_array_mut) {
         for arg in args {
             if let Value::String(s) = arg {
-                *s = resolve_env_str(node, s, lookup)?;
+                *s = resolve_env_str(s, lookup)?;
             }
         }
     }
     let cfg = ExternalConfig::parse_inference(&resolved).map_err(|errs| {
         let msgs: Vec<_> = errs.iter().map(ToString::to_string).collect();
-        Error::Config(format!("node `{node}`: {}", msgs.join("; ")))
+        Error::Config(msgs.join("; "))
     })?;
     // Even if a resolved env value contained literal `${env:...}`, `./` arguments must be in `files`.
     let files: BTreeSet<_> = cfg
@@ -97,11 +89,24 @@ fn resolve_inference_config(
     for (i, arg) in cfg.command.iter().enumerate() {
         if arg.starts_with("./") && !script_path(arg).is_ok_and(|p| files.contains(&p)) {
             return Err(Error::Config(format!(
-                "node `{node}`: command[{i}]: `{arg}` is not in `files`"
+                "command[{i}]: `{arg}` is not in `files`"
             )));
         }
     }
     Ok(cfg)
+}
+
+/// Guards the staged workdir in the required drop order: clear read-only bits on `state/` first,
+/// then release the package temporary directory.
+struct WorkdirGuard {
+    _writable: WritableOnDrop,
+    _dir: Arc<dyn Any + Send + Sync>,
+}
+
+struct StagedWorkdir {
+    workdir: PathBuf,
+    argv: Vec<String>,
+    guard: WorkdirGuard,
 }
 
 /// A validated script node whose environment and secrets are resolved, ready to materialize its
@@ -121,7 +126,6 @@ impl PreparedScript {
     /// `env` names and `secrets`, and gathers the required columns per connected input port.
     /// Creates no directory and starts no process.
     pub(super) fn prepare(
-        id: &str,
         node: &Node,
         step: Option<&Step>,
         payload_dir: PathBuf,
@@ -137,22 +141,16 @@ impl PreparedScript {
                 }),
                 _,
             ) => ((**config).clone(), true, input_columns.clone()),
-            (None, Some(with)) => (
-                resolve_inference_config(id, with, lookup)?,
-                false,
-                BTreeMap::new(),
-            ),
+            (None, Some(with)) => (resolve_inference_config(with, lookup)?, false, BTreeMap::new()),
             _ => {
-                return Err(Error::Runtime(format!(
-                    "node `{id}`: missing script configuration"
-                )));
+                return Err(Error::Runtime("missing script configuration".into()));
             }
         };
 
         for name in &cfg.env {
             if lookup(name).is_none() {
                 return Err(Error::Config(format!(
-                    "node `{id}`: missing environment variable `{name}`"
+                    "missing environment variable `{name}`"
                 )));
             }
         }
@@ -188,63 +186,95 @@ impl PreparedScript {
         })
     }
 
-    /// Materializes `files/`, `state/` and `config.json` under `workdir` and starts the worker.
+    /// Materializes `files/`, `state/` and `config.json` under `workdir` off the async runtime
+    /// and starts the worker. If this future is dropped at any point, read-only bits on `state/`
+    /// are still cleared before `dir` drops.
     pub(super) async fn start(
         self,
         workdir: PathBuf,
         dir: Arc<dyn Any + Send + Sync>,
     ) -> Result<Script, Error> {
-        let workdir = std::path::absolute(&workdir).map_err(io_err(&workdir))?;
-        std::fs::create_dir_all(&workdir).map_err(io_err(&workdir))?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(&workdir, std::fs::Permissions::from_mode(0o700))
-                .map_err(io_err(&workdir))?;
-        }
+        let Self {
+            cfg,
+            payload_dir,
+            shared,
+            input_columns,
+            required,
+            env,
+            secret_values,
+        } = self;
+        let timeout = Duration::from_secs(cfg.request_timeout_secs);
+        let target = cfg.target.clone();
 
-        let files = read_files(&self.payload_dir.join(FILES), &self.cfg.files, "")?;
-        let files_dir = workdir.join(FILES_DIR);
-        write_files(&files_dir, &files, true)?;
+        let staged = tokio::task::spawn_blocking(move || {
+            // `dir` is captured before `writable` is created, so if staging returns an error
+            // `writable` drops first and clears read-only bits before `dir` removes the tempdir.
+            let workdir = std::path::absolute(&workdir).map_err(io_err(&workdir))?;
+            std::fs::create_dir_all(&workdir).map_err(io_err(&workdir))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&workdir, std::fs::Permissions::from_mode(0o700))
+                    .map_err(io_err(&workdir))?;
+            }
 
-        let state_dir = workdir.join(STATE_DIR);
-        std::fs::create_dir_all(&state_dir).map_err(io_err(&state_dir))?;
-        // Guard before marking files read-only so a failure during startup still cleans up.
-        let writable = WritableOnDrop(state_dir.clone());
-        if self.shared {
-            copy_state_if_present(&self.payload_dir.join(STATE_DIR), &state_dir)?;
-        }
-        set_files_readonly(&state_dir, true)?;
+            let files = read_files(&payload_dir.join(FILES), &cfg.files, "")?;
+            let files_dir = workdir.join(FILES_DIR);
+            write_files(&files_dir, &files, true)?;
 
-        let input_columns = serde_json::to_value(&self.input_columns)
-            .map_err(|e| Error::Runtime(format!("{CONFIG_FILE}: {e}")))?;
-        let config_file = ConfigFile {
-            protocol_version: PROTOCOL_VERSION,
-            phase: "inference",
-            flavor: self.cfg.flavor.clone(),
-            params: self.cfg.params.clone().unwrap_or_else(|| json!({})),
-            run_id: None,
-            input_columns: Some(input_columns),
-        };
-        let config_path = workdir.join(CONFIG_FILE);
-        let bytes = serde_json::to_vec_pretty(&config_file)
-            .map_err(|e| Error::Runtime(format!("{}: {e}", config_path.display())))?;
-        std::fs::write(&config_path, bytes).map_err(io_err(&config_path))?;
+            let state_dir = workdir.join(STATE_DIR);
+            std::fs::create_dir_all(&state_dir).map_err(io_err(&state_dir))?;
+            let writable = WritableOnDrop(state_dir.clone());
+            if shared {
+                copy_state_if_present(&payload_dir.join(STATE_DIR), &state_dir)?;
+            }
+            set_files_readonly(&state_dir, true)?;
 
+            let input_columns = serde_json::to_value(&input_columns)
+                .map_err(|e| Error::Runtime(format!("{CONFIG_FILE}: {e}")))?;
+            let config_file = ConfigFile {
+                protocol_version: PROTOCOL_VERSION,
+                phase: "inference",
+                flavor: cfg.flavor.clone(),
+                params: cfg.params.clone().unwrap_or_else(|| json!({})),
+                run_id: None,
+                input_columns: Some(input_columns),
+            };
+            let config_path = workdir.join(CONFIG_FILE);
+            let bytes = serde_json::to_vec_pretty(&config_file)
+                .map_err(|e| Error::Runtime(format!("{}: {e}", config_path.display())))?;
+            std::fs::write(&config_path, bytes).map_err(io_err(&config_path))?;
+
+            let argv = argv(&cfg, &files_dir)?;
+            Ok::<_, Error>(StagedWorkdir {
+                workdir,
+                argv,
+                guard: WorkdirGuard {
+                    _writable: writable,
+                    _dir: dir,
+                },
+            })
+        })
+        .await
+        .map_err(|e| Error::Runtime(format!("staging task: {e}")))??;
+
+        let StagedWorkdir {
+            workdir,
+            argv,
+            guard,
+        } = staged;
         let spec = WorkerSpec {
-            argv: argv(&self.cfg, &files_dir)?,
+            argv,
             cwd: workdir,
-            env: self.env,
-            timeout: Duration::from_secs(self.cfg.request_timeout_secs),
-            secrets: self.secret_values,
+            env,
+            timeout,
+            secrets: secret_values,
         };
         let worker = RowsWorker::start(spec).await?;
         Ok(Script {
             worker,
-            _writable: writable,
-            _dir: dir,
-            required: self.required,
-            target: self.cfg.target,
+            _guard: guard,
+            input_spec: Arc::new(InputSpec { required, target }),
         })
     }
 }
@@ -292,27 +322,73 @@ fn copy_tree(src: &Path, dst: &Path) -> Result<(), Error> {
     Ok(())
 }
 
-/// A running `std/external` inference node.
-pub(super) struct Script {
-    // Drop order: kill the child process first, then clear read-only bits on `state/`, then
-    // release the package temporary directory.
-    worker: RowsWorker,
-    _writable: WritableOnDrop,
-    _dir: Arc<dyn Any + Send + Sync>,
+/// Column requirements and target column shared with the blocking input-shaping task.
+struct InputSpec {
     required: BTreeMap<String, Vec<String>>,
     target: Option<String>,
 }
 
+impl InputSpec {
+    fn build_inputs(&self, inputs: &[(String, Rows)], n: usize) -> Result<Vec<Value>, NodeError> {
+        let mut batch = Vec::with_capacity(n);
+        for i in 0..n {
+            for (port, rows) in inputs {
+                let row = &rows[i];
+                if let Some(cols) = self.required.get(port.as_str()) {
+                    for col in cols {
+                        if !row.contains_key(col) {
+                            return Err(NodeError::Refused {
+                                index: Some(i),
+                                why: format!("missing column '{col}'"),
+                            });
+                        }
+                    }
+                }
+            }
+            let item = if inputs.len() == 1
+                && let Some((_, rows)) = inputs.first()
+            {
+                Value::Object(strip_target(&rows[i], self.target.as_deref()))
+            } else {
+                let mut obj = Map::with_capacity(inputs.len());
+                for (port, rows) in inputs {
+                    obj.insert(
+                        port.clone(),
+                        Value::Object(strip_target(&rows[i], self.target.as_deref())),
+                    );
+                }
+                Value::Object(obj)
+            };
+            batch.push(item);
+        }
+        Ok(batch)
+    }
+}
+
+/// A running `std/external` inference node.
+pub(super) struct Script {
+    // Drop order: kill the child process first, then clear read-only bits on `state/` and release
+    // the package temporary directory via `_guard`.
+    worker: RowsWorker,
+    _guard: WorkdirGuard,
+    input_spec: Arc<InputSpec>,
+}
+
 impl Script {
     /// Checks required columns, strips `target`, shapes rows for single or multiple connected
-    /// inputs, and calls the worker process.
+    /// inputs off the async runtime, and calls the worker process.
     pub(super) async fn run(
         &self,
         inputs: &BTreeMap<&str, Rows>,
         n: usize,
         cancel: &CancelToken,
     ) -> Result<Vec<Value>, NodeError> {
-        let batch = self.build_inputs(inputs, n)?;
+        let spec = Arc::clone(&self.input_spec);
+        let owned: Vec<(String, Rows)> = inputs
+            .iter()
+            .map(|(&port, rows)| (port.to_owned(), Arc::clone(rows)))
+            .collect();
+        let batch = blocking(move || spec.build_inputs(&owned, n)).await?;
         match self
             .worker
             .call(true, Value::Array(batch), Some(cancel))
@@ -329,45 +405,6 @@ impl Script {
             Err(CallError::Worker(message)) => Err(NodeError::ScriptError(message)),
             Err(CallError::Failed(e)) => Err(NodeError::Failed(e.to_string())),
         }
-    }
-
-    fn build_inputs(
-        &self,
-        inputs: &BTreeMap<&str, Rows>,
-        n: usize,
-    ) -> Result<Vec<Value>, NodeError> {
-        let mut batch = Vec::with_capacity(n);
-        for i in 0..n {
-            for (&port, rows) in inputs {
-                let row = &rows[i];
-                if let Some(cols) = self.required.get(port) {
-                    for col in cols {
-                        if !row.contains_key(col) {
-                            return Err(NodeError::Refused {
-                                index: Some(i),
-                                why: format!("missing column '{col}'"),
-                            });
-                        }
-                    }
-                }
-            }
-            let item = if inputs.len() == 1
-                && let Some(rows) = inputs.values().next()
-            {
-                Value::Object(strip_target(&rows[i], self.target.as_deref()))
-            } else {
-                let mut obj = Map::with_capacity(inputs.len());
-                for (&port, rows) in inputs {
-                    obj.insert(
-                        port.to_owned(),
-                        Value::Object(strip_target(&rows[i], self.target.as_deref())),
-                    );
-                }
-                Value::Object(obj)
-            };
-            batch.push(item);
-        }
-        Ok(batch)
     }
 }
 
@@ -405,21 +442,15 @@ mod tests {
         };
         // Single pass: replaced text containing `${env:B}` is NOT expanded again.
         let env = lookup_from(&[("A", "${env:B}"), ("B", "expanded"), ("S", "ok.py")]);
-        let cfg = resolve_inference_config(
-            "n",
-            &base(json!(["python3", "./${env:S}", "${env:A}"])),
-            &env,
-        )
-        .unwrap();
+        let cfg =
+            resolve_inference_config(&base(json!(["python3", "./${env:S}", "${env:A}"])), &env)
+                .unwrap();
         assert_eq!(cfg.command, ["python3", "./ok.py", "${env:B}"]);
 
-        // Missing variable fails naming node and variable.
-        let err = resolve_inference_config("n", &base(json!(["${env:MISSING}", "./ok.py"])), &env)
+        // Missing variable fails naming the variable.
+        let err = resolve_inference_config(&base(json!(["${env:MISSING}", "./ok.py"])), &env)
             .unwrap_err();
-        assert!(
-            err.to_string().contains("node `n`") && err.to_string().contains("MISSING"),
-            "{err}"
-        );
+        assert!(err.to_string().contains("MISSING"), "{err}");
 
         // Resolved `./` argument not in `files` is rejected, even if value contains `${env:...}`.
         for (val, needle) in [
@@ -428,7 +459,7 @@ mod tests {
             ("evil${env:X}.py", "not in `files`"),
         ] {
             let env = lookup_from(&[("S", val)]);
-            let err = resolve_inference_config("n", &base(json!(["python3", "./${env:S}"])), &env)
+            let err = resolve_inference_config(&base(json!(["python3", "./${env:S}"])), &env)
                 .unwrap_err();
             assert!(err.to_string().contains(needle), "{val}: {err}");
         }
@@ -450,7 +481,7 @@ mod tests {
         };
         let empty_env = lookup_from(&[("PATH", "/usr/bin")]);
         let secrets = MemorySecretProvider::default();
-        let err = PreparedScript::prepare("s", &node, None, PathBuf::new(), &secrets, &empty_env)
+        let err = PreparedScript::prepare(&node, None, PathBuf::new(), &secrets, &empty_env)
             .err()
             .unwrap();
         assert!(
@@ -459,7 +490,7 @@ mod tests {
         );
 
         let with_env = lookup_from(&[("PATH", "/usr/bin"), ("MY_VAR", "val")]);
-        let err = PreparedScript::prepare("s", &node, None, PathBuf::new(), &secrets, &with_env)
+        let err = PreparedScript::prepare(&node, None, PathBuf::new(), &secrets, &with_env)
             .err()
             .unwrap();
         assert!(
@@ -469,7 +500,7 @@ mod tests {
 
         let secrets = secrets.with_secret("API_KEY", "s3cr3t");
         let prep =
-            PreparedScript::prepare("s", &node, None, PathBuf::new(), &secrets, &with_env).unwrap();
+            PreparedScript::prepare(&node, None, PathBuf::new(), &secrets, &with_env).unwrap();
         assert_eq!(
             prep.env,
             [
@@ -479,6 +510,54 @@ mod tests {
             ]
         );
         assert_eq!(prep.secret_values, ["s3cr3t"]);
+    }
+
+    #[test]
+    fn build_inputs_strips_target_from_every_connected_input() {
+        let row = |v: Value| serde_json::from_value::<Row>(v).unwrap();
+        let spec = InputSpec {
+            required: BTreeMap::from([("a".into(), vec!["x".into()]), ("b".into(), vec!["z".into()])]),
+            target: Some("y".into()),
+        };
+        let inputs = vec![
+            (
+                "a".into(),
+                Arc::new(vec![
+                    row(json!({"x": 1, "y": "target_a", "extra": true})),
+                    row(json!({"x": 2, "y": "target_a2"})),
+                ]),
+            ),
+            (
+                "b".into(),
+                Arc::new(vec![
+                    row(json!({"z": 10, "y": "target_b"})),
+                    row(json!({"z": 20})),
+                ]),
+            ),
+        ];
+        assert_eq!(
+            spec.build_inputs(&inputs, 2).unwrap(),
+            vec![
+                json!({"a": {"x": 1, "extra": true}, "b": {"z": 10}}),
+                json!({"a": {"x": 2}, "b": {"z": 20}}),
+            ]
+        );
+
+        // Missing required column on port `b` at row 1 is refused with row index and column name.
+        let bad_inputs = vec![
+            inputs[0].clone(),
+            (
+                "b".into(),
+                Arc::new(vec![row(json!({"z": 10})), row(json!({"y": "only_target"}))]),
+            ),
+        ];
+        match spec.build_inputs(&bad_inputs, 2) {
+            Err(NodeError::Refused {
+                index: Some(1),
+                why,
+            }) => assert_eq!(why, "missing column 'z'"),
+            other => panic!("expected Refused at row 1, got {other:?}"),
+        }
     }
 
     #[cfg(unix)]
@@ -564,7 +643,7 @@ for line in sys.stdin:
         };
         let secrets = MemorySecretProvider::default();
         let prep =
-            PreparedScript::prepare("s", &node, Some(&step), pkg_dir.clone(), &secrets, &|n| {
+            PreparedScript::prepare(&node, Some(&step), pkg_dir.clone(), &secrets, &|n| {
                 std::env::var(n).ok()
             })
             .unwrap();
@@ -613,20 +692,69 @@ for line in sys.stdin:
         std::fs::remove_dir_all(&workdir).unwrap();
     }
 
-    #[test]
-    fn strip_target_applies_to_every_connected_input() {
-        let row = |v: Value| serde_json::from_value::<Row>(v).unwrap();
-        let inputs = BTreeMap::from([
-            ("a", Arc::new(vec![row(json!({"x": 1, "y": "secret_a"}))])),
-            ("b", Arc::new(vec![row(json!({"z": 2, "y": "secret_b"}))])),
-        ]);
-        let mut obj = Map::new();
-        for (&port, rows) in &inputs {
-            obj.insert(
-                port.to_owned(),
-                Value::Object(strip_target(&rows[0], Some("y"))),
-            );
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn abandoned_start_still_cleans_up_readonly_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let pkg_dir = root.join("package");
+        let files_src = pkg_dir.join("files");
+        let state_src = pkg_dir.join("state");
+        std::fs::create_dir_all(&files_src).unwrap();
+        std::fs::create_dir_all(&state_src).unwrap();
+        std::fs::write(state_src.join("learned.txt"), "coef=42").unwrap();
+        let started = tempfile::tempdir().unwrap();
+        let marker = started.path().join("spawned");
+        let sh = format!(
+            "echo started > '{}'\nwhile true; do sleep 1; done\n",
+            marker.display()
+        );
+        std::fs::write(files_src.join("hang.sh"), sh).unwrap();
+
+        let step_cfg = ExternalConfig::parse(&json!({
+            "command": ["/bin/sh", "./hang.sh"],
+            "files": ["hang.sh"],
+            "inputs": {"data": "dataset"},
+            "outputs": {},
+        }))
+        .unwrap();
+        let step = Step::Rows {
+            config: Box::new(step_cfg),
+            input_columns: BTreeMap::new(),
+            output_columns: None,
+        };
+        let node = Node {
+            r#use: "std/external".into(),
+            r#in: BTreeMap::from([("data".into(), "http.rows".into())]),
+            with: None,
+        };
+        let secrets = MemorySecretProvider::default();
+        let prep =
+            PreparedScript::prepare(&node, Some(&step), pkg_dir, &secrets, &|n| {
+                std::env::var(n).ok()
+            })
+            .unwrap();
+
+        let workdir = root.join("work").join("000");
+        let dir_guard: Arc<dyn Any + Send + Sync> = Arc::new(tmp);
+        {
+            let mut fut = std::pin::pin!(prep.start(workdir, dir_guard));
+            // Poll until the script has spawned (so staging finished and `state/` is read-only),
+            // then drop the future at the end of this block.
+            tokio::select! {
+                _ = &mut fut => panic!("hanging script should not become ready"),
+                () = async {
+                    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+                    while !marker.exists() {
+                        assert!(tokio::time::Instant::now() < deadline, "script never spawned");
+                        tokio::time::sleep(Duration::from_millis(10)).await;
+                    }
+                } => {}
+            }
         }
-        assert_eq!(Value::Object(obj), json!({"a": {"x": 1}, "b": {"z": 2}}));
+        assert!(
+            !root.exists(),
+            "tempdir must be cleaned up when startup is abandoned"
+        );
     }
 }

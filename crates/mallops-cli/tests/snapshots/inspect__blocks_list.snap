@@ -6,9 +6,9 @@ ID                           VERSION  STAGE         INPUTS                      
 core/noop                    1.0.0    custom        in?:blob                                                               out:blob
 std/deploy.docker            0.2.0    deploy        package:package                                                        deployment:blob
 std/deploy.local             0.2.0    deploy        package:package                                                        deployment:blob
-std/evaluate.classification  0.1.0    evaluate      model:model,test:features                                              metrics:metrics
-std/evaluate.clustering      0.1.0    evaluate      model:model,test:features                                              metrics:metrics
-std/evaluate.regression      0.1.0    evaluate      model:model,test:features                                              metrics:metrics
+std/evaluate.classification  0.2.0    evaluate      model:model,test:features                                              metrics:metrics,predictions:dataset
+std/evaluate.clustering      0.2.0    evaluate      model:model,test:features                                              metrics:metrics,predictions:dataset
+std/evaluate.regression      0.2.0    evaluate      model:model,test:features                                              metrics:metrics,predictions:dataset
 std/explain.package          0.1.0    evaluate      package:package,data:dataset                                           explanation:metrics
 std/explain.permutation      0.2.0    evaluate      model:model,test:features                                              explanation:metrics
 std/external                 0.2.0    custom        -                                                                      -

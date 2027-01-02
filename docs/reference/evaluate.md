@@ -20,8 +20,14 @@ eval:
 ```
 
 Inputs: `model` (any flavor, see [predictors](predictor.md)) and `test` (features from
-[`std/preprocess.tabular`](preprocess.md)). Output: `metrics`, a `metrics.json` like
-`{"accuracy": 0.92, "f1": 0.89, "precision": 0.91, "recall": 0.87, "roc_auc": 0.95}`.
+[`std/preprocess.tabular`](preprocess.md)). Outputs:
+
+- `metrics`: `metrics.json`, like
+  `{"accuracy": 0.92, "f1": 0.89, "precision": 0.91, "recall": 0.87, "roc_auc": 0.95}`.
+- `predictions` (<!-- md:since 0.3.0 -->): Parquet `dataset` (`data.parquet`, manifest `role: "predictions"` and
+  `rows`) with the rows of `test` in the same order. Column `prediction` has the type of the target for classification
+  (`int64`, `bool` or `string`), `float64` for regression and `int64` for clustering. Column `probability` (`float64`)
+  is added only when the model returns it; multiclass `probabilities` and `scores` are never included.
 
 To see which features matter, use [`std/explain`](explain.md).
 
@@ -57,8 +63,8 @@ gate:
 | Gate result | `on_fail: skip` | `on_fail: fail` |
 |---|---|---|
 | run exit code | `0` | `1` |
-| `metrics` saved | yes, to inspect the failure | no |
-| `std/package`, or the node `inference` | skipped | not run |
+| `metrics` and `predictions` saved | yes, to inspect the failure | no |
+| `std/package`, `inference`, or any block needing `metrics` / `predictions` | skipped | not run |
 | `mallops serve` | keeps the previous package | keeps the previous package |
 
 The gate fails if the metric is outside `[min, max]`. If the metric was not computed (e.g. `roc_auc` without

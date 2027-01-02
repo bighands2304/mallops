@@ -623,109 +623,6 @@ fn get_metrics(addr: &str) -> String {
     body.to_owned()
 }
 
-/// Calls `mallops.v1.Predictor/Predict` over hand-written HTTP/2 (like `grpc_health`) and returns
-/// the decoded JSON response body.
-#[cfg(unix)]
-fn grpc_predict(addr: &str, json_body: &str) -> Value {
-    use std::io::{Read as _, Write as _};
-
-    fn frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
-        let len = payload.len();
-        [
-            &[
-                ((len >> 16) & 0xff) as u8,
-                ((len >> 8) & 0xff) as u8,
-                (len & 0xff) as u8,
-                kind,
-                flags,
-                0,
-                0,
-                0,
-                stream,
-            ],
-            payload,
-        ]
-        .concat()
-    }
-    fn varint(mut n: usize) -> Vec<u8> {
-        let mut out = Vec::new();
-        loop {
-            let mut b = (n & 0x7f) as u8;
-            n >>= 7;
-            if n != 0 {
-                b |= 0x80;
-            }
-            out.push(b);
-            if n == 0 {
-                return out;
-            }
-        }
-    }
-    let text = |s: &str| [&[u8::try_from(s.len()).unwrap()], s.as_bytes()].concat();
-    let headers = [
-        vec![0x83, 0x86, 0x04],
-        text("/mallops.v1.Predictor/Predict"),
-        vec![0x01],
-        text("x"),
-        vec![0x0f, 0x10],
-        text("application/grpc"),
-        vec![0x00],
-        text("te"),
-        text("trailers"),
-    ]
-    .concat();
-    // Protobuf PredictRequest { bytes json = 1; } -> tag 0x0a + varint len + bytes
-    let mut proto = vec![0x0a];
-    proto.extend(varint(json_body.len()));
-    proto.extend_from_slice(json_body.as_bytes());
-    let mut grpc_msg = vec![0u8];
-    grpc_msg.extend_from_slice(&(proto.len() as u32).to_be_bytes());
-    grpc_msg.extend_from_slice(&proto);
-
-    let request = [
-        b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec(),
-        frame(4, 0, 0, &[]),
-        frame(1, 4, 1, &headers),
-        frame(0, 1, 1, &grpc_msg),
-    ]
-    .concat();
-    let mut s = std::net::TcpStream::connect(addr).unwrap();
-    s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
-    s.write_all(&request).unwrap();
-    let mut data = Vec::new();
-    loop {
-        let mut head = [0; 9];
-        s.read_exact(&mut head).unwrap();
-        let len = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
-        let mut payload = vec![0; len];
-        s.read_exact(&mut payload).unwrap();
-        if (head[3], head[8]) == (0, 1) {
-            data.extend_from_slice(&payload);
-            if data.len() >= 5 {
-                let msg_len = u32::from_be_bytes([data[1], data[2], data[3], data[4]]) as usize;
-                if data.len() >= 5 + msg_len {
-                    // Decode PredictResponse { bytes json = 1; }
-                    let msg = &data[5..5 + msg_len];
-                    assert_eq!(msg[0], 0x0a, "{msg:?}");
-                    let mut shift = 0;
-                    let mut blen = 0usize;
-                    let mut pos = 1;
-                    loop {
-                        let b = msg[pos];
-                        pos += 1;
-                        blen |= ((b & 0x7f) as usize) << shift;
-                        if b & 0x80 == 0 {
-                            break;
-                        }
-                        shift += 7;
-                    }
-                    return serde_json::from_slice(&msg[pos..pos + blen]).unwrap();
-                }
-            }
-        }
-    }
-}
-
 #[cfg(unix)]
 #[test]
 fn serve_script_trust_env_and_secrets_gate() {
@@ -883,100 +780,74 @@ inference:
 
 #[cfg(unix)]
 #[test]
-fn serve_script_null_http_grpc_and_metrics_after_504() {
+fn serve_script_null_http_and_metrics_after_504() {
     let script = r#"import json, sys, time
+from pathlib import Path
 print(json.dumps({"v": 1, "type": "ready"}), flush=True)
 for line in sys.stdin:
     req = json.loads(line)
     rows = req["inputs"]
     if any(r.get("slow") for r in rows):
-        time.sleep(1.4)
+        rel = Path(rows[0]["slow"])
+        while not rel.exists():
+            time.sleep(0.01)
         print(json.dumps({"id": req["id"], "ok": True, "outputs": [None for _ in rows]}), flush=True)
         continue
     outs = [None if r.get("wait") else {"v": r["x"]} for r in rows]
     print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
 "#;
-    let make_yaml = |src: &str| {
-        format!(
-            r#"version: 1
+    let wd = WorkDir::new();
+    wd.write("prep.py", script);
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
 name: script-null
 blocks:
-  src: {{ use: {src} }}
+  src: { use: std/source.http }
   prep:
     use: std/external
     with:
       command: [python3, ./prep.py]
       files: [prep.py]
-      inputs: {{ data: dataset }}
-      outputs: {{}}
-  out: {{ use: std/sink.reply }}
+      inputs: { data: dataset }
+      outputs: {}
+  out: { use: std/sink.reply }
 inference:
-  src: {{}}
-  prep: {{ data: src.rows }}
-  out: {{ data: prep.rows }}
-"#
-        )
-    };
-
-    // HTTP: single null, array null in right positions, metric accurate and unchanged after 504.
-    let wd = WorkDir::new();
-    wd.write("prep.py", script);
-    wd.write("mallops.yaml", &make_yaml("std/source.http"));
+  src: {}
+  prep: { data: src.rows }
+  out: { data: prep.rows }
+"#,
+    );
     ok(&wd, &["run"]);
     let (_server, lines) = start_env(&wd, &["--trust-unsafe-flavors", "--timeout", "1"], &[], 1);
     let addr = lines[0].split_once(" on http://").unwrap().1;
 
     assert_eq!(predict(addr, r#"{"wait": true}"#), (200, Value::Null));
     assert_eq!(
-        predict(addr, r#"[{"wait": true}, {"x": 5}, {"wait": true}]"#),
-        (200, serde_json::json!([null, {"v": 5}, null]))
+        predict(addr, r#"[{"wait": true}, {"x": 5}, {"x": 6}]"#),
+        (200, serde_json::json!([null, {"v": 5}, {"v": 6}]))
     );
     let m = get_metrics(addr);
     assert!(
-        m.contains("mallops_serve_not_ready_total{node=\"prep\"} 3\n"),
+        m.contains("mallops_serve_not_ready_total{node=\"prep\"} 2\n"),
         "{m}"
     );
 
     // 504 while script returns `null`: metric must NOT increment even after script finishes.
-    let (status, _) = predict(addr, r#"{"slow": true}"#);
+    let release = wd.path().join("release_null");
+    let slow_body = serde_json::json!({"slow": release.to_str().unwrap()}).to_string();
+    let (status, _) = predict(addr, &slow_body);
     assert_eq!(status, 504);
-    // Next fast request queues behind the slow one, so once it answers the slow one has finished.
+    std::fs::write(&release, "go").unwrap();
+    // Next fast request queues behind the released one, so once it answers the slow one finished.
     assert_eq!(
         predict(addr, r#"{"x": 1}"#),
         (200, serde_json::json!({"v": 1}))
     );
     let m = get_metrics(addr);
     assert!(
-        m.contains("mallops_serve_not_ready_total{node=\"prep\"} 3\n"),
+        m.contains("mallops_serve_not_ready_total{node=\"prep\"} 2\n"),
         "not_ready metric changed after 504:\n{m}"
-    );
-
-    // gRPC: single null, array null in right positions, metric accurate.
-    let wd_grpc = WorkDir::new();
-    wd_grpc.write("prep.py", script);
-    wd_grpc.write("mallops.yaml", &make_yaml("std/source.grpc"));
-    ok(&wd_grpc, &["run"]);
-    let (_server, lines) = start_env(
-        &wd_grpc,
-        &["--trust-unsafe-flavors", "--metrics-port", "0"],
-        &[],
-        2,
-    );
-    let grpc_addr = lines[0].split_once(" on grpc://").unwrap().1;
-    let metrics_addr = lines[1]
-        .strip_prefix("metrics on http://")
-        .and_then(|s| s.strip_suffix("/metrics"))
-        .unwrap();
-
-    assert_eq!(grpc_predict(grpc_addr, r#"{"wait": true}"#), Value::Null);
-    assert_eq!(
-        grpc_predict(grpc_addr, r#"[{"wait": true}, {"x": 9}, {"wait": true}]"#),
-        serde_json::json!([null, {"v": 9}, null])
-    );
-    let m = get_metrics(metrics_addr);
-    assert!(
-        m.contains("mallops_serve_not_ready_total{node=\"prep\"} 3\n"),
-        "{m}"
     );
 }
 
@@ -1008,7 +879,9 @@ for line in sys.stdin:
         rows = req["inputs"]
         if any(r.get("slow") for r in rows):
             Path(os.environ["SLOW_MARKER"]).write_text("running")
-            time.sleep(1.6)
+            rel = Path(os.environ["RELEASE_MARKER"])
+            while not rel.exists():
+                time.sleep(0.01)
         elif any(r.get("work_ms") for r in rows):
             time.sleep(rows[0]["work_ms"] / 1000.0)
         outs = []
@@ -1035,7 +908,7 @@ blocks:
       files: [worker.py]
       inputs: { data: dataset }
       outputs: {}
-      env: [LOCK_FILE, SLOW_MARKER, QUEUED_MARKER]
+      env: [LOCK_FILE, SLOW_MARKER, RELEASE_MARKER, QUEUED_MARKER]
   out: { use: std/sink.reply }
 inference:
   http: {}
@@ -1045,6 +918,7 @@ inference:
     );
     ok(&wd, &["run"]);
     let slow_marker = wd.path().join("slow_started");
+    let release_marker = wd.path().join("slow_release");
     let queued_marker = wd.path().join("queued_seen");
     let (_server, lines) = start_env(
         &wd,
@@ -1052,11 +926,12 @@ inference:
             "--trust-unsafe-flavors",
             "--trust-package-io",
             "--timeout",
-            "1",
+            "2",
         ],
         &[
             ("LOCK_FILE", lock_file.to_str().unwrap()),
             ("SLOW_MARKER", slow_marker.to_str().unwrap()),
+            ("RELEASE_MARKER", release_marker.to_str().unwrap()),
             ("QUEUED_MARKER", queued_marker.to_str().unwrap()),
         ],
         1,
@@ -1081,6 +956,7 @@ inference:
     assert_eq!(queued_status, 504);
     let (slow_status, _) = slow_req.join().unwrap();
     assert_eq!(slow_status, 504);
+    std::fs::write(&release_marker, "go").unwrap();
     // Repeat the same logical request: succeeds once slow call finishes, with the same pid.
     let (status, r1) = predict(&addr, r#"{"x": 5}"#);
     assert_eq!(status, 200, "{r1}");
@@ -1140,6 +1016,69 @@ inference:
         (Some(90), Some(1)),
         "restarted worker must have empty memory: {after_kill}"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_script_request_timeout_kills_and_restarts_worker() {
+    let wd = WorkDir::new();
+    wd.write(
+        "slow.py",
+        r#"import json, os, sys, time
+pid = os.getpid()
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = req["inputs"]
+    if any(r.get("hang") for r in rows):
+        time.sleep(2.5)
+    outs = [{"pid": pid, "v": r["x"]} for r in rows]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#,
+    );
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: script-req-timeout
+blocks:
+  http: { use: std/source.http }
+  w:
+    use: std/external
+    with:
+      command: [python3, ./slow.py]
+      files: [slow.py]
+      inputs: { data: dataset }
+      outputs: {}
+      request_timeout_secs: 1
+  out: { use: std/sink.reply }
+inference:
+  http: {}
+  w: { data: http.rows }
+  out: { data: w.rows }
+"#,
+    );
+    ok(&wd, &["run"]);
+    let (_server, lines) = start_env(&wd, &["--trust-unsafe-flavors", "--timeout", "10"], &[], 1);
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+
+    let (status, r1) = predict(addr, r#"{"x": 1}"#);
+    assert_eq!(status, 200, "{r1}");
+    let pid1 = r1["pid"].as_u64().unwrap();
+
+    // Exceeds `request_timeout_secs: 1` (below `--timeout 10`): 500 generic and kills the worker.
+    let (status, err) = predict(addr, r#"{"x": 2, "hang": true}"#);
+    assert_eq!(status, 500, "{err}");
+    assert_eq!(err, serde_json::json!({"error": "prediction failed"}));
+
+    // Next request respawns a fresh worker with a new pid.
+    let (status, r2) = predict(addr, r#"{"x": 3}"#);
+    assert_eq!(status, 200, "{r2}");
+    let pid2 = r2["pid"].as_u64().unwrap();
+    assert_ne!(
+        pid2, pid1,
+        "request_timeout_secs must kill and respawn worker"
+    );
+    assert_eq!(r2["v"].as_i64(), Some(3));
 }
 
 #[cfg(unix)]

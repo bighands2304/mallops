@@ -4000,9 +4000,15 @@ for line in sys.stdin:
             assert_eq!(status, 200, "{r1}");
             assert_eq!(r1["state"], "v1");
             let old_cwd = PathBuf::from(r1["cwd"].as_str().unwrap());
-            // `old_cwd` is `<tempdir>/work/000`; `<tempdir>` is its grandparent.
+            // `old_cwd` is `<tempdir>/work/000`, strictly outside `<tempdir>/package`.
             let old_root = old_cwd.parent().unwrap().parent().unwrap().to_path_buf();
             assert!(old_cwd.exists());
+            assert!(
+                !old_cwd.components().any(|c| c.as_os_str() == "package"),
+                "script must not run inside the verified package copy: {}",
+                old_cwd.display()
+            );
+            assert!(old_root.join("package").join("package.json").is_file());
 
             assert!(
                 s.handle
@@ -4020,6 +4026,124 @@ for line in sys.stdin:
                 !old_root.exists(),
                 "old package tempdir must be removed after swap"
             );
+        }
+
+        #[cfg(all(unix, feature = "external"))]
+        #[tokio::test]
+        async fn swap_keeps_script_workdir_alive_for_inflight_request() {
+            let py = r#"import json, os, sys, time
+from pathlib import Path
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = req["inputs"]
+    if rows and rows[0].get("hold"):
+        Path(rows[0]["hold"]).write_text(os.getcwd())
+        rel = Path(rows[0]["release"])
+        while not rel.exists():
+            time.sleep(0.01)
+    # Read `state/val.txt` at answer time: fails if the package tempdir was already deleted.
+    val = Path("state/val.txt").read_text()
+    if rows and rows[0].get("done"):
+        Path(rows[0]["done"]).write_text(val)
+    outs = [{"state": val} for _ in rows]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+            let store = new_store();
+            let id1 = script_graph(&store, "std/source.http", py, "v1").await;
+            let id2 = script_graph(&store, "std/source.http", py, "v2").await;
+            let id3 = script_graph(&store, "std/source.http", py, "v3").await;
+            let opts = ServeOptions {
+                trust_unsafe_flavors: true,
+                timeout: Duration::from_millis(400),
+                ..ServeOptions::default()
+            };
+            let s = serve(&store, &id1, opts).await;
+
+            // Case 1: in-flight request across a swap finishes 200 reading v1's `state/val.txt`.
+            let sig = tempfile::tempdir().unwrap();
+            let inflight = sig.path().join("inflight1");
+            let release = sig.path().join("release1");
+            let body = json!({
+                "hold": inflight.to_str().unwrap(),
+                "release": release.to_str().unwrap(),
+            })
+            .to_string();
+            let addr = s.addr;
+            let req1 = tokio::spawn(async move { post(addr, &[], &body).await });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !inflight.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "in-flight request never reached script"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                s.handle
+                    .swap(store.as_ref(), &id2, &predictors())
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(post(s.addr, &[], "{}").await, (200, json!({"state": "v2"})));
+            std::fs::write(&release, "go").unwrap();
+            assert_eq!(req1.await.unwrap(), (200, json!({"state": "v1"})));
+
+            // Case 2: timed-out (504) request drops `LoadedState`, then a swap replaces the server
+            // state — ONLY `Script`'s own dir guard keeps v2's `state/val.txt` alive until done.
+            let inflight2 = sig.path().join("inflight2");
+            let release2 = sig.path().join("release2");
+            let done2 = sig.path().join("done2");
+            let body2 = json!({
+                "hold": inflight2.to_str().unwrap(),
+                "release": release2.to_str().unwrap(),
+                "done": done2.to_str().unwrap(),
+            })
+            .to_string();
+            let (status, _) = post(s.addr, &[], &body2).await;
+            assert_eq!(status, 504);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !inflight2.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed-out request never reached script"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let old_cwd = PathBuf::from(std::fs::read_to_string(&inflight2).unwrap());
+            let old_root = old_cwd.parent().unwrap().parent().unwrap().to_path_buf();
+
+            assert!(
+                s.handle
+                    .swap(store.as_ref(), &id3, &predictors())
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(post(s.addr, &[], "{}").await, (200, json!({"state": "v3"})));
+            assert!(
+                old_cwd.exists(),
+                "old workdir must stay alive after 504 + swap while script is still running"
+            );
+
+            std::fs::write(&release2, "go").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done2.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "script failed to read state/val.txt after 504 + swap"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(std::fs::read_to_string(&done2).unwrap(), "v2");
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while old_root.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "old package tempdir was not removed after timed-out script finished"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
     }
 
@@ -4510,12 +4634,15 @@ for line in sys.stdin:
         #[tokio::test]
         async fn serve_grpc_script_null_errors_and_not_ready_metric() {
             let py = r#"import json, sys, time
+from pathlib import Path
 print(json.dumps({"v": 1, "type": "ready"}), flush=True)
 for line in sys.stdin:
     req = json.loads(line)
     rows = req["inputs"]
     if any(r.get("sleep") for r in rows):
-        time.sleep(0.5)
+        rel = Path(rows[0]["sleep"])
+        while not rel.exists():
+            time.sleep(0.01)
         print(json.dumps({"id": req["id"], "ok": True, "outputs": [None for _ in rows]}), flush=True)
         continue
     if any(r.get("err") for r in rows):
@@ -4532,7 +4659,7 @@ for line in sys.stdin:
             let id = graph::script_graph(&store, "std/source.grpc", py, "ok").await;
             let opts = ServeOptions {
                 trust_unsafe_flavors: true,
-                timeout: Duration::from_millis(200),
+                timeout: Duration::from_millis(600),
                 ..ServeOptions::default()
             };
             let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
@@ -4546,38 +4673,37 @@ for line in sys.stdin:
                 let _ = rx.await;
             }));
 
-            // Single object -> `null`; array -> `[null, {"ok": 7}, null]`.
+            // Single object -> `null`; asymmetric array -> `[null, {"ok": 7}, {"ok": 8}]`.
             assert_eq!(
                 predict(addr, None, r#"{"wait": true}"#).await,
                 Ok(Value::Null)
             );
             assert_eq!(
-                predict(addr, None, r#"[{"wait": true}, {"x": 7}, {"wait": true}]"#).await,
-                Ok(json!([null, {"ok": 7}, null]))
+                predict(addr, None, r#"[{"wait": true}, {"x": 7}, {"x": 8}]"#).await,
+                Ok(json!([null, {"ok": 7}, {"ok": 8}]))
             );
             let (_, _, text) = call(maddr, "GET", "/metrics", &[], "").await;
             assert_eq!(
                 sample(&text, r#"mallops_serve_not_ready_total{node="s"}"#),
-                3.0
+                2.0
             );
 
             // Timed-out request (DeadlineExceeded) that returns `null` must NOT increment metric.
-            let (code, _) = predict(addr, None, r#"{"sleep": true}"#).await.unwrap_err();
+            let sig = tempfile::tempdir().unwrap();
+            let release = sig.path().join("release");
+            let slow_body = json!({"sleep": release.to_str().unwrap()}).to_string();
+            let (code, _) = predict(addr, None, &slow_body).await.unwrap_err();
             assert_eq!(code, Code::DeadlineExceeded);
-            // Wait for the slow script call to finish (polling until a fast call succeeds).
-            let t0 = Instant::now();
-            let follow_up = loop {
-                match predict(addr, None, r#"{"x": 1}"#).await {
-                    Ok(v) => break Ok(v),
-                    Err((Code::DeadlineExceeded, _)) if t0.elapsed() < Duration::from_secs(5) => {}
-                    other => break other,
-                }
-            };
-            assert_eq!(follow_up, Ok(json!({"ok": 1})));
+            std::fs::write(&release, "go").unwrap();
+            // Follow-up fast call queues behind the released call, proving it finished.
+            assert_eq!(
+                predict(addr, None, r#"{"x": 1}"#).await,
+                Ok(json!({"ok": 1}))
+            );
             let (_, _, text) = call(maddr, "GET", "/metrics", &[], "").await;
             assert_eq!(
                 sample(&text, r#"mallops_serve_not_ready_total{node="s"}"#),
-                3.0
+                2.0
             );
 
             // Script `error` and `reject`.

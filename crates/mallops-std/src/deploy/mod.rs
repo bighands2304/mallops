@@ -16,6 +16,7 @@
 )]
 
 use std::borrow::Cow;
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -28,6 +29,9 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tonic_health::pb::health_check_response::ServingStatus;
 use tonic_health::pb::health_client::HealthClient;
+
+use crate::inference::trust::Summary;
+use crate::predictor::{PredictorRegistry, register_std_predictors};
 
 #[cfg(feature = "deploy-docker")]
 mod docker;
@@ -85,7 +89,8 @@ pub struct Launcher {
     pub state_dir: Option<PathBuf>,
     /// Absolute directory of the local artifact store (`None` for other store kinds).
     pub store_dir: Option<PathBuf>,
-    /// Transport of blocks without `with.transport` (`http` unless the host sets it).
+    /// Transport of blocks without `with.transport` (`http` unless the host sets it); only for
+    /// packages of `std/package`.
     pub transport: Transport,
 }
 
@@ -145,6 +150,9 @@ pub(crate) struct Record {
     /// Whether the server was started with `--trust-unsafe-flavors`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub(crate) trust_unsafe_flavors: bool,
+    /// Whether the server was started with `--trust-package-io`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) trust_package_io: bool,
 }
 
 impl Record {
@@ -156,6 +164,7 @@ impl Record {
             && self.image == want.image
             && self.auth_token_secret == want.auth_token_secret
             && self.trust_unsafe_flavors == want.trust_unsafe_flavors
+            && self.trust_package_io == want.trust_package_io
     }
 }
 
@@ -174,11 +183,14 @@ pub(crate) struct Common {
     #[serde(default = "default_port")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub(crate) port: u16,
-    /// Wire protocol (default: `serve.transport` if it is `grpc`, else `http`).
+    /// Wire protocol (default: `serve.transport` if it is `grpc`, else `http`); only for packages of `std/package`.
     pub(crate) transport: Option<Transport>,
     /// Serve models whose flavor can execute code.
     #[serde(default)]
     pub(crate) trust_unsafe_flavors: bool,
+    /// Allow a graph package to use variables, secrets, connections or TLS files of this machine.
+    #[serde(default)]
+    pub(crate) trust_package_io: bool,
     /// Name of the secret holding the token clients must send.
     pub(crate) auth_token_secret: Option<String>,
     /// Seconds to wait for the server to be ready.
@@ -256,23 +268,24 @@ impl Common {
         Ok(())
     }
 
-    pub(crate) fn endpoint(&self) -> String {
-        let scheme = self.transport.unwrap_or_default().as_str();
+    pub(crate) fn endpoint(&self, transport: Transport) -> String {
+        let scheme = transport.as_str();
         format!("{scheme}://{}:{}", bracket(&self.host), self.port)
     }
 
     /// The record of a deployment started with this config (`pid` / `container` are the caller's).
-    pub(crate) fn record(&self, target: &str, package: &str) -> Record {
+    pub(crate) fn record(&self, target: &str, package: &str, transport: Transport) -> Record {
         Record {
             target: target.into(),
             name: self.name.clone(),
             package: package.into(),
-            endpoint: self.endpoint(),
+            endpoint: self.endpoint(transport),
             pid: None,
             container: None,
             image: self.image.clone().filter(|_| target == "docker"),
             auth_token_secret: self.auth_token_secret.clone(),
             trust_unsafe_flavors: self.trust_unsafe_flavors,
+            trust_package_io: self.trust_package_io,
         }
     }
 }
@@ -313,13 +326,147 @@ pub(crate) fn preflight<'a>(
     Ok(state_dir)
 }
 
-/// Refuses a package that `mallops serve` cannot run yet, before the old server is touched.
-pub(crate) fn refuse_graph(package: &Artifact, block: &str) -> Result<(), Error> {
-    if package.manifest().flavor.as_deref() == Some(crate::GRAPH_FLAVOR) {
-        return Err(Error::Runtime(format!(
-            "{block}: package {} was built from the `inference:` section (flavor `mallops-graph`), \
-             which this version cannot serve yet; the running server was left as it is",
-            package.id()
+/// What a deploy block needs to start and probe `mallops serve` for a package.
+#[derive(Debug, Clone)]
+pub(crate) struct Resolved {
+    pub(crate) package: String,
+    pub(crate) transport: Transport,
+    /// `true` for a `mallops-graph` package (`serve` reads its source, so no `--transport`).
+    pub(crate) is_graph: bool,
+    /// Environment variable names required by a graph package (forwarded by `docker`).
+    #[cfg_attr(not(feature = "deploy-docker"), allow(dead_code))]
+    pub(crate) env: BTreeSet<String>,
+    /// Secret names required by a graph package (excluding `auth_token_secret`).
+    pub(crate) secrets: BTreeSet<String>,
+}
+
+/// Resolves transport, checks permissions and verifies a `mallops-graph` package before the
+/// running server is touched (ADR-0024 D14, D16).
+pub(crate) async fn prepare(
+    l: &Launcher,
+    cfg: &Common,
+    package: &Artifact,
+    ctx: &Context,
+    is_docker: bool,
+) -> Result<Resolved, Error> {
+    let mut predictors = PredictorRegistry::new();
+    register_std_predictors(&mut predictors)?;
+    prepare_with(l, cfg, package, ctx, is_docker, &predictors).await
+}
+
+async fn prepare_with(
+    l: &Launcher,
+    cfg: &Common,
+    package: &Artifact,
+    ctx: &Context,
+    is_docker: bool,
+    predictors: &PredictorRegistry,
+) -> Result<Resolved, Error> {
+    let id = package.id();
+    if package.manifest().flavor.as_deref() != Some(crate::GRAPH_FLAVOR) {
+        return Ok(Resolved {
+            package: id.to_string(),
+            transport: cfg.transport.unwrap_or(l.transport),
+            is_graph: false,
+            env: BTreeSet::new(),
+            secrets: BTreeSet::new(),
+        });
+    }
+
+    let check = |raw: &serde_json::Value| -> Result<(Summary, Transport), Error> {
+        let summary = Summary::parse(raw)?;
+        let transport = check_source(&summary.source, cfg.transport)?;
+        if let Some(denied) =
+            summary.check(predictors, cfg.trust_unsafe_flavors, cfg.trust_package_io)
+        {
+            return Err(denied.error(
+                &id,
+                "Set `with.trust_unsafe_flavors: true` to allow it.",
+                "Set `with.trust_package_io: true` to allow it.",
+            ));
+        }
+        Ok((summary, transport))
+    };
+
+    // 1. Manifest: before fetching anything from the store.
+    let manifest_summary = package
+        .manifest()
+        .metadata
+        .get(crate::inference::SUMMARY)
+        .unwrap_or(&serde_json::Value::Null);
+    check(manifest_summary)?;
+
+    // 2. Load into the node's temporary directory and re-check the recomputed summary.
+    let dest = ctx.workdir().join("package");
+    let loaded = crate::InferencePackage::load(ctx.store().as_ref(), &id, &dest).await?;
+    let (summary, transport) = check(loaded.summary())?;
+
+    // 3. Variables, secrets and (docker) host TLS files.
+    check_runtime_env(&summary, ctx, is_docker, &|n| std::env::var(n))?;
+
+    Ok(Resolved {
+        package: id.to_string(),
+        transport,
+        is_graph: true,
+        env: summary.env,
+        secrets: summary.secrets,
+    })
+}
+
+fn check_source(source: &str, with_transport: Option<Transport>) -> Result<Transport, Error> {
+    let name = source.escape_debug();
+    let transport = match source {
+        crate::inference::SOURCE_HTTP => Transport::Http,
+        crate::inference::SOURCE_GRPC => Transport::Grpc,
+        _ => {
+            return Err(Error::Config(format!(
+                "deploy does not support source `{name}` (only `std/source.http` and `std/source.grpc`)"
+            )));
+        }
+    };
+    if with_transport.is_some() {
+        return Err(Error::Config(format!(
+            "the package has its own source (`{name}`): remove `with.transport`"
+        )));
+    }
+    Ok(transport)
+}
+
+fn check_runtime_env(
+    summary: &Summary,
+    ctx: &Context,
+    is_docker: bool,
+    env_var: &impl Fn(&str) -> Result<String, std::env::VarError>,
+) -> Result<(), Error> {
+    for name in &summary.env {
+        match env_var(name) {
+            Ok(_) => {}
+            Err(std::env::VarError::NotPresent) => {
+                return Err(Error::Config(format!(
+                    "missing environment variable `{}`",
+                    name.escape_debug()
+                )));
+            }
+            Err(std::env::VarError::NotUnicode(_)) => {
+                return Err(Error::Config(format!(
+                    "environment variable `{}` is not valid UTF-8",
+                    name.escape_debug()
+                )));
+            }
+        }
+    }
+    for name in &summary.secrets {
+        ctx.secret(name)?;
+    }
+    if is_docker && !summary.tls_files.is_empty() {
+        let files: Vec<_> = summary
+            .tls_files
+            .iter()
+            .map(|f| f.escape_debug().to_string())
+            .collect();
+        return Err(Error::Config(format!(
+            "std/deploy.docker cannot deploy a package that uses TLS files on the host ({})",
+            files.join(", ")
         )));
     }
     Ok(())
@@ -648,6 +795,7 @@ mod tests {
             port,
             transport: None,
             trust_unsafe_flavors: false,
+            trust_package_io: false,
             auth_token_secret: None,
             ready_timeout_secs: 1,
             image: None,
@@ -669,7 +817,7 @@ mod tests {
     #[test]
     fn record_write_is_atomic() {
         let dir = tempfile::tempdir().unwrap();
-        let record = |p: &str| common("a", 80).record("local", p);
+        let record = |p: &str| common("a", 80).record("local", p, Transport::Http);
         let tmp = state_file(dir.path(), "a", "json.tmp");
         write_record(dir.path(), &record("p1")).unwrap();
         // The staging file cannot be created: the write fails and the old record stays intact.
@@ -691,7 +839,11 @@ mod tests {
         let missing = dir.path().join("none");
         assert!(list(&missing).await.unwrap().is_empty());
         for n in ["b", "a"] {
-            write_record(dir.path(), &common(n, 1).record("local", "P")).unwrap();
+            write_record(
+                dir.path(),
+                &common(n, 1).record("local", "P", Transport::Http),
+            )
+            .unwrap();
         }
         std::fs::write(state_file(dir.path(), "a", "log"), "x").unwrap();
         let l = list(dir.path()).await.unwrap();
@@ -749,21 +901,26 @@ mod tests {
     #[test]
     fn config_change_is_detected_and_ipv6_is_bracketed() {
         let mut c = common("a", 80);
-        let old = c.record("local", "P");
-        assert!(old.same_config(&c.record("local", "P")));
+        let old = c.record("local", "P", Transport::Http);
+        assert!(old.same_config(&c.record("local", "P", Transport::Http)));
         c.auth_token_secret = Some("T".into());
-        assert!(!old.same_config(&c.record("local", "P")));
+        assert!(!old.same_config(&c.record("local", "P", Transport::Http)));
         c.auth_token_secret = None;
         c.trust_unsafe_flavors = true;
-        assert!(!old.same_config(&c.record("local", "P")));
+        assert!(!old.same_config(&c.record("local", "P", Transport::Http)));
         c.trust_unsafe_flavors = false;
+        c.trust_package_io = true;
+        assert!(!old.same_config(&c.record("local", "P", Transport::Http)));
+        c.trust_package_io = false;
         c.host = "::1".into();
-        assert_eq!(c.endpoint(), "http://[::1]:80");
+        assert_eq!(c.endpoint(Transport::Http), "http://[::1]:80");
         c.host = default_host();
-        c.transport = Some(Transport::Grpc);
-        assert_eq!(c.endpoint(), "grpc://127.0.0.1:80");
-        assert!(!old.same_config(&c.record("local", "P")));
-        assert_eq!(Transport::of_endpoint(&c.endpoint()), Transport::Grpc);
+        assert_eq!(c.endpoint(Transport::Grpc), "grpc://127.0.0.1:80");
+        assert!(!old.same_config(&c.record("local", "P", Transport::Grpc)));
+        assert_eq!(
+            Transport::of_endpoint(&c.endpoint(Transport::Grpc)),
+            Transport::Grpc
+        );
         assert_eq!(Transport::of_endpoint(&old.endpoint), Transport::Http);
     }
 
@@ -855,5 +1012,180 @@ mod tests {
         // It also knows the impossible name (as a server saying SERVING to anything would).
         reporter.set_service_status(&absent, up).await;
         assert_eq!(grpc_probe(&addr, "x", Some(&absent)).await, Probe::Other);
+    }
+
+    #[test]
+    fn old_record_defaults_trust_package_io_to_false() {
+        let json = r#"{"target":"local","name":"a","package":"P","endpoint":"http://127.0.0.1:80","pid":1}"#;
+        let r: Record = serde_json::from_str(json).unwrap();
+        assert!(!r.trust_package_io);
+        let serialized = serde_json::to_string(&r).unwrap();
+        assert!(!serialized.contains("trust_package_io"), "{serialized}");
+
+        let mut c = common("a", 80);
+        c.trust_package_io = true;
+        let r2 = c.record("local", "P", Transport::Http);
+        assert!(r2.trust_package_io);
+        assert!(
+            serde_json::to_string(&r2)
+                .unwrap()
+                .contains("\"trust_package_io\":true")
+        );
+    }
+
+    #[tokio::test]
+    async fn prepare_validates_graph_order_and_docker_tls() {
+        use std::env::VarError;
+
+        use mallops_core::{ArtifactId, ArtifactStore as _, PayloadSource};
+        use serde_json::json;
+
+        use crate::inference::trust::tests::CodeFlavor;
+
+        let mut predictors = PredictorRegistry::new();
+        predictors
+            .register(Arc::new(CodeFlavor("unsafe-pkl")))
+            .unwrap();
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Arc::new(MemoryStore::new());
+        let ctx_with = |secrets: MemorySecretProvider| {
+            Context::new(
+                RunId::new(),
+                dir.path().to_path_buf(),
+                Arc::clone(&store) as _,
+                serde_json::Value::Null,
+                CancelSource::new().token(),
+                Arc::new(secrets),
+            )
+        };
+        let launcher = |t| {
+            let mut l = Launcher::new("p".into(), vec![], Some(dir.path().to_path_buf()), None);
+            l.transport = t;
+            l
+        };
+        let run = |t: Transport, cfg: Common, artifact: Artifact| {
+            let l = launcher(t);
+            let ctx = ctx_with(MemorySecretProvider::default());
+            let preds = &predictors;
+            async move { prepare_with(&l, &cfg, &artifact, &ctx, false, preds).await }
+        };
+
+        // 0.2 package: `launcher.transport` and `with.transport` work as before.
+        let old_pkg = Artifact::new(
+            ArtifactId::from_bytes([1; 32]),
+            Manifest::new(ArtifactKind::Package, "dir").with_flavor("smartcore-logistic"),
+        );
+        let r = run(Transport::Grpc, common("a", 80), old_pkg)
+            .await
+            .unwrap();
+        assert!(!r.is_graph);
+        assert_eq!(r.transport, Transport::Grpc);
+
+        let graph_artifact = |summary: serde_json::Value| {
+            let m = Manifest::new(ArtifactKind::Package, "dir")
+                .with_flavor(crate::GRAPH_FLAVOR)
+                .with_metadata_entry(crate::inference::SUMMARY, summary);
+            Artifact::new(ArtifactId::from_bytes([2; 32]), m)
+        };
+        let base_summary = || {
+            json!({
+                "source": "std/source.http",
+                "sinks": ["std/sink.reply"],
+                "flavors": ["smartcore-logistic"],
+                "code": [],
+                "env": [],
+                "secrets": [],
+                "connections": [],
+                "tls_files": [],
+            })
+        };
+
+        // 1. Malformed manifest fails first.
+        let bad_manifest = Artifact::new(
+            ArtifactId::from_bytes([3; 32]),
+            Manifest::new(ArtifactKind::Package, "dir").with_flavor(crate::GRAPH_FLAVOR),
+        );
+        let e = run(Transport::Grpc, common("a", 80), bad_manifest)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("`metadata.inference`"), "{e}");
+
+        // 2. Unsupported source fails before permissions.
+        let mut mqtt = base_summary();
+        mqtt["source"] = json!("std/source.mqtt");
+        mqtt["code"] = json!(["step"]);
+        let e = run(Transport::Http, common("a", 80), graph_artifact(mqtt))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("std/source.mqtt"), "{e}");
+
+        // 3. `with.transport` is refused on a graph package.
+        let mut with_t = common("a", 80);
+        with_t.transport = Some(Transport::Http);
+        let e = run(Transport::Http, with_t, graph_artifact(base_summary()))
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("remove `with.transport`"), "{e}");
+
+        // 4. Permissions fail before `InferencePackage::load` (the artifact is not even in `store`).
+        let mut unsafe_summary = base_summary();
+        unsafe_summary["flavors"] = json!(["unsafe-pkl"]);
+        unsafe_summary["env"] = json!(["NEEDED"]);
+        let e = run(
+            Transport::Grpc,
+            common("a", 80),
+            graph_artifact(unsafe_summary),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(e.contains("with.trust_unsafe_flavors: true"), "{e}");
+        assert!(e.contains("with.trust_package_io: true"), "{e}");
+        assert!(!e.contains("--trust-unsafe-flavors"), "{e}");
+        assert!(!e.contains("--trust-package-io"), "{e}");
+        assert!(!e.contains("--require-signature"), "{e}");
+
+        // 5. Tampered package passes step 1 and is caught by `InferencePackage::load`.
+        let id = store
+            .put(
+                Manifest::new(ArtifactKind::Package, "dir")
+                    .with_flavor(crate::GRAPH_FLAVOR)
+                    .with_metadata_entry(crate::inference::SUMMARY, base_summary()),
+                PayloadSource::Bytes(b"not a package"),
+            )
+            .await
+            .unwrap();
+        let stored = store.get(&id).await.unwrap().unwrap();
+        let e = run(Transport::Grpc, common("a", 80), stored)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("package.json"), "{e}");
+
+        // 6. Runtime env, secrets, and Docker `tls_files`.
+        let mut with_io = base_summary();
+        with_io["env"] = json!(["APP_URL"]);
+        with_io["secrets"] = json!(["API_KEY"]);
+        with_io["tls_files"] = json!(["/etc/ca.pem"]);
+        let s = Summary::parse(&with_io).unwrap();
+        let no_secrets = ctx_with(MemorySecretProvider::default());
+        let with_secrets =
+            ctx_with(MemorySecretProvider::default().with_secret("API_KEY", "s3cret"));
+
+        let e = check_runtime_env(&s, &with_secrets, false, &|_| Err(VarError::NotPresent))
+            .unwrap_err();
+        assert!(
+            e.to_string()
+                .contains("missing environment variable `APP_URL`"),
+            "{e}"
+        );
+        let e = check_runtime_env(&s, &no_secrets, false, &|_| Ok("http://x".into())).unwrap_err();
+        assert!(e.to_string().contains("API_KEY"), "{e}");
+        assert!(check_runtime_env(&s, &with_secrets, false, &|_| Ok("http://x".into())).is_ok());
+        let e = check_runtime_env(&s, &with_secrets, true, &|_| Ok("http://x".into())).unwrap_err();
+        assert!(
+            e.to_string().contains("TLS files") && e.to_string().contains("/etc/ca.pem"),
+            "{e}"
+        );
     }
 }

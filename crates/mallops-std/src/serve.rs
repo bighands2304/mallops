@@ -73,7 +73,6 @@
 //! requests in flight finish on the old state, which is freed with its last reference. What needs a
 //! restart (another source, another sink, more of the machine) is refused.
 
-use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -95,13 +94,14 @@ use mallops_core::config::MqttConfig;
 use mallops_core::{
     ArtifactId, ArtifactStore, BoxFuture, CancelSource, CancelToken, Error, Secret,
 };
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch};
 use tokio::time::Instant as TokioInstant;
 
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
+use crate::inference::trust::Summary;
 use crate::inference::{Call, Failure, FailureKind, Graph, Model, Row, SUMMARY};
 use crate::predictor::{PredictInput, PredictorRegistry};
 use crate::{GRAPH_FLAVOR, InferencePackage, Package};
@@ -220,94 +220,25 @@ impl ServeOptions {
         summary: &Value,
         predictors: &PredictorRegistry,
     ) -> Result<Summary, Error> {
-        // The error quotes field names of the package: escaped, like those of `line`.
-        let summary = Summary::deserialize(summary).map_err(|e| {
-            let e = e.to_string();
-            crate::package::bad(format!("`metadata.{SUMMARY}`: {}", e.escape_debug()))
-        })?;
+        let summary = Summary::parse(summary)?;
         #[cfg(feature = "signing")]
         let signed = self.require_signature.is_some();
         #[cfg(not(feature = "signing"))]
         let signed = false;
 
-        let mut refused = Vec::new();
-        if !self.trust_unsafe_flavors {
-            let flavors = summary.flavors.iter();
-            let flavors = flavors.filter(|f| predictors.executes_code(f));
-            let code = line("code", &summary.code) + &line("flavors", flavors);
-            if !code.is_empty() {
-                refused.push(format!(
-                    "package {id} runs its own code, which is not allowed by default:\n{code}\
-                     Pass --trust-unsafe-flavors: a signature is not enough."
-                ));
-            }
+        if let Some(denied) = summary.check(
+            predictors,
+            self.trust_unsafe_flavors,
+            self.trust_package_io || signed,
+        ) {
+            return Err(denied.error(
+                id,
+                "Pass --trust-unsafe-flavors: a signature is not enough.",
+                "Sign it and use --require-signature, or pass --trust-package-io.",
+            ));
         }
-        if !self.trust_package_io && !signed {
-            let io = summary.io_beyond(&Summary::default());
-            if !io.is_empty() {
-                refused.push(format!(
-                    "package {id} uses the environment of this machine, which is not allowed by \
-                     default:\n{io}\
-                     Sign it and use --require-signature, or pass --trust-package-io."
-                ));
-            }
-        }
-        if refused.is_empty() {
-            Ok(summary)
-        } else {
-            Err(Error::Config(refused.join("\n")))
-        }
+        Ok(summary)
     }
-}
-
-/// `metadata.inference` of the package of a graph (ADR-0024 D6). An unknown field is an error: it
-/// may ask for something that is not checked here.
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Summary {
-    source: String,
-    #[serde(rename = "sinks")]
-    _sinks: Vec<String>,
-    flavors: BTreeSet<String>,
-    code: BTreeSet<String>,
-    env: BTreeSet<String>,
-    secrets: BTreeSet<String>,
-    connections: Vec<Connection>,
-    tls_files: BTreeSet<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Connection {
-    node: String,
-    url: String,
-}
-
-impl Summary {
-    /// What it uses of the machine and `other` does not: a line for each kind, empty if nothing.
-    fn io_beyond(&self, other: &Self) -> String {
-        let connections = |s: &Self| -> BTreeSet<String> {
-            let all = s.connections.iter();
-            all.map(|c| format!("{} ({})", c.url, c.node)).collect()
-        };
-        line("env", &(&self.env - &other.env))
-            + &line("secrets", &(&self.secrets - &other.secrets))
-            + &line("connections", &(&connections(self) - &connections(other)))
-            + &line("TLS files", &(&self.tls_files - &other.tls_files))
-    }
-}
-
-/// `  <kind>: <names>` and a newline, or nothing without names. They come from a package not yet
-/// trusted: escaped, they cannot add lines or control codes to the message.
-fn line<'a>(kind: &str, names: impl IntoIterator<Item = &'a String>) -> String {
-    let names: Vec<_> = names
-        .into_iter()
-        .map(|n| n.escape_debug().to_string())
-        .collect();
-    if names.is_empty() {
-        return String::new();
-    }
-    format!("  {kind}: {}\n", names.join(", "))
 }
 
 /// One loaded package.
@@ -3925,7 +3856,7 @@ mod tests {
         /// No node that uses the machine can run yet: a swap between two of them has no test.
         #[test]
         fn only_what_the_old_graph_does_not_use_is_more() {
-            let summary = |v: Value| Summary::deserialize(&v).unwrap();
+            let summary = |v: Value| Summary::parse(&v).unwrap();
             let all = summary(everything());
             assert_eq!(all.io_beyond(&all), "");
             assert_eq!(summary(nothing()).io_beyond(&all), "");

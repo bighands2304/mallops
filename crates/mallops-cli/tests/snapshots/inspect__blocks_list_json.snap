@@ -111,7 +111,12 @@ expression: "String::from_utf8(out.stdout).unwrap()"
               "type": "null"
             }
           ],
-          "description": "Wire protocol (default: `serve.transport` if it is `grpc`, else `http`)."
+          "description": "Wire protocol (default: `serve.transport` if it is `grpc`, else `http`); only for packages of `std/package`."
+        },
+        "trust_package_io": {
+          "default": false,
+          "description": "Allow a graph package to use variables, secrets, connections or TLS files of this machine.",
+          "type": "boolean"
         },
         "trust_unsafe_flavors": {
           "default": false,
@@ -202,7 +207,12 @@ expression: "String::from_utf8(out.stdout).unwrap()"
               "type": "null"
             }
           ],
-          "description": "Wire protocol (default: `serve.transport` if it is `grpc`, else `http`)."
+          "description": "Wire protocol (default: `serve.transport` if it is `grpc`, else `http`); only for packages of `std/package`."
+        },
+        "trust_package_io": {
+          "default": false,
+          "description": "Allow a graph package to use variables, secrets, connections or TLS files of this machine.",
+          "type": "boolean"
         },
         "trust_unsafe_flavors": {
           "default": false,

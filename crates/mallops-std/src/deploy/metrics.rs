@@ -228,9 +228,7 @@ pub async fn metrics(
         .await
         .map_err(no_answer)?;
     let drift = match status {
-        200 => Some(
-            serde_json::from_str(&body).map_err(|_| MetricsError::BadResponse { status: None })?,
-        ),
+        200 => parse_monitor(&body)?,
         // No input profile, or still loading.
         404 | 503 => None,
         other => return Err(refused(other)),
@@ -240,6 +238,19 @@ pub async fn metrics(
         drift,
         ..scrape
     })
+}
+
+/// Body of `GET /monitor`: either the 0.2 single-profile document or the per-node graph document
+/// (`{"package":…,"nodes":{…}}`, ADR-0024 D15), which maps to `None` until #290.
+fn parse_monitor(body: &str) -> Result<Option<InputDrift>, MetricsError> {
+    let bad = |_| MetricsError::BadResponse { status: None };
+    let v: serde_json::Value = serde_json::from_str(body).map_err(bad)?;
+    if v.get("package").is_some_and(serde_json::Value::is_string)
+        && v.get("nodes").is_some_and(serde_json::Value::is_object)
+    {
+        return Ok(None);
+    }
+    serde_json::from_value(v).map(Some).map_err(bad)
 }
 
 fn refused(status: u16) -> MetricsError {
@@ -601,7 +612,7 @@ mod tests {
             let bad: Check = |r| matches!(r, Err(MetricsError::BadResponse { .. }));
             let no_drift: Check = |r| matches!(r, Ok(m) if m.drift.is_none());
             let huge = format!("{TEXT}# {}\n", "x".repeat(LIMIT));
-            let cases: [(Answers, Check); 10] = [
+            let cases: [(Answers, Check); 12] = [
                 (metrics(401, TOKEN), rejected),
                 (monitor(401, TOKEN), rejected),
                 (metrics(404, ""), |r| {
@@ -612,6 +623,8 @@ mod tests {
                 (metrics(200, &huge), bad),
                 (metrics(200, &TEXT.replace("0.25", "inf")), bad),
                 (monitor(200, TOKEN), bad),
+                (monitor(200, r#"{"package":"P","nodes":{}}"#), no_drift),
+                (monitor(200, r#"{"package":"P","nodes":[]}"#), bad),
                 (monitor(503, ""), no_drift),
                 (monitor(404, ""), no_drift),
             ];

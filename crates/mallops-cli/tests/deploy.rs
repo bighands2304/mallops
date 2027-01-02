@@ -377,35 +377,309 @@ fn api_reads_metrics_and_drift_of_a_deployment() {
     assert!(!log.contains(SERVE_TOKEN), "token in the deployment log");
 }
 
-/// A package of the `inference:` section cannot be served yet: the redeploy fails before the
-/// running server is stopped.
+/// Pipeline with `build:` and `inference:` deploying `inference.package` locally.
+fn graph_pipeline(source: &str, port: u16, extra_with: &str) -> String {
+    format!(
+        r#"version: 1
+name: deploy-graph
+blocks:
+  raw: {{ use: std/ingest.csv, with: {{ path: d.csv }} }}
+  features:
+    use: std/preprocess.tabular
+    with: {{ target: y, steps: [ {{ split: {{ test: 0.25, seed: 1 }} }} ] }}
+  model:
+    use: std/train.smartcore
+    with: {{ algorithm: logistic_regression, target: y }}
+  src: {{ use: {source} }}
+  out: {{ use: std/sink.reply }}
+  deploy:
+    use: std/deploy.local
+    with: {{ name: t, port: {port}, ready_timeout_secs: 90{extra_with} }}
+build:
+  raw: {{}}
+  features: {{ data: raw.dataset }}
+  model: {{ train: features.train }}
+  deploy: {{ package: inference.package }}
+inference:
+  src: {{}}
+  features: {{ data: src.rows }}
+  model: {{ data: features.rows }}
+  out: {{ data: model.rows }}
+"#
+    )
+}
+
+/// Deploying an HTTP `mallops-graph` package: predict, API `/metrics` (`drift: null`), idempotent
+/// redeploy, restart on `trust_package_io` change, and stop.
 #[test]
-fn deploy_local_refuses_a_graph_package_and_keeps_the_old_server() {
+fn deploy_local_graph_http_metrics_redeploy_and_trust_package_io() {
     let port = free_port();
     let addr = format!("127.0.0.1:{port}");
     let wd = WorkDir::new();
     wd.write("d.csv", &csv(false));
-    wd.write("mallops.yaml", &pipeline(port));
+    wd.write(
+        "mallops.yaml",
+        &graph_pipeline("std/source.http", port, ", auth_token_secret: SERVE_TOKEN"),
+    );
+    let _stop = Stop(wd.path());
+    let run = || {
+        let out = std::process::Command::new(BIN)
+            .current_dir(wd.path())
+            .arg("run")
+            .env("MALLOPS_SECRET_SERVE_TOKEN", SERVE_TOKEN)
+            .output()
+            .unwrap();
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    };
+
+    run();
+    let rec = record(&wd);
+    let pid = rec["pid"].as_u64().unwrap();
+    assert_eq!(rec["endpoint"], format!("http://{addr}"));
+    assert!(rec.get("trust_package_io").is_none());
+
+    let body = r#"{"x1":0.5,"x2":0.1}"#;
+    let res = http(
+        &addr,
+        &format!(
+            "POST /predict HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\n\
+             Authorization: Bearer {SERVE_TOKEN}\r\nContent-Length: {}\r\n\
+             Connection: close\r\n\r\n{body}",
+            body.len()
+        ),
+    );
+    assert!(res.starts_with("HTTP/1.1 200"), "{res}");
+
+    // `GET /v1/deployments/t/metrics` handles the graph `/monitor` response (`nodes`) as `drift: null`.
+    let api = control_api(&wd, Some(SERVE_TOKEN));
+    let (st, body) = api_get(&api, "/v1/deployments/t/metrics");
+    assert_eq!(st, 200, "{body}");
+    let m: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(m["name"], "t");
+    assert_eq!(m["package"]["id"], rec["package"]);
+    assert_eq!(m["package"]["flavor"], "mallops-graph");
+    assert_eq!(
+        m["requests"],
+        serde_json::json!([{ "route": "/predict", "status": "200", "count": 1 }])
+    );
+    assert!(m["drift"].is_null(), "{m}");
+    finish(api);
+
+    // Nothing changed: same pid.
+    run();
+    assert_eq!(record(&wd)["pid"].as_u64(), Some(pid));
+
+    // Changing `trust_package_io` restarts the server and records it.
+    wd.write(
+        "mallops.yaml",
+        &graph_pipeline(
+            "std/source.http",
+            port,
+            ", auth_token_secret: SERVE_TOKEN, trust_package_io: true",
+        ),
+    );
+    run();
+    let rec2 = record(&wd);
+    let pid2 = rec2["pid"].as_u64().unwrap();
+    assert_ne!(pid2, pid);
+    assert_eq!(rec2["trust_package_io"], true);
+    assert!(
+        wait_until(Duration::from_secs(15), || !alive(pid)),
+        "timed out: old server exit"
+    );
+    assert_eq!(get(&addr, "/health")["pid"].as_u64(), Some(pid2));
+
+    let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        wait_until(Duration::from_secs(15), || TcpStream::connect(&addr)
+            .is_err()),
+        "timed out: port closed"
+    );
+}
+
+/// Deploying a gRPC `mallops-graph` package: no `with.transport`, idempotent redeploy, stop.
+#[test]
+fn deploy_local_graph_grpc_run_redeploy_stop() {
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    wd.write("mallops.yaml", &graph_pipeline("std/source.grpc", port, ""));
+    let _stop = Stop(wd.path());
+    let run = || {
+        let out = run_cli(wd.path(), &["run"]);
+        assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    };
+
+    run();
+    let rec = record(&wd);
+    let pid = rec["pid"].as_u64().unwrap();
+    assert_eq!(rec["endpoint"], format!("grpc://{addr}"));
+    let out = run_cli(wd.path(), &["deploy", "list", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let list: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    let d = &list["deployments"][0];
+    assert_eq!(
+        (d["status"].as_str(), d["transport"].as_str()),
+        (Some("running"), Some("grpc"))
+    );
+
+    // Nothing changed: same pid.
+    run();
+    assert_eq!(record(&wd)["pid"].as_u64(), Some(pid));
+
+    let out = run_cli(wd.path(), &["deploy", "stop", "t"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(
+        wait_until(Duration::from_secs(15), || TcpStream::connect(&addr)
+            .is_err()),
+        "timed out: port closed"
+    );
+}
+
+/// Errors on a `mallops-graph` package fail before stopping the running server: `with.transport`,
+/// unsupported source, missing permissions, missing `env` variable, and missing secret.
+#[test]
+fn deploy_local_graph_errors_keep_the_old_server() {
+    let port = free_port();
+    let addr = format!("127.0.0.1:{port}");
+    let wd = WorkDir::new();
+    wd.write("d.csv", &csv(false));
+    wd.write("mallops.yaml", &graph_pipeline("std/source.http", port, ""));
     let _stop = Stop(wd.path());
     let out = run_cli(wd.path(), &["run"]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let rec = record(&wd);
 
-    // Same deployment name, but the package is hand-made with the new flavor.
-    wd.write(
-        "mallops.yaml",
-        &format!(
-            "version: 1\nname: deploy-e2e\nblocks:\n  package:\n    use: std/external\n    \
-             with:\n      command: [sh, -c, '{}']\n      inputs: {{}}\n      \
-             outputs: {{ package: package }}\n  deploy:\n    use: std/deploy.local\n    \
-             in: {{ package: package.package }}\n    with: {{ name: t, port: {port} }}\n",
-            common::GRAPH_PACKAGE
-        ),
+    let check_fails = |yaml: &str, env: &[(&str, &str)], want: &[&str], forbid: &[&str]| {
+        wd.write("mallops.yaml", yaml);
+        let mut cmd = std::process::Command::new(BIN);
+        cmd.current_dir(wd.path())
+            .arg("run")
+            .env_remove("DEPLOY_TEST_ENV")
+            .env_remove("MALLOPS_SECRET_DEPLOY_TEST_SECRET");
+        for (k, v) in env {
+            cmd.env(k, v);
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+        let text = stdout(&out) + &stderr(&out);
+        for w in want {
+            assert!(text.contains(w), "missing `{w}` in:\n{text}");
+        }
+        for f in forbid {
+            assert!(!text.contains(f), "unexpected `{f}` in:\n{text}");
+        }
+        assert_eq!(record(&wd), rec);
+        assert_eq!(get(&addr, "/health")["pid"], rec["pid"]);
+    };
+
+    // 1. `with.transport` is forbidden with a graph package.
+    check_fails(
+        &graph_pipeline("std/source.http", port, ", transport: http"),
+        &[],
+        &["remove `with.transport`"],
+        &[],
     );
-    let out = run_cli(wd.path(), &["run"]);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    let text = stdout(&out) + &stderr(&out);
-    assert!(text.contains("flavor `mallops-graph`"), "{text}");
-    assert_eq!(record(&wd), rec);
-    assert_eq!(get(&addr, "/health")["pid"], rec["pid"]);
+
+    let hand_made_pipeline = |summary: &str, deploy_with: &str| {
+        let script = format!(
+            "mkdir p && printf '{{\"schema_version\":2,\"flavor\":\"mallops-graph\"}}' > p/package.json && \
+             printf '{{\"protocol_version\":1,\"status\":\"produced\",\"outputs\":{{\"package\":{{\"path\":\"p\",\"kind\":\"package\",\"format\":\"dir\",\"flavor\":\"mallops-graph\",\"metadata\":{{\"inference\":{summary}}}}}}}}}' > outputs.json"
+        );
+        let script_yaml = serde_json::to_string(&script).unwrap();
+        format!(
+            "version: 1\nname: deploy-e2e\nblocks:\n  package:\n    use: std/external\n    \
+             with:\n      command: [sh, -c, {script_yaml}]\n      inputs: {{}}\n      \
+             outputs: {{ package: package }}\n  deploy:\n    use: std/deploy.local\n    \
+             in: {{ package: package.package }}\n    with: {{ name: t, port: {port}{deploy_with} }}\n"
+        )
+    };
+
+    // 2. Unsupported source (manifest-only).
+    check_fails(
+        &hand_made_pipeline(
+            r#"{"source":"std/source.mqtt","sinks":["std/sink.mqtt"],"flavors":[],"code":[],"env":[],"secrets":[],"connections":[],"tls_files":[]}"#,
+            "",
+        ),
+        &[],
+        &["std/source.mqtt"],
+        &[],
+    );
+
+    // 3. Missing permissions (manifest with `code` and `env`/`secrets`): deploy hints, never flags or signature.
+    check_fails(
+        &hand_made_pipeline(
+            r#"{"source":"std/source.http","sinks":["std/sink.reply"],"flavors":[],"code":["post"],"env":["NEEDED_ENV"],"secrets":["NEEDED_SECRET"],"connections":[],"tls_files":[]}"#,
+            "",
+        ),
+        &[],
+        &[
+            "code: post",
+            "env: NEEDED_ENV",
+            "secrets: NEEDED_SECRET",
+            "with.trust_unsafe_flavors: true",
+            "with.trust_package_io: true",
+        ],
+        &[
+            "--trust-unsafe-flavors",
+            "--trust-package-io",
+            "--require-signature",
+        ],
+    );
+
+    // 4 & 5. Real graph package with inference-only `std/external` declaring `env` and `secrets`:
+    // `InferencePackage::load` succeeds, then unset env / secret fails before touching the server.
+    wd.write("s.py", "# dummy\n");
+    let script_pipeline = format!(
+        r#"version: 1
+name: deploy-graph
+blocks:
+  raw: {{ use: std/ingest.csv, with: {{ path: d.csv }} }}
+  features:
+    use: std/preprocess.tabular
+    with: {{ target: y, steps: [ {{ split: {{ test: 0.25, seed: 1 }} }} ] }}
+  model:
+    use: std/train.smartcore
+    with: {{ algorithm: logistic_regression, target: y }}
+  src: {{ use: std/source.http }}
+  post:
+    use: std/external
+    with:
+      command: [python3, ./s.py]
+      files: [s.py]
+      inputs: {{ data: dataset }}
+      outputs: {{}}
+      env: [DEPLOY_TEST_ENV]
+      secrets: [DEPLOY_TEST_SECRET]
+  out: {{ use: std/sink.reply }}
+  deploy:
+    use: std/deploy.local
+    with: {{ name: t, port: {port}, trust_unsafe_flavors: true, trust_package_io: true }}
+build:
+  raw: {{}}
+  features: {{ data: raw.dataset }}
+  model: {{ train: features.train }}
+  deploy: {{ package: inference.package }}
+inference:
+  src: {{}}
+  features: {{ data: src.rows }}
+  model: {{ data: features.rows }}
+  post: {{ data: model.rows }}
+  out: {{ data: post.rows }}
+"#
+    );
+    check_fails(
+        &script_pipeline,
+        &[],
+        &["missing environment variable `DEPLOY_TEST_ENV`"],
+        &[],
+    );
+    check_fails(
+        &script_pipeline,
+        &[("DEPLOY_TEST_ENV", "value-must-not-leak")],
+        &["DEPLOY_TEST_SECRET"],
+        &["value-must-not-leak"],
+    );
 }

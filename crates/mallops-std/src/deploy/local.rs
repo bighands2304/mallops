@@ -16,7 +16,7 @@ use serde_json::Value;
 use super::addr_of;
 #[cfg(unix)]
 use super::health;
-use super::{Common, Launcher, Probe, Record, Transport, outcome, preflight, refuse_graph};
+use super::{Common, Launcher, Probe, Record, Resolved, Transport, outcome, preflight, prepare};
 use super::{grpc_probe, http_ready, probe_addr};
 use super::{read_record, state_file, wait_ready, write_record};
 
@@ -78,14 +78,12 @@ impl Block for DeployLocal {
         inputs: Inputs,
     ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
         Box::pin(async move {
-            let mut cfg: Common = ctx.config_as()?;
+            let cfg: Common = ctx.config_as()?;
             cfg.check()?;
-            cfg.transport.get_or_insert(self.launcher.transport);
             let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.local")?;
             let package = inputs.get("package")?;
-            refuse_graph(package, "std/deploy.local")?;
-            let package = package.id().to_string();
-            outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
+            let resolved = prepare(&self.launcher, &cfg, package, ctx, false).await?;
+            outcome(&deploy(&self.launcher, state_dir, &cfg, &resolved, ctx).await?)
         })
     }
 }
@@ -95,13 +93,15 @@ async fn deploy(
     l: &Launcher,
     state_dir: &Path,
     cfg: &Common,
-    package: &str,
+    resolved: &Resolved,
     ctx: &Context,
 ) -> Result<Record, Error> {
     use std::process::Stdio;
 
+    let package = resolved.package.as_str();
+    let transport = resolved.transport;
     let probe = probe_addr(&cfg.host, cfg.port);
-    let want = cfg.record("local", package);
+    let want = cfg.record("local", package, transport);
     if let Some(old) = read_record(state_dir, &cfg.name)? {
         // Same settings, same live process: nothing to do.
         if old.same_config(&want)
@@ -129,26 +129,27 @@ async fn deploy(
     cmd.args(&l.args)
         .args(["serve", package, "--host", &cfg.host, "--port"])
         .arg(cfg.port.to_string())
-        // Always explicit: the probe must match, whatever `serve.transport` says.
-        .args(["--transport", cfg.transport.unwrap_or_default().as_str()])
         .stdin(Stdio::null())
         .stdout(log.try_clone().map_err(io)?)
         .stderr(log)
         // ponytail: own group (not setsid, which needs unsafe `pre_exec`); a terminal's SIGHUP
         // still reaches it through the session.
         .process_group(0);
+    if !resolved.is_graph {
+        // Always explicit for 0.2 packages: the probe must match, whatever `serve.transport` says.
+        cmd.args(["--transport", transport.as_str()]);
+    }
     // Other `MALLOPS_SECRET_*` of the pipeline are not the server's business.
     for (k, _) in std::env::vars_os() {
-        let own = cfg
-            .auth_token_secret
-            .as_ref()
-            .is_some_and(|n| k.to_string_lossy() == format!("MALLOPS_SECRET_{n}"));
-        if k.to_string_lossy().starts_with("MALLOPS_SECRET_") && !own {
+        if strip_secret_var(&k.to_string_lossy(), cfg, resolved) {
             cmd.env_remove(k);
         }
     }
     if cfg.trust_unsafe_flavors {
         cmd.arg("--trust-unsafe-flavors");
+    }
+    if cfg.trust_package_io {
+        cmd.arg("--trust-package-io");
     }
     if let Some(n) = &cfg.auth_token_secret {
         cmd.args(["--auth-token-secret", n]);
@@ -162,7 +163,6 @@ async fn deploy(
     // `Mutex` only so the liveness probe below is `Send`.
     let child = std::sync::Mutex::new(child);
 
-    let transport = cfg.transport.unwrap_or_default();
     let outcome = async {
         wait_ready(ctx, cfg.ready_timeout_secs, POLL, || {
             let exited = child
@@ -218,7 +218,13 @@ async fn deploy(
 }
 
 #[cfg(not(unix))]
-async fn deploy(_: &Launcher, _: &Path, _: &Common, _: &str, _: &Context) -> Result<Record, Error> {
+async fn deploy(
+    _: &Launcher,
+    _: &Path,
+    _: &Common,
+    _: &Resolved,
+    _: &Context,
+) -> Result<Record, Error> {
     Err(Error::Runtime(
         "std/deploy.local is supported on Unix only".into(),
     ))
@@ -229,6 +235,14 @@ async fn reap(child: std::sync::Mutex<tokio::process::Child>) {
     if let Ok(mut c) = child.into_inner() {
         let _ = c.wait().await;
     }
+}
+
+/// Whether environment variable `key` is a `MALLOPS_SECRET_*` not needed by the deployed server.
+#[cfg(unix)]
+fn strip_secret_var(key: &str, cfg: &Common, resolved: &Resolved) -> bool {
+    key.strip_prefix("MALLOPS_SECRET_").is_some_and(|secret| {
+        cfg.auth_token_secret.as_deref() != Some(secret) && !resolved.secrets.contains(secret)
+    })
 }
 
 /// Last [`TAIL_LINES`] lines the server wrote to `log` since byte `from`.
@@ -382,6 +396,16 @@ mod tests {
         .unwrap()
     }
 
+    fn grpc_resolved() -> Resolved {
+        Resolved {
+            package: "P".into(),
+            transport: Transport::Grpc,
+            is_graph: false,
+            env: Default::default(),
+            secrets: Default::default(),
+        }
+    }
+
     fn assert_gone(pid_file: &Path) {
         let pid = std::fs::read_to_string(pid_file).unwrap();
         let pid = nix::unistd::Pid::from_raw(pid.trim().parse().unwrap());
@@ -411,7 +435,7 @@ mod tests {
         let reserved = tokio::net::TcpSocket::new_v4().unwrap();
         reserved.bind("127.0.0.1:0".parse().unwrap()).unwrap();
         let cfg = grpc_config(reserved.local_addr().unwrap().port(), 1);
-        let e = deploy(&l, dir.path(), &cfg, "P", &context(dir.path()))
+        let e = deploy(&l, dir.path(), &cfg, &grpc_resolved(), &context(dir.path()))
             .await
             .unwrap_err();
         assert!(e.to_string().contains("not ready after 1s"), "{e}");
@@ -448,7 +472,7 @@ mod tests {
             &sleeper(&pid_file),
             dir.path(),
             &cfg,
-            "P",
+            &grpc_resolved(),
             &context(dir.path()),
         )
         .await
@@ -469,9 +493,15 @@ mod tests {
         tokio::spawn(serve_health(l, health));
         let launcher = sleeper(&dir.path().join("pid"));
         let cfg = grpc_config(port, 5);
-        let e = deploy(&launcher, dir.path(), &cfg, "P", &context(dir.path()))
-            .await
-            .unwrap_err();
+        let e = deploy(
+            &launcher,
+            dir.path(),
+            &cfg,
+            &grpc_resolved(),
+            &context(dir.path()),
+        )
+        .await
+        .unwrap_err();
         assert!(e.to_string().contains("served by another process"), "{e}");
         assert!(read_record(dir.path(), "a").unwrap().is_none());
     }
@@ -563,5 +593,114 @@ mod tests {
         assert!(!is_ours(&json!({"pid": 1, "package": "Q"}), 1, "P"));
         assert!(is_ours(&json!({"pid": 1, "package": null}), 1, "P"));
         assert!(is_ours(&json!({"pid": 1, "package": "P"}), 1, "P"));
+    }
+
+    #[test]
+    fn strip_secret_var_keeps_auth_token_and_graph_secrets() {
+        let cfg = Common::parse(&json!({ "name": "a", "auth_token_secret": "AUTH" })).unwrap();
+        let resolved = Resolved {
+            secrets: ["GRAPH_KEY".into()].into_iter().collect(),
+            ..grpc_resolved()
+        };
+        assert!(!strip_secret_var("PATH", &cfg, &resolved));
+        assert!(!strip_secret_var("MALLOPS_SECRET_AUTH", &cfg, &resolved));
+        assert!(!strip_secret_var(
+            "MALLOPS_SECRET_GRAPH_KEY",
+            &cfg,
+            &resolved
+        ));
+        assert!(strip_secret_var("MALLOPS_SECRET_OTHER", &cfg, &resolved));
+    }
+
+    #[tokio::test]
+    async fn spawn_passes_trust_package_io_and_filters_secret_env() {
+        const GUARD: &str = "MALLOPS_DEPLOY_LOCAL_ENV_TEST";
+        if std::env::var_os(GUARD).is_none() {
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "deploy::local::tests::spawn_passes_trust_package_io_and_filters_secret_env",
+                ])
+                .env(GUARD, "1")
+                .env("MALLOPS_SECRET_AUTH", "v-auth")
+                .env("MALLOPS_SECRET_GRAPH_KEY", "v-graph")
+                .env("MALLOPS_SECRET_FOREIGN", "v-foreign")
+                .output()
+                .unwrap();
+            assert!(
+                out.status.success(),
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let args_file = dir.path().join("args");
+        let env_file = dir.path().join("env");
+        let script = format!(
+            "printf '%s\\n' \"$@\" > '{}'; env | cut -d= -f1 > '{}'; exit 1",
+            args_file.display(),
+            env_file.display()
+        );
+        let l = Launcher::new(
+            "sh".into(),
+            vec!["-c".into(), script, "sh".into()],
+            None,
+            None,
+        );
+        let resolved = Resolved {
+            package: "PKG".into(),
+            transport: Transport::Http,
+            is_graph: true,
+            env: Default::default(),
+            secrets: ["GRAPH_KEY".into()].into_iter().collect(),
+        };
+
+        let run = async |trust_io: bool| {
+            let cfg = Common::parse(&json!({
+                "name": "a",
+                "port": 1,
+                "auth_token_secret": "AUTH",
+                "trust_package_io": trust_io,
+                "ready_timeout_secs": 5,
+            }))
+            .unwrap();
+            let err = deploy(&l, dir.path(), &cfg, &resolved, &context(dir.path()))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains("server exited"), "{err}");
+            let lines = |p: &Path| -> Vec<String> {
+                std::fs::read_to_string(p)
+                    .unwrap()
+                    .lines()
+                    .map(str::to_owned)
+                    .collect()
+            };
+            (lines(&args_file), lines(&env_file))
+        };
+
+        let (argv, names) = run(true).await;
+        assert!(argv.iter().any(|a| a == "--trust-package-io"), "{argv:?}");
+        assert!(!argv.iter().any(|a| a == "--transport"), "{argv:?}");
+        assert!(
+            names.iter().any(|n| n == "MALLOPS_SECRET_AUTH"),
+            "{names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "MALLOPS_SECRET_GRAPH_KEY"),
+            "{names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n == "MALLOPS_SECRET_FOREIGN"),
+            "{names:?}"
+        );
+
+        let (argv_off, _) = run(false).await;
+        assert!(
+            !argv_off.iter().any(|a| a == "--trust-package-io"),
+            "{argv_off:?}"
+        );
     }
 }

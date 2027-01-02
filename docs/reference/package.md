@@ -100,11 +100,11 @@ The package is the output `inference.package`. It can be [registered](models.md)
 | Command or block | With this package |
 |---|---|
 | [`mallops serve`](serve.md#inference-graph), [`mallops-edge serve`](edge.md) | serve it over HTTP or gRPC, as its source says (`mallops-edge`: gRPC only with `serve-grpc`) |
-| [`std/deploy.*`](deploy.md) | fail; a running server is left as it is |
+| [`std/deploy.*`](deploy.md) | start the server over HTTP or gRPC, as its source says |
 | [`mallops sign`](#signing) | fails |
 | [`std/predict.batch`](predict-batch.md), [`std/predict.forecast`](predict-forecast.md), [`std/explain.package`](explain.md) | fail |
 
-Keep the [form of 0.2](#stdpackage) for a model you need to deploy, sign or use in batch now.
+Keep the [form of 0.2](#stdpackage) for a model you need to sign or use in batch now.
 
 ### What `inference` can hold
 

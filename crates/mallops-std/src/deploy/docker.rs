@@ -4,6 +4,7 @@
 //! is only ever removed after `docker inspect` shows that label, so a foreign container that
 //! happens to have our name is refused, never deleted.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -14,8 +15,8 @@ use mallops_core::{
 use serde_json::Value;
 
 use super::{
-    Common, Launcher, Probe, Record, Transport, bracket, grpc_probe, health, http_ready, outcome,
-    preflight, probe_addr, read_record, refuse_graph, state_file, wait_ready, write_record,
+    Common, Launcher, Probe, Record, Resolved, Transport, bracket, grpc_probe, health, http_ready,
+    outcome, preflight, prepare, probe_addr, read_record, state_file, wait_ready, write_record,
 };
 
 const LABEL: &str = "mallops.deploy";
@@ -82,14 +83,12 @@ impl Block for DeployDocker {
         inputs: Inputs,
     ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
         Box::pin(async move {
-            let mut cfg: Common = ctx.config_as()?;
+            let cfg: Common = ctx.config_as()?;
             self.validate_config(ctx.config())?;
-            cfg.transport.get_or_insert(self.launcher.transport);
             let state_dir = preflight(&self.launcher, &cfg, ctx, "std/deploy.docker")?;
             let package = inputs.get("package")?;
-            refuse_graph(package, "std/deploy.docker")?;
-            let package = package.id().to_string();
-            outcome(&deploy(&self.launcher, state_dir, &cfg, &package, ctx).await?)
+            let resolved = prepare(&self.launcher, &cfg, package, ctx, true).await?;
+            outcome(&deploy(&self.launcher, state_dir, &cfg, &resolved, ctx).await?)
         })
     }
 }
@@ -109,10 +108,10 @@ fn container_name(name: &str, label: &str) -> String {
 /// Everything `docker run` needs, resolved.
 struct RunSpec<'a> {
     cfg: &'a Common,
+    resolved: &'a Resolved,
     image: &'a str,
     container: &'a str,
     label: &'a str,
-    package: &'a str,
     store_dir: &'a Path,
     pipeline: &'a Path,
     mallops_bin: Option<&'a Path>,
@@ -154,7 +153,15 @@ fn run_args(s: &RunSpec<'_>) -> Result<Vec<String>, Error> {
     if let Some(bin) = s.mallops_bin {
         a.extend(["--mount".into(), mount(bin, "/usr/local/bin/mallops")]);
     }
-    if let Some(n) = &c.auth_token_secret {
+    for name in &s.resolved.env {
+        // No value: docker reads it from our environment.
+        a.extend(["-e".into(), name.clone()]);
+    }
+    let mut secrets: BTreeSet<&str> = s.resolved.secrets.iter().map(String::as_str).collect();
+    if let Some(n) = c.auth_token_secret.as_deref() {
+        secrets.insert(n);
+    }
+    for n in secrets {
         // No value: docker reads it from our environment.
         a.extend(["-e".into(), format!("MALLOPS_SECRET_{n}")]);
     }
@@ -165,19 +172,23 @@ fn run_args(s: &RunSpec<'_>) -> Result<Vec<String>, Error> {
             "-f",
             "/deploy/mallops.yaml",
             "serve",
-            s.package,
+            &s.resolved.package,
             "--host",
             "0.0.0.0",
             "--port",
             &INNER_PORT.to_string(),
-            // Always explicit: the probe must match, whatever `serve.transport` says.
-            "--transport",
-            c.transport.unwrap_or_default().as_str(),
         ]
         .map(String::from),
     );
+    if !s.resolved.is_graph {
+        // Always explicit for 0.2 packages: the probe must match, whatever `serve.transport` says.
+        a.extend(["--transport".into(), s.resolved.transport.as_str().into()]);
+    }
     if c.trust_unsafe_flavors {
         a.push("--trust-unsafe-flavors".into());
+    }
+    if c.trust_package_io {
+        a.push("--trust-package-io".into());
     }
     if let Some(n) = &c.auth_token_secret {
         a.extend(["--auth-token-secret".into(), n.clone()]);
@@ -253,23 +264,43 @@ async fn deploy(
     l: &Launcher,
     state_dir: &Path,
     cfg: &Common,
-    package: &str,
+    resolved: &Resolved,
     ctx: &Context,
 ) -> Result<Record, Error> {
+    let package = resolved.package.as_str();
+    let transport = resolved.transport;
     let image = cfg.image.as_deref().unwrap_or_default();
     let label = owner_label(state_dir);
     let container = container_name(&cfg.name, &label);
     let probe = probe_addr(&cfg.host, cfg.port);
-    let want = cfg.record("docker", package);
+    let want = cfg.record("docker", package, transport);
     let store_dir = l
         .store_dir
         .as_deref()
         .ok_or_else(|| Error::Config("std/deploy.docker needs `store: { kind: local }`".into()))?;
+    let pipeline = state_file(state_dir, &cfg.name, "pipeline.yaml");
+    let bin: Option<PathBuf> = cfg
+        .mallops_bin
+        .as_deref()
+        .map(std::path::absolute)
+        .transpose()
+        .map_err(|e| Error::Config(format!("`mallops_bin`: {e}")))?;
+    // Built before stopping the old server so an invalid mount path never takes it down.
+    let args = run_args(&RunSpec {
+        cfg,
+        resolved,
+        image,
+        container: &container,
+        label: &label,
+        store_dir,
+        pipeline: &pipeline,
+        mallops_bin: bin.as_deref(),
+    })?;
 
     if let Some(old) = read_record(state_dir, &cfg.name)? {
         let same = old.same_config(&want)
             && matches!(inspect(&container).await?, Some((l, true)) if l == label)
-            && ready(cfg.transport.unwrap_or_default(), &probe, package).await;
+            && ready(transport, &probe, package).await;
         if same {
             return Ok(old);
         }
@@ -281,25 +312,8 @@ async fn deploy(
 
     std::fs::create_dir_all(state_dir)
         .map_err(|e| Error::Runtime(format!("{}: {e}", state_dir.display())))?;
-    let pipeline = state_file(state_dir, &cfg.name, "pipeline.yaml");
     std::fs::write(&pipeline, PIPELINE)
         .map_err(|e| Error::Runtime(format!("{}: {e}", pipeline.display())))?;
-    let bin: Option<PathBuf> = cfg
-        .mallops_bin
-        .as_deref()
-        .map(std::path::absolute)
-        .transpose()
-        .map_err(|e| Error::Config(format!("`mallops_bin`: {e}")))?;
-    let args = run_args(&RunSpec {
-        cfg,
-        image,
-        container: &container,
-        label: &label,
-        package,
-        store_dir,
-        pipeline: &pipeline,
-        mallops_bin: bin.as_deref(),
-    })?;
     let (ok, _, err) = docker(&args).await?;
     if !ok {
         // `docker run` may have created the container before failing (e.g. port in use).
@@ -313,7 +327,7 @@ async fn deploy(
                 return Err(Error::Runtime("container exited".into()));
             }
             // Not ready whatever else answers: docker's port proxy accepts before the server does.
-            Ok(ready(cfg.transport.unwrap_or_default(), &probe, package).await)
+            Ok(ready(transport, &probe, package).await)
         })
     })
     .await;
@@ -454,17 +468,24 @@ mod tests {
         assert_eq!(container, format!("mallops-api-{}", &label[..8]));
 
         let c = cfg();
-        let spec = |bin| RunSpec {
+        let http_res = Resolved {
+            package: "PKG".into(),
+            transport: Transport::Http,
+            is_graph: false,
+            env: BTreeSet::new(),
+            secrets: BTreeSet::new(),
+        };
+        let spec = |resolved, bin| RunSpec {
             cfg: &c,
+            resolved,
             image: "img:1",
             container: &container,
             label: &label,
-            package: "PKG",
             store_dir: Path::new("/s"),
             pipeline: Path::new("/p.yaml"),
             mallops_bin: bin,
         };
-        let a = run_args(&spec(Some(Path::new("/bin/mallops")))).unwrap();
+        let a = run_args(&spec(&http_res, Some(Path::new("/bin/mallops")))).unwrap();
         let joined = a.join(" ");
         assert!(joined.starts_with(&format!(
             "run -d --name {container} --label mallops.deploy={label} -p 0.0.0.0:9000:8080 "
@@ -474,27 +495,87 @@ mod tests {
         // The secret travels by name only, never by value.
         assert!(joined.contains("-e MALLOPS_SECRET_TOK img:1 mallops -f /deploy/mallops.yaml serve PKG --host 0.0.0.0 --port 8080 --transport http --trust-unsafe-flavors --auth-token-secret TOK"));
         assert!(
-            !run_args(&spec(None))
+            !run_args(&spec(&http_res, None))
                 .unwrap()
                 .join(" ")
                 .contains("/usr/local/bin")
         );
 
-        let grpc = Common {
-            transport: Some(Transport::Grpc),
+        let grpc_res = Resolved {
+            transport: Transport::Grpc,
+            ..http_res.clone()
+        };
+        let a = run_args(&spec(&grpc_res, None)).unwrap();
+        assert!(a.join(" ").contains("--transport grpc"));
+
+        // Graph package: no `--transport`, env & secrets by name only, `--trust-package-io`.
+        let graph_cfg = Common {
+            trust_package_io: true,
             ..cfg()
         };
+        let graph_res = Resolved {
+            package: "PKG".into(),
+            transport: Transport::Http,
+            is_graph: true,
+            env: BTreeSet::from(["BROKER_URL".into(), "LANG".into()]),
+            secrets: BTreeSet::from(["API_KEY".into(), "TOK".into()]),
+        };
         let a = run_args(&RunSpec {
-            cfg: &grpc,
-            ..spec(None)
+            cfg: &graph_cfg,
+            ..spec(&graph_res, None)
         })
         .unwrap();
-        assert!(a.join(" ").contains("--transport grpc"));
+        let joined = a.join(" ");
+        assert!(!joined.contains("--transport"), "{joined}");
+        assert!(
+            joined.contains(
+                "-e BROKER_URL -e LANG -e MALLOPS_SECRET_API_KEY -e MALLOPS_SECRET_TOK img:1 \
+                 mallops -f /deploy/mallops.yaml serve PKG --host 0.0.0.0 --port 8080 \
+                 --trust-unsafe-flavors --trust-package-io --auth-token-secret TOK"
+            ),
+            "{joined}"
+        );
+        // `TOK` is in both `auth_token_secret` and `resolved.secrets`: forwarded once.
+        assert_eq!(joined.matches("MALLOPS_SECRET_TOK").count(), 1, "{joined}");
 
         let bad = RunSpec {
             store_dir: Path::new("/a,b"),
-            ..spec(None)
+            ..spec(&grpc_res, None)
         };
         assert!(run_args(&bad).is_err());
+    }
+
+    #[tokio::test]
+    async fn bad_mount_path_fails_before_stopping_old_deployment() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        std::fs::create_dir(&store).unwrap();
+        let state = dir.path().join("state");
+        std::fs::create_dir(&state).unwrap();
+        let old = r#"{"target":"local","name":"api","package":"OLD","endpoint":"http://127.0.0.1:1","pid":999999}"#;
+        std::fs::write(state_file(&state, "api", "json"), old).unwrap();
+
+        let l = Launcher::new("p".into(), vec![], Some(state.clone()), Some(store));
+        let mut c = cfg();
+        c.mallops_bin = Some("/a,b/mallops".into());
+        let resolved = Resolved {
+            package: "NEW".into(),
+            transport: Transport::Http,
+            is_graph: true,
+            env: BTreeSet::new(),
+            secrets: BTreeSet::new(),
+        };
+        let e = deploy(
+            &l,
+            &state,
+            &c,
+            &resolved,
+            &super::super::tests::context(dir.path()),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("contains a comma"), "{e}");
+        // Old record is still intact: `stop` was never called.
+        assert_eq!(read_record(&state, "api").unwrap().unwrap().package, "OLD");
     }
 }

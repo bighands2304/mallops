@@ -289,6 +289,7 @@ fn options(args: &Args) -> ServeOptions {
     }
     o.trust_unsafe_flavors = args.trust_unsafe_flavors;
     o.trust_package_io = args.trust_package_io;
+    o.secrets = Some(Arc::new(EnvSecretProvider));
     o
 }
 

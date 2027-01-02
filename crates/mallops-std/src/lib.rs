@@ -65,7 +65,10 @@ mod rng;
     all(feature = "package", feature = "preprocess-tabular")
 ))]
 mod rows;
-#[cfg(feature = "predict-external")]
+#[cfg(any(
+    feature = "predict-external",
+    all(feature = "external", feature = "package")
+))]
 mod rows_worker;
 #[cfg(feature = "serve-http")]
 pub mod serve;

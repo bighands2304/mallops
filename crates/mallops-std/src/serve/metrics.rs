@@ -83,6 +83,8 @@ pub(super) struct Metrics {
     batch_size: Histogram,
     /// Swaps that tried to load a package: `[error, ok]`.
     swaps: [AtomicU64; 2],
+    /// `node` → rows answered `null` ("not ready") in accepted requests.
+    not_ready: Mutex<BTreeMap<String, u64>>,
 }
 
 impl Metrics {
@@ -93,6 +95,7 @@ impl Metrics {
             in_flight: AtomicU64::new(0),
             batch_size: Histogram::new(BATCH_BUCKETS),
             swaps: [AtomicU64::new(0), AtomicU64::new(0)],
+            not_ready: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -121,6 +124,22 @@ impl Metrics {
     /// The outcome of a swap that tried to load a package.
     pub(super) fn swap(&self, ok: bool) {
         self.swaps[usize::from(ok)].fetch_add(1, Relaxed);
+    }
+
+    /// Rows answered `null` ("not ready") by each node in one accepted request.
+    pub(super) fn not_ready(&self, counts: &BTreeMap<String, u64>) {
+        if counts.is_empty() {
+            return;
+        }
+        let mut map = self
+            .not_ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (node, &n) in counts {
+            if n > 0 {
+                *map.entry(node.clone()).or_default() += n;
+            }
+        }
     }
 
     /// The text exposition format 0.0.4; `package` is the `(id, flavor)` being served.
@@ -176,6 +195,21 @@ impl Metrics {
         for (result, n) in ["error", "ok"].into_iter().zip(&self.swaps) {
             let _ = writeln!(out, "{name}{{result=\"{result}\"}} {}", n.load(Relaxed));
         }
+        let name = "mallops_serve_not_ready_total";
+        header(
+            &mut out,
+            name,
+            "counter",
+            "Rows answered null (not ready), by node.",
+        );
+        let not_ready = self
+            .not_ready
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        for (node, n) in not_ready.iter() {
+            let _ = writeln!(out, "{name}{{node=\"{}\"}} {n}", escape(node));
+        }
+        drop(not_ready);
         out
     }
 }
@@ -210,6 +244,7 @@ mod tests {
         m.request("/predict", "400".into(), 20.0);
         m.batch(4);
         m.swap(true);
+        m.not_ready(&BTreeMap::from([("prep".into(), 2)]));
         let s = crate::deploy::metrics::parse(&m.render(Some(("a\"b\\c", "onnx")))).unwrap();
         let p = s.package.unwrap();
         assert_eq!((p.id.as_str(), p.flavor.as_str()), ("a\"b\\c", "onnx"));
@@ -237,6 +272,7 @@ mod tests {
         // a value equal to a bound belongs to that bucket (`le` is inclusive)
         m.batch(4);
         m.swap(true);
+        m.not_ready(&BTreeMap::from([("prep".into(), 3), ("zero".into(), 0)]));
         let t = m.render(Some(("ab\"c", "onnx")));
         assert!(t.contains("mallops_serve_requests_total{route=\"/predict\",status=\"200\"} 2\n"));
         assert!(t.contains("request_duration_seconds_bucket{le=\"0.001\"} 0\n"));
@@ -250,6 +286,8 @@ mod tests {
         assert!(t.contains("package_info{package=\"ab\\\"c\",flavor=\"onnx\"} 1\n"));
         assert!(t.contains("swaps_total{result=\"ok\"} 1\n"));
         assert!(t.contains("swaps_total{result=\"error\"} 0\n"));
+        assert!(t.contains("mallops_serve_not_ready_total{node=\"prep\"} 3\n"));
+        assert!(!t.contains("node=\"zero\""));
         for n in [
             "requests_total",
             "request_duration_seconds",
@@ -257,6 +295,7 @@ mod tests {
             "batch_size",
             "package_info",
             "swaps_total",
+            "not_ready_total",
         ] {
             assert!(t.contains(&format!("# HELP mallops_serve_{n} ")), "{n}");
             assert!(t.contains(&format!("# TYPE mallops_serve_{n} ")), "{n}");

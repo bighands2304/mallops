@@ -88,6 +88,8 @@ pub struct InferencePackage {
     pub(super) order: Vec<String>,
     pub(super) steps: Steps,
     pub(super) artifacts: Artifacts,
+    /// Payload directories of inference-only nodes that carry `files/`.
+    pub(super) dirs: BTreeMap<String, PathBuf>,
 }
 
 /// The artifact of each shared node and the directory of its payload.
@@ -139,7 +141,7 @@ impl InferencePackage {
             return Err(bad("descriptor flavor/io_schema differ from the manifest"));
         }
 
-        let (nodes, steps, artifacts) = check_contents(&dir, d.nodes)?;
+        let (nodes, steps, artifacts, dirs) = check_contents(&dir, d.nodes)?;
         for (n, (name, entry)) in d.metrics.into_iter().enumerate() {
             let path = metrics_dir(n);
             entry.check(&path, ArtifactKind::Metrics)?;
@@ -165,6 +167,7 @@ impl InferencePackage {
             order,
             steps,
             artifacts,
+            dirs,
         })
     }
 
@@ -207,10 +210,11 @@ impl InferencePackage {
 }
 
 /// Checks the nodes against the files in `dir` and reads what the shared ones carry.
+#[allow(clippy::type_complexity)]
 fn check_contents(
     dir: &Path,
     packed: BTreeMap<String, PackedNode>,
-) -> Result<(Nodes, Steps, Artifacts), Error> {
+) -> Result<(Nodes, Steps, Artifacts, BTreeMap<String, PathBuf>), Error> {
     let mut nodes = Nodes::new();
     let mut entries = BTreeMap::new();
     for (id, p) in packed {
@@ -232,7 +236,7 @@ fn check_contents(
         return Err(refused(file_errors(errs)));
     }
 
-    let (mut steps, mut artifacts) = (Steps::new(), Artifacts::new());
+    let (mut steps, mut artifacts, mut dirs) = (Steps::new(), Artifacts::new(), BTreeMap::new());
     let mut n = 0;
     for (id, (artifact, path)) in entries {
         let wrong = |e: String| bad(format!("node `{id}`: {e}"));
@@ -262,14 +266,16 @@ fn check_contents(
             return Err(wrong(format!("path is {path:?} instead of {expected:?}")));
         }
         if let Some(expected) = expected {
+            let payload = dir.join(&expected);
             for f in &files {
                 let rel = script_path(f)?;
-                regular_file(&dir.join(&expected).join(FILES), &rel).map_err(wrong)?;
+                regular_file(&payload.join(FILES), &rel).map_err(wrong)?;
             }
+            dirs.insert(id, payload);
             n += 1;
         }
     }
-    Ok((nodes, steps, artifacts))
+    Ok((nodes, steps, artifacts, dirs))
 }
 
 #[cfg(test)]

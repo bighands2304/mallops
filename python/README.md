@@ -24,7 +24,8 @@ For a two-phase script shared between `build` and `inference`, pass one shared t
 function to `m.run(build=..., inference=...)`, save learned state in `ctx.state` (from the training
 split only, never secrets), and raise `m.Reject(index, message)` without input values to refuse a
 bad row. See [`examples/own-code/`](https://github.com/bighands2304/mallops/tree/dev/examples/own-code).
-Running scripts inside `mallops serve` and `std/predict.batch` is not available yet (#289, #293).
+Serve the package live with `mallops serve --trust-unsafe-flavors` (running scripts in
+`std/predict.batch` is not available yet, #293).
 
 ## Install
 

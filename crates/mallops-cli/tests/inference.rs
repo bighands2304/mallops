@@ -232,6 +232,37 @@ fn validate_reports_the_paths_of_the_inference_section() {
 }
 
 #[test]
+fn validate_warns_for_an_external_input_connected_only_in_build() {
+    let wd = project(
+        r#"version: 1
+name: ext-warn
+blocks:
+  raw: { use: std/ingest.csv, with: { path: d.csv } }
+  ext:
+    use: std/external
+    with:
+      inputs: { a: dataset, b: dataset }
+      outputs: { data: dataset }
+      command: [python3, ./step.py]
+      files: [step.py]
+  http: { use: std/source.http }
+  out: { use: std/sink.reply }
+build:
+  raw: {}
+  ext: { a: raw.dataset, b: raw.dataset }
+inference:
+  http: {}
+  ext: { a: http.rows }
+  out: { data: ext.rows }
+"#,
+    );
+    let out = run_cli(wd.path(), &["validate"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let err = stderr(&out);
+    assert!(err.contains("warning: inference.ext.b:"), "{err}");
+}
+
+#[test]
 fn the_automatic_node_is_neither_a_source_nor_a_listed_block() {
     // No shared node: the automatic node has no inputs, as a source.
     let wd = project(
@@ -533,4 +564,951 @@ fn serve_needs_only_the_store_path_of_a_file_with_sections() {
         err.contains("missing environment variable `UNSET_DATA`"),
         "{err}"
     );
+}
+
+#[cfg(unix)]
+fn start_env(wd: &WorkDir, args: &[&str], envs: &[(&str, &str)], n: usize) -> (Kill, Vec<String>) {
+    use std::io::BufRead as _;
+
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(wd.path())
+            .envs(envs.iter().copied())
+            .env("NO_COLOR", "1")
+            .args(["serve", "--port", "0"])
+            .args(args)
+            .stdout(Stdio::piped())
+            .stderr(std::fs::File::create(wd.path().join("serve.log")).unwrap())
+            .spawn()
+            .unwrap(),
+    );
+    let out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let lines = out.lines().take(n).map(Result::unwrap).collect();
+    (child, lines)
+}
+
+#[cfg(unix)]
+fn refused_env(wd: &WorkDir, args: &[&str], envs: &[(&str, &str)]) -> String {
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(wd.path())
+            .env_remove("PY_BIN")
+            .env_remove("APP_ENV")
+            .env_remove("MALLOPS_SECRET_APP_TOK")
+            .envs(envs.iter().copied())
+            .args(args)
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    );
+    assert!(
+        wait_until(Duration::from_secs(30), || {
+            child.try_wait().unwrap().is_some()
+        }),
+        "{args:?} did not exit"
+    );
+    assert_eq!(child.wait().unwrap().code(), Some(1), "{args:?}");
+    std::io::read_to_string(child.stderr.take().unwrap()).unwrap()
+}
+
+#[cfg(unix)]
+fn get_metrics(addr: &str) -> String {
+    let res = common::http(
+        addr,
+        "GET /metrics HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n",
+    );
+    let (head, body) = res.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200"), "{res}");
+    body.to_owned()
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_script_trust_env_and_secrets_gate() {
+    let wd = WorkDir::new();
+    let sentinel = wd.path().join("script_started");
+    wd.write(
+        "gate.py",
+        r#"import json, os, sys
+from pathlib import Path
+Path(os.environ["SENTINEL_PATH"]).write_text("started")
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    env_keys = sorted(os.environ.keys())
+    outs = [{"env": env_keys, "app": os.environ["APP_ENV"], "tok": os.environ["APP_TOK"]} for _ in req["inputs"]]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#,
+    );
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: script-gate
+blocks:
+  http: { use: std/source.http }
+  step:
+    use: std/external
+    with:
+      command: ["${env:PY_BIN}", "./gate.py"]
+      files: [gate.py]
+      inputs: { data: dataset }
+      outputs: {}
+      env: [APP_ENV, SENTINEL_PATH]
+      secrets: [APP_TOK]
+  out: { use: std/sink.reply }
+inference:
+  http: {}
+  step: { data: http.rows }
+  out: { data: step.rows }
+"#,
+    );
+    ok(&wd, &["run"]);
+    let sentinel_str = sentinel.to_str().unwrap();
+
+    // 1. Without --trust-unsafe-flavors: refused, script NEVER starts.
+    let all_envs = [
+        ("PY_BIN", "python3"),
+        ("APP_ENV", "hello"),
+        ("SENTINEL_PATH", sentinel_str),
+        ("MALLOPS_SECRET_APP_TOK", "s3cr3t"),
+        ("UNRELATED_HOST_VAR", "must-not-leak"),
+    ];
+    let err = refused_env(
+        &wd,
+        &["serve", "--port", "0", "--trust-package-io"],
+        &all_envs,
+    );
+    assert!(err.contains("--trust-unsafe-flavors"), "{err}");
+    assert!(!sentinel.exists(), "script must not start without trust");
+
+    // 2. Without --trust-package-io: refused, script NEVER starts.
+    let err = refused_env(
+        &wd,
+        &["serve", "--port", "0", "--trust-unsafe-flavors"],
+        &all_envs,
+    );
+    assert!(err.contains("--trust-package-io"), "{err}");
+    assert!(
+        !sentinel.exists(),
+        "script must not start without package-io trust"
+    );
+
+    // 3. Missing declared `env` variable: refused before starting any script.
+    let err = refused_env(
+        &wd,
+        &[
+            "serve",
+            "--port",
+            "0",
+            "--trust-unsafe-flavors",
+            "--trust-package-io",
+        ],
+        &[
+            ("PY_BIN", "python3"),
+            ("SENTINEL_PATH", sentinel_str),
+            ("MALLOPS_SECRET_APP_TOK", "s3cr3t"),
+        ],
+    );
+    assert!(err.contains("APP_ENV"), "{err}");
+    assert!(!sentinel.exists());
+
+    // 4. Missing `${env:...}` in `command`: refused before starting any script.
+    let err = refused_env(
+        &wd,
+        &[
+            "serve",
+            "--port",
+            "0",
+            "--trust-unsafe-flavors",
+            "--trust-package-io",
+        ],
+        &[
+            ("APP_ENV", "hello"),
+            ("SENTINEL_PATH", sentinel_str),
+            ("MALLOPS_SECRET_APP_TOK", "s3cr3t"),
+        ],
+    );
+    assert!(err.contains("PY_BIN"), "{err}");
+    assert!(!sentinel.exists());
+
+    // 5. Missing secret: refused before starting any script.
+    let err = refused_env(
+        &wd,
+        &[
+            "serve",
+            "--port",
+            "0",
+            "--trust-unsafe-flavors",
+            "--trust-package-io",
+        ],
+        &[
+            ("PY_BIN", "python3"),
+            ("APP_ENV", "hello"),
+            ("SENTINEL_PATH", sentinel_str),
+        ],
+    );
+    assert!(err.contains("APP_TOK"), "{err}");
+    assert!(!sentinel.exists());
+
+    // 6. With trust + env + secrets: starts and isolates environment.
+    let (_server, lines) = start_env(
+        &wd,
+        &["--trust-unsafe-flavors", "--trust-package-io"],
+        &all_envs,
+        1,
+    );
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+    let (status, ans) = predict(addr, r#"{"x": 1}"#);
+    assert_eq!(status, 200, "{ans}");
+    assert!(sentinel.exists());
+    assert_eq!(ans["app"], "hello");
+    assert_eq!(ans["tok"], "s3cr3t");
+    let keys: Vec<&str> = ans["env"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert!(!keys.contains(&"UNRELATED_HOST_VAR"), "{keys:?}");
+    assert!(!keys.contains(&"MALLOPS_SECRET_APP_TOK"), "{keys:?}");
+    assert!(
+        keys.contains(&"APP_ENV") && keys.contains(&"APP_TOK"),
+        "{keys:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_script_null_http_and_metrics_after_504() {
+    let script = r#"import json, sys, time
+from pathlib import Path
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = req["inputs"]
+    if any(r.get("slow") for r in rows):
+        rel = Path(rows[0]["slow"])
+        while not rel.exists():
+            time.sleep(0.01)
+        print(json.dumps({"id": req["id"], "ok": True, "outputs": [None for _ in rows]}), flush=True)
+        continue
+    outs = [None if r.get("wait") else {"v": r["x"]} for r in rows]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+    let wd = WorkDir::new();
+    wd.write("prep.py", script);
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: script-null
+blocks:
+  src: { use: std/source.http }
+  prep:
+    use: std/external
+    with:
+      command: [python3, ./prep.py]
+      files: [prep.py]
+      inputs: { data: dataset }
+      outputs: {}
+  out: { use: std/sink.reply }
+inference:
+  src: {}
+  prep: { data: src.rows }
+  out: { data: prep.rows }
+"#,
+    );
+    ok(&wd, &["run"]);
+    let (_server, lines) = start_env(&wd, &["--trust-unsafe-flavors", "--timeout", "1"], &[], 1);
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+
+    assert_eq!(predict(addr, r#"{"wait": true}"#), (200, Value::Null));
+    assert_eq!(
+        predict(addr, r#"[{"wait": true}, {"x": 5}, {"x": 6}]"#),
+        (200, serde_json::json!([null, {"v": 5}, {"v": 6}]))
+    );
+    let m = get_metrics(addr);
+    assert!(
+        m.contains("mallops_serve_not_ready_total{node=\"prep\"} 2\n"),
+        "{m}"
+    );
+
+    // 504 while script returns `null`: metric must NOT increment even after script finishes.
+    let release = wd.path().join("release_null");
+    let slow_body = serde_json::json!({"slow": release.to_str().unwrap()}).to_string();
+    let (status, _) = predict(addr, &slow_body);
+    assert_eq!(status, 504);
+    std::fs::write(&release, "go").unwrap();
+    // Next fast request queues behind the released one, so once it answers the slow one finished.
+    assert_eq!(
+        predict(addr, r#"{"x": 1}"#),
+        (200, serde_json::json!({"v": 1}))
+    );
+    let m = get_metrics(addr);
+    assert!(
+        m.contains("mallops_serve_not_ready_total{node=\"prep\"} 2\n"),
+        "not_ready metric changed after 504:\n{m}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_script_timeout_same_pid_concurrency_and_kill_restart() {
+    let wd = WorkDir::new();
+    let lock_file = wd.path().join("busy.lock");
+    wd.write(
+        "worker.py",
+        r#"import json, os, sys, time
+from pathlib import Path
+
+lock = Path(os.environ["LOCK_FILE"])
+pid = os.getpid()
+count = 0
+
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    # Fail loudly if two requests ever overlap in the script.
+    try:
+        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        os.close(fd)
+    except FileExistsError:
+        print(json.dumps({"id": req["id"], "ok": False, "error": "CONCURRENT_OVERLAP"}), flush=True)
+        continue
+    try:
+        rows = req["inputs"]
+        if any(r.get("slow") for r in rows):
+            Path(os.environ["SLOW_MARKER"]).write_text("running")
+            rel = Path(os.environ["RELEASE_MARKER"])
+            while not rel.exists():
+                time.sleep(0.01)
+        elif any(r.get("work_ms") for r in rows):
+            time.sleep(rows[0]["work_ms"] / 1000.0)
+        outs = []
+        for r in rows:
+            if r.get("queued"):
+                Path(os.environ["QUEUED_MARKER"]).write_text("seen")
+            count += 1
+            outs.append({"pid": pid, "val": r["x"] * 10, "count": count})
+        print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+    finally:
+        lock.unlink(missing_ok=True)
+"#,
+    );
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: script-runtime
+blocks:
+  http: { use: std/source.http }
+  w:
+    use: std/external
+    with:
+      command: [python3, ./worker.py]
+      files: [worker.py]
+      inputs: { data: dataset }
+      outputs: {}
+      env: [LOCK_FILE, SLOW_MARKER, RELEASE_MARKER, QUEUED_MARKER]
+  out: { use: std/sink.reply }
+inference:
+  http: {}
+  w: { data: http.rows }
+  out: { data: w.rows }
+"#,
+    );
+    ok(&wd, &["run"]);
+    let slow_marker = wd.path().join("slow_started");
+    let release_marker = wd.path().join("slow_release");
+    let queued_marker = wd.path().join("queued_seen");
+    let (_server, lines) = start_env(
+        &wd,
+        &[
+            "--trust-unsafe-flavors",
+            "--trust-package-io",
+            "--timeout",
+            "2",
+        ],
+        &[
+            ("LOCK_FILE", lock_file.to_str().unwrap()),
+            ("SLOW_MARKER", slow_marker.to_str().unwrap()),
+            ("RELEASE_MARKER", release_marker.to_str().unwrap()),
+            ("QUEUED_MARKER", queued_marker.to_str().unwrap()),
+        ],
+        1,
+    );
+    let addr = lines[0].split_once(" on http://").unwrap().1.to_owned();
+
+    // Baseline request: capture worker pid.
+    let (status, r0) = predict(&addr, r#"{"x": 1}"#);
+    assert_eq!(status, 200, "{r0}");
+    let pid1 = r0["pid"].as_u64().unwrap();
+    assert_eq!(
+        (r0["val"].as_i64(), r0["count"].as_i64()),
+        (Some(10), Some(1))
+    );
+
+    // 504 when script exceeds --timeout: script is NOT killed; a request that expires while
+    // queued behind it never reaches the script; same pid serves retry and later rows.
+    let addr_slow = addr.clone();
+    let slow_req = std::thread::spawn(move || predict(&addr_slow, r#"{"x": 5, "slow": true}"#));
+    assert!(wait_until(Duration::from_secs(5), || slow_marker.exists()));
+    let (queued_status, _) = predict(&addr, r#"{"x": 999, "queued": true}"#);
+    assert_eq!(queued_status, 504);
+    let (slow_status, _) = slow_req.join().unwrap();
+    assert_eq!(slow_status, 504);
+    std::fs::write(&release_marker, "go").unwrap();
+    // Repeat the same logical request: succeeds once slow call finishes, with the same pid.
+    let (status, r1) = predict(&addr, r#"{"x": 5}"#);
+    assert_eq!(status, 200, "{r1}");
+    assert_eq!(
+        (r1["pid"].as_u64(), r1["val"].as_i64()),
+        (Some(pid1), Some(50))
+    );
+    assert!(
+        !queued_marker.exists(),
+        "request cancelled while queued must never reach the script"
+    );
+    let (status, r2) = predict(&addr, r#"[{"x": 6}, {"x": 7}]"#);
+    assert_eq!(status, 200, "{r2}");
+    assert_eq!(r2[0]["pid"].as_u64(), Some(pid1));
+    assert_eq!(
+        (r2[0]["val"].as_i64(), r2[1]["val"].as_i64()),
+        (Some(60), Some(70))
+    );
+
+    // 8 concurrent requests: script sees strictly one at a time, all 8 succeed on same pid.
+    let handles: Vec<_> = (1..=8)
+        .map(|i| {
+            let addr = addr.clone();
+            std::thread::spawn(move || {
+                let body = format!(r#"{{"x": {i}, "work_ms": 30}}"#);
+                (i, predict(&addr, &body))
+            })
+        })
+        .collect();
+    for h in handles {
+        let (i, (status, body)) = h.join().unwrap();
+        assert_eq!(status, 200, "req {i}: {body}");
+        assert_eq!(body["val"].as_i64(), Some(i * 10), "req {i}: {body}");
+        assert_eq!(body["pid"].as_u64(), Some(pid1), "req {i}: {body}");
+    }
+
+    // `kill -9` of the worker process: next request restarts it with a new pid and empty memory.
+    let st = Command::new("kill")
+        .args(["-9", &pid1.to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    assert!(wait_until(Duration::from_secs(5), || {
+        let out = Command::new("ps")
+            .args(["-o", "stat=", "-p", &pid1.to_string()])
+            .output()
+            .unwrap();
+        let s = String::from_utf8_lossy(&out.stdout);
+        s.trim().is_empty() || s.trim().starts_with('Z')
+    }));
+    let (status, after_kill) = predict(&addr, r#"{"x": 9}"#);
+    assert_eq!(status, 200, "{after_kill}");
+    let pid2 = after_kill["pid"].as_u64().unwrap();
+    assert_ne!(pid2, pid1, "worker must restart with a new pid");
+    assert_eq!(
+        (after_kill["val"].as_i64(), after_kill["count"].as_i64()),
+        (Some(90), Some(1)),
+        "restarted worker must have empty memory: {after_kill}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_script_request_timeout_kills_and_restarts_worker() {
+    let wd = WorkDir::new();
+    wd.write(
+        "slow.py",
+        r#"import json, os, sys, time
+pid = os.getpid()
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = req["inputs"]
+    if any(r.get("hang") for r in rows):
+        time.sleep(2.5)
+    outs = [{"pid": pid, "v": r["x"]} for r in rows]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#,
+    );
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: script-req-timeout
+blocks:
+  http: { use: std/source.http }
+  w:
+    use: std/external
+    with:
+      command: [python3, ./slow.py]
+      files: [slow.py]
+      inputs: { data: dataset }
+      outputs: {}
+      request_timeout_secs: 1
+  out: { use: std/sink.reply }
+inference:
+  http: {}
+  w: { data: http.rows }
+  out: { data: w.rows }
+"#,
+    );
+    ok(&wd, &["run"]);
+    let (_server, lines) = start_env(&wd, &["--trust-unsafe-flavors", "--timeout", "10"], &[], 1);
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+
+    let (status, r1) = predict(addr, r#"{"x": 1}"#);
+    assert_eq!(status, 200, "{r1}");
+    let pid1 = r1["pid"].as_u64().unwrap();
+
+    // Exceeds `request_timeout_secs: 1` (below `--timeout 10`): 500 generic and kills the worker.
+    let (status, err) = predict(addr, r#"{"x": 2, "hang": true}"#);
+    assert_eq!(status, 500, "{err}");
+    assert_eq!(err, serde_json::json!({"error": "prediction failed"}));
+
+    // Next request respawns a fresh worker with a new pid.
+    let (status, r2) = predict(addr, r#"{"x": 3}"#);
+    assert_eq!(status, 200, "{r2}");
+    let pid2 = r2["pid"].as_u64().unwrap();
+    assert_ne!(
+        pid2, pid1,
+        "request_timeout_secs must kill and respawn worker"
+    );
+    assert_eq!(r2["v"].as_i64(), Some(3));
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_two_models_joined_by_script_and_single_input_from_two_build_inputs() {
+    // Part A: two trained models joined by a real script.
+    let wd = project(
+        r#"version: 1
+name: two-models
+blocks:
+  raw: { use: std/ingest.csv, with: { path: d.csv } }
+  features:
+    use: std/preprocess.tabular
+    with: { target: y, steps: [ { split: { test: 0.25, seed: 1 } } ] }
+  model_a: { use: std/train.smartcore, with: { algorithm: logistic_regression, target: y } }
+  model_b: { use: std/train.smartcore, with: { algorithm: decision_tree_classifier, target: y } }
+  media:
+    use: std/external
+    with:
+      inputs: { a: dataset, b: dataset }
+      outputs: {}
+      command: [python3, ./media.py]
+      files: [media.py]
+      columns: { a: [prediction], b: [prediction] }
+  http: { use: std/source.http }
+  out: { use: std/sink.reply }
+build:
+  raw: {}
+  features: { data: raw.dataset }
+  model_a: { train: features.train }
+  model_b: { train: features.train }
+inference:
+  http: {}
+  features: { data: http.rows }
+  model_a: { data: features.rows }
+  model_b: { data: features.rows }
+  media: { a: model_a.rows, b: model_b.rows }
+  out: { data: media.rows }
+"#,
+    );
+    wd.write(
+        "media.py",
+        r#"import json, sys
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    outs = []
+    for row in req["inputs"]:
+        a = row["a"]["prediction"]
+        b = row["b"]["prediction"]
+        outs.append({"a": a, "b": b, "avg": (a + b) / 2.0})
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#,
+    );
+    ok(&wd, &["run"]);
+    let (_server, lines) = start_env(&wd, &["--trust-unsafe-flavors"], &[], 1);
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+    let (status, ans) = predict(addr, r#"[{"x1": 2.5, "x2": 0.2}, {"x1": 0.1, "x2": 0.5}]"#);
+    assert_eq!(status, 200, "{ans}");
+    for item in ans.as_array().unwrap() {
+        let a = item["a"].as_f64().unwrap();
+        let b = item["b"].as_f64().unwrap();
+        let avg = item["avg"].as_f64().unwrap();
+        assert!((avg - (a + b) / 2.0).abs() < 1e-9, "{item}");
+    }
+
+    // Part B: shared script with 2 inputs in `build` and only 1 connected in `inference`
+    // receives the row directly (not `{"a": row}`), with `target` stripped.
+    let wd2 = project(
+        r#"version: 1
+name: two-in-build-one-in-inf
+blocks:
+  raw: { use: std/ingest.csv, with: { path: d.csv } }
+  prep:
+    use: std/external
+    with:
+      inputs: { a: dataset, b: dataset }
+      outputs: {}
+      command: [python3, ./prep.py]
+      files: [prep.py]
+      target: y
+  http: { use: std/source.http }
+  out: { use: std/sink.reply }
+build:
+  raw: {}
+  prep: { a: raw.dataset, b: raw.dataset }
+inference:
+  http: {}
+  prep: { a: http.rows }
+  out: { data: prep.rows }
+"#,
+    );
+    wd2.write(
+        "prep.py",
+        r#"import json, sys
+from pathlib import Path
+cfg = json.loads(Path("config.json").read_text())
+if cfg["phase"] == "build":
+    Path("state").mkdir(exist_ok=True)
+    Path("state/bias.txt").write_text("42")
+    Path("outputs.json").write_text(json.dumps({"protocol_version": 1, "status": "produced", "outputs": {}}))
+else:
+    bias = Path("state/bias.txt").read_text()
+    print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+    for line in sys.stdin:
+        req = json.loads(line)
+        outs = []
+        for row in req["inputs"]:
+            if "a" in row or "y" in row:
+                print(json.dumps({"id": req["id"], "ok": False, "error": f"bad shape: {sorted(row.keys())}"}), flush=True)
+                outs = None
+                break
+            outs.append({"x1": row["x1"], "bias": bias})
+        if outs is not None:
+            print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#,
+    );
+    ok(&wd2, &["run"]);
+    let (_server2, lines2) = start_env(&wd2, &["--trust-unsafe-flavors"], &[], 1);
+    let addr2 = lines2[0].split_once(" on http://").unwrap().1;
+    let (status, ans) = predict(addr2, r#"{"x1": 3.5, "x2": 1.0, "y": 1}"#);
+    assert_eq!(status, 200, "{ans}");
+    assert_eq!(ans, serde_json::json!({"x1": 3.5, "bias": "42"}));
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_script_errors_reject_null_remap_and_log_isolation() {
+    let wd = WorkDir::new();
+    wd.write(
+        "first.py",
+        r#"import json, sys
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    outs = [None if r.get("null_first") else r for r in req["inputs"]]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#,
+    );
+    wd.write(
+        "second.py",
+        r#"import json, os, sys
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = req["inputs"]
+    if any(r.get("crash") for r in rows):
+        sys.stderr.write(f"CRASH_STDERR_4419 {os.environ['TOK']}\n")
+        sys.stderr.flush()
+        sys.exit(1)
+    if any(r.get("err") for r in rows):
+        print(json.dumps({"id": req["id"], "ok": False, "error": "ERROR_SENTINEL_6641"}), flush=True)
+        continue
+    rej = next((i for i, r in enumerate(rows) if r.get("rej")), None)
+    if rej is not None:
+        print(json.dumps({"id": req["id"], "ok": False, "reject": {"index": rej, "message": "REJECT_SENTINEL_8812"}}), flush=True)
+        continue
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": [{"ok": r["x"]} for r in rows]}), flush=True)
+"#,
+    );
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: script-errors
+blocks:
+  http: { use: std/source.http }
+  first:
+    use: std/external
+    with:
+      command: [python3, ./first.py]
+      files: [first.py]
+      inputs: { data: dataset }
+      outputs: {}
+  second:
+    use: std/external
+    with:
+      command: [python3, ./second.py]
+      files: [second.py]
+      inputs: { data: dataset }
+      outputs: {}
+      columns: [x]
+      secrets: [TOK]
+  out: { use: std/sink.reply }
+inference:
+  http: {}
+  first: { data: http.rows }
+  second: { data: first.rows }
+  out: { data: second.rows }
+"#,
+    );
+    ok(&wd, &["run"]);
+    let (_server, lines) = start_env(
+        &wd,
+        &["--trust-unsafe-flavors", "--trust-package-io"],
+        &[("MALLOPS_SECRET_TOK", "SECRET_TOK_9981")],
+        1,
+    );
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+
+    // 1. Missing required column -> 400 with node, index, and column name.
+    let (status, body) = predict(addr, r#"{"z": 1}"#);
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "error": "row 0 refused by `second`: missing column 'x'",
+            "node": "second",
+            "index": 0,
+        })
+    );
+
+    // 2. `null` row before rejected row: BOTH `index` and `error` report original index 1.
+    let (status, body) = predict(
+        addr,
+        r#"[{"null_first": true, "x": 1}, {"x": 2, "rej": true}]"#,
+    );
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "error": "row 1 refused by `second`: REJECT_SENTINEL_8812",
+            "node": "second",
+            "index": 1,
+        })
+    );
+
+    // 3. Script `error`: 500 with `{"error": "<node>: <text>", "node": "<node>"}`.
+    let (status, body) = predict(addr, r#"{"x": 1, "err": true}"#);
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "error": "second: ERROR_SENTINEL_6641",
+            "node": "second",
+        })
+    );
+
+    // 4. Crash: generic 500 to client; crash stderr logged with secret masked.
+    let (status, body) = predict(addr, r#"{"x": 1, "crash": true}"#);
+    assert_eq!(status, 500, "{body}");
+    assert_eq!(body, serde_json::json!({"error": "prediction failed"}));
+
+    // Wait for log flush, then verify log isolation.
+    let log = || std::fs::read_to_string(wd.path().join("serve.log")).unwrap();
+    assert!(
+        wait_until(Duration::from_secs(5), || log()
+            .contains("CRASH_STDERR_4419")),
+        "{}",
+        log()
+    );
+    let log = log();
+    assert!(
+        !log.contains("REJECT_SENTINEL_8812"),
+        "reject leaked to log:\n{log}"
+    );
+    assert!(
+        !log.contains("ERROR_SENTINEL_6641"),
+        "script error leaked to log:\n{log}"
+    );
+    assert!(
+        !log.contains("SECRET_TOK_9981"),
+        "secret leaked to log:\n{log}"
+    );
+    assert!(log.contains("CRASH_STDERR_4419 ***"), "{log}");
+}
+
+#[cfg(unix)]
+#[test]
+fn serve_script_sighup_reload_and_sigterm_process_group() {
+    use std::io::BufRead as _;
+    use std::os::unix::process::CommandExt as _;
+
+    // Part A: SIGHUP reload to a package with a new script.
+    let wd = WorkDir::new();
+    let script_v = |v: u32| {
+        format!(
+            r#"import json, os, sys
+print(json.dumps({{"v": 1, "type": "ready"}}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    outs = [{{"v": {v}, "cwd": os.getcwd()}} for _ in req["inputs"]]
+    print(json.dumps({{"id": req["id"], "ok": True, "outputs": outs}}), flush=True)
+"#
+        )
+    };
+    wd.write("step.py", &script_v(1));
+    wd.write(
+        "mallops.yaml",
+        r#"version: 1
+name: script-reload
+blocks:
+  http: { use: std/source.http }
+  s:
+    use: std/external
+    with:
+      command: [python3, ./step.py]
+      files: [step.py]
+      inputs: { data: dataset }
+      outputs: {}
+  out: { use: std/sink.reply }
+inference:
+  http: {}
+  s: { data: http.rows }
+  out: { data: s.rows }
+"#,
+    );
+    ok(&wd, &["run"]);
+    let (server, lines) = start_env(&wd, &["--trust-unsafe-flavors"], &[], 1);
+    let addr = lines[0].split_once(" on http://").unwrap().1;
+    let (status, r1) = predict(addr, r#"{}"#);
+    assert_eq!((status, r1["v"].as_u64()), (200, Some(1)));
+    let cwd1 = std::path::PathBuf::from(r1["cwd"].as_str().unwrap());
+    assert!(cwd1.exists());
+
+    // Build new package with updated script and send SIGHUP.
+    wd.write("step.py", &script_v(2));
+    ok(&wd, &["run"]);
+    let st = Command::new("kill")
+        .args(["-HUP", &server.id().to_string()])
+        .status()
+        .unwrap();
+    assert!(st.success());
+    let mut cwd2 = std::path::PathBuf::new();
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            let (status, r) = predict(addr, r#"{}"#);
+            if status == 200 && r["v"].as_u64() == Some(2) {
+                cwd2 = std::path::PathBuf::from(r["cwd"].as_str().unwrap());
+                true
+            } else {
+                false
+            }
+        }),
+        "SIGHUP did not reload the new script"
+    );
+    assert_ne!(cwd2, cwd1);
+    assert!(
+        wait_until(Duration::from_secs(5), || !cwd1.exists()),
+        "old script workdir still exists after SIGHUP: {}",
+        cwd1.display()
+    );
+    drop(server);
+
+    // Part B: SIGTERM to the server's process group while a request is in flight -> finishes 200.
+    let wd_term = WorkDir::new();
+    let started_marker = wd_term.path().join("inflight");
+    wd_term.write(
+        "slow.py",
+        r#"import json, os, sys, time
+from pathlib import Path
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    Path(os.environ["MARKER"]).write_text("in")
+    time.sleep(0.5)
+    outs = [{"done": True} for _ in req["inputs"]]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#,
+    );
+    wd_term.write(
+        "mallops.yaml",
+        r#"version: 1
+name: script-sigterm
+blocks:
+  http: { use: std/source.http }
+  s:
+    use: std/external
+    with:
+      command: [python3, ./slow.py]
+      files: [slow.py]
+      inputs: { data: dataset }
+      outputs: {}
+      env: [MARKER]
+  out: { use: std/sink.reply }
+inference:
+  http: {}
+  s: { data: http.rows }
+  out: { data: s.rows }
+"#,
+    );
+    ok(&wd_term, &["run"]);
+    let mut child = Kill(
+        Command::new(BIN)
+            .current_dir(wd_term.path())
+            .env("MARKER", started_marker.to_str().unwrap())
+            .args([
+                "serve",
+                "--port",
+                "0",
+                "--trust-unsafe-flavors",
+                "--trust-package-io",
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .process_group(0)
+            .spawn()
+            .unwrap(),
+    );
+    let mut line = String::new();
+    std::io::BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    let addr = line
+        .trim()
+        .split_once(" on http://")
+        .unwrap_or_else(|| panic!("stdout: {line:?}"))
+        .1
+        .to_owned();
+    let pgid = child.id();
+
+    let req_thread = std::thread::spawn(move || predict(&addr, r#"{}"#));
+    assert!(
+        wait_until(Duration::from_secs(5), || started_marker.exists()),
+        "in-flight request never reached the script"
+    );
+    // Send SIGTERM to the server's entire process group (`-<pgid>`).
+    let st = Command::new("kill")
+        .args(["-TERM", "--", &format!("-{pgid}")])
+        .status()
+        .unwrap();
+    assert!(st.success());
+
+    let (status, body) = req_thread.join().unwrap();
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body, serde_json::json!({"done": true}));
+    assert!(
+        wait_until(Duration::from_secs(10), || {
+            child.try_wait().unwrap().is_some()
+        }),
+        "server did not exit after SIGTERM"
+    );
+    assert_eq!(child.wait().unwrap().code(), Some(0));
 }

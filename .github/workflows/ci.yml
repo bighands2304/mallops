@@ -49,7 +49,7 @@ jobs:
       # mallops-std single-block builds: --all-features never compiles them.
       - name: mallops-std per-feature lint and test
         run: |
-          for f in "" ingest-csv ingest-parquet ingest-mqtt storage-mqtt preprocess-tabular join validate external train-smartcore predictor predict-smartcore predict-external predict-onnx evaluate explain explain,preprocess-tabular package predict-batch predict-forecast monitor-drift monitor-profile serve-http serve-grpc serve-mqtt serve-on-drift signing serve-http,signing deploy-local deploy-docker lineage-sqlite lineage-openlineage lineage-mlflow profile-edge profile-server store-object store-s3 store-gcs store-azure ingest-remote; do
+          for f in "" ingest-csv ingest-parquet ingest-mqtt storage-mqtt preprocess-tabular join validate external external,package train-smartcore predictor predict-smartcore predict-external predict-onnx evaluate explain explain,preprocess-tabular package predict-batch predict-forecast monitor-drift monitor-profile serve-http serve-http,external serve-grpc serve-mqtt serve-on-drift signing serve-http,signing deploy-local deploy-docker lineage-sqlite lineage-openlineage lineage-mlflow profile-edge profile-server store-object store-s3 store-gcs store-azure ingest-remote; do
             cargo clippy -p mallops-std --all-targets --no-default-features --features "$f" -- -D warnings
             cargo test -p mallops-std --no-default-features --features "$f"
           done
@@ -381,6 +381,20 @@ jobs:
           target/debug/mallops run -f examples/own-code/mallops.yaml
           target/debug/mallops run -f examples/own-code/mallops.yaml | tee "$RUNNER_TEMP/own-code2.txt"
           grep -q '0 executed, 5 cached' "$RUNNER_TEMP/own-code2.txt"
+          if timeout 60 target/debug/mallops serve -f examples/own-code/mallops.yaml --port 0 2>"$RUNNER_TEMP/own-code-refuse.txt"; then exit 1; fi
+          grep -q -- '--trust-unsafe-flavors' "$RUNNER_TEMP/own-code-refuse.txt"
+          target/debug/mallops serve -f examples/own-code/mallops.yaml --port 0 --trust-unsafe-flavors >"$RUNNER_TEMP/own-code-serve.txt" 2>/dev/null &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true; wait "$pid" 2>/dev/null || true' EXIT
+          for _ in $(seq 60); do grep -q '^serving ' "$RUNNER_TEMP/own-code-serve.txt" && break; sleep 1; done
+          addr=$(sed -n 's|^serving .* on http://||p' "$RUNNER_TEMP/own-code-serve.txt")
+          curl -fsS "http://$addr/health"
+          curl -fsS -H 'Content-Type: application/json' \
+            -d '[{"machine":"m1","kind":"pump","hour":0,"temp":65.56},{"machine":"m1","kind":"pump","hour":1,"temp":65.68},{"machine":"m1","kind":"pump","hour":2,"temp":65.8}]' \
+            "http://$addr/predict" \
+            | python3 -c 'import json,math,sys; r=json.load(sys.stdin); assert len(r)==3 and r[0] is None and r[1] is None and isinstance(r[2]["prediction"], (int, float)) and math.isfinite(r[2]["prediction"]), r'
+          cargo test --locked -p mallops-cli --test python_sdk own_code -- --nocapture 2>&1 | tee "$RUNNER_TEMP/own-code-test.txt"
+          ! grep -q 'skipped:' "$RUNNER_TEMP/own-code-test.txt"
       - name: churn (python)
         working-directory: examples/churn
         run: |

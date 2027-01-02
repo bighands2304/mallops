@@ -115,9 +115,12 @@ Keep the [form of 0.2](#stdpackage) for a model you need to sign or use in batch
 | a block with a `model` output | yes | the model needs a flavor |
 | `std/preprocess.tabular` | yes | the preprocessing learned in `build` |
 | `std/validate.tabular` | yes | the [validation rules](validate.md#on-live-requests) |
+| `std/external` | yes or no | runs your script (`files:` required; `outputs: {}` when inference-only; needs `--trust-unsafe-flavors` in `serve`, plus `--trust-package-io` for `env` or `secrets`) |
 
-Every input port of a shared block is named `data` in `inference`, whatever it is called in `build`.
-`std/source.http`, `std/source.grpc` and `std/sink.reply` appear in `mallops blocks list`; they run only in a served package.
+Every input port of a shared block is named `data` in `inference`, whatever it is called in `build`, except
+`std/external`, which keeps its declared port names (an input connected only in `build` emits a `mallops validate`
+warning). `std/source.http`, `std/source.grpc` and `std/sink.reply` appear in `mallops blocks list`; they run only in a
+served package.
 
 ### Contents
 

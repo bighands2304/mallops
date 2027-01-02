@@ -14,3 +14,5 @@ pub(crate) mod step;
 
 #[cfg(feature = "external")]
 pub(crate) use block::External;
+#[cfg(all(feature = "external", feature = "package"))]
+pub(crate) use block::{WritableOnDrop, argv, child_env, set_files_readonly};

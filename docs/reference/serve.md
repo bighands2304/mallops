@@ -100,8 +100,39 @@ as for other packages. What differs:
 | `GET /monitor` | `{"package":"<artifact-id>","nodes":{}}`: input drift is not checked and `--on-drift` sends nothing |
 | `--require-signature` | the package is refused: it [cannot be signed](package.md#signing) yet |
 
-The graph can hold preprocessing, models and rules: a row that breaks a
-[`std/validate.tabular` rule](validate.md#on-live-requests) gets a `400`. Monitors and scripts cannot run yet.
+The graph can hold preprocessing, models, rules and scripts ([`std/external`](external.md#inference-protocol)): a row
+that breaks a [`std/validate.tabular` rule](validate.md#on-live-requests) or is refused by a script gets a `400`.
+Monitors cannot run yet.
+
+### Script nodes
+
+<!-- md:since 0.3.0 -->
+
+Each `std/external` node in `inference` runs as one long-lived child process, started when the package loads and
+handling one request at a time.
+
+- **Permissions:** pass `--trust-unsafe-flavors` (a signature is not enough). If the script declares `env`, `secrets`
+  or `${env:…}` in `command`, also pass `--trust-package-io` (or `--require-signature`). Every declared variable and
+  secret must be set at startup, or the server refuses to start before launching any process.
+- **Working directory:** each script runs in its own temporary folder (outside the verified package copy) containing
+  executable `files/`, read-only `state/` (created empty if missing) and `config.json` (`phase: "inference"`,
+  `run_id: null`, `input_columns`).
+- **Missing columns and `target`:** if a request is missing a required column (`with.columns`, or the columns seen in
+  `build`), the server returns `400` (`node` and `index`) before calling the script. The `target` column is stripped if
+  present.
+- **Not-ready rows (`null`):** a script may answer `null` for a row when it does not have enough history yet. Downstream
+  nodes do not receive that row (and a multi-input node skips it if any input is `null`), `std/sink.reply` returns
+  `null` in its position with status `200`, and `mallops_serve_not_ready_total{node}` counts it when the request
+  succeeds.
+- **Timeouts and restarts:** hitting `--timeout` returns `504` while the script finishes its current reply (which is
+  discarded); a request that expires while queued never reaches the script. Only `request_timeout_secs`, a crash or an
+  invalid reply kills the process; the next request starts a fresh one with empty memory.
+- **Errors and logs:** `reject` returns `400` (`{"error", "node", "index"}`) to the client and is not logged. `error`
+  returns `500` (`{"error": "<node>: <text>", "node": "<node>"}`) to the client and is not logged. A crash, invalid
+  reply or `request_timeout_secs` timeout returns a generic `500` (`{"error": "prediction failed"}`) to the client; on a
+  crash, the server logs the last 4 KiB of stderr with secret values masked as `***`.
+- **Edge builds:** `mallops-edge serve` does not run `std/external` nodes and exits at startup with
+  ``this build cannot run `std/external` ``.
 
 ### Permissions
 
@@ -130,8 +161,7 @@ The check happens before the package is downloaded, before any secret is read an
 at every reload. Read the names before you allow them: they come from whoever built the package.
 
 Graph packages [cannot be signed](package.md#signing) yet, so today only `--trust-package-io` allows the second row.
-The script node `std/external`, which asks for variables and secrets, does not run in `serve` yet: with the options
-above its package passes the check and then fails with ``this build cannot run `std/external` (node `<name>`)``.
+`mallops-edge serve` does not run `std/external` nodes and exits at startup if the graph contains one.
 
 ### Reload a graph
 
@@ -173,10 +203,10 @@ Send raw feature values: if the package contains a preprocessing transform, it i
 | Status | When |
 |---|---|
 | `200` | success (`[]` for an empty array) |
-| `400` | invalid JSON, wrong shape, or values the transform or the validation rules reject (with a [graph](#inference-graph), also `node` and `index`) |
+| `400` | invalid JSON, wrong shape, or values refused by the transform, validation rules or a script (with a [graph](#inference-graph), also `node` and `index`) |
 | `401` | missing or wrong bearer token |
 | `413` | body larger than `--max-body-bytes` |
-| `500` | the model failed (`{"error":"prediction failed"}`; details only in the server log) |
+| `500` | model or script failure (`{"error":"prediction failed"}`, details only in the server log; a script `error` reply returns `{"error":"<node>: <text>","node":"<node>"}` and is not logged) |
 | `503` | too many requests at once, or the model is still loading |
 | `504` | `--timeout` exceeded |
 
@@ -343,6 +373,7 @@ scrape_configs:
 | `mallops_serve_batch_size` | histogram | | rows per predictor call; only with `--max-batch-size` above 1 |
 | `mallops_serve_package_info` | gauge | `package`, `flavor` | always `1`, only for the package being served |
 | `mallops_serve_swaps_total` | counter | `result` (`ok`, `error`) | package loads and hot swaps; a swap to the package already served is not counted |
+| `mallops_serve_not_ready_total` <!-- md:since 0.3.0 --> | counter | `node` | rows answered `null` (not ready) by a script node in accepted requests |
 
 Labels come from closed sets (plus the package id and flavor): never feature values, predictions, bodies or headers.
 Requests rejected before they run (`401`, `503`) are counted too. Not counted: on gRPC, calls that tonic rejects before

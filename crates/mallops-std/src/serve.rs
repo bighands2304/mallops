@@ -73,6 +73,7 @@
 //! requests in flight finish on the old state, which is freed with its last reference. What needs a
 //! restart (another source, another sink, more of the machine) is refused.
 
+use std::fmt;
 use std::future::Future;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, Instant};
@@ -88,11 +89,10 @@ use axum::{Extension, Router};
 #[cfg(feature = "preprocess-tabular")]
 use mallops_core::Manifest;
 #[cfg(feature = "serve-mqtt")]
-use mallops_core::SecretProvider;
-#[cfg(feature = "serve-mqtt")]
 use mallops_core::config::MqttConfig;
 use mallops_core::{
-    ArtifactId, ArtifactStore, BoxFuture, CancelSource, CancelToken, Error, Secret,
+    ArtifactId, ArtifactStore, BoxFuture, CancelSource, CancelToken, Error, MemorySecretProvider,
+    Secret, SecretProvider,
 };
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -117,7 +117,7 @@ use drift::Drift;
 use metrics::Metrics;
 
 /// Options of [`Server::new`] and [`Server::load`].
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 #[non_exhaustive]
 pub struct ServeOptions {
     /// Address to bind; [`Server`] does not use it (the caller binds the listener).
@@ -137,6 +137,9 @@ pub struct ServeOptions {
     pub trust_package_io: bool,
     /// Bearer token required by `/predict`, `/metrics` and `/monitor`; `None` disables auth.
     pub auth_token: Option<Secret>,
+    /// Provider for secrets required by graph nodes (such as `std/external` `secrets:`); `None`
+    /// resolves no secrets.
+    pub secrets: Option<Arc<dyn SecretProvider>>,
     /// Dynamic batching: most rows sent to the predictor in one call. `1` (default) disables it;
     /// `0` is rejected.
     pub max_batch_size: usize,
@@ -157,6 +160,28 @@ pub struct ServeOptions {
     pub require_signature: Option<crate::signing::TrustedKeys>,
 }
 
+impl fmt::Debug for ServeOptions {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut s = f.debug_struct("ServeOptions");
+        s.field("host", &self.host)
+            .field("port", &self.port)
+            .field("max_body_bytes", &self.max_body_bytes)
+            .field("timeout", &self.timeout)
+            .field("max_concurrency", &self.max_concurrency)
+            .field("trust_unsafe_flavors", &self.trust_unsafe_flavors)
+            .field("trust_package_io", &self.trust_package_io)
+            .field("auth_token", &self.auth_token)
+            .field("max_batch_size", &self.max_batch_size)
+            .field("max_batch_delay", &self.max_batch_delay);
+        #[cfg(feature = "serve-on-drift")]
+        s.field("on_drift", &self.on_drift)
+            .field("on_drift_token", &self.on_drift_token);
+        #[cfg(feature = "signing")]
+        s.field("require_signature", &self.require_signature);
+        s.finish_non_exhaustive()
+    }
+}
+
 impl Default for ServeOptions {
     fn default() -> Self {
         Self {
@@ -168,6 +193,7 @@ impl Default for ServeOptions {
             trust_unsafe_flavors: false,
             trust_package_io: false,
             auth_token: None,
+            secrets: None,
             max_batch_size: 1,
             max_batch_delay: Duration::from_millis(5),
             #[cfg(feature = "serve-on-drift")]
@@ -339,7 +365,17 @@ impl LoadedState {
                 });
             }
             let io_schema = pkg.io_schema().clone();
-            let graph = Graph::load(pkg, Arc::clone(&dir) as _, predictors, trust).await?;
+            let empty_secrets = MemorySecretProvider::default();
+            let secrets: &dyn SecretProvider = policy.secrets.as_deref().unwrap_or(&empty_secrets);
+            let graph = Graph::load(
+                pkg,
+                Arc::clone(&dir) as _,
+                dir.path(),
+                predictors,
+                secrets,
+                trust,
+            )
+            .await?;
             let form = Form::Graph {
                 graph: Arc::new(graph),
                 ends,
@@ -658,6 +694,7 @@ impl Server {
                 policy: ServeOptions {
                     trust_unsafe_flavors: opts.trust_unsafe_flavors,
                     trust_package_io: opts.trust_package_io,
+                    secrets: opts.secrets,
                     #[cfg(feature = "signing")]
                     require_signature: opts.require_signature,
                     ..ServeOptions::default()
@@ -934,6 +971,13 @@ impl From<Failure> for Fail {
                 error: f.message,
                 node: Some(f.node),
                 index: f.index,
+            },
+            #[cfg(feature = "external")]
+            FailureKind::ScriptError => Self {
+                status: StatusCode::INTERNAL_SERVER_ERROR,
+                error: f.message,
+                node: Some(f.node),
+                index: None,
             },
             FailureKind::Failed => internal(Error::Runtime(f.message)),
             FailureKind::Stopped => timed_out(),
@@ -1227,7 +1271,7 @@ async fn answer_graph(
     let (rows, single) = parsed?;
     let queue = h.0.queue.clone();
     // A task of its own, as above; `call` keeps the permit until the end.
-    let sinks = tokio::spawn(async move {
+    let out = tokio::spawn(async move {
         let token = cancel.clone();
         let call = move |model, inputs| -> BoxFuture<'static, _> {
             let (queue, permit) = (queue.clone(), Arc::clone(&permit));
@@ -1237,13 +1281,14 @@ async fn answer_graph(
     })
     .await
     .map_err(task_failed)??;
-    // `std/source.http` has exactly one sink, `std/sink.reply`.
-    let rows = sinks
+    // `std/source.http` / `std/source.grpc` has exactly one sink, `std/sink.reply`.
+    let rows = out
+        .sinks
         .into_values()
         .next()
         .ok_or_else(|| internal(Error::Runtime("the graph has no sink".into())))?;
-    let rows = Arc::unwrap_or_clone(rows);
-    Ok((rows.into_iter().map(Value::Object).collect(), single))
+    h.0.metrics.not_ready(&out.not_ready);
+    Ok((rows.into_values(), single))
 }
 
 /// The rows of a `/predict` body and whether it was a single object.
@@ -3522,6 +3567,7 @@ mod tests {
             }
         }
 
+        #[cfg(not(feature = "external"))]
         const CANNOT_RUN: &str =
             "config error: this build cannot run `std/external` (node `clean`)";
 
@@ -3583,7 +3629,13 @@ mod tests {
                 assert_eq!(fetches, 0);
             }
             let (e, _) = spy.refusal(&id, &trust(true, true)).await;
+            #[cfg(not(feature = "external"))]
             assert_eq!(e, CANNOT_RUN);
+            #[cfg(feature = "external")]
+            assert!(
+                e.contains("missing environment variable") || e.contains("secret `TOKEN`"),
+                "{e}"
+            );
         }
 
         #[cfg(feature = "signing")]
@@ -3614,7 +3666,13 @@ mod tests {
             assert!(!e.contains("LANG"), "{e}");
             assert_eq!(fetches, 0);
             let (e, _) = spy.refusal(&id, &signed(true, false)).await;
+            #[cfg(not(feature = "external"))]
             assert_eq!(e, CANNOT_RUN);
+            #[cfg(feature = "external")]
+            assert!(
+                e.contains("missing environment variable") || e.contains("secret `TOKEN`"),
+                "{e}"
+            );
         }
 
         #[tokio::test]
@@ -3853,7 +3911,6 @@ mod tests {
             assert_eq!(logged(), [""; 0]);
         }
 
-        /// No node that uses the machine can run yet: a swap between two of them has no test.
         #[test]
         fn only_what_the_old_graph_does_not_use_is_more() {
             let summary = |v: Value| Summary::parse(&v).unwrap();
@@ -3867,6 +3924,225 @@ mod tests {
                 summary(more).io_beyond(&all),
                 "  env: NEW\n  connections: mqtt://c (out)\n"
             );
+        }
+
+        #[test]
+        fn serve_options_debug_hides_secrets() {
+            let provider =
+                MemorySecretProvider::default().with_secret("TOK", "SUPER_SECRET_VALUE_999");
+            let opts = ServeOptions {
+                secrets: Some(Arc::new(provider)),
+                ..ServeOptions::default()
+            };
+            let dbg = format!("{opts:?}");
+            assert!(!dbg.contains("SUPER_SECRET_VALUE_999"), "{dbg}");
+            assert!(!dbg.contains("TOK"), "{dbg}");
+        }
+
+        /// Builds a graph package with a single shared `std/external` script (with a file in
+        /// `state/` so read-only permissions are exercised) on `source`.
+        #[cfg(all(unix, feature = "external"))]
+        pub(super) async fn script_graph(
+            store: &Arc<dyn ArtifactStore>,
+            source: &str,
+            py: &str,
+            state_val: &str,
+        ) -> ArtifactId {
+            let mut f = Fixture::on(Arc::clone(store)).await;
+            let step = json!({
+                "v": 1,
+                "config": {
+                    "inputs": {"data": "dataset"},
+                    "outputs": {"data": "dataset"},
+                    "command": ["python3", "./s.py"],
+                    "files": ["s.py"],
+                },
+                "input_columns": {"data": []},
+                "output_columns": null,
+            })
+            .to_string();
+            let manifest =
+                Manifest::new(ArtifactKind::Transform, "dir").with_flavor("mallops-rows");
+            f.put(
+                "step.s",
+                manifest,
+                &[
+                    ("step.json", step.as_bytes()),
+                    ("files/s.py", py.as_bytes()),
+                    ("state/val.txt", state_val.as_bytes()),
+                ],
+            )
+            .await;
+            let mut with = chain(&[("s", "std/external", None)]);
+            with["nodes"]["http"]["use"] = json!(source);
+            f.package(with).await.unwrap().id()
+        }
+
+        #[cfg(all(unix, feature = "external"))]
+        #[tokio::test]
+        async fn swap_cleans_up_old_script_workdir_with_readonly_state() {
+            let py = r#"import json, os, sys
+from pathlib import Path
+val = Path("state/val.txt").read_text()
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    outs = [{"cwd": os.getcwd(), "state": val} for _ in req["inputs"]]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+            let store = new_store();
+            let id1 = script_graph(&store, "std/source.http", py, "v1").await;
+            let id2 = script_graph(&store, "std/source.http", py, "v2").await;
+            let s = serve(&store, &id1, trust(true, false)).await;
+
+            let (status, r1) = post(s.addr, &[], "{}").await;
+            assert_eq!(status, 200, "{r1}");
+            assert_eq!(r1["state"], "v1");
+            let old_cwd = PathBuf::from(r1["cwd"].as_str().unwrap());
+            // `old_cwd` is `<tempdir>/work/000`, strictly outside `<tempdir>/package`.
+            let old_root = old_cwd.parent().unwrap().parent().unwrap().to_path_buf();
+            assert!(old_cwd.exists());
+            assert!(
+                !old_cwd.components().any(|c| c.as_os_str() == "package"),
+                "script must not run inside the verified package copy: {}",
+                old_cwd.display()
+            );
+            assert!(old_root.join("package").join("package.json").is_file());
+
+            assert!(
+                s.handle
+                    .swap(store.as_ref(), &id2, &predictors())
+                    .await
+                    .unwrap()
+            );
+            let (status, r2) = post(s.addr, &[], "{}").await;
+            assert_eq!(status, 200, "{r2}");
+            assert_eq!(r2["state"], "v2");
+            let new_cwd = PathBuf::from(r2["cwd"].as_str().unwrap());
+            assert_ne!(new_cwd, old_cwd);
+            assert!(!old_cwd.exists(), "old workdir must be removed after swap");
+            assert!(
+                !old_root.exists(),
+                "old package tempdir must be removed after swap"
+            );
+        }
+
+        #[cfg(all(unix, feature = "external"))]
+        #[tokio::test]
+        async fn swap_keeps_script_workdir_alive_for_inflight_request() {
+            let py = r#"import json, os, sys, time
+from pathlib import Path
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = req["inputs"]
+    if rows and rows[0].get("hold"):
+        Path(rows[0]["hold"]).write_text(os.getcwd())
+        rel = Path(rows[0]["release"])
+        while not rel.exists():
+            time.sleep(0.01)
+    # Read `state/val.txt` at answer time: fails if the package tempdir was already deleted.
+    val = Path("state/val.txt").read_text()
+    if rows and rows[0].get("done"):
+        Path(rows[0]["done"]).write_text(val)
+    outs = [{"state": val} for _ in rows]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+            let store = new_store();
+            let id1 = script_graph(&store, "std/source.http", py, "v1").await;
+            let id2 = script_graph(&store, "std/source.http", py, "v2").await;
+            let id3 = script_graph(&store, "std/source.http", py, "v3").await;
+            let opts = ServeOptions {
+                trust_unsafe_flavors: true,
+                timeout: Duration::from_millis(400),
+                ..ServeOptions::default()
+            };
+            let s = serve(&store, &id1, opts).await;
+
+            // Case 1: in-flight request across a swap finishes 200 reading v1's `state/val.txt`.
+            let sig = tempfile::tempdir().unwrap();
+            let inflight = sig.path().join("inflight1");
+            let release = sig.path().join("release1");
+            let body = json!({
+                "hold": inflight.to_str().unwrap(),
+                "release": release.to_str().unwrap(),
+            })
+            .to_string();
+            let addr = s.addr;
+            let req1 = tokio::spawn(async move { post(addr, &[], &body).await });
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !inflight.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "in-flight request never reached script"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert!(
+                s.handle
+                    .swap(store.as_ref(), &id2, &predictors())
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(post(s.addr, &[], "{}").await, (200, json!({"state": "v2"})));
+            std::fs::write(&release, "go").unwrap();
+            assert_eq!(req1.await.unwrap(), (200, json!({"state": "v1"})));
+
+            // Case 2: timed-out (504) request drops `LoadedState`, then a swap replaces the server
+            // state — ONLY `Script`'s own dir guard keeps v2's `state/val.txt` alive until done.
+            let inflight2 = sig.path().join("inflight2");
+            let release2 = sig.path().join("release2");
+            let done2 = sig.path().join("done2");
+            let body2 = json!({
+                "hold": inflight2.to_str().unwrap(),
+                "release": release2.to_str().unwrap(),
+                "done": done2.to_str().unwrap(),
+            })
+            .to_string();
+            let (status, _) = post(s.addr, &[], &body2).await;
+            assert_eq!(status, 504);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !inflight2.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed-out request never reached script"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            let old_cwd = PathBuf::from(std::fs::read_to_string(&inflight2).unwrap());
+            let old_root = old_cwd.parent().unwrap().parent().unwrap().to_path_buf();
+
+            assert!(
+                s.handle
+                    .swap(store.as_ref(), &id3, &predictors())
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(post(s.addr, &[], "{}").await, (200, json!({"state": "v3"})));
+            assert!(
+                old_cwd.exists(),
+                "old workdir must stay alive after 504 + swap while script is still running"
+            );
+
+            std::fs::write(&release2, "go").unwrap();
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !done2.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "script failed to read state/val.txt after 504 + swap"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(std::fs::read_to_string(&done2).unwrap(), "v2");
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while old_root.exists() {
+                assert!(
+                    Instant::now() < deadline,
+                    "old package tempdir was not removed after timed-out script finished"
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
         }
     }
 
@@ -4351,6 +4627,99 @@ mod tests {
                 "{:?}",
                 t0.elapsed()
             );
+        }
+
+        #[cfg(all(unix, feature = "external"))]
+        #[tokio::test]
+        async fn serve_grpc_script_null_errors_and_not_ready_metric() {
+            let py = r#"import json, sys, time
+from pathlib import Path
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    rows = req["inputs"]
+    if any(r.get("sleep") for r in rows):
+        rel = Path(rows[0]["sleep"])
+        while not rel.exists():
+            time.sleep(0.01)
+        print(json.dumps({"id": req["id"], "ok": True, "outputs": [None for _ in rows]}), flush=True)
+        continue
+    if any(r.get("err") for r in rows):
+        print(json.dumps({"id": req["id"], "ok": False, "error": "GRPC_ERR_42"}), flush=True)
+        continue
+    rej = next((i for i, r in enumerate(rows) if r.get("bad")), None)
+    if rej is not None:
+        print(json.dumps({"id": req["id"], "ok": False, "reject": {"index": rej, "message": "GRPC_REJ_99"}}), flush=True)
+        continue
+    outs = [None if r.get("wait") else {"ok": r.get("x")} for r in rows]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+            let store = new_store();
+            let id = graph::script_graph(&store, "std/source.grpc", py, "ok").await;
+            let opts = ServeOptions {
+                trust_unsafe_flavors: true,
+                timeout: Duration::from_millis(600),
+                ..ServeOptions::default()
+            };
+            let srv = Server::load(store.as_ref(), &id, &predictors(), opts)
+                .await
+                .unwrap();
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let m = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (addr, maddr) = (l.local_addr().unwrap(), m.local_addr().unwrap());
+            let (stop, rx) = oneshot::channel();
+            let task = tokio::spawn(srv.run_grpc_with_metrics(l, m, async {
+                let _ = rx.await;
+            }));
+
+            // Single object -> `null`; asymmetric array -> `[null, {"ok": 7}, {"ok": 8}]`.
+            assert_eq!(
+                predict(addr, None, r#"{"wait": true}"#).await,
+                Ok(Value::Null)
+            );
+            assert_eq!(
+                predict(addr, None, r#"[{"wait": true}, {"x": 7}, {"x": 8}]"#).await,
+                Ok(json!([null, {"ok": 7}, {"ok": 8}]))
+            );
+            let (_, _, text) = call(maddr, "GET", "/metrics", &[], "").await;
+            assert_eq!(
+                sample(&text, r#"mallops_serve_not_ready_total{node="s"}"#),
+                2.0
+            );
+
+            // Timed-out request (DeadlineExceeded) that returns `null` must NOT increment metric.
+            let sig = tempfile::tempdir().unwrap();
+            let release = sig.path().join("release");
+            let slow_body = json!({"sleep": release.to_str().unwrap()}).to_string();
+            let (code, _) = predict(addr, None, &slow_body).await.unwrap_err();
+            assert_eq!(code, Code::DeadlineExceeded);
+            std::fs::write(&release, "go").unwrap();
+            // Follow-up fast call queues behind the released call, proving it finished.
+            assert_eq!(
+                predict(addr, None, r#"{"x": 1}"#).await,
+                Ok(json!({"ok": 1}))
+            );
+            let (_, _, text) = call(maddr, "GET", "/metrics", &[], "").await;
+            assert_eq!(
+                sample(&text, r#"mallops_serve_not_ready_total{node="s"}"#),
+                2.0
+            );
+
+            // Script `error` and `reject`.
+            assert_eq!(
+                predict(addr, None, r#"{"err": true}"#).await,
+                Err((Code::Internal, "s: GRPC_ERR_42".into()))
+            );
+            assert_eq!(
+                predict(addr, None, r#"[{"x": 1}, {"bad": true}]"#).await,
+                Err((
+                    Code::InvalidArgument,
+                    "row 1 refused by `s`: GRPC_REJ_99".into()
+                ))
+            );
+
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
         }
     }
 }

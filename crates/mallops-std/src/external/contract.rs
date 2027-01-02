@@ -38,8 +38,8 @@ pub(crate) struct InputEntry {
     pub(crate) manifest: Manifest,
 }
 
-/// `config.json`: `phase`, `with.flavor`, `with.params` and the run id. Never contains resolved
-/// secrets.
+/// `config.json`: `phase`, `with.flavor`, `with.params`, the run id (`null` in `inference`) and,
+/// in `inference`, `input_columns`. Never contains resolved secrets.
 #[derive(Debug, Serialize)]
 pub(crate) struct ConfigFile {
     pub(crate) protocol_version: u32,
@@ -47,7 +47,10 @@ pub(crate) struct ConfigFile {
     pub(crate) flavor: Option<String>,
     /// `with.params` (an object; `{}` when absent).
     pub(crate) params: serde_json::Value,
-    pub(crate) run_id: String,
+    pub(crate) run_id: Option<String>,
+    /// Column schemas recorded in `build`, by input port (`inference` only).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) input_columns: Option<serde_json::Value>,
 }
 
 /// `outputs.json` written by the command.

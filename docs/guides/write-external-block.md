@@ -98,10 +98,11 @@ To run the same script in both `build` and `inference`, list its files in `files
 `build` learned into `inference` (read-only).
 
 !!! note "Serving and batch prediction"
-    `mallops run` already packages two-phase scripts and their `state/` into `inference.package`. Running the script
-    inside `mallops serve` and `std/predict.batch` is not available yet
-    ([#289](https://github.com/bighands2304/mallops/issues/289),
-    [#293](https://github.com/bighands2304/mallops/issues/293)).
+    `mallops run` packages two-phase scripts and their `state/` into `inference.package`, and
+    `mallops serve --trust-unsafe-flavors` runs them live (also pass `--trust-package-io` if the block declares `env`,
+    `secrets` or `${env:…}` in `command`). Running scripts in `std/predict.batch` is not available yet
+    ([#293](https://github.com/bighands2304/mallops/issues/293)), and `mallops-edge` does not run scripts
+    ([#319](https://github.com/bighands2304/mallops/issues/319)).
 
 Keep both phases aligned:
 
@@ -113,7 +114,11 @@ Keep both phases aligned:
   rows in memory (for example a rolling window), index them by timestamp and compute each answer from readings up to
   that row's own timestamp: a duplicate rewrites itself and repeats its answer, and a late row is never counted twice.
   This holds only within the history you keep: an older row no longer finds the rows it needs, so keep more than the
-  longest delay you expect. Return `null` when not enough history has arrived yet.
+  longest delay you expect. Return `null` when not enough history has arrived yet (counted in
+  `mallops_serve_not_ready_total`). Memory is cleared if the process crashes, exceeds `request_timeout_secs` or is
+  reloaded.
+- **Missing columns and `target`:** if a request is missing a required column (`with.columns`, or the columns seen in
+  `build` without `target`), `mallops serve` returns `400` before calling the script. `target` is stripped if present.
 - **Test both phases together.** Write a unit test that runs the real process in `build`, then starts it in `inference`
   on the same directory, and asserts that row-by-row and batched outputs match the Parquet outputs, that duplicates and
   late rows behave as expected, and that `state/` is unchanged when only test rows change

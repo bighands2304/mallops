@@ -166,12 +166,27 @@ Then mallops sends one `predict_batch` request at a time, and the process answer
 {"id":1,"ok":false,"error":"ZeroDivisionError"}
 ```
 
-- With one connected input, each element of `inputs` is the row object itself; with several, `{"<port>": row}`.
-- `outputs` has one entry per input row, in the same order: either the new row object or `null` (not ready).
-- `reject` refuses the whole request as bad input (HTTP 400); `error` reports a failure of the script (HTTP 500). Never
+- With one connected input, each element of `inputs` is the row object itself; with several, `{"<port>": row}`. If a
+  shared block has inputs connected only in `build`, `mallops validate` emits a warning (`inference.<id>.<port>`), and
+  if only one input remains connected in `inference` the script receives the row object directly.
+- `outputs` has one entry per input row, in the same order: either the new row object or `null` (not ready). Downstream
+  nodes skip `null` rows, `std/sink.reply` returns `null` in that position with status `200`, and
+  `mallops_serve_not_ready_total{node}` counts them on accepted requests.
+- `reject` refuses the whole request as bad input (HTTP 400, with `node` and `index`) and is not logged; `error`
+  reports a failure of the script (HTTP 500, `{"error": "<node>: <text>", "node": "<node>"}`) and is not logged. Never
   put raw input values in `reject.message` or `error`.
-- Running `std/external` nodes inside `mallops serve` and `std/predict.batch` is not available yet
-  ([#289](https://github.com/bighands2304/mallops/issues/289), [#293](https://github.com/bighands2304/mallops/issues/293)).
+- **Missing columns and `target`:** if a request is missing a required column (`with.columns`, or the columns seen in
+  `build` without `target`), mallops returns `400` before calling the script. `target` is stripped if present.
+- **Process lifecycle in `mallops serve`:** one process stays alive per node, handling one request at a time, in a
+  temporary working directory with executable `files/`, read-only `state/` (created empty if missing) and `config.json`.
+  Starting a package with script nodes requires `--trust-unsafe-flavors` (plus `--trust-package-io` when the node uses
+  `env`, `secrets` or `${env:…}` in `command`). Hitting the server's `--timeout` returns `504` while the script finishes
+  its current reply (which is discarded); a queued request that expires never reaches the script. A crash, invalid
+  reply or `request_timeout_secs` timeout returns a generic `500` (logging the last 4 KiB of stderr on a crash, with
+  secrets masked as `***`) and kills the process so the next request restarts it with empty memory.
+- Running `std/external` nodes in `std/predict.batch` is not available yet
+  ([#293](https://github.com/bighands2304/mallops/issues/293)), and `mallops-edge` does not run scripts
+  ([#319](https://github.com/bighands2304/mallops/issues/319)).
 
 ??? note "JSON Schemas"
 
@@ -263,8 +278,9 @@ The program starts with an **empty environment** plus:
 
 - `PATH` (and `SYSTEMROOT` on Windows);
 - `MALLOPS_PIPELINE_DIR`: the folder of `mallops.yaml` — **only when `files` is empty** <!-- md:changed 0.3.0 -->;
-- the variables listed in `env` that are set in your shell;
-- the `secrets`, as variables with the same name.
+- the variables listed in `env` that are set in your shell (in `inference`, every variable in `env` and every `${env:…}`
+  in `command` must be set at startup, otherwise `mallops serve` refuses to start);
+- the `secrets`, as variables with the same name (all must be set at startup in `inference`).
 
 Anything else (`HOME`, `VIRTUAL_ENV`, `CUDA_VISIBLE_DEVICES`…) must be listed in `env`.
 

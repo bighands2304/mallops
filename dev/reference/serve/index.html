@@ -2477,7 +2477,7 @@ as for other packages. What differs:</p>
 </tr>
 <tr>
 <td><code>GET /monitor</code></td>
-<td><code>{"package":"&lt;artifact-id&gt;","nodes":{}}</code>: input drift is not checked and <code>--on-drift</code> sends nothing</td>
+<td><code>{"package":"&lt;artifact-id&gt;","nodes":{"&lt;id&gt;":{"window":…,"rows":…,"columns":{…}}}}</code> (<code>"nodes":{}</code> without monitors); <code>--on-drift</code> sends nothing with a graph yet</td>
 </tr>
 <tr>
 <td><code>--require-signature</code></td>
@@ -2485,9 +2485,11 @@ as for other packages. What differs:</p>
 </tr>
 </tbody>
 </table>
-<p>The graph can hold preprocessing, models, rules and scripts (<a href="../external/#inference-protocol"><code>std/external</code></a>): a row
-that breaks a <a href="../validate/#on-live-requests"><code>std/validate.tabular</code> rule</a> or is refused by a script gets a <code>400</code>.
-Monitors cannot run yet.</p>
+<p>The graph can hold preprocessing, models, rules, monitors (<a href="../profile/"><code>std/monitor.profile</code></a>) and scripts
+(<a href="../external/#inference-protocol"><code>std/external</code></a>): a row that breaks a
+<a href="../validate/#on-live-requests"><code>std/validate.tabular</code> rule</a> or is refused by a script gets a <code>400</code>. Each monitor node
+keeps its own windows and counters for the profile columns that reach it (logs carry <code>node</code>, never values; refused,
+failed and timed-out requests are not counted, nor are <code>null</code> rows from a script).</p>
 <h3 id="script-nodes">Script nodes<a class="headerlink" href="#script-nodes" title="Permanent link">&para;</a></h3>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
 <p>Each <code>std/external</code> node in <code>inference</code> runs as one long-lived child process, started when the package loads and
@@ -2893,35 +2895,59 @@ disconnects before the response (the access logs skip them too). Keep this in mi
 <code>--metrics-port</code> listener may be cut.</p>
 <h2 id="input-drift">Input drift<a class="headerlink" href="#input-drift" title="Permanent link">&para;</a></h2>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
-<p>The server can check that the values it receives still look like the training data. Profile the training data with
-<a href="../profile/"><code>std/monitor.profile</code></a> and bundle the profile in the package:</p>
+<p>The server can check that incoming data, preprocessed features, and predictions still look like the distributions seen
+during training. Place <a href="../profile/"><code>std/monitor.profile</code></a> at any point of <code>inference</code> — once or multiple times — or
+bundle one through <a href="../package/"><code>std/package</code></a>:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">inputs</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/monitor.profile</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">training.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">    </span><span class="nt">with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">age</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_spend</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">  </span><span class="nt">pkg</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/package</span>
-<span class="w">    </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">train.model</span><span class="p p-Indicator">,</span><span class="nt"> profile</span><span class="p">:</span><span class="w"> </span><span class="nv">inputs.profile</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/ingest.csv</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> path</span><span class="p">:</span><span class="w"> </span><span class="nv">data/customers.csv</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch_raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/monitor.profile</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">age</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_spend</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/preprocess.tabular</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> target</span><span class="p">:</span><span class="w"> </span><span class="nv">churned</span><span class="p p-Indicator">,</span><span class="nt"> steps</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="w"> </span><span class="nv">…</span><span class="w"> </span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch_feat</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/monitor.profile</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> input</span><span class="p">:</span><span class="w"> </span><span class="nv">features</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/train.smartcore</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> algorithm</span><span class="p">:</span><span class="w"> </span><span class="nv">logistic_regression</span><span class="p p-Indicator">,</span><span class="nt"> target</span><span class="p">:</span><span class="w"> </span><span class="nv">churned</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">eval</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/evaluate.classification</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch_pred</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/monitor.profile</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">http</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/source.http</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">out</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/sink.reply</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">build</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<span class="w">  </span><span class="nt">watch_raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">raw.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch_feat</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> train</span><span class="p">:</span><span class="w"> </span><span class="nv">features.train</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">eval</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> model</span><span class="p">:</span><span class="w"> </span><span class="nv">model.model</span><span class="p p-Indicator">,</span><span class="nt"> test</span><span class="p">:</span><span class="w"> </span><span class="nv">features.test</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch_pred</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">eval.predictions</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">inference</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">http</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{}</span>
+<span class="w">  </span><span class="nt">watch_raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">http.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">features</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">watch_raw.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch_feat</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">features.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">model</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">watch_feat.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">watch_pred</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">model.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="w">  </span><span class="nt">out</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">watch_pred.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
-<p>The server then counts the accepted <code>/predict</code> rows in consecutive windows of <code>window</code> rows, using the values as they
-are sent (before the transform). In each window, a column is out of range when more than <code>max_out</code> of the rows are
-outside the bounds of the profile. After <code>consecutive</code> such windows in a row the column is <strong>drifting</strong>; the first
-window back in range ends it. Both changes are logged at <code>WARN</code> (<code>input drift detected</code>, <code>input drift recovered</code>) with
-the package, the column, the share of the last window and the number of windows, never the values. One request logs at
-most one change per column.</p>
-<p><code>GET /monitor</code> shows the current state:</p>
+<p>Each monitor counts the accepted rows that reach it in consecutive windows of <code>window</code> rows. In each window, a column
+is out of range when more than <code>max_out</code> of the rows are outside the bounds of the profile. After <code>consecutive</code> such
+windows in a row the column is <strong>drifting</strong>; the first window back in range ends it. Both changes are logged at <code>WARN</code>
+(<code>input drift detected</code>, <code>input drift recovered</code>) with the package, the node (in an <a href="#inference-graph">inference graph</a>),
+the column, the share of the last window and the number of windows, never the values. One request logs at most one
+change per column.</p>
+<p><code>GET /monitor</code> shows the current state by monitor node:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"package"</span><span class="p">:</span><span class="w"> </span><span class="s2">"&lt;artifact-id&gt;"</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"window"</span><span class="p">:</span><span class="w"> </span><span class="mi">100</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"rows"</span><span class="p">:</span><span class="w"> </span><span class="mi">37</span><span class="p">,</span>
-<span class="w">  </span><span class="nt">"columns"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<span class="w">    </span><span class="nt">"age"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"out"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.02</span><span class="p">,</span><span class="w"> </span><span class="nt">"missing"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"consecutive"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"drifting"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>
+<span class="w">  </span><span class="nt">"nodes"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">    </span><span class="nt">"watch_raw"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">      </span><span class="nt">"window"</span><span class="p">:</span><span class="w"> </span><span class="mi">100</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"rows"</span><span class="p">:</span><span class="w"> </span><span class="mi">37</span><span class="p">,</span>
+<span class="w">      </span><span class="nt">"columns"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<span class="w">        </span><span class="nt">"age"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span><span class="w"> </span><span class="nt">"out"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.02</span><span class="p">,</span><span class="w"> </span><span class="nt">"missing"</span><span class="p">:</span><span class="w"> </span><span class="mf">0.0</span><span class="p">,</span><span class="w"> </span><span class="nt">"consecutive"</span><span class="p">:</span><span class="w"> </span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="nt">"drifting"</span><span class="p">:</span><span class="w"> </span><span class="kc">false</span><span class="w"> </span><span class="p">}</span>
+<span class="w">      </span><span class="p">}</span>
+<span class="w">    </span><span class="p">}</span>
 <span class="w">  </span><span class="p">}</span>
 <span class="p">}</span>
 </code></pre></div>
 <p><code>rows</code> counts the rows of the window being filled. <code>out</code> and <code>missing</code> are the shares of the last full window, <code>null</code>
-before the first one. It answers <code>404</code> if the package has no profile and <code>503</code> while the model loads.</p>
+before the first one. <code>nodes</code> is <code>{}</code> when the package has no monitors (for a <code>std/package</code> bundle with a profile, the
+node is <code>"profile"</code>). It answers <code>503</code> while the package loads.</p>
 <h3 id="act-on-drift">Act on drift<a class="headerlink" href="#act-on-drift" title="Permanent link">&para;</a></h3>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
 <p><code>--on-drift</code> reports drift to another system, for example to
@@ -2939,14 +2965,19 @@ before the first one. It answers <code>404</code> if the package has no profile 
 <li>A URL with a token must be <code>https</code>, or <code>http</code> on a loopback host. It cannot contain a user, a query or a fragment.
   An invalid one stops the startup.</li>
 <li>It works with <code>--transport grpc</code> and <code>--transport mqtt</code> too. On MQTT, you can also set <code>serve.mqtt.drift_topic</code> to
-  publish both <code>firing</code> and <code>resolved</code> events to the broker.</li>
+  publish both <code>firing</code> and <code>resolved</code> events to the broker. With an <a href="#inference-graph">inference graph</a>, <code>--on-drift</code>
+  sends nothing yet.</li>
 <li>The <a href="../deploy/">deploy blocks</a> do not set it: start <code>mallops serve</code> yourself to use it.</li>
 </ul>
 <h3 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h3>
 <ul>
-<li>Only profile columns that are also inputs of the package are monitored.</li>
+<li>In an inference graph, each monitor counts only the profile columns that reach that node (after a source, those in
+  <code>io_schema.input</code>, or all if empty; after a script with undeclared outputs, all profile columns); for a <code>std/package</code>
+  bundle, only columns that are package inputs.</li>
 <li>A missing, <code>null</code> or non-number value counts in <code>missing</code>, not as out of range.</li>
-<li>Rejected requests (<code>400</code>) are not counted. A package swap starts again from zero.</li>
+<li>Rejected requests (<code>400</code>) are not counted. In an inference graph, failed (<code>500</code>) and timed-out (<code>504</code>) requests are
+  not counted either; in a <code>std/package</code> bundle, accepted rows are counted before the predictor runs. A package swap
+  starts again from zero.</li>
 <li>Detection needs at least <code>window × consecutive</code> rows.</li>
 <li>A feature whose values all stay inside the bounds is not flagged, even if it varies less than before or is stuck on
   one value.</li>

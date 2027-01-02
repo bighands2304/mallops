@@ -1798,13 +1798,15 @@
 <h1 id="stdmonitorprofile"><code>std/monitor.profile</code><a class="headerlink" href="#stdmonitorprofile" title="Permanent link">&para;</a></h1>
 <p><span class="md-badge md-badge--new">New in v0.3.0</span>
 <span class="md-badge md-badge--feature" title="mallops-std Cargo feature">Feature <code>monitor-profile</code></span></p>
-<p>Records the expected range of the numeric input columns, from the training data. Bundle it with the model through
-<a href="../package/"><code>std/package</code></a>: it is the reference <a href="../serve/#input-drift"><code>mallops serve</code></a> checks incoming inputs against.</p>
-<div class="highlight"><pre><span></span><code><span class="nt">inputs</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">use</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">std/monitor.profile</span>
-<span class="w">  </span><span class="nt">in</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">training.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
-<span class="w">  </span><span class="nt">with</span><span class="p">:</span>
-<span class="w">    </span><span class="nt">columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">age</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_spend</span><span class="p p-Indicator">]</span>
+<p>Records the expected range of numeric columns from raw data, preprocessed features, or predictions. Place the node at
+any point of <code>inference</code> so <a href="../serve/#input-drift"><code>mallops serve</code></a> checks live rows against it, or bundle it through
+<a href="../package/"><code>std/package</code></a>.</p>
+<div class="highlight"><pre><span></span><code><span class="nt">blocks</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">watch_raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> use</span><span class="p">:</span><span class="w"> </span><span class="nv">std/monitor.profile</span><span class="p p-Indicator">,</span><span class="nt"> with</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> columns</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">[</span><span class="nv">age</span><span class="p p-Indicator">,</span><span class="w"> </span><span class="nv">monthly_spend</span><span class="p p-Indicator">]</span><span class="w"> </span><span class="p p-Indicator">}</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">build</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">watch_raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">training.dataset</span><span class="w"> </span><span class="p p-Indicator">}</span>
+<span class="nt">inference</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">watch_raw</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> data</span><span class="p">:</span><span class="w"> </span><span class="nv">http.rows</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
 <table>
 <thead>
@@ -1817,13 +1819,13 @@
 <tbody>
 <tr>
 <td><code>data</code> (in)</td>
-<td>dataset</td>
-<td>the training data, before preprocessing</td>
+<td>dataset (or features with <code>input: features</code>)</td>
+<td>the training data, preprocessed features, or predictions (Parquet)</td>
 </tr>
 <tr>
-<td><code>profile</code> (out)</td>
-<td>blob</td>
-<td><code>profile.json</code></td>
+<td><code>step</code> (out)</td>
+<td>transform</td>
+<td><code>profile.json</code> (flavor <code>mallops-profile</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -1837,6 +1839,11 @@
 </tr>
 </thead>
 <tbody>
+<tr>
+<td><code>input</code></td>
+<td><code>dataset</code></td>
+<td>artifact kind accepted on <code>data</code>: <code>dataset</code> or <code>features</code>; with <code>features</code>, <code>metadata.target</code> is excluded by default and rejected if named in <code>columns</code></td>
+</tr>
 <tr>
 <td><code>columns</code></td>
 <td>every numeric column</td>
@@ -1893,7 +1900,9 @@
 <ul>
 <li>Quantiles are interpolated linearly between the two nearest values (the NumPy and R default). <code>zscore</code> uses the
   population standard deviation.</li>
-<li>Only number columns: dates, timestamps, strings and booleans are left out, and naming one in <code>columns</code> is an error.</li>
+<li>Only number columns: dates, timestamps, strings and booleans are left out, and naming one in <code>columns</code> is an error.
+  With text classes and no <code>probability</code>, profiling <code>predictions</code> fails <code>mallops run</code>; with <code>0</code>/<code>1</code> classes the bounds
+  are usually <code>0</code> and <code>1</code>, so only <code>probability</code> detects drift.</li>
 <li>Nulls, <code>NaN</code> and infinite values are ignored. A column with no other value, or an empty dataset, is an error.</li>
 <li>The dataset is loaded in memory.</li>
 </ul>

@@ -1884,8 +1884,15 @@ Three blocks, one per task:</p>
 <span class="w">    </span><span class="nt">gate</span><span class="p">:</span><span class="w"> </span><span class="p p-Indicator">{</span><span class="nt"> metric</span><span class="p">:</span><span class="w"> </span><span class="nv">f1</span><span class="p p-Indicator">,</span><span class="nt"> min</span><span class="p">:</span><span class="w"> </span><span class="nv">0.80</span><span class="w"> </span><span class="p p-Indicator">}</span>
 </code></pre></div>
 <p>Inputs: <code>model</code> (any flavor, see <a href="../predictor/">predictors</a>) and <code>test</code> (features from
-<a href="../preprocess/"><code>std/preprocess.tabular</code></a>). Output: <code>metrics</code>, a <code>metrics.json</code> like
-<code>{"accuracy": 0.92, "f1": 0.89, "precision": 0.91, "recall": 0.87, "roc_auc": 0.95}</code>.</p>
+<a href="../preprocess/"><code>std/preprocess.tabular</code></a>). Outputs:</p>
+<ul>
+<li><code>metrics</code>: <code>metrics.json</code>, like
+  <code>{"accuracy": 0.92, "f1": 0.89, "precision": 0.91, "recall": 0.87, "roc_auc": 0.95}</code>.</li>
+<li><code>predictions</code> (<span class="md-badge md-badge--new">New in v0.3.0</span>): Parquet <code>dataset</code> (<code>data.parquet</code>, manifest <code>role: "predictions"</code> and
+  <code>rows</code>) with the rows of <code>test</code> in the same order. Column <code>prediction</code> has the type of the target for classification
+  (<code>int64</code>, <code>bool</code> or <code>string</code>), <code>float64</code> for regression and <code>int64</code> for clustering. Column <code>probability</code> (<code>float64</code>)
+  is added only when the model returns it; multiclass <code>probabilities</code> and <code>scores</code> are never included.</li>
+</ul>
 <p>To see which features matter, use <a href="../explain/"><code>std/explain</code></a>.</p>
 <h2 id="with"><code>with:</code><a class="headerlink" href="#with" title="Permanent link">&para;</a></h2>
 <table>
@@ -1947,12 +1954,12 @@ classes; otherwise it is left out. A metric whose denominator is zero is <code>0
 <td><code>1</code></td>
 </tr>
 <tr>
-<td><code>metrics</code> saved</td>
+<td><code>metrics</code> and <code>predictions</code> saved</td>
 <td>yes, to inspect the failure</td>
 <td>no</td>
 </tr>
 <tr>
-<td><code>std/package</code>, or the node <code>inference</code></td>
+<td><code>std/package</code>, <code>inference</code>, or any block needing <code>metrics</code> / <code>predictions</code></td>
 <td>skipped</td>
 <td>not run</td>
 </tr>

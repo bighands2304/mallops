@@ -2428,30 +2428,32 @@ also cancel the run it started, if one is active.
 <h2 id="mallops-blocks-list"><code>mallops blocks list</code><a class="headerlink" href="#mallops-blocks-list" title="Permanent link">&para;</a></h2>
 <div class="highlight"><pre><span></span><code>mallops<span class="w"> </span>blocks<span class="w"> </span>list<span class="w"> </span><span class="o">[</span>--json<span class="o">]</span>
 </code></pre></div>
-<div class="highlight"><pre><span></span><code>ID                           VERSION  STAGE       INPUTS                                              OUTPUTS
-core/noop                    1.0.0    custom      in?:blob                                            out:blob
-std/deploy.docker            0.2.0    deploy      package:package                                     deployment:blob
-std/deploy.local             0.2.0    deploy      package:package                                     deployment:blob
-std/evaluate.classification  0.1.0    evaluate    model:model,test:features                           metrics:metrics
-std/evaluate.clustering      0.1.0    evaluate    model:model,test:features                           metrics:metrics
-std/evaluate.regression      0.1.0    evaluate    model:model,test:features                           metrics:metrics
-std/explain.package          0.1.0    evaluate    package:package,data:dataset                        explanation:metrics
-std/explain.permutation      0.2.0    evaluate    model:model,test:features                           explanation:metrics
-std/external                 0.2.0    custom      -                                                   -
-std/ingest.csv               0.2.0    ingest      -                                                   dataset:dataset
-std/ingest.parquet           0.2.0    ingest      -                                                   dataset:dataset
-std/join                     0.1.0    preprocess  left:dataset,right:dataset                          data:dataset
-std/monitor.drift            0.1.0    monitor     reference:dataset,current:dataset                   drift:metrics
-std/monitor.profile          0.1.0    monitor     data:dataset                                        profile:blob
-std/package                  0.1.0    package     model:model,preprocess?:transform,metrics?:metrics,profile?:blob  package:package
-std/predict.batch            0.1.0    deploy      package:package,data:dataset                        predictions:dataset
-std/predict.forecast         0.1.0    deploy      package:package,history:dataset                     forecast:dataset
-std/preprocess.tabular       0.2.0    preprocess  data:dataset                                        train:features,test:features,transform:transform
-std/sink.reply               0.1.0    serve       data:dataset                                        -
-std/source.grpc              0.1.0    serve       -                                                   rows:dataset
-std/source.http              0.1.0    serve       -                                                   rows:dataset
-std/train.smartcore          0.2.0    train       train:features                                      model:model
-std/validate.tabular         0.3.0    preprocess  data:dataset                                        data:dataset,report:metrics,step:transform
+<div class="highlight"><pre><span></span><code>ID                           VERSION  STAGE         INPUTS                                                                 OUTPUTS
+core/noop                    1.0.0    custom        in?:blob                                                               out:blob
+std/deploy.docker            0.2.0    deploy        package:package                                                        deployment:blob
+std/deploy.local             0.2.0    deploy        package:package                                                        deployment:blob
+std/evaluate.classification  0.2.0    evaluate      model:model,test:features                                              metrics:metrics,predictions:dataset
+std/evaluate.clustering      0.2.0    evaluate      model:model,test:features                                              metrics:metrics,predictions:dataset
+std/evaluate.regression      0.2.0    evaluate      model:model,test:features                                              metrics:metrics,predictions:dataset
+std/explain.package          0.1.0    evaluate      package:package,data:dataset                                           explanation:metrics
+std/explain.permutation      0.2.0    evaluate      model:model,test:features                                              explanation:metrics
+std/external                 0.2.0    custom        -                                                                      -
+std/ingest.csv               0.2.0    ingest        -                                                                      dataset:dataset
+std/ingest.mqtt              0.1.0    ingest        -                                                                      dataset:dataset
+std/ingest.parquet           0.2.0    ingest        -                                                                      dataset:dataset
+std/join                     0.1.0    preprocess    left:dataset,right:dataset                                             data:dataset
+std/monitor.drift            0.1.0    monitor       reference:dataset,current:dataset                                      drift:metrics
+std/monitor.profile          0.2.0    monitor       data:dataset                                                           step:transform
+std/package                  0.1.0    package       model:model,preprocess?:transform,metrics?:metrics,profile?:transform  package:package
+std/predict.batch            0.1.0    deploy        package:package,data:dataset                                           predictions:dataset
+std/predict.forecast         0.1.0    deploy        package:package,history:dataset                                        forecast:dataset
+std/preprocess.tabular       0.2.0    preprocess    data:dataset                                                           train:features,test:features,transform:transform
+std/sink.reply               0.1.0    serve         data:dataset                                                           -
+std/source.grpc              0.1.0    serve         -                                                                      rows:dataset
+std/source.http              0.1.0    serve         -                                                                      rows:dataset
+std/storage.mqtt             0.1.0    data_storage  dataset?:dataset,features?:features,metrics?:metrics                   metrics:metrics
+std/train.smartcore          0.2.0    train         train:features                                                         model:model
+std/validate.tabular         0.3.0    preprocess    data:dataset                                                           data:dataset,report:metrics,step:transform
 </code></pre></div>
 <p>Ports are <code>name:kind</code>; <code>?</code> marks an optional input. <code>std/external</code> shows <code>-</code> because its ports come from its <code>with:</code>.</p>
 <p><code>--json</code> <span class="md-badge md-badge--new">New in v0.3.0</span> prints an array sorted by id instead: <code>{"id", "version", "stage", "inputs", "outputs", "config_schema"}</code> per block, ports as <code>{"name", "kind", "required"}</code>, <code>config_schema</code> is the JSON Schema (draft 2020-12, no <code>$ref</code>) of the block's <code>with:</code>: every <code>std/</code> block publishes one (the <code>mallops</code> binary always does); it is <code>null</code> for blocks that declare none, such as <code>core/noop</code> or plugins.</p>

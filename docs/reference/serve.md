@@ -129,8 +129,8 @@ handling one request at a time.
   invalid reply kills the process; the next request starts a fresh one with empty memory.
 - **Errors and logs:** `reject` returns `400` (`{"error", "node", "index"}`) to the client and is not logged. `error`
   returns `500` (`{"error": "<node>: <text>", "node": "<node>"}`) to the client and is not logged. A crash, invalid
-  reply or `request_timeout_secs` timeout returns a generic `500` (`{"error": "prediction failed"}`) to the client and
-  logs the last 4 KiB of stderr with secret values masked as `***`.
+  reply or `request_timeout_secs` timeout returns a generic `500` (`{"error": "prediction failed"}`) to the client; on a
+  crash, the server logs the last 4 KiB of stderr with secret values masked as `***`.
 - **Edge builds:** `mallops-edge serve` does not run `std/external` nodes and exits at startup with
   ``this build cannot run `std/external` ``.
 

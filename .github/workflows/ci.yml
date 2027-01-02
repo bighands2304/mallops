@@ -393,6 +393,8 @@ jobs:
             -d '[{"machine":"m1","kind":"pump","hour":0,"temp":65.56},{"machine":"m1","kind":"pump","hour":1,"temp":65.68},{"machine":"m1","kind":"pump","hour":2,"temp":65.8}]' \
             "http://$addr/predict" \
             | python3 -c 'import json,math,sys; r=json.load(sys.stdin); assert len(r)==3 and r[0] is None and r[1] is None and isinstance(r[2]["prediction"], (int, float)) and math.isfinite(r[2]["prediction"]), r'
+          cargo test --locked -p mallops-cli --test python_sdk own_code -- --nocapture 2>&1 | tee "$RUNNER_TEMP/own-code-test.txt"
+          ! grep -q 'skipped:' "$RUNNER_TEMP/own-code-test.txt"
       - name: churn (python)
         working-directory: examples/churn
         run: |

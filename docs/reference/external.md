@@ -182,8 +182,8 @@ Then mallops sends one `predict_batch` request at a time, and the process answer
   Starting a package with script nodes requires `--trust-unsafe-flavors` (plus `--trust-package-io` when the node uses
   `env`, `secrets` or `${env:…}` in `command`). Hitting the server's `--timeout` returns `504` while the script finishes
   its current reply (which is discarded); a queued request that expires never reaches the script. A crash, invalid
-  reply or `request_timeout_secs` timeout returns a generic `500`, logs the last 4 KiB of stderr with secrets masked as
-  `***`, and kills the process so the next request restarts it with empty memory.
+  reply or `request_timeout_secs` timeout returns a generic `500` (logging the last 4 KiB of stderr on a crash, with
+  secrets masked as `***`) and kills the process so the next request restarts it with empty memory.
 - Running `std/external` nodes in `std/predict.batch` is not available yet
   ([#293](https://github.com/bighands2304/mallops/issues/293)), and `mallops-edge` does not run scripts
   ([#319](https://github.com/bighands2304/mallops/issues/319)).

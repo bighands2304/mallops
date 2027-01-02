@@ -2752,8 +2752,8 @@ mod tests {
                 mallops_core::RelPath::parse("profile.json").unwrap(),
                 bytes,
             )]);
-            let m = Manifest::new(ArtifactKind::Blob, "json")
-                .with_metadata_entry("role", json!("profile"));
+            let m =
+                Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
             let profile = put(&store, m, PayloadSource::Files(files)).await;
             let id = profiled_package(&store, "B", None, &profile).await;
             let r = s.handle.swap(store.as_ref(), &id, &predictors()).await;

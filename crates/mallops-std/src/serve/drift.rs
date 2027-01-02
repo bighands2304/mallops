@@ -333,14 +333,13 @@ pub(super) mod tests {
         )
         .unwrap();
         let cfg = Config::parse(&config).unwrap();
-        let p = fit(&cfg, &data, &CancelSource::new().token()).unwrap();
+        let p = fit(&cfg, &data, None, &CancelSource::new().token()).unwrap();
         let bytes = serde_json::to_vec(&p).unwrap();
         let files = std::collections::BTreeMap::from([(
             RelPath::parse(PROFILE_FILE).unwrap(),
             bytes.as_slice(),
         )]);
-        let m =
-            Manifest::new(ArtifactKind::Blob, "json").with_metadata_entry("role", json!("profile"));
+        let m = Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
         let id = store
             .put(m.clone(), PayloadSource::Files(files))
             .await

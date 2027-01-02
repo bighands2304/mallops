@@ -280,7 +280,7 @@ fn api_reads_metrics_and_drift_of_a_deployment() {
             "  inputs:\n    use: std/monitor.profile\n    in: { data: raw.dataset }\n    \
              with: { columns: [x1, x2], window: 10, consecutive: 1 }\n  \
              package:\n    use: std/package\n    \
-             in: { model: model.model, preprocess: features.transform, profile: inputs.profile }",
+             in: { model: model.model, preprocess: features.transform, profile: inputs.step }",
         );
     assert!(yaml.contains("std/monitor.profile") && yaml.contains("SERVE_TOKEN"));
     wd.write("mallops.yaml", &yaml);

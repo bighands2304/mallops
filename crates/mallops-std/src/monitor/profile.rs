@@ -97,18 +97,30 @@ mod block {
     use arrow_schema::DataType;
     use mallops_core::{
         ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CancelToken, Context,
-        DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage,
-        ValidationError,
+        DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, ResolvedPorts,
+        Stage, ValidationError,
     };
-    use serde::Deserialize;
+    use serde::{Deserialize, Serialize};
     use serde_json::{Value, json};
 
     use super::{Bounds, Method, Profile, SCHEMA_VERSION, check_limits};
-    use crate::PROFILE_FILE;
     use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
+    use crate::{PROFILE_FILE, PROFILE_FLAVOR};
 
     const DATA: &str = "data";
-    const PROFILE: &str = "profile";
+    const STEP: &str = "step";
+
+    /// Artifact kind accepted on the `data` input port.
+    #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
+    enum InputKind {
+        /// Raw dataset (`kind: dataset`).
+        #[default]
+        Dataset,
+        /// Preprocessed features (`kind: features`); excludes `metadata.target` if set.
+        Features,
+    }
 
     const fn default_q() -> f64 {
         0.005
@@ -133,6 +145,9 @@ mod block {
     // `with:` may also be `null`.
     #[cfg_attr(feature = "schema", schemars(extend("type" = ["object", "null"])))]
     pub(crate) struct Config {
+        /// Artifact kind accepted on `data`: `dataset` or `features`.
+        #[serde(default)]
+        input: InputKind,
         /// Columns to profile; defaults to every numeric column.
         columns: Option<Vec<String>>,
         /// How the bounds are fitted.
@@ -223,10 +238,12 @@ mod block {
         }
     }
 
-    /// The profile of `batch`.
+    /// The profile of `batch`. When `exclude` is set (`input: features` with `metadata.target`),
+    /// that column is omitted from the default selection and rejected if named in `columns`.
     pub(crate) fn fit(
         cfg: &Config,
         batch: &RecordBatch,
+        exclude: Option<&str>,
         cancel: &CancelToken,
     ) -> Result<Profile, Error> {
         if batch.num_rows() == 0 {
@@ -238,7 +255,7 @@ mod block {
                 .schema()
                 .fields()
                 .iter()
-                .filter(|f| f.data_type().is_numeric())
+                .filter(|f| f.data_type().is_numeric() && exclude != Some(f.name().as_str()))
                 .map(|f| f.name().clone())
                 .collect(),
         };
@@ -251,6 +268,12 @@ mod block {
                 return Err(Error::Cancelled);
             }
             let path = format!("columns.{name}");
+            if exclude == Some(name.as_str()) {
+                return Err(invalid(
+                    &path,
+                    "target column cannot be profiled with `input: features`",
+                ));
+            }
             let column = batch
                 .column_by_name(&name)
                 .ok_or_else(|| invalid(&path, "column missing in `data`"))?;
@@ -295,9 +318,13 @@ mod block {
         ///
         /// Note: bump `BlockSpec.version` when the fit of the bounds changes.
         pub(crate) fn new() -> Self {
-            let spec = BlockSpec::new("std/monitor.profile", "0.1.0", Stage::Monitor)
+            let spec = BlockSpec::new("std/monitor.profile", "0.2.0", Stage::Monitor)
                 .with_input(Port::new(DATA, ArtifactKind::Dataset).with_format("parquet"))
-                .with_output(Port::new(PROFILE, ArtifactKind::Blob).with_format("json"));
+                .with_output(
+                    Port::new(STEP, ArtifactKind::Transform)
+                        .with_format("json")
+                        .with_flavor(PROFILE_FLAVOR),
+                );
             #[cfg(feature = "schema")]
             let spec = spec.with_config_schema(crate::schema_of::<Config>());
             Self { spec }
@@ -313,6 +340,15 @@ mod block {
             Config::parse(config).map(|_| ())
         }
 
+        fn resolve_ports(&self, config: &Value) -> Result<ResolvedPorts, Error> {
+            let cfg = Config::parse(config)?;
+            let mut ports = ResolvedPorts::from(self.spec());
+            if cfg.input == InputKind::Features {
+                ports.inputs[0].kind = ArtifactKind::Features;
+            }
+            Ok(ports)
+        }
+
         fn run<'a>(
             &'a self,
             ctx: &'a Context,
@@ -323,19 +359,23 @@ mod block {
                 if ctx.cancel().is_cancelled() {
                     return Err(Error::Cancelled);
                 }
+                let input = inputs.get(DATA)?;
+                let exclude = (cfg.input == InputKind::Features)
+                    .then(|| crate::meta_target(input.manifest()).map(str::to_owned))
+                    .flatten();
                 let data = ctx
                     .store()
-                    .fetch(&inputs.get(DATA)?.id(), &ctx.workdir().join(DATA))
+                    .fetch(&input.id(), &ctx.workdir().join(DATA))
                     .await?
                     .join(DATA_FILE);
                 let cancel = ctx.cancel().clone();
                 let profile = blocking(move || {
                     let batch = read_parquet_batch(&data, &cancel)?;
-                    fit(&cfg, &batch, &cancel)
+                    fit(&cfg, &batch, exclude.as_deref(), &cancel)
                 })
                 .await?;
 
-                let dir = ctx.workdir().join(PROFILE);
+                let dir = ctx.workdir().join(STEP);
                 std::fs::create_dir_all(&dir)
                     .map_err(|e| Error::Runtime(format!("{}: {e}", dir.display())))?;
                 let bytes = serde_json::to_vec(&profile).map_err(|e| {
@@ -345,10 +385,10 @@ mod block {
                 std::fs::write(&file, bytes)
                     .map_err(|e| Error::Runtime(format!("{}: {e}", file.display())))?;
 
-                let manifest = Manifest::new(ArtifactKind::Blob, "json")
-                    .with_metadata_entry("role", json!(PROFILE));
+                let manifest =
+                    Manifest::new(ArtifactKind::Transform, "json").with_flavor(PROFILE_FLAVOR);
                 Ok(BlockOutcome::Produced(OutputDrafts::new().with(
-                    PROFILE,
+                    STEP,
                     OutputDraft::new(manifest, DraftPayload::Dir(dir)),
                 )))
             })
@@ -392,6 +432,7 @@ mod block {
             fit(
                 &Config::parse(&cfg).unwrap(),
                 batch,
+                None,
                 &CancelSource::new().token(),
             )
         }
@@ -464,12 +505,15 @@ mod block {
             for ok in [
                 Value::Null,
                 json!({}),
+                json!({"input": "dataset"}),
+                json!({"input": "features"}),
                 json!({"window": 10, "consecutive": 1, "max_out": 0.5, "q": 0.2}),
                 json!({"method": "zscore", "max_out": 0.0}),
             ] {
                 assert!(Config::parse(&ok).is_ok(), "{ok}");
             }
             for bad in [
+                json!({"input": "model"}),
                 json!({"columns": []}),
                 json!({"columns": ["a", "a"]}),
                 json!({"method": "iqr"}),
@@ -492,11 +536,27 @@ mod block {
             }
         }
 
-        struct Src(BlockSpec);
+        struct Src {
+            spec: BlockSpec,
+            batch: RecordBatch,
+            manifest: Manifest,
+        }
+
+        impl Src {
+            fn dataset() -> Self {
+                Self {
+                    spec: BlockSpec::new("t/data", "1", Stage::Ingest).with_output(
+                        Port::new("out", ArtifactKind::Dataset).with_format("parquet"),
+                    ),
+                    batch: sample(),
+                    manifest: Manifest::new(ArtifactKind::Dataset, "parquet"),
+                }
+            }
+        }
 
         impl Block for Src {
             fn spec(&self) -> &BlockSpec {
-                &self.0
+                &self.spec
             }
             fn run<'a>(
                 &'a self,
@@ -505,11 +565,10 @@ mod block {
             ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
                 Box::pin(async move {
                     let path = ctx.workdir().join(DATA_FILE);
-                    let data = sample();
-                    let batch = RecordBatchIterator::new([Ok(data.clone())], data.schema());
+                    let batch =
+                        RecordBatchIterator::new([Ok(self.batch.clone())], self.batch.schema());
                     write_parquet(batch, &path, &path, ctx.cancel())?;
-                    let manifest = Manifest::new(ArtifactKind::Dataset, "parquet");
-                    let d = OutputDraft::new(manifest, DraftPayload::File(path));
+                    let d = OutputDraft::new(self.manifest.clone(), DraftPayload::File(path));
                     Ok(BlockOutcome::Produced(OutputDrafts::new().with("out", d)))
                 })
             }
@@ -518,9 +577,7 @@ mod block {
         #[tokio::test]
         async fn deterministic_artifact_and_cache_hit() {
             let mut reg = BlockRegistry::new();
-            let spec = BlockSpec::new("t/data", "1", Stage::Ingest)
-                .with_output(Port::new("out", ArtifactKind::Dataset).with_format("parquet"));
-            reg.register(Arc::new(Src(spec))).unwrap();
+            reg.register(Arc::new(Src::dataset())).unwrap();
             reg.register(Arc::new(MonitorProfile::new())).unwrap();
             let mut b = PipelineBuilder::new("profile");
             b.block("data", "t/data".parse().unwrap());
@@ -540,19 +597,315 @@ mod block {
                 let s = rt.run(&p).await.unwrap();
                 assert_eq!(s.nodes["prof"].status, Status::Succeeded);
                 assert_eq!(s.nodes["prof"].cached, cached);
-                ids.push(s.nodes["prof"].outputs["profile"]);
+                ids.push(s.nodes["prof"].outputs[STEP]);
             }
             assert!(ids.iter().all(|i| *i == ids[0]), "{ids:?}");
 
             let artifact = store.get(&ids[0]).await.unwrap().unwrap();
             let m = artifact.manifest();
-            assert_eq!((m.kind, m.format.as_str()), (ArtifactKind::Blob, "json"));
-            assert_eq!(m.metadata["role"], "profile");
+            assert_eq!(
+                (m.kind, m.format.as_str(), m.flavor.as_deref()),
+                (ArtifactKind::Transform, "json", Some(PROFILE_FLAVOR))
+            );
             let tmp = tempfile::tempdir().unwrap();
             let dir = store.fetch(&ids[0], &tmp.path().join("p")).await.unwrap();
             let bytes = std::fs::read(dir.join(PROFILE_FILE)).unwrap();
             let got: Profile = serde_json::from_slice(&bytes).unwrap();
             assert_eq!(got, run(&sample(), Value::Null).unwrap());
+        }
+
+        #[tokio::test]
+        async fn features_input_excludes_target_and_rejects_it_in_columns() {
+            let batch = RecordBatch::try_from_iter([
+                (
+                    "x",
+                    Arc::new(Int64Array::from_iter_values(0..=100)) as ArrayRef,
+                ),
+                ("y", Arc::new(Int64Array::from_iter_values(0..=100)) as _),
+            ])
+            .unwrap();
+            let run_with = |kind: ArtifactKind, target: Option<&'static str>, cfg: Value| {
+                let batch = batch.clone();
+                async move {
+                    let mut manifest = Manifest::new(kind, "parquet");
+                    if let Some(t) = target {
+                        manifest = manifest.with_metadata_entry("target", json!(t));
+                    }
+                    let src = Src {
+                        spec: BlockSpec::new("t/in", "1", Stage::Preprocess)
+                            .with_output(Port::new("out", kind).with_format("parquet")),
+                        batch,
+                        manifest,
+                    };
+                    let mut reg = BlockRegistry::new();
+                    reg.register(Arc::new(src)).unwrap();
+                    reg.register(Arc::new(MonitorProfile::new())).unwrap();
+                    let mut b = PipelineBuilder::new("p");
+                    b.block("src", "t/in".parse().unwrap());
+                    b.block("prof", "std/monitor.profile".parse().unwrap())
+                        .input("data", "src.out")
+                        .with(cfg);
+                    let p = b.build(&reg).unwrap();
+                    let store = Arc::new(MemoryStore::new());
+                    let rt = Runtime::new(RuntimeConfig::new(
+                        Arc::clone(&store) as Arc<dyn ArtifactStore>
+                    ));
+                    let s = rt.run(&p).await.unwrap();
+                    (s, store)
+                }
+            };
+
+            // `features` with `metadata.target` excludes `y` by default.
+            let (s, store) = run_with(
+                ArtifactKind::Features,
+                Some("y"),
+                json!({"input": "features"}),
+            )
+            .await;
+            assert_eq!(s.nodes["prof"].status, Status::Succeeded);
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = store
+                .fetch(&s.nodes["prof"].outputs[STEP], &tmp.path().join("f1"))
+                .await
+                .unwrap();
+            let got: Profile =
+                serde_json::from_slice(&std::fs::read(dir.join(PROFILE_FILE)).unwrap()).unwrap();
+            assert_eq!(got.columns.keys().collect::<Vec<_>>(), ["x"]);
+
+            // `features` without `metadata.target` profiles all numeric columns.
+            let (s, store) =
+                run_with(ArtifactKind::Features, None, json!({"input": "features"})).await;
+            assert_eq!(s.nodes["prof"].status, Status::Succeeded);
+            let dir = store
+                .fetch(&s.nodes["prof"].outputs[STEP], &tmp.path().join("f2"))
+                .await
+                .unwrap();
+            let got: Profile =
+                serde_json::from_slice(&std::fs::read(dir.join(PROFILE_FILE)).unwrap()).unwrap();
+            assert_eq!(got.columns.keys().collect::<Vec<_>>(), ["x", "y"]);
+
+            // `features` with target named in `columns` fails validation at `columns.<name>`.
+            let (s, _) = run_with(
+                ArtifactKind::Features,
+                Some("y"),
+                json!({"input": "features", "columns": ["x", "y"]}),
+            )
+            .await;
+            assert_eq!(s.nodes["prof"].status, Status::Failed);
+            assert!(
+                matches!(
+                    &s.nodes["prof"].error,
+                    Some(Error::Validation(e)) if e[0].path == "columns.y"
+                ),
+                "{:?}",
+                s.nodes["prof"].error
+            );
+
+            // `dataset` keeps `y` even if `metadata.target` is set.
+            let (s, store) = run_with(ArtifactKind::Dataset, Some("y"), json!({})).await;
+            assert_eq!(s.nodes["prof"].status, Status::Succeeded);
+            let dir = store
+                .fetch(&s.nodes["prof"].outputs[STEP], &tmp.path().join("d"))
+                .await
+                .unwrap();
+            let got: Profile =
+                serde_json::from_slice(&std::fs::read(dir.join(PROFILE_FILE)).unwrap()).unwrap();
+            assert_eq!(got.columns.keys().collect::<Vec<_>>(), ["x", "y"]);
+        }
+
+        #[test]
+        fn wrong_input_kind_rejected_by_pipeline_validation() {
+            let mut reg = BlockRegistry::new();
+            reg.register(Arc::new(Src::dataset())).unwrap();
+            reg.register(Arc::new(Src {
+                spec: BlockSpec::new("t/feat", "1", Stage::Preprocess)
+                    .with_output(Port::new("out", ArtifactKind::Features).with_format("parquet")),
+                batch: sample(),
+                manifest: Manifest::new(ArtifactKind::Features, "parquet"),
+            }))
+            .unwrap();
+            reg.register(Arc::new(MonitorProfile::new())).unwrap();
+
+            for (src, cfg) in [
+                ("t/feat", json!({})),
+                ("t/data", json!({"input": "features"})),
+            ] {
+                let mut b = PipelineBuilder::new("p");
+                b.block("src", src.parse().unwrap());
+                b.block("prof", "std/monitor.profile".parse().unwrap())
+                    .input("data", "src.out")
+                    .with(cfg);
+                assert!(matches!(b.build(&reg), Err(Error::Validation(_))), "{src}");
+            }
+        }
+
+        #[cfg(feature = "package")]
+        #[tokio::test]
+        async fn step_is_packed_by_inference_and_loaded() {
+            use mallops_core::{MemorySecretProvider, RunId};
+
+            let mut reg = BlockRegistry::new();
+            reg.register(Arc::new(Src::dataset())).unwrap();
+            reg.register(Arc::new(MonitorProfile::new())).unwrap();
+            let mut b = PipelineBuilder::new("p");
+            b.block("data", "t/data".parse().unwrap());
+            b.block("watch", "std/monitor.profile".parse().unwrap())
+                .input("data", "data.out");
+            let p = b.build(&reg).unwrap();
+            let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
+            let rt = Runtime::new(RuntimeConfig::new(Arc::clone(&store)));
+            let s = rt.run(&p).await.unwrap();
+            let step = store
+                .get(&s.nodes["watch"].outputs[STEP])
+                .await
+                .unwrap()
+                .unwrap();
+
+            let wd = tempfile::tempdir().unwrap();
+            let ctx = Context::new(
+                RunId::new(),
+                wd.path().to_path_buf(),
+                Arc::clone(&store),
+                json!({
+                    "nodes": {
+                        "api": { "use": "std/source.http", "in": {}, "with": {} },
+                        "watch": { "use": "std/monitor.profile", "in": { "data": "api.rows" } },
+                        "reply": { "use": "std/sink.reply", "in": { "data": "watch.rows" }, "with": {} },
+                    }
+                }),
+                CancelSource::new().token(),
+                Arc::new(MemorySecretProvider::default()),
+            );
+            let BlockOutcome::Produced(drafts) = crate::inference::Inference::new()
+                .run(&ctx, Inputs::new().with("step.watch", step))
+                .await
+                .unwrap()
+            else {
+                panic!("skipped");
+            };
+            let draft = drafts.get("package").unwrap();
+            let pkg_id = store
+                .put(draft.manifest.clone(), draft.payload.as_source())
+                .await
+                .unwrap();
+            let dest = tempfile::tempdir().unwrap();
+            let loaded =
+                crate::InferencePackage::load(store.as_ref(), &pkg_id, &dest.path().join("pkg"))
+                    .await
+                    .unwrap();
+            assert_eq!(loaded.summary()["flavors"], json!([PROFILE_FLAVOR]));
+        }
+
+        /// `std/monitor.profile` 0.1.0: `profile` blob output, no `step`.
+        struct OldProfile(BlockSpec);
+
+        impl Block for OldProfile {
+            fn spec(&self) -> &BlockSpec {
+                &self.0
+            }
+            fn run<'a>(
+                &'a self,
+                _: &'a Context,
+                _: Inputs,
+            ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+                Box::pin(async {
+                    let m = Manifest::new(ArtifactKind::Blob, "json")
+                        .with_metadata_entry("role", json!("profile"));
+                    let d = OutputDraft::new(m, DraftPayload::Bytes(b"{}".to_vec()));
+                    Ok(BlockOutcome::Produced(
+                        OutputDrafts::new().with("profile", d),
+                    ))
+                })
+            }
+        }
+
+        struct Downstream(BlockSpec);
+
+        impl Block for Downstream {
+            fn spec(&self) -> &BlockSpec {
+                &self.0
+            }
+            fn run<'a>(
+                &'a self,
+                _: &'a Context,
+                inputs: Inputs,
+            ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+                Box::pin(async move {
+                    let _ = inputs.get(STEP)?;
+                    let d = OutputDraft::new(
+                        Manifest::new(ArtifactKind::Blob, "json"),
+                        DraftPayload::Bytes(b"{}".to_vec()),
+                    );
+                    Ok(BlockOutcome::Produced(OutputDrafts::new().with("out", d)))
+                })
+            }
+        }
+
+        #[tokio::test]
+        async fn reruns_over_cache_entry_of_0_1_0_and_runs_downstream() {
+            let store = Arc::new(MemoryStore::new());
+            let run_old = || {
+                let store = Arc::clone(&store);
+                async move {
+                    let mut reg = BlockRegistry::new();
+                    reg.register(Arc::new(Src::dataset())).unwrap();
+                    let old_spec = BlockSpec::new("std/monitor.profile", "0.1.0", Stage::Monitor)
+                        .with_input(Port::new(DATA, ArtifactKind::Dataset).with_format("parquet"))
+                        .with_output(Port::new("profile", ArtifactKind::Blob).with_format("json"));
+                    reg.register(Arc::new(OldProfile(old_spec))).unwrap();
+                    let mut b = PipelineBuilder::new("p");
+                    b.block("data", "t/data".parse().unwrap());
+                    b.block("prof", "std/monitor.profile".parse().unwrap())
+                        .input("data", "data.out");
+                    let p = b.build(&reg).unwrap();
+                    Runtime::new(RuntimeConfig::new(store as Arc<dyn ArtifactStore>))
+                        .run(&p)
+                        .await
+                        .unwrap()
+                }
+            };
+            let s = run_old().await;
+            assert!(s.is_success() && !s.nodes["prof"].outputs.contains_key(STEP));
+            let s = run_old().await;
+            assert!(s.nodes["prof"].cached, "the entry of 0.1.0 is in the cache");
+
+            let run_new = || {
+                let store = Arc::clone(&store);
+                async move {
+                    let mut reg = BlockRegistry::new();
+                    reg.register(Arc::new(Src::dataset())).unwrap();
+                    reg.register(Arc::new(MonitorProfile::new())).unwrap();
+                    let down_spec = BlockSpec::new("t/down", "1", Stage::Package)
+                        .with_input(
+                            Port::new(STEP, ArtifactKind::Transform)
+                                .with_format("json")
+                                .with_flavor(PROFILE_FLAVOR),
+                        )
+                        .with_output(Port::new("out", ArtifactKind::Blob).with_format("json"));
+                    reg.register(Arc::new(Downstream(down_spec))).unwrap();
+                    let mut b = PipelineBuilder::new("p");
+                    b.block("data", "t/data".parse().unwrap());
+                    b.block("prof", "std/monitor.profile".parse().unwrap())
+                        .input("data", "data.out");
+                    b.block("down", "t/down".parse().unwrap())
+                        .input(STEP, "prof.step");
+                    let p = b.build(&reg).unwrap();
+                    Runtime::new(RuntimeConfig::new(store as Arc<dyn ArtifactStore>))
+                        .run(&p)
+                        .await
+                        .unwrap()
+                }
+            };
+            let s = run_new().await;
+            assert!(s.is_success());
+            assert!(s.nodes["data"].cached, "same input as the entry of 0.1.0");
+            assert!(!s.nodes["prof"].cached, "0.2.0 must rerun over 0.1.0 cache");
+            assert!(s.nodes["prof"].outputs.contains_key(STEP));
+            assert_eq!(s.nodes["down"].status, Status::Succeeded);
+            assert!(!s.nodes["down"].cached);
+
+            let s = run_new().await;
+            assert!(s.nodes["prof"].cached && s.nodes["down"].cached);
         }
     }
 }

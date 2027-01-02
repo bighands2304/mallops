@@ -337,7 +337,7 @@ impl Carried {
             (ArtifactKind::Model, Some(_)) => model_step(manifest)?,
             (ArtifactKind::Transform, None) => tabular_step(manifest, dir)?,
             (ArtifactKind::Transform, Some("mallops-rules")) => rules_step(dir)?,
-            (ArtifactKind::Transform, Some("mallops-profile")) => {
+            (ArtifactKind::Transform, Some(crate::PROFILE_FLAVOR)) => {
                 check_step(dir, crate::PROFILE_FILE)?
             }
             (ArtifactKind::Transform, Some("mallops-rows")) => rows_step(dir)?,

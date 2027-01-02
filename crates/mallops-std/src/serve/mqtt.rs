@@ -2477,7 +2477,7 @@ mod tests {
         .unwrap();
         let profile = put(
             &store,
-            Manifest::new(ArtifactKind::Blob, "json").with_metadata_entry("role", json!("profile")),
+            Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR),
             PayloadSource::Files(BTreeMap::from([(
                 RelPath::parse(PROFILE_FILE).unwrap(),
                 profile_json.as_slice(),

@@ -18,12 +18,12 @@ use std::path::{Path, PathBuf};
 use mallops_core::{
     Artifact, ArtifactId, ArtifactKind, ArtifactStore, Block, BlockOutcome, BlockSpec, BoxFuture,
     Context, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, Stage,
-    StoreError, ValidationError,
+    StoreError,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::PROFILE_FILE;
+use crate::{PROFILE_FILE, PROFILE_FLAVOR};
 
 const MODEL: &str = "model";
 /// Pipeline-facing input port name; inside the package (`package.json` and subdir) it is `transform`.
@@ -204,7 +204,15 @@ impl Package {
         }
         let profile = d
             .profile
-            .map(|e| e.check(PROFILE, ArtifactKind::Blob))
+            .map(|e| {
+                let p = e.check(PROFILE, ArtifactKind::Transform)?;
+                if p.manifest().flavor.as_deref() != Some(PROFILE_FLAVOR) {
+                    return Err(bad(format!(
+                        "`{PROFILE}` entry does not have flavor `{PROFILE_FLAVOR}`"
+                    )));
+                }
+                Ok(p)
+            })
             .transpose()?;
         if profile.is_some() && !dir.join(PROFILE).join(PROFILE_FILE).is_file() {
             return Err(bad(format!("missing `{PROFILE}/{PROFILE_FILE}`")));
@@ -338,8 +346,9 @@ impl PackageBlock {
             .with_input(Port::new(PREPROCESS, ArtifactKind::Transform).optional())
             .with_input(Port::new(METRICS, ArtifactKind::Metrics).optional())
             .with_input(
-                Port::new(PROFILE, ArtifactKind::Blob)
+                Port::new(PROFILE, ArtifactKind::Transform)
                     .with_format("json")
+                    .with_flavor(PROFILE_FLAVOR)
                     .optional(),
             )
             .with_output(Port::new(PACKAGE, ArtifactKind::Package).with_format("dir"));
@@ -398,15 +407,6 @@ impl Block for PackageBlock {
             let transform = inputs.try_get(PREPROCESS);
             let metrics = inputs.try_get(METRICS);
             let profile = inputs.try_get(PROFILE);
-            // `blob` is generic: the role catches another artifact wired to this port.
-            if profile
-                .is_some_and(|p| p.manifest().metadata.get("role") != Some(&Value::from(PROFILE)))
-            {
-                return Err(Error::Validation(vec![ValidationError::new(
-                    PROFILE,
-                    "not a profile artifact (`metadata.role` must be `profile`)",
-                )]));
-            }
 
             // An optional `metrics` from a skipped evaluate still arrives: honour its gate here.
             if metrics.is_some_and(gate_failed) {
@@ -511,7 +511,7 @@ pub(crate) mod tests {
     }
 
     fn profile_manifest() -> Manifest {
-        Manifest::new(ArtifactKind::Blob, "json").with_metadata_entry("role", json!("profile"))
+        Manifest::new(ArtifactKind::Transform, "json").with_flavor(PROFILE_FLAVOR)
     }
 
     async fn profile(store: &Arc<dyn ArtifactStore>) -> Artifact {
@@ -563,19 +563,50 @@ pub(crate) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn package_profile_input_needs_the_role() {
-        let store: Arc<dyn ArtifactStore> = Arc::new(MemoryStore::new());
-        let f = fixture(Arc::clone(&store)).await;
-        let other = stage(&store, Manifest::new(ArtifactKind::Blob, "json"), b"{}").await;
-        for wrong in [other, f.metrics.clone()] {
-            let inputs = Inputs::new()
-                .with(MODEL, f.model.clone())
-                .with(PROFILE, wrong);
-            let err = package(&store, inputs).await.unwrap_err();
+    #[test]
+    fn package_profile_input_rejects_other_transforms() {
+        use mallops_core::{BlockRegistry, PipelineBuilder};
+
+        struct Dummy(BlockSpec);
+        impl Block for Dummy {
+            fn spec(&self) -> &BlockSpec {
+                &self.0
+            }
+            fn run<'a>(
+                &'a self,
+                _: &'a Context,
+                _: Inputs,
+            ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+                unreachable!()
+            }
+        }
+
+        let mut reg = BlockRegistry::new();
+        reg.register(Arc::new(PackageBlock::new())).unwrap();
+        let model_spec = BlockSpec::new("t/model", "1", Stage::Train)
+            .with_output(Port::new("m", ArtifactKind::Model));
+        reg.register(Arc::new(Dummy(model_spec))).unwrap();
+        let plain_spec = BlockSpec::new("t/plain", "1", Stage::Preprocess)
+            .with_output(Port::new("t", ArtifactKind::Transform).with_format("json"));
+        reg.register(Arc::new(Dummy(plain_spec))).unwrap();
+        let rules_spec = BlockSpec::new("t/rules", "1", Stage::Preprocess).with_output(
+            Port::new("t", ArtifactKind::Transform)
+                .with_format("json")
+                .with_flavor("mallops-rules"),
+        );
+        reg.register(Arc::new(Dummy(rules_spec))).unwrap();
+
+        for other in ["t/plain", "t/rules"] {
+            let mut b = PipelineBuilder::new("p");
+            b.block("m", "t/model".parse().unwrap());
+            b.block("x", other.parse().unwrap());
+            b.block("pkg", "std/package".parse().unwrap())
+                .input(MODEL, "m.m")
+                .input(PROFILE, "x.t");
+            let err = b.build(&reg).unwrap_err();
             assert!(
-                matches!(&err, Error::Validation(e) if e[0].path == "profile"),
-                "{err:?}"
+                matches!(&err, Error::Validation(e) if e[0].path.ends_with(".profile") && e[0].message.contains("flavor")),
+                "{other}: {err:?}"
             );
         }
     }
@@ -925,7 +956,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn package_load_rejects_bad_descriptor() {
         type Case = (&'static str, fn(&mut Value), bool);
-        let cases: [Case; 10] = [
+        let cases: [Case; 11] = [
             (
                 "profile kind",
                 |d| {
@@ -935,11 +966,21 @@ pub(crate) mod tests {
                 true,
             ),
             (
+                "profile flavor",
+                |d| {
+                    d["profile"] = d["model"].clone();
+                    d["profile"]["path"] = json!("profile");
+                    d["profile"]["manifest"]["kind"] = json!("transform");
+                },
+                true,
+            ),
+            (
                 "missing profile file",
                 |d| {
                     d["profile"] = d["model"].clone();
                     d["profile"]["path"] = json!("profile");
-                    d["profile"]["manifest"]["kind"] = json!("blob");
+                    d["profile"]["manifest"]["kind"] = json!("transform");
+                    d["profile"]["manifest"]["flavor"] = json!(PROFILE_FLAVOR);
                 },
                 true,
             ),

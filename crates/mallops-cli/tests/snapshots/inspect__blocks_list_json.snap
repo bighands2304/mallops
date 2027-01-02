@@ -1681,7 +1681,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
   },
   {
     "id": "std/monitor.profile",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "stage": "monitor",
     "inputs": [
       {
@@ -1692,8 +1692,8 @@ expression: "String::from_utf8(out.stdout).unwrap()"
     ],
     "outputs": [
       {
-        "name": "profile",
-        "kind": "blob",
+        "name": "step",
+        "kind": "transform",
         "required": true
       }
     ],
@@ -1717,6 +1717,22 @@ expression: "String::from_utf8(out.stdout).unwrap()"
           "format": "uint",
           "minimum": 1,
           "type": "integer"
+        },
+        "input": {
+          "default": "dataset",
+          "description": "Artifact kind accepted on `data`: `dataset` or `features`.",
+          "oneOf": [
+            {
+              "const": "dataset",
+              "description": "Raw dataset (`kind: dataset`).",
+              "type": "string"
+            },
+            {
+              "const": "features",
+              "description": "Preprocessed features (`kind: features`); excludes `metadata.target` if set.",
+              "type": "string"
+            }
+          ]
         },
         "k": {
           "default": 3.0,
@@ -1793,7 +1809,7 @@ expression: "String::from_utf8(out.stdout).unwrap()"
       },
       {
         "name": "profile",
-        "kind": "blob",
+        "kind": "transform",
         "required": false
       }
     ],

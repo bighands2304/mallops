@@ -398,7 +398,7 @@ blocks:
     with: { columns: [age, monthly_spend] }
   pkg:
     use: std/package
-    in: { model: train.model, profile: inputs.profile }
+    in: { model: train.model, profile: inputs.step }
 ```
 
 The server then counts the accepted `/predict` rows in consecutive windows of `window` rows, using the values as they

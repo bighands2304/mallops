@@ -12,7 +12,7 @@ package:
     model: model.model
     preprocess: features.transform   # optional
     metrics: eval.metrics            # optional
-    profile: inputs.profile          # optional
+    profile: inputs.step             # optional
 ```
 
 No `with:` settings. Output: `package`, a folder artifact.

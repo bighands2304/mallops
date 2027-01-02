@@ -2094,10 +2094,17 @@ works even after the original artifacts are deleted:</p>
 <td style="text-align: center;">yes</td>
 <td>the <a href="../validate/#on-live-requests">validation rules</a></td>
 </tr>
+<tr>
+<td><code>std/external</code></td>
+<td style="text-align: center;">yes or no</td>
+<td>runs your script (<code>files:</code> required; <code>outputs: {}</code> when inference-only; needs <code>--trust-unsafe-flavors</code> in <code>serve</code>, plus <code>--trust-package-io</code> for <code>env</code> or <code>secrets</code>)</td>
+</tr>
 </tbody>
 </table>
-<p>Every input port of a shared block is named <code>data</code> in <code>inference</code>, whatever it is called in <code>build</code>.
-<code>std/source.http</code>, <code>std/source.grpc</code> and <code>std/sink.reply</code> appear in <code>mallops blocks list</code>; they run only in a served package.</p>
+<p>Every input port of a shared block is named <code>data</code> in <code>inference</code>, whatever it is called in <code>build</code>, except
+<code>std/external</code>, which keeps its declared port names (an input connected only in <code>build</code> emits a <code>mallops validate</code>
+warning). <code>std/source.http</code>, <code>std/source.grpc</code> and <code>std/sink.reply</code> appear in <code>mallops blocks list</code>; they run only in a
+served package.</p>
 <h3 id="contents_1">Contents<a class="headerlink" href="#contents_1" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>package.json
 nodes/000/     the preprocessing

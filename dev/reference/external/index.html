@@ -2208,12 +2208,27 @@ stderr). First it writes a ready line:</p>
 <span class="p">{</span><span class="nt">"id"</span><span class="p">:</span><span class="mi">1</span><span class="p">,</span><span class="nt">"ok"</span><span class="p">:</span><span class="kc">false</span><span class="p">,</span><span class="nt">"error"</span><span class="p">:</span><span class="s2">"ZeroDivisionError"</span><span class="p">}</span>
 </code></pre></div>
 <ul>
-<li>With one connected input, each element of <code>inputs</code> is the row object itself; with several, <code>{"&lt;port&gt;": row}</code>.</li>
-<li><code>outputs</code> has one entry per input row, in the same order: either the new row object or <code>null</code> (not ready).</li>
-<li><code>reject</code> refuses the whole request as bad input (HTTP 400); <code>error</code> reports a failure of the script (HTTP 500). Never
+<li>With one connected input, each element of <code>inputs</code> is the row object itself; with several, <code>{"&lt;port&gt;": row}</code>. If a
+  shared block has inputs connected only in <code>build</code>, <code>mallops validate</code> emits a warning (<code>inference.&lt;id&gt;.&lt;port&gt;</code>), and
+  if only one input remains connected in <code>inference</code> the script receives the row object directly.</li>
+<li><code>outputs</code> has one entry per input row, in the same order: either the new row object or <code>null</code> (not ready). Downstream
+  nodes skip <code>null</code> rows, <code>std/sink.reply</code> returns <code>null</code> in that position with status <code>200</code>, and
+  <code>mallops_serve_not_ready_total{node}</code> counts them on accepted requests.</li>
+<li><code>reject</code> refuses the whole request as bad input (HTTP 400, with <code>node</code> and <code>index</code>) and is not logged; <code>error</code>
+  reports a failure of the script (HTTP 500, <code>{"error": "&lt;node&gt;: &lt;text&gt;", "node": "&lt;node&gt;"}</code>) and is not logged. Never
   put raw input values in <code>reject.message</code> or <code>error</code>.</li>
-<li>Running <code>std/external</code> nodes inside <code>mallops serve</code> and <code>std/predict.batch</code> is not available yet
-  (<a href="https://github.com/bighands2304/mallops/issues/289">#289</a>, <a href="https://github.com/bighands2304/mallops/issues/293">#293</a>).</li>
+<li><strong>Missing columns and <code>target</code>:</strong> if a request is missing a required column (<code>with.columns</code>, or the columns seen in
+  <code>build</code> without <code>target</code>), mallops returns <code>400</code> before calling the script. <code>target</code> is stripped if present.</li>
+<li><strong>Process lifecycle in <code>mallops serve</code>:</strong> one process stays alive per node, handling one request at a time, in a
+  temporary working directory with executable <code>files/</code>, read-only <code>state/</code> (created empty if missing) and <code>config.json</code>.
+  Starting a package with script nodes requires <code>--trust-unsafe-flavors</code> (plus <code>--trust-package-io</code> when the node uses
+  <code>env</code>, <code>secrets</code> or <code>${env:…}</code> in <code>command</code>). Hitting the server's <code>--timeout</code> returns <code>504</code> while the script finishes
+  its current reply (which is discarded); a queued request that expires never reaches the script. A crash, invalid
+  reply or <code>request_timeout_secs</code> timeout returns a generic <code>500</code> (logging the last 4 KiB of stderr on a crash, with
+  secrets masked as <code>***</code>) and kills the process so the next request restarts it with empty memory.</li>
+<li>Running <code>std/external</code> nodes in <code>std/predict.batch</code> is not available yet
+  (<a href="https://github.com/bighands2304/mallops/issues/293">#293</a>), and <code>mallops-edge</code> does not run scripts
+  (<a href="https://github.com/bighands2304/mallops/issues/319">#319</a>).</li>
 </ul>
 <details class="note">
 <summary>JSON Schemas</summary>
@@ -2296,8 +2311,9 @@ stderr). First it writes a ready line:</p>
 <ul>
 <li><code>PATH</code> (and <code>SYSTEMROOT</code> on Windows);</li>
 <li><code>MALLOPS_PIPELINE_DIR</code>: the folder of <code>mallops.yaml</code> — <strong>only when <code>files</code> is empty</strong> <span class="md-badge md-badge--changed">Changed in v0.3.0</span>;</li>
-<li>the variables listed in <code>env</code> that are set in your shell;</li>
-<li>the <code>secrets</code>, as variables with the same name.</li>
+<li>the variables listed in <code>env</code> that are set in your shell (in <code>inference</code>, every variable in <code>env</code> and every <code>${env:…}</code>
+  in <code>command</code> must be set at startup, otherwise <code>mallops serve</code> refuses to start);</li>
+<li>the <code>secrets</code>, as variables with the same name (all must be set at startup in <code>inference</code>).</li>
 </ul>
 <p>Anything else (<code>HOME</code>, <code>VIRTUAL_ENV</code>, <code>CUDA_VISIBLE_DEVICES</code>…) must be listed in <code>env</code>.</p>
 <h2 id="secrets">Secrets<a class="headerlink" href="#secrets" title="Permanent link">&para;</a></h2>

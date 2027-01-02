@@ -2036,10 +2036,11 @@ and no <code>--trust-unsafe-flavors</code>. Use <code>FloatTensorType</code> for
 <code>build</code> learned into <code>inference</code> (read-only).</p>
 <div class="admonition note">
 <p class="admonition-title">Serving and batch prediction</p>
-<p><code>mallops run</code> already packages two-phase scripts and their <code>state/</code> into <code>inference.package</code>. Running the script
-inside <code>mallops serve</code> and <code>std/predict.batch</code> is not available yet
-(<a href="https://github.com/bighands2304/mallops/issues/289">#289</a>,
-<a href="https://github.com/bighands2304/mallops/issues/293">#293</a>).</p>
+<p><code>mallops run</code> packages two-phase scripts and their <code>state/</code> into <code>inference.package</code>, and
+<code>mallops serve --trust-unsafe-flavors</code> runs them live (also pass <code>--trust-package-io</code> if the block declares <code>env</code>,
+<code>secrets</code> or <code>${env:…}</code> in <code>command</code>). Running scripts in <code>std/predict.batch</code> is not available yet
+(<a href="https://github.com/bighands2304/mallops/issues/293">#293</a>), and <code>mallops-edge</code> does not run scripts
+(<a href="https://github.com/bighands2304/mallops/issues/319">#319</a>).</p>
 </div>
 <p>Keep both phases aligned:</p>
 <ul>
@@ -2051,7 +2052,11 @@ inside <code>mallops serve</code> and <code>std/predict.batch</code> is not avai
   rows in memory (for example a rolling window), index them by timestamp and compute each answer from readings up to
   that row's own timestamp: a duplicate rewrites itself and repeats its answer, and a late row is never counted twice.
   This holds only within the history you keep: an older row no longer finds the rows it needs, so keep more than the
-  longest delay you expect. Return <code>null</code> when not enough history has arrived yet.</li>
+  longest delay you expect. Return <code>null</code> when not enough history has arrived yet (counted in
+  <code>mallops_serve_not_ready_total</code>). Memory is cleared if the process crashes, exceeds <code>request_timeout_secs</code> or is
+  reloaded.</li>
+<li><strong>Missing columns and <code>target</code>:</strong> if a request is missing a required column (<code>with.columns</code>, or the columns seen in
+  <code>build</code> without <code>target</code>), <code>mallops serve</code> returns <code>400</code> before calling the script. <code>target</code> is stripped if present.</li>
 <li><strong>Test both phases together.</strong> Write a unit test that runs the real process in <code>build</code>, then starts it in <code>inference</code>
   on the same directory, and asserts that row-by-row and batched outputs match the Parquet outputs, that duplicates and
   late rows behave as expected, and that <code>state/</code> is unchanged when only test rows change

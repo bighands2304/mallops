@@ -787,6 +787,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#script-nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Script nodes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#permissions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1994,6 +2005,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#script-nodes" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Script nodes
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#permissions" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -2463,8 +2485,37 @@ as for other packages. What differs:</p>
 </tr>
 </tbody>
 </table>
-<p>The graph can hold preprocessing, models and rules: a row that breaks a
-<a href="../validate/#on-live-requests"><code>std/validate.tabular</code> rule</a> gets a <code>400</code>. Monitors and scripts cannot run yet.</p>
+<p>The graph can hold preprocessing, models, rules and scripts (<a href="../external/#inference-protocol"><code>std/external</code></a>): a row
+that breaks a <a href="../validate/#on-live-requests"><code>std/validate.tabular</code> rule</a> or is refused by a script gets a <code>400</code>.
+Monitors cannot run yet.</p>
+<h3 id="script-nodes">Script nodes<a class="headerlink" href="#script-nodes" title="Permanent link">&para;</a></h3>
+<p><span class="md-badge md-badge--new">New in v0.3.0</span></p>
+<p>Each <code>std/external</code> node in <code>inference</code> runs as one long-lived child process, started when the package loads and
+handling one request at a time.</p>
+<ul>
+<li><strong>Permissions:</strong> pass <code>--trust-unsafe-flavors</code> (a signature is not enough). If the script declares <code>env</code>, <code>secrets</code>
+  or <code>${env:…}</code> in <code>command</code>, also pass <code>--trust-package-io</code> (or <code>--require-signature</code>). Every declared variable and
+  secret must be set at startup, or the server refuses to start before launching any process.</li>
+<li><strong>Working directory:</strong> each script runs in its own temporary folder (outside the verified package copy) containing
+  executable <code>files/</code>, read-only <code>state/</code> (created empty if missing) and <code>config.json</code> (<code>phase: "inference"</code>,
+  <code>run_id: null</code>, <code>input_columns</code>).</li>
+<li><strong>Missing columns and <code>target</code>:</strong> if a request is missing a required column (<code>with.columns</code>, or the columns seen in
+  <code>build</code>), the server returns <code>400</code> (<code>node</code> and <code>index</code>) before calling the script. The <code>target</code> column is stripped if
+  present.</li>
+<li><strong>Not-ready rows (<code>null</code>):</strong> a script may answer <code>null</code> for a row when it does not have enough history yet. Downstream
+  nodes do not receive that row (and a multi-input node skips it if any input is <code>null</code>), <code>std/sink.reply</code> returns
+  <code>null</code> in its position with status <code>200</code>, and <code>mallops_serve_not_ready_total{node}</code> counts it when the request
+  succeeds.</li>
+<li><strong>Timeouts and restarts:</strong> hitting <code>--timeout</code> returns <code>504</code> while the script finishes its current reply (which is
+  discarded); a request that expires while queued never reaches the script. Only <code>request_timeout_secs</code>, a crash or an
+  invalid reply kills the process; the next request starts a fresh one with empty memory.</li>
+<li><strong>Errors and logs:</strong> <code>reject</code> returns <code>400</code> (<code>{"error", "node", "index"}</code>) to the client and is not logged. <code>error</code>
+  returns <code>500</code> (<code>{"error": "&lt;node&gt;: &lt;text&gt;", "node": "&lt;node&gt;"}</code>) to the client and is not logged. A crash, invalid
+  reply or <code>request_timeout_secs</code> timeout returns a generic <code>500</code> (<code>{"error": "prediction failed"}</code>) to the client; on a
+  crash, the server logs the last 4 KiB of stderr with secret values masked as <code>***</code>.</li>
+<li><strong>Edge builds:</strong> <code>mallops-edge serve</code> does not run <code>std/external</code> nodes and exits at startup with
+  <code>this build cannot run `std/external`</code>.</li>
+</ul>
 <h3 id="permissions">Permissions<a class="headerlink" href="#permissions" title="Permanent link">&para;</a></h3>
 <p>A package can ask for things of the machine that serves it. By default it gets nothing:</p>
 <table>
@@ -2504,8 +2555,7 @@ Sign it and use --require-signature, or pass --trust-package-io.
 <p>The check happens before the package is downloaded, before any secret is read and before any port is opened, and again
 at every reload. Read the names before you allow them: they come from whoever built the package.</p>
 <p>Graph packages <a href="../package/#signing">cannot be signed</a> yet, so today only <code>--trust-package-io</code> allows the second row.
-The script node <code>std/external</code>, which asks for variables and secrets, does not run in <code>serve</code> yet: with the options
-above its package passes the check and then fails with <code>this build cannot run `std/external` (node `&lt;name&gt;`)</code>.</p>
+<code>mallops-edge serve</code> does not run <code>std/external</code> nodes and exits at startup if the graph contains one.</p>
 <h3 id="reload-a-graph">Reload a graph<a class="headerlink" href="#reload-a-graph" title="Permanent link">&para;</a></h3>
 <p><code>SIGHUP</code> changes only what happens between the source and the reply. It is refused, and the old package stays in
 service, when the new package needs a restart:</p>
@@ -2595,7 +2645,7 @@ The <a href="#permissions">permissions</a> are checked too.</p>
 </tr>
 <tr>
 <td><code>400</code></td>
-<td>invalid JSON, wrong shape, or values the transform or the validation rules reject (with a <a href="#inference-graph">graph</a>, also <code>node</code> and <code>index</code>)</td>
+<td>invalid JSON, wrong shape, or values refused by the transform, validation rules or a script (with a <a href="#inference-graph">graph</a>, also <code>node</code> and <code>index</code>)</td>
 </tr>
 <tr>
 <td><code>401</code></td>
@@ -2607,7 +2657,7 @@ The <a href="#permissions">permissions</a> are checked too.</p>
 </tr>
 <tr>
 <td><code>500</code></td>
-<td>the model failed (<code>{"error":"prediction failed"}</code>; details only in the server log)</td>
+<td>model or script failure (<code>{"error":"prediction failed"}</code>, details only in the server log; a script <code>error</code> reply returns <code>{"error":"&lt;node&gt;: &lt;text&gt;","node":"&lt;node&gt;"}</code> and is not logged)</td>
 </tr>
 <tr>
 <td><code>503</code></td>
@@ -2825,6 +2875,12 @@ startup prints <code>metrics on http://&lt;addr&gt;/metrics</code>.</p>
 <td>counter</td>
 <td><code>result</code> (<code>ok</code>, <code>error</code>)</td>
 <td>package loads and hot swaps; a swap to the package already served is not counted</td>
+</tr>
+<tr>
+<td><code>mallops_serve_not_ready_total</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>counter</td>
+<td><code>node</code></td>
+<td>rows answered <code>null</code> (not ready) by a script node in accepted requests</td>
 </tr>
 </tbody>
 </table>

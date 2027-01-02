@@ -2186,10 +2186,11 @@ mallops reports the tail of stderr with the field that failed.</p>
 </code></pre></div>
 <div class="admonition note">
 <p class="admonition-title">Serving and batch prediction</p>
-<p><code>mallops run</code> packs the script and <code>state/</code> into <code>inference.package</code>. Executing <code>std/external</code> inside
-<code>mallops serve</code> and <code>std/predict.batch</code> is not available yet
-(<a href="https://github.com/bighands2304/mallops/issues/289">#289</a>,
-<a href="https://github.com/bighands2304/mallops/issues/293">#293</a>).</p>
+<p><code>mallops run</code> packs the script and <code>state/</code> into <code>inference.package</code>, and <code>mallops serve --trust-unsafe-flavors</code>
+runs it live (also pass <code>--trust-package-io</code> if the script uses <code>env</code>, <code>secrets</code> or <code>${env:…}</code> in <code>command</code>).
+Running scripts in <code>std/predict.batch</code> is not available yet
+(<a href="https://github.com/bighands2304/mallops/issues/293">#293</a>), and <code>mallops-edge</code> does not run scripts
+(<a href="https://github.com/bighands2304/mallops/issues/319">#319</a>).</p>
 </div>
 <p>The rules are the same as without the SDK (learn from training rows only, test the two phases together, no secrets in
 <code>ctx.state</code> and no values in <code>m.Reject</code>): see

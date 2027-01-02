@@ -1,6 +1,6 @@
 # 0025 — Triggers, actions and release steps as blocks
 
-- Status: Accepted · 2026-12-31
+- Status: Accepted · 2026-12-31; amended for #291: own triggers and actions are `std/external`, not two more blocks (D10)
 - Supersedes: [0015](0015-retrain-triggers.md) D1 (triggers are not blocks) and D6 (promotion only by hand); [0016](0016-drift-trigger-by-push.md) (`triggers.alerts`, body ignored, `--on-drift`)
 - Refines: [0008](0008-edge-build-profiles-and-on-device-training.md) and [0019](0019-shared-serve-command-in-mallops-edge.md) (the edge build), [0011](0011-model-registry.md) (who registers), [0014](0014-http-control-api.md) (a second listener, `GET /v1/triggers`), [0015](0015-retrain-triggers.md) (D2, D3, D5: several triggers, where the cron parser lives), [0018](0018-mqtt-serving-transport.md) (`drift_topic`), [0020](0020-package-signing.md) (D4, who signs), [0024](0024-build-and-inference-pipelines.md) (D1, D3, D6, D8, D14, D15, D16, D18, `register`)
 
@@ -232,9 +232,9 @@ v0.4 adds blocks and optional fields. **Files written for v0.3 stay valid.**
 | Block | What it is for | Rules to respect |
 |---|---|---|
 | `std/trigger.alert` with `devices`, `within` | "5 devices in 24 hours" | counts **different** devices that are still firing. **Each device can have its own token, and its name comes from the token**, not from the notification: a device cannot pass for another, and one can be shut out alone. Only notifications about the package in production count, if the model has one. The history, and what each trigger has already used, are kept in the store for each pipeline and survive a restart |
-| `std/trigger.external`, `std/action.external` | own rules and own actions | the program starts, reads a JSON file and ends. Processes, environment and `files` follow ADR-0024 D9 and D14: nothing inherited, code and secrets each with their permission. A trigger gets the history and the outcome of the last runs of this pipeline |
+| `std/external` as a trigger or an action | own rules and own actions | the program starts, reads a JSON file and ends. Processes, environment and `files` follow ADR-0024 D9 and D14: nothing inherited, code and secrets each with their permission. A trigger gets the history and the outcome of the last runs of this pipeline. How the file says it is decided in [#321](https://github.com/bighands2304/mallops/issues/321) |
 | `std/trigger.run` | "the new model is worse, try again" | fires at the end of a run by outcome. A maximum number of attempts is required and survives a restart. On unchanged data a retrain gives the same model |
-| `std/trigger.schedule`, `std/trigger.external` in `inference`; `std/source.file`, `std/sink.file` | inference at a given time | the event starts a **source**, which gains the input `on` and reads the rows; there is still one source. Paths stay inside a folder chosen on the device. Lag and window steps must not be cut between two requests |
+| `std/trigger.schedule`, or an own trigger, in `inference`; `std/source.file`, `std/sink.file` | inference at a given time | the event starts a **source**, which gains the input `on` and reads the rows; there is still one source. Paths stay inside a folder chosen on the device. Lag and window steps must not be cut between two requests |
 | `std/sign`, `std/promote` | release without a person | steps of `build`: `std/sign` takes `package`, `std/promote` takes `version`. **Only a version with `created: true` is promoted**: otherwise, after a rollback by hand, a nightly run on unchanged data would put the bad version back in production |
 | `std/image` ([#119](https://github.com/bighands2304/mallops/issues/119)) | a container image of the package | one image for the whole graph, never one container for each block. The package is the last layer, so after a retrain only that is downloaded. Base image by digest. No secrets and no permissions inside |
 | `std/rollout` | the devices take the new version | needs its own ADR. **The device asks for the new version; the server never contacts a device.** Its credentials can only read, and it activates only a version signed with a key that never leaves the server, images included: a device that is broken into cannot give a model to the others. After `std/image`: for images it relies on a container registry |
@@ -250,6 +250,7 @@ Also in v0.4: notifications kept on the disk of the device while it is offline, 
 | | a trigger as an input of the train block | the arrow points to the middle, but everything runs again; every train block would need the port |
 | | triggers as nodes of the DAG | a run would never end (ADR-0015) |
 | Shape | trigger and action in one block | every condition would be written again for every action |
+| | `std/trigger.external` and `std/action.external` | more blocks for the same thing, own code (ADR-0024 D8) |
 | | `all: […]` next to `on` | "at the same time" needs a time window; a script says it better |
 | | actions with outputs | a second engine for pipelines |
 | | rows inside the event | a second way to move data; a source already reads them |

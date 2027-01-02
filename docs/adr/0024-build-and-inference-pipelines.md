@@ -1,6 +1,6 @@
 # 0024 — Build and inference pipelines
 
-- Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for [#302](https://github.com/bighands2304/mallops/issues/302): the file keeps `version: 1`); amended for #284: the ports of a shared script are in `step.json`, which exists only after `build`, so `mallops run` checks them (D18); amended for #288, before its release: `std/external.rows` is replaced by `std/external` itself, which learns from the whole dataset in `build` and keeps what it learned in the package (D2–D4, D9, D10, D17, D18); amended for #289: a request without a column that a script needs is refused with 400, as D4 already said, not 500 (D9)
+- Status: Accepted · 2026-12-29 (amended the same day, before any code: the forms of 0.2 are removed, see D19; amended again for [#302](https://github.com/bighands2304/mallops/issues/302): the file keeps `version: 1`); amended for #284: the ports of a shared script are in `step.json`, which exists only after `build`, so `mallops run` checks them (D18); amended for #288, before its release: `std/external.rows` is replaced by `std/external` itself, which learns from the whole dataset in `build` and keeps what it learned in the package (D2–D4, D9, D10, D17, D18); amended for #289: a request without a column that a script needs is refused with 400, as D4 already said, not 500 (D9); amended for #291, before any code: own code is always `std/external`, there are no `std/source.external` and `std/sink.external` (D3, D4, D7, D8, D10–D14, D18)
 - Refines: [0004](0004-agnostic-artifacts-and-flavors.md) (package contents), [0007](0007-core-contracts-revision.md) (D5, D7), [0011](0011-model-registry.md) (`register`), [0015](0015-retrain-triggers.md) (`new_data`), [0009](0009-mqtt-blocks-and-serve-transport.md) and [0018](0018-mqtt-serving-transport.md) (MQTT settings and delivery), [0014](0014-http-control-api.md) (additive fields), [0016](0016-drift-trigger-by-push.md) (drift at a node), [0019](0019-shared-serve-command-in-mallops-edge.md) (start order, flags), [0020](0020-package-signing.md) (what a signature allows), [0021](0021-deployment-metrics-in-the-api.md) (drift by node)
 
 ## Context
@@ -161,8 +161,8 @@ New blocks and outputs, as declared in their `BlockSpec`:
 
 | Block | Stage | Inputs | Outputs |
 |---|---|---|---|
-| `std/source.http`, `.grpc`, `.mqtt`, `.external` | `serve` | none | `rows` (`dataset`, format `rows`) |
-| `std/sink.reply`, `.mqtt`, `.external` | `serve` | `data` (`dataset`, format `rows`) | none |
+| `std/source.http`, `.grpc`, `.mqtt` | `serve` | none | `rows` (`dataset`, format `rows`) |
+| `std/sink.reply`, `.mqtt` | `serve` | `data` (`dataset`, format `rows`) | none |
 | `std/external` 0.2.0 | | as today: those in `inputs` | those in `outputs`; adds `step` (`transform`, `dir`) with `files` and no model output |
 | `std/validate.tabular` 0.3.0 | | as today | adds `step` (`transform`, `json`) |
 | `std/monitor.profile` 0.2.0 | | `data`, required (`dataset`, or `features` with `with.input: features`; `parquet`) | `step` (`transform`, `json`) in place of `profile` |
@@ -297,7 +297,7 @@ Directories are numbered in order of id, counting only the nodes that have files
 |---|---|
 | all | unknown fields refused; keys sorted; no timestamp, run id or machine path |
 | `io_schema.input` | the columns needed by the nodes, for those that come from the source; `[]` if unknown |
-| `io_schema.output` | the columns that reach the sinks; `[]` if unknown or different between sinks |
+| `io_schema.output` | the columns that reach the sinks; `[]` if unknown, different between sinks, or without sinks |
 | `nodes.<id>` | `artifact` for shared nodes; `with` for inference-only ones, plus `"path"` if they have `files` |
 
 The **manifest** of the package has the summary that deploy, signing and the API need without downloading it:
@@ -326,10 +326,12 @@ The loader reads `schema_version` first, then the rest: `2` is the only one acce
 
 Two phases. **Process**: the rows go through all nodes up to the sinks' inputs. A request past `--timeout` stops there: no other node, no sink, no count. **Confirm**: the sinks are called, and only when all accept are the drift windows updated and the source acknowledged. `sink.reply` is called last.
 
+A `std/external` that writes somewhere is a node like the others: it writes in its turn, in the first phase, before the sinks. If another node refuses the rows later, what it wrote stays.
+
 `std/predict.batch`:
 
-- `data` replaces the source, and **no sink and no source is started**. Every node receives the whole dataset, as `lag` and `window` need; only scripts get it in chunks, in order and to one process (D9).
-- The output is the row that would reach the sink, with all its fields, plus `keep_columns`; a name in both is an error. If the sinks read different nodes, `with.output: <node>` is required.
+- `data` replaces the source, and **no sink and no source is started**. Scripts run, also those that write somewhere. Every node receives the whole dataset, as `lag` and `window` need; only scripts get it in chunks, in order and to one process (D9).
+- The output is the row that would reach the sink, with all its fields, plus `keep_columns`; a name in both is an error. If the sinks read different nodes, or there are none, `with.output: <node>` is required.
 - Column types: the declared ones where known, else `bool`, `int64`, `float64` or `string`; nested values become JSON text. They are decided on all the rows before writing.
 - Code runs without a flag: a pipeline is trusted code ([ADR-0007](0007-core-contracts-revision.md) D7).
 
@@ -349,17 +351,17 @@ Nothing connects it to a gate: with `on_fail: skip` the forecast is made anyway,
 
 ### D8 — Sources and sinks
 
-One source per graph, one or more sinks. They are inside the package: a different topic is a different package.
+One source per graph, and one or more sinks; with a source other than http and grpc, a graph can also end with a `std/external` and have no sink. They are inside the package: a different topic is a different package.
 
 | Block | `with` |
 |---|---|
 | `std/source.http`, `std/source.grpc` | none. Address from `--host` and `--port`; same routes, authentication and body as today |
 | `std/source.mqtt` | `connection`, `topic`, `error_topic` (all required), `qos` (0 or 1, default 1), `drift_topic` |
-| `std/source.external` | `command` (required), `files`, `env`, `secrets`, with the rules of D9 |
 | `std/sink.reply` | none |
 | `std/sink.mqtt` | `connection`, `topic` (required), `qos` (0 or 1, default 1), `retain` (default `false`) |
-| `std/sink.external` | the fields of `std/source.external`, and `timeout_secs` (default 30) |
 
+- **Own code is always `std/external`** (D9), and it behaves in the same way whatever is connected to it: to write in a database or send a message, a script does it while it answers the rows, and another node can read them. What to do when that fails is up to the script: try again, refuse the row, or fail (D12).
+- A source made with own code is [#292](https://github.com/bighands2304/mallops/issues/292), which also decides how it is written in the file. It is a `std/external`, not another block. Its protocol (D10) and its column in D12 are the starting point.
 - `connection` has the fields that `serve.mqtt` had ([ADR-0018](0018-mqtt-serving-transport.md)), with the same checks and MQTT 5. Relative TLS paths start from the working directory of the server, as today.
 - `sink.mqtt` publishes **one message per row**, a JSON object. `topic` accepts `{column}`, as `std/storage.mqtt`, and `{topic.N}` when the source is `source.mqtt`; for a repeated name `{topic.N}` wins. A value of `{column}` with a `/` is refused (400). `correlation_data`, `request_topic` and `request_packet_id` are copied from the request as in ADR-0018.
 - Message to `error_topic`: `{"error":"…","status":400,"node":"validate","index":0}`; `node` and `index` only if known.
@@ -416,7 +418,7 @@ One UTF-8 JSON object per line, stdin and stdout, logs on stderr: the protocol o
 
 The first line is from mallops, the others are the four possible answers; `null` is "not ready" (D4). With one input, each element of `inputs` is the row itself. `reject` refuses the data (400); `error` is a failure of the script (500). `ok: false` with both, with neither, or with an `index` out of range is an invalid answer.
 
-**Source** (`std/source.external`): the process sends when it wants, mallops answers in any order.
+**Own source** (#292): the process sends when it wants, mallops answers in any order.
 
 ```json
 {"type":"message","id":"42","rows":[{"tenure_months":15,"monthly_charges":87.84,"support_calls":2,"contract":"year"}]}
@@ -431,28 +433,17 @@ The first line is from mallops, the others are the four possible answers; `null`
 - When the window (`--max-concurrency`) is full mallops stops reading, so the process must read stdin also while it writes.
 - **End of the data**: the process closes stdout. mallops completes what it has, writes the answers, closes stdin and waits 5 s for the exit. Exit code 0 ends the server with 0; anything else is a crash.
 
-**Sink** (`std/sink.external`), one request at a time:
-
-```json
-{"id":7,"type":"write","rows":[{"prediction":0.65}]}
-{"id":7,"ok":true}
-{"id":7,"ok":false,"reject":{"index":0,"message":"unknown customer"}}
-{"id":7,"ok":false,"error":"connection refused"}
-```
-
-Every attempt has a new, increasing `id`, also after a restart. A request that stops waiting leaves the write in progress: only its own `timeout_secs` kills the process.
-
 The text of `reject` and `error` comes from the script: the guide must say not to put values in it. mallops sends it to the client or source but does not log it.
 
 **Life of a process**
 
-| | Step | Source | Sink |
-|---|---|---|---|
-| Start | when the package is loaded | after steps and sinks are ready | when the package is loaded |
-| `ready` missing after 30 s (steps: `request_timeout_secs`, sinks: `timeout_secs`) | load fails | load fails | load fails |
-| Environment | cleared: `PATH`, `SYSTEMROOT` on Windows, `env`, `secrets` | same | same |
-| After a crash, timeout or invalid line | killed; the next request starts it again | started again | started again for the same write |
-| Stop | killed when idle | new messages are read and discarded, so that it does not block; answers for what is in progress; stdin closed; killed after 5 s | stdin closed; killed after 5 s |
+| | Step | Own source |
+|---|---|---|
+| Start | when the package is loaded | after steps and sinks are ready |
+| `ready` missing after 30 s (steps: `request_timeout_secs`) | load fails | load fails |
+| Environment | cleared: `PATH`, `SYSTEMROOT` on Windows, `env`, `secrets` | same |
+| After a crash, timeout or invalid line | killed; the next request starts it again | started again |
+| Stop | killed when idle | new messages are read and discarded, so that it does not block; answers for what is in progress; stdin closed; killed after 5 s |
 
 Only the direct child is killed, as today.
 
@@ -460,24 +451,26 @@ Only the direct child is killed, as today.
 
 **At least once**: a message can be delivered twice, never lost without an error. The source is acknowledged only when all sinks accepted. With several sinks or rows, those already written are not undone.
 
+A script that fails is not a sink that is down: the error is reported (D12), the message is acknowledged and the next one goes on. mallops cannot tell a database that will come back from a bug, which would stop the server at every restart. A script that must not lose a row tries again by itself, within `request_timeout_secs` and `--timeout`.
+
 ### D12 — Failures
 
-| What happens | http, grpc | `source.mqtt` | `source.external` |
+| What happens | http, grpc | `source.mqtt` | own source |
 |---|---|---|---|
 | Body not valid, or row refused by a node | 400 | `error_topic` 400, then ack | `reject` 400 |
 | Message larger than `--max-body-bytes` | 413 | `error_topic` 413, then ack | `reject` 413 |
 | Too many requests | 503 | the broker waits (`receive_maximum`) | mallops stops reading |
 | Step crashes, answers badly or exceeds `request_timeout_secs`; model error | 500, not retried | `error_topic` 500, then ack | `reject` 500 |
 | Processing exceeds `--timeout` | 504. The script completes its answer, which is discarded (D7) | `error_topic` 504, then ack | `reject` 504 |
-| Sink refuses **that row** (`reject`, message too large for the broker, resolved topic with placeholders invalid or refused by the broker) | 400 | `error_topic` 400, then ack | `reject` 400 |
+| Sink refuses **that row** (message too large for the broker, resolved topic with placeholders invalid or refused by the broker) | 400 | `error_topic` 400, then ack | `reject` 400 |
 | Sink down or in error | wait at most the time left of `--timeout`, then 502; the server stays up | wait `--sink-timeout`, then exit 1 without ack | same |
 | Broker refuses a topic without placeholders (sink or `error_topic`) | exit 1: the setting is wrong for every request | same, without ack | same |
 | `error_topic` cannot be written | | broker down: as a sink that is down. Message or resolved topic refused: logged and acknowledged (ADR-0018) | |
-| Source down at start | exit 1 | exit 1 | exit 1 |
+| Source, or broker of `sink.mqtt`, down at start | exit 1 | exit 1 | exit 1 |
 | Source down later | | reconnects as in ADR-0018 | starts again after 1 s, doubled up to 30 s; exit 1 after 5 exits in a row without an `ack` written to the process that ended |
 | `SIGTERM`, `Ctrl-C` | no new requests; what is in progress has 30 s | same; the rest is not acknowledged | same |
 
-- While it waits, `sink.mqtt` reconnects as MQTT does today and `sink.external` repeats the same write every second.
+- While it waits, `sink.mqtt` reconnects as MQTT does today.
 - Every refusal increases `mallops_serve_rejected_total{node,status}` and logs node, index and status, without values; `node` is the source for what is refused before the graph. One bad message therefore cannot stop the server at every restart; the only exception is a line above 64 MiB (D10).
 - gRPC codes: 400 `INVALID_ARGUMENT`, 502 and 503 `UNAVAILABLE`, 504 `DEADLINE_EXCEEDED`, 500 `INTERNAL`.
 - A `null` that a model does not accept is a 500, as today. Use `max_null_fraction: 0` to make it a 400.
@@ -491,7 +484,7 @@ Only the direct child is killed, as today.
 | Processing of a request | 30 s | `--timeout` |
 | Requests in progress | 64 | `--max-concurrency` |
 | Wait for a sink | 60 s | `--sink-timeout` (new) |
-| Start and request of a script | 30 s | `with.request_timeout_secs`, for a sink `with.timeout_secs`; fixed for `source.external` |
+| Start and request of a script | 30 s | `with.request_timeout_secs`; fixed for an own source |
 | Line of the protocol | 64 MiB | fixed |
 | stderr kept for the error of a crashed script | last 4 KiB | fixed |
 | Chunk in batch | 1000 rows | fixed |
@@ -504,7 +497,7 @@ Everything is refused by default, **before** resolving a variable, starting a pr
 
 | The package has | Starts only with |
 |---|---|
-| code: `mallops-rows` nodes, `source.external`, `sink.external`, model flavors that run code | `--trust-unsafe-flavors`, also when signed ([ADR-0020](0020-package-signing.md) D7) |
+| code: `mallops-rows` nodes, other `std/external` nodes, model flavors that run code | `--trust-unsafe-flavors`, also when signed ([ADR-0020](0020-package-signing.md) D7) |
 | `env`, `secrets`, `tls_files` or `connections` in its summary (D6) | `--require-signature FILE` with a valid signature, or `--trust-package-io` (new) |
 | both | both |
 | neither (http or grpc, no code) | no option, as today |
@@ -588,7 +581,8 @@ All errors are reported together, each with its path. **C** = core, during `vali
 | `inference.<id>.<port>` | the reference is not `<node>.rows`, the node is not in `inference`, or is a sink; cycle | C |
 | `inference.<id>.<port>` | unknown or missing port (D3), except of a `std/external` that is also in `build` | I |
 | `inference.<id>.<port>` | unknown port, or no port, of a `std/external` that is also in `build`, read from its `step.json` | R |
-| `inference` | no source, more than one source, or no sink | C |
+| `inference` | no source, or more than one | C |
+| `inference` | no sink, and no `std/external` at the end of the graph | I |
 | `blocks.<id>.with.files` | required for an inference-only `std/external`. A shared one without `files` and without a model has nothing to carry: it is the error above | I |
 | `inference` | http and grpc need exactly one `std/sink.reply`; the others allow none | I |
 | `blocks.<id>.with.topic`, `.connection.client_id` | loop between topics; same `client_id` on the same broker | I |
@@ -669,6 +663,8 @@ mallops.yaml: `blocks.<id>.in`, `std/package` and `serve:` are the format of mal
 | | one process for each request | the start of an interpreter for every row |
 | | a second block, `std/external.rows`, with rows in chunks also in `build` | the two phases could not differ, but nothing can be learned from the whole dataset nor kept in the package |
 | | a field `mode` for the role of the program | the section already tells it |
+| | `std/source.external` and `std/sink.external` | more blocks for the same thing, own code |
+| | a `std/external` that nobody reads works as a sink | a node added after it, such as a notification, would change how it behaves |
 | | memory kept by mallops | it needs keys, order and size: it is [#85](https://github.com/bighands2304/mallops/issues/85), for the built-in steps |
 | | using the script of the machine | not the one that was built; the package would not be complete |
 | | retrying a failed step | hides errors and doubles side effects |

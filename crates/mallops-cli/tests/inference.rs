@@ -1496,7 +1496,7 @@ inference:
     );
     // Send SIGTERM to the server's entire process group (`-<pgid>`).
     let st = Command::new("kill")
-        .args(["-TERM", &format!("-{pgid}")])
+        .args(["-TERM", "--", &format!("-{pgid}")])
         .status()
         .unwrap();
     assert!(st.success());

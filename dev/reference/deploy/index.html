@@ -1871,7 +1871,7 @@ The block waits until the server is ready, then the run ends and the server keep
 <tr>
 <td><code>std/deploy.docker</code></td>
 <td>a container running <code>mallops serve</code></td>
-<td><code>docker</code>, a <code>local</code> store, an image with <code>mallops</code> ≥ 0.2.0</td>
+<td><code>docker</code>, a <code>local</code> store, an image with <code>mallops</code> ≥ 0.2.0 (≥ 0.3.0 for an <code>inference:</code> package or <code>trust_package_io</code>)</td>
 </tr>
 </tbody>
 </table>
@@ -1931,7 +1931,7 @@ The block waits until the server is ready, then the run ends and the server keep
 <td><code>transport</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
 <td>both</td>
 <td><code>serve.transport</code> if <code>http</code> or <code>grpc</code>, else <code>http</code></td>
-<td><code>http</code> or <code>grpc</code></td>
+<td><code>http</code> or <code>grpc</code> (packages of <code>std/package</code> only; an error with an <code>inference:</code> package, whose source sets the transport)</td>
 </tr>
 <tr>
 <td><code>auth_token_secret</code></td>
@@ -1944,6 +1944,12 @@ The block waits until the server is ready, then the run ends and the server keep
 <td>both</td>
 <td><code>false</code></td>
 <td>as <code>mallops serve --trust-unsafe-flavors</code></td>
+</tr>
+<tr>
+<td><code>trust_package_io</code> <span class="md-badge md-badge--new">New in v0.3.0</span></td>
+<td>both</td>
+<td><code>false</code></td>
+<td>as <code>mallops serve --trust-package-io</code>: allow an <code>inference:</code> package to use <code>env</code> variables, secrets, connections or TLS files of this machine</td>
 </tr>
 <tr>
 <td><code>ready_timeout_secs</code></td>
@@ -1974,14 +1980,22 @@ The block waits until the server is ready, then the run ends and the server keep
 <li><strong>Always runs</strong>: the block is never cached.</li>
 <li><strong>Nothing changed</strong>: if a deployment with the same <code>name</code> is already serving the same package with the same settings,
   it is left alone.</li>
-<li><strong>Something changed</strong> (new package, port, image, token…): the old deployment is stopped and a new one is started.
-  So: retrain, run the pipeline, and the new model is live.</li>
-<li><span class="md-badge md-badge--new">New in v0.3.0</span> <strong>A <a href="../package/#package-of-the-inference-section">package of the <code>inference</code> section</a></strong> cannot be
-  deployed yet: the block fails and the running server is left as it is.</li>
+<li><strong>Something changed</strong> (new package, port, image, token, <code>trust_unsafe_flavors</code>, <code>trust_package_io</code>…): the old deployment
+  is stopped and a new one is started. So: retrain, run the pipeline, and the new model is live.</li>
+<li><strong>If only the value of an environment variable or secret changes</strong>, the server is not restarted because the record stores
+  only names, never values. Run <code>mallops deploy stop &lt;name&gt;</code> and <code>mallops run</code> again to pick up the new value.</li>
+<li><span class="md-badge md-badge--new">New in v0.3.0</span> <strong>A <a href="../package/#package-of-the-inference-section">package of the <code>inference</code> section</a></strong> (<code>package: inference.package</code>):
+  the transport comes from the package's source (<code>std/source.http</code> or <code>std/source.grpc</code>), so do not set <code>with.transport</code>
+  (<code>serve.transport</code> does not apply either). Before stopping the running server, the block checks the manifest, source,
+  permissions (<code>trust_unsafe_flavors</code> and <code>trust_package_io</code>), loads and verifies the package, and checks that every
+  required <code>env</code> variable and secret is set (and, with Docker, that the package has no host TLS files). If any check
+  fails, the running server is left untouched.</li>
 <li><strong>Start failure</strong>: the half-started server is removed, no record is written, and the error shows the last lines of its log.</li>
 <li>The block checks it is talking to <strong>its own</strong> server (by process id or container label), never to something else
   already on that port, and it never removes a container it did not create.</li>
-<li>Secrets reach the server through the environment: never on the command line or in the record.</li>
+<li>Environment variables and secrets reach the server by name only, never on the command line, in the record, or in logs:
+  <code>std/deploy.local</code> keeps only the needed <code>MALLOPS_SECRET_*</code> variables in the server's environment, and
+  <code>std/deploy.docker</code> forwards names with <code>-e NAME</code> without values.</li>
 </ul>
 <h2 id="listing-and-stopping">Listing and stopping<a class="headerlink" href="#listing-and-stopping" title="Permanent link">&para;</a></h2>
 <p>See what is deployed, and whether each server is still up, with <a href="../cli/#mallops-deploy-list"><code>mallops deploy list</code></a>.
@@ -1994,7 +2008,10 @@ The control API also reads the <a href="../api/#deployment-metrics">requests and
 and, for Docker, <code>&lt;name&gt;.pipeline.yaml</code>. It belongs to this machine: add it to <code>.gitignore</code>.</p>
 <h2 id="limits">Limits<a class="headerlink" href="#limits" title="Permanent link">&para;</a></h2>
 <ul>
-<li>No MQTT deploy: with <code>serve.transport: mqtt</code>, the deploy blocks still start an HTTP server.</li>
+<li>Only HTTP and gRPC can be deployed: with <code>serve.transport: mqtt</code>, the deploy blocks still start an HTTP server; an
+  <code>inference:</code> package with any source other than <code>std/source.http</code> or <code>std/source.grpc</code> is refused before touching the
+  running server.</li>
+<li><code>std/deploy.docker</code> refuses <code>inference:</code> packages that declare host TLS files (<code>tls_files</code>).</li>
 <li>The deploy blocks do not require <a href="../package/#signing">signed packages</a>: to require them, start <code>mallops serve</code> yourself.</li>
 <li><code>std/deploy.docker</code> mounts the local store read-only into the container, so it needs <code>store: { kind: local }</code>.</li>
 <li><a href="../cli/#mallops-gc"><code>mallops gc</code></a> keeps the packages deployed from this pipeline folder only. Packages deployed from

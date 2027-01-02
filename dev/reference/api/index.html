@@ -2323,8 +2323,8 @@ when <code>MALLOPS_SECRET_&lt;NAME&gt;</code> exists and is not empty. The respo
 <li>The counters start when the server starts. <code>buckets</code> are cumulative (only two are shown); above the last one the value
   is <code>count</code>.</li>
 <li><code>package</code> is <code>null</code> while the server loads it.</li>
-<li><code>drift</code> is the document of <a href="../serve/#input-drift"><code>GET /monitor</code></a>: <code>null</code> when the package has no input profile or is
-  not loaded yet.</li>
+<li><code>drift</code> is the document of <a href="../serve/#input-drift"><code>GET /monitor</code></a>: <code>null</code> when the package has no input profile, is
+  made from the <code>inference</code> section, or is not loaded yet.</li>
 </ul>
 <p>The API asks the server at the recorded address, after checking that it is the recorded one. If the deployment has
 <code>auth_token_secret</code>, set the same <code>MALLOPS_SECRET_&lt;NAME&gt;</code> in the environment of <code>mallops api</code>: it is sent to that server

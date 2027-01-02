@@ -82,12 +82,23 @@ impl From<CallError> for Error {
 struct Redactor(Vec<String>);
 
 impl Redactor {
-    /// Ignores empty values and tries the longest first, so a secret containing another one is
-    /// masked whole.
+    /// Ignores empty values, also includes each value's trimmed form when non-empty (so a secret
+    /// with a trailing newline still masks its body), and tries the longest first so a secret
+    /// containing another one is masked whole.
     fn new(secrets: &[String]) -> Self {
-        let mut secrets: Vec<String> = secrets.iter().filter(|s| !s.is_empty()).cloned().collect();
-        secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-        Self(secrets)
+        let mut values = Vec::with_capacity(secrets.len());
+        for s in secrets {
+            if !s.is_empty() {
+                values.push(s.clone());
+            }
+            let trimmed = s.trim();
+            if !trimmed.is_empty() && trimmed != s {
+                values.push(trimmed.to_owned());
+            }
+        }
+        values.sort_by_key(|s| std::cmp::Reverse(s.len()));
+        values.dedup();
+        Self(values)
     }
 
     fn apply(&self, text: &str) -> String {
@@ -228,8 +239,12 @@ impl Worker {
             }
             return Err(self.died().await);
         }
-        serde_json::from_slice(&line)
-            .map_err(|e| Error::Runtime(format!("invalid worker line: {e}")))
+        tokio::task::spawn_blocking(move || {
+            serde_json::from_slice(&line)
+                .map_err(|e| Error::Runtime(format!("invalid worker line: {e}")))
+        })
+        .await
+        .map_err(|e| Error::Runtime(format!("decode task: {e}")))?
     }
 
     /// The error for a worker that closed its pipes, with the tail of its stderr. Call once.
@@ -356,7 +371,7 @@ impl RowsWorker {
         let live = slot
             .take()
             .and_then(|mut w| matches!(w.child.try_wait(), Ok(None)).then_some(w));
-        let mut worker = match live {
+        let worker = match live {
             Some(worker) => worker,
             None => Worker::spawn(&self.spec, &self.redactor).await?,
         };
@@ -365,11 +380,25 @@ impl RowsWorker {
             return Err(Error::Cancelled.into());
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let mut request = json!({"id": id, "type": kind});
-        request[field] = payload;
-        let mut request = serde_json::to_vec(&request)
-            .map_err(|e| Error::Runtime(format!("cannot encode request: {e}")))?;
-        request.push(b'\n');
+        // Keep the live worker in the slot while encoding off the runtime, so a drop during
+        // encoding does not kill an idle worker.
+        *slot = Some(worker);
+        let request = tokio::task::spawn_blocking(move || {
+            let mut request = json!({"id": id, "type": kind});
+            request[field] = payload;
+            let mut bytes = serde_json::to_vec(&request)
+                .map_err(|e| Error::Runtime(format!("cannot encode request: {e}")))?;
+            bytes.push(b'\n');
+            Ok::<_, Error>(bytes)
+        })
+        .await
+        .map_err(|e| Error::Runtime(format!("encode task: {e}")))??;
+        if cancel.is_some_and(CancelToken::is_cancelled) {
+            return Err(Error::Cancelled.into());
+        }
+        let Some(mut worker) = slot.take() else {
+            return Err(Error::Runtime("worker disappeared".into()).into());
+        };
         let mut reply = tokio::time::timeout(self.spec.timeout, worker.exchange(&request, id))
             .await
             .map_err(|_| Error::Runtime(format!("timed out after {:?}", self.spec.timeout)))??;
@@ -582,9 +611,20 @@ mod tests {
             panic!("reject")
         };
         assert_eq!((index, message.as_str()), (0, "no ***"));
-        // Empty secrets are ignored; the longest goes first.
-        let r = Redactor::new(&[String::new(), "ab".into(), "abc".into()]);
+        // Empty secrets are ignored; the longest goes first; trimmed forms are masked too without
+        // ever introducing an empty pattern from whitespace-only secrets.
+        let r = Redactor::new(&[
+            String::new(),
+            "   \n\t ".into(),
+            "ab".into(),
+            "abc".into(),
+            "tok\n".into(),
+            "  pad  ".into(),
+        ]);
         assert_eq!(r.apply("abc ab"), "*** ***");
+        assert_eq!(r.apply("bad tok here and tok\n"), "bad *** here and ***");
+        assert_eq!(r.apply("x pad y"), "x *** y");
+        assert_eq!(r.apply("hello"), "hello");
     }
 
     #[test]
@@ -603,14 +643,16 @@ mod tests {
 
     #[test]
     fn cancelled_while_queued_returns_immediately_and_keeps_worker() {
-        // Logs every request to a counter file; sleeps 0.4s on `"slow"`.
+        // Logs every request to a file; blocks on `"slow"` until the `release` signal file appears.
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("seen");
+        let release = dir.path().join("release");
         let script = sh_loop(&format!(
             r#"echo "$line" >> "{log}";
-            case "$line" in *'"slow"'*) sleep 0.4 ;; esac;
+            case "$line" in *'"slow"'*) while [ ! -f "{release}" ]; do sleep 0.01; done ;; esac;
             printf '{{"id":%s,"ok":true,"outputs":[%s]}}\n' "$id" "$$""#,
-            log = log.display()
+            log = log.display(),
+            release = release.display(),
         ));
         run(async {
             let worker = Arc::new(RowsWorker::start(spec(script, &[])).await.unwrap());
@@ -647,27 +689,27 @@ mod tests {
             let queued_cancel = CancelSource::new();
             let queued_tok = queued_cancel.token();
             let w2 = Arc::clone(&worker);
-            let started = Instant::now();
             let queued =
                 tokio::spawn(
                     async move { w2.call(true, json!(["queued"]), Some(&queued_tok)).await },
                 );
             tokio::time::sleep(Duration::from_millis(20)).await;
             queued_cancel.cancel();
-            let queued_err = queued.await.unwrap().unwrap_err();
+            // Must return while `slow` is still blocked on `release`.
+            let queued_err = tokio::time::timeout(Duration::from_secs(5), queued)
+                .await
+                .expect("cancelled waiter did not release while slow was still running")
+                .unwrap()
+                .unwrap_err();
             assert!(
                 matches!(queued_err, CallError::Failed(Error::Cancelled)),
                 "{queued_err:?}"
             );
-            // Must return promptly, before the 0.4s slow request finishes.
-            assert!(
-                started.elapsed() < Duration::from_millis(300),
-                "cancelled waiter did not release promptly: {:?}",
-                started.elapsed()
-            );
+            assert!(!slow.is_finished());
 
             // Cancelling an already-sent request must NOT interrupt it.
             slow_cancel.cancel();
+            std::fs::write(&release, "go").unwrap();
             assert_eq!(slow.await.unwrap().unwrap(), pid1);
 
             // Worker is still the same process and never saw `"never"` or `"queued"`.
@@ -726,13 +768,19 @@ mod tests {
 
     #[test]
     fn cancel_during_restart_skips_write_and_keeps_new_worker() {
-        // On second start (when marker file exists), sleep 0.2s before sending `ready` so the
-        // caller can cancel while `Worker::spawn` is running.
+        // Records every start to `spawns`; on the second start creates `restarting` and waits for
+        // `release` before sending `ready` so the caller can cancel deterministically mid-restart.
         let dir = tempfile::tempdir().unwrap();
-        let marker = dir.path().join("restarted");
+        let spawns = dir.path().join("spawns");
+        let restarting = dir.path().join("restarting");
+        let release = dir.path().join("release");
         let log = dir.path().join("seen");
         let script = format!(
-            r#"if [ -f "{marker}" ]; then sleep 0.2; else : > "{marker}"; fi;
+            r#"echo "$$" >> "{spawns}"
+            if [ "$(wc -l < "{spawns}")" -ge 2 ]; then
+                : > "{restarting}"
+                while [ ! -f "{release}" ]; do sleep 0.01; done
+            fi
             {READY};
             while IFS= read -r line; do
                 id=$(printf '%s' "$line" | sed 's/.*"id":\([0-9]*\).*/\1/')
@@ -740,7 +788,9 @@ mod tests {
                 case "$line" in *'"crash"'*) exit 1 ;; esac
                 printf '{{"id":%s,"ok":true,"outputs":[%s]}}\n' "$id" "$$"
             done"#,
-            marker = marker.display(),
+            spawns = spawns.display(),
+            restarting = restarting.display(),
+            release = release.display(),
             log = log.display(),
         );
         run(async {
@@ -755,8 +805,13 @@ mod tests {
                 tokio::spawn(
                     async move { w.call(true, json!(["after-restart"]), Some(&tok)).await },
                 );
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !restarting.exists() {
+                assert!(Instant::now() < deadline, "restart never started");
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
             cancel.cancel();
+            std::fs::write(&release, "go").unwrap();
 
             let err = task.await.unwrap().unwrap_err();
             assert!(
@@ -768,6 +823,8 @@ mod tests {
             let seen = std::fs::read_to_string(&log).unwrap();
             assert!(!seen.contains("after-restart"), "{seen}");
             assert!(worker.call(true, json!(["ok"]), None).await.is_ok());
+            let count = std::fs::read_to_string(&spawns).unwrap().lines().count();
+            assert_eq!(count, 2, "restarted worker must be reused without a third spawn");
         });
     }
 

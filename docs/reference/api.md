@@ -101,8 +101,10 @@ curl -s localhost:7700/v1/deployments/churn/metrics -H "$AUTH"
   "in_flight": 0,
   "swaps": { "ok": 1, "error": 0 },
   "drift": {
-    "package": "<artifact-id>", "window": 100, "rows": 37,
-    "columns": { "age": { "out": 0.02, "missing": 0.0, "consecutive": 0, "drifting": false } }
+    "watch": {
+      "window": 100, "rows": 37,
+      "columns": { "age": { "out": 0.02, "missing": 0.0, "consecutive": 0, "drifting": false } }
+    }
   }
 }
 ```
@@ -110,8 +112,9 @@ curl -s localhost:7700/v1/deployments/churn/metrics -H "$AUTH"
 - The counters start when the server starts. `buckets` are cumulative (only two are shown); above the last one the value
   is `count`.
 - `package` is `null` while the server loads it.
-- `drift` is the document of [`GET /monitor`](serve.md#input-drift): `null` when the package has no input profile, is
-  made from the `inference` section, or is not loaded yet.
+- `drift` is the `nodes` map of [`GET /monitor`](serve.md#input-drift) (`profile` for a `std/package` bundle with a
+  profile, `{}` when the package has no monitors); `null` while the package is loading or with a server without
+  `/monitor`.
 
 The API asks the server at the recorded address, after checking that it is the recorded one. If the deployment has
 `auth_token_secret`, set the same `MALLOPS_SECRET_<NAME>` in the environment of `mallops api`: it is sent to that server

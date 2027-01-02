@@ -302,15 +302,14 @@ expression: pretty(&doc)
       "description": "What a deployed server says about itself. Counters start when the server starts.",
       "properties": {
         "drift": {
-          "anyOf": [
-            {
-              "$ref": "#/$defs/InputDrift"
-            },
-            {
-              "type": "null"
-            }
-          ],
-          "description": "Input drift; `null` when the package has no input profile or is still loading."
+          "additionalProperties": {
+            "$ref": "#/$defs/NodeDrift"
+          },
+          "description": "Drift by monitor node (`{}` when the package has no monitors); `null` while loading (`503`)\nor with a server without `/monitor` (`404`).",
+          "type": [
+            "object",
+            "null"
+          ]
         },
         "duration_seconds": {
           "$ref": "#/$defs/DurationHistogram",
@@ -656,41 +655,6 @@ expression: pretty(&doc)
       ],
       "type": "object"
     },
-    "InputDrift": {
-      "description": "The document of `GET /monitor`. Its windows restart when the package changes.",
-      "properties": {
-        "columns": {
-          "additionalProperties": {
-            "$ref": "#/$defs/ColumnDrift"
-          },
-          "description": "State of each monitored column.",
-          "type": "object"
-        },
-        "package": {
-          "description": "Package artifact id the windows belong to.",
-          "type": "string"
-        },
-        "rows": {
-          "description": "Rows in the open window.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        },
-        "window": {
-          "description": "Rows per window.",
-          "format": "uint64",
-          "minimum": 0,
-          "type": "integer"
-        }
-      },
-      "required": [
-        "package",
-        "window",
-        "rows",
-        "columns"
-      ],
-      "type": "object"
-    },
     "InputReport": {
       "description": "An artifact a package was built from.",
       "properties": {
@@ -855,6 +819,36 @@ expression: pretty(&doc)
       },
       "required": [
         "models"
+      ],
+      "type": "object"
+    },
+    "NodeDrift": {
+      "description": "Drift state of one monitor node. Its windows restart when the package changes.",
+      "properties": {
+        "columns": {
+          "additionalProperties": {
+            "$ref": "#/$defs/ColumnDrift"
+          },
+          "description": "State of each monitored column.",
+          "type": "object"
+        },
+        "rows": {
+          "description": "Rows in the open window.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "window": {
+          "description": "Rows per window.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "window",
+        "rows",
+        "columns"
       ],
       "type": "object"
     },

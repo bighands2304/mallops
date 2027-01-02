@@ -34,6 +34,7 @@ mod mlflow;
 #[cfg(any(
     feature = "monitor-drift",
     feature = "monitor-profile",
+    feature = "package",
     feature = "serve-http"
 ))]
 mod monitor;
@@ -127,6 +128,14 @@ pub(crate) fn refuse_graph(artifact: &mallops_core::Artifact) -> Result<(), Erro
     feature = "serve-http"
 ))]
 pub(crate) const PROFILE_FILE: &str = "profile.json";
+
+/// Flavor of an input profile artifact (`std/monitor.profile`).
+#[cfg(any(
+    feature = "package",
+    feature = "monitor-profile",
+    feature = "serve-http"
+))]
+pub(crate) const PROFILE_FLAVOR: &str = "mallops-profile";
 
 /// gRPC health service that only the server running as process `pid` registers.
 #[cfg(any(feature = "serve-grpc", all(unix, feature = "deploy-local")))]
@@ -297,7 +306,8 @@ pub(crate) fn is_port_name(name: &str) -> bool {
 #[cfg(any(
     feature = "train-smartcore",
     feature = "evaluate",
-    feature = "predict-batch"
+    feature = "predict-batch",
+    feature = "monitor-profile"
 ))]
 pub(crate) fn meta_target(manifest: &mallops_core::Manifest) -> Option<&str> {
     manifest

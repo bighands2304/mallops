@@ -40,7 +40,7 @@ mod local;
 pub(crate) mod metrics;
 
 pub use metrics::{
-    ColumnDrift, DeploymentMetrics, DurationBucket, DurationHistogram, InputDrift, MetricsError,
+    ColumnDrift, DeploymentMetrics, DurationBucket, DurationHistogram, MetricsError, NodeDrift,
     RequestCount, ServedPackage, SwapCounts, metrics,
 };
 

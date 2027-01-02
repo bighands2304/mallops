@@ -187,6 +187,76 @@ pub(super) fn needs(
     }
 }
 
+/// Single input port name and its upstream rows (empty if zero or multiple inputs).
+fn received<'a>(node: &'a Node, rows: &BTreeMap<&str, Rows>) -> (Option<&'a str>, Rows) {
+    let Some((port, r)) = (node.r#in.len() == 1)
+        .then(|| node.r#in.iter().next())
+        .flatten()
+    else {
+        return (None, Rows::default());
+    };
+    let got = upstream(r)
+        .and_then(|u| rows.get(u))
+        .cloned()
+        .unwrap_or_default();
+    (Some(port), got)
+}
+
+/// Computes the rows leaving a non-sink `node`, given the rows already computed for its upstreams.
+fn node_rows(
+    node: &Node,
+    step: Option<&Step>,
+    script: Option<&ExternalConfig>,
+    rows: &BTreeMap<&str, Rows>,
+) -> Rows {
+    // Received rows come from the only connected port, whatever its name.
+    let (single_port, received) = received(node, rows);
+    match (step, script) {
+        (Some(Step::Model { prediction, .. }), _) => Rows {
+            columns: BTreeMap::from([(
+                "prediction".to_owned(),
+                Info {
+                    ty: *prediction,
+                    origin: Origin::Made,
+                },
+            )]),
+            maybe: MODEL_EXTRAS.map(str::to_owned).into(),
+            open: false,
+            unknown: false,
+        },
+        (Some(Step::Tabular { output, .. }), _) => Rows::made(output),
+        (
+            Some(Step::Rows {
+                input_columns,
+                output_columns: Some(output_columns),
+                ..
+            }),
+            _,
+        ) => match single_port {
+            Some(port) => {
+                let seen = input_columns.get(port).map(Vec::as_slice).unwrap_or(&[]);
+                received.after_script(seen, output_columns)
+            }
+            None => Rows::made(output_columns),
+        },
+        (
+            Some(Step::Rows {
+                output_columns: None,
+                ..
+            }),
+            _,
+        )
+        | (None, Some(_)) => Rows::unknown(),
+        // The source.
+        (None, None) => Rows {
+            open: true,
+            ..Rows::default()
+        },
+        // Rules and profiles pass the received rows through unchanged.
+        (Some(_), _) => received,
+    }
+}
+
 /// Follows the rows through `nodes`, which are in this `order`.
 pub(super) fn io_schema(
     nodes: &Nodes,
@@ -228,62 +298,11 @@ pub(super) fn io_schema(
             }
         }
 
-        // Received rows come from the only connected port, whatever its name.
-        let single_in = (node.r#in.len() == 1)
-            .then(|| node.r#in.iter().next())
-            .flatten();
-        let received = single_in
-            .and_then(|(_, r)| rows.get(upstream(r)?))
-            .cloned()
-            .unwrap_or_default();
-        let out = match (step, script) {
-            (Some(Step::Model { prediction, .. }), _) => Rows {
-                columns: BTreeMap::from([(
-                    "prediction".to_owned(),
-                    Info {
-                        ty: *prediction,
-                        origin: Origin::Made,
-                    },
-                )]),
-                maybe: MODEL_EXTRAS.map(str::to_owned).into(),
-                open: false,
-                unknown: false,
-            },
-            (Some(Step::Tabular { output, .. }), _) => Rows::made(output),
-            (
-                Some(Step::Rows {
-                    input_columns,
-                    output_columns: Some(output_columns),
-                    ..
-                }),
-                _,
-            ) => match single_in {
-                Some((port, _)) => {
-                    let seen = input_columns.get(port).map(Vec::as_slice).unwrap_or(&[]);
-                    received.after_script(seen, output_columns)
-                }
-                None => Rows::made(output_columns),
-            },
-            (
-                Some(Step::Rows {
-                    output_columns: None,
-                    ..
-                }),
-                _,
-            )
-            | (None, Some(_)) => Rows::unknown(),
-            (None, None) if is_sink(&node.r#use) => {
-                sinks.push(received);
-                continue;
-            }
-            // The source.
-            (None, None) => Rows {
-                open: true,
-                ..Rows::default()
-            },
-            (Some(_), _) => received,
-        };
-        rows.insert(id, out);
+        if step.is_none() && script.is_none() && is_sink(&node.r#use) {
+            sinks.push(received(node, &rows).1);
+            continue;
+        }
+        rows.insert(id, node_rows(node, step, script, &rows));
     }
     if !errs.is_empty() {
         return Err(errs);
@@ -316,6 +335,48 @@ pub(super) fn io_schema(
         },
         output: if same { output } else { Vec::new() },
     })
+}
+
+/// The columns that can reach each monitor node (`Step::Check`), or `None` when every column of
+/// its profile should be monitored (ADR-0024 D15).
+///
+/// `io_input` is the set of column names in the package's `io_schema.input` (empty when unknown).
+#[cfg(any(test, feature = "serve-http"))]
+pub(super) fn watched(
+    nodes: &Nodes,
+    order: &[String],
+    steps: &Steps,
+    io_input: &BTreeSet<String>,
+) -> BTreeMap<String, Option<BTreeSet<String>>> {
+    let mut rows: BTreeMap<&str, Rows> = BTreeMap::new();
+    let mut out_map = BTreeMap::new();
+    for at in order {
+        let node = &nodes[at];
+        let step = steps.get(at).map(|c| &c.step);
+        let script = script(node, step);
+        if step.is_none() && script.is_none() && is_sink(&node.r#use) {
+            continue;
+        }
+        let out = node_rows(node, step, script.as_deref(), &rows);
+        if matches!(step, Some(Step::Check(_))) {
+            let keep = if out.unknown {
+                None
+            } else if out.open {
+                (!io_input.is_empty()).then(|| io_input.clone())
+            } else {
+                Some(
+                    out.columns
+                        .keys()
+                        .cloned()
+                        .chain(out.maybe.iter().cloned())
+                        .collect(),
+                )
+            };
+            out_map.insert(at.clone(), keep);
+        }
+        rows.insert(at, out);
+    }
+    out_map
 }
 
 /// Which columns of a rules node reach a downstream node unchanged.
@@ -354,7 +415,7 @@ pub(super) fn unrequired(
             if is_sink(&node.r#use) {
                 continue;
             }
-            if let Some(Step::Rules(_) | Step::Check) = step {
+            if let Some(Step::Rules(_) | Step::Check(_)) = step {
                 passed.insert(at, up_passed);
                 continue;
             }
@@ -430,8 +491,8 @@ mod tests {
     use super::super::{Carried, DATA, EXTERNAL, SINK_REPLY, SOURCE_HTTP, check_graph};
     use super::*;
 
-    /// A chain `src` → each node → `out`; a node is `(port_name, step_or_inference_only_with)`.
-    fn chain_ports(list: Vec<(&str, Result<Step, Value>)>) -> Result<Value, Vec<(String, String)>> {
+    /// Builds `src` → each `(id, port, step_or_with)` → `out` and validates the graph.
+    fn build_chain(list: Vec<(String, &str, Result<Step, Value>)>) -> (Nodes, Steps, Vec<String>) {
         let node = |used: &str, in_port: Option<(&str, &str)>, with: Option<Value>| Node {
             r#use: used.into(),
             r#in: in_port
@@ -443,8 +504,7 @@ mod tests {
         let mut nodes = Nodes::from([("src".into(), node(SOURCE_HTTP, None, Some(Value::Null)))]);
         let mut steps = Steps::new();
         let mut up = "src".to_owned();
-        for (i, (port, item)) in list.into_iter().enumerate() {
-            let id = format!("n{i}");
+        for (id, port, item) in list {
             match item {
                 Ok(step) => {
                     let used = if matches!(step, Step::Rows { .. }) {
@@ -465,8 +525,24 @@ mod tests {
             "out".into(),
             node(SINK_REPLY, Some((DATA, &up)), Some(Value::Null)),
         );
-        let order = check_graph(&nodes, &steps).unwrap();
-        io_schema(&nodes, &order, &steps)
+        let order = check_graph(&nodes, &steps)
+            .unwrap()
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        (nodes, steps, order)
+    }
+
+    /// A chain `src` → each node → `out`; a node is `(port_name, step_or_inference_only_with)`.
+    fn chain_ports(list: Vec<(&str, Result<Step, Value>)>) -> Result<Value, Vec<(String, String)>> {
+        let (nodes, steps, order) = build_chain(
+            list.into_iter()
+                .enumerate()
+                .map(|(i, (port, item))| (format!("n{i}"), port, item))
+                .collect(),
+        );
+        let refs: Vec<&str> = order.iter().map(String::as_str).collect();
+        io_schema(&nodes, &refs, &steps)
             .map(|io| serde_json::to_value(io).unwrap())
             .map_err(|e| errors(mallops_core::Error::Validation(e)))
     }
@@ -525,12 +601,24 @@ mod tests {
         vec![(path.into(), message.into())]
     }
 
+    fn check_step() -> Step {
+        use crate::monitor::profile::{Bounds, Method, Profile};
+        Step::Check(Box::new(Profile {
+            schema_version: 1,
+            method: Method::Quantile,
+            window: 10,
+            consecutive: 1,
+            max_out: 0.05,
+            columns: BTreeMap::from([("x".into(), Bounds { lo: 0.0, hi: 1.0 })]),
+        }))
+    }
+
     #[test]
     fn columns_come_from_the_node_before() {
         let (x, z) = (col("x", "float64"), col("z", "float64"));
         let features = || tabular(json!([x]), json!([z]));
         let io = chain(vec![
-            Ok(Step::Check),
+            Ok(check_step()),
             Ok(features()),
             Ok(model_step(json!([z]))),
         ]);
@@ -541,13 +629,114 @@ mod tests {
         // `x` stops at the preprocessing, also after a node that changes nothing.
         let io = chain(vec![
             Ok(features()),
-            Ok(Step::Check),
+            Ok(check_step()),
             Ok(model_step(json!([x]))),
         ]);
         let expected = "column `x` is needed by `n2` but `n1` does not give it";
         assert_eq!(
             io.unwrap_err(),
             does_not_give("inference.n2.data", expected)
+        );
+    }
+
+    #[test]
+    fn watched_columns_cover_open_known_maybe_and_unknown() {
+        // Builds `src` → `list` → `out`, runs `io_schema` and returns `watched` for `target`.
+        let watched_at = |list: Vec<(&str, Result<Step, Value>)>, target: &str| {
+            let (nodes, steps, order) = build_chain(
+                list.into_iter()
+                    .map(|(id, item)| (id.to_owned(), DATA, item))
+                    .collect(),
+            );
+            let refs: Vec<&str> = order.iter().map(String::as_str).collect();
+            let io = io_schema(&nodes, &refs, &steps).unwrap();
+            let io_input: BTreeSet<String> = io.input.into_iter().map(|c| c.name).collect();
+            watched(&nodes, &order, &steps, &io_input)
+                .remove(target)
+                .unwrap()
+        };
+        let set = |names: &[&str]| Some(names.iter().map(|s| (*s).to_owned()).collect());
+        let (x, z) = (col("x", "float64"), col("z", "float64"));
+
+        // 1. Known columns (preprocess, model with `maybe` columns, shared script with declared outputs).
+        assert_eq!(
+            watched_at(
+                vec![
+                    ("prep", Ok(tabular(json!([x]), json!([z])))),
+                    ("w_feat", Ok(check_step())),
+                    ("m", Ok(model_step(json!([z])))),
+                    ("w_pred", Ok(check_step())),
+                ],
+                "w_feat",
+            ),
+            set(&["z"])
+        );
+        assert_eq!(
+            watched_at(
+                vec![
+                    ("prep", Ok(tabular(json!([x]), json!([z])))),
+                    ("m", Ok(model_step(json!([z])))),
+                    ("w_pred", Ok(check_step())),
+                ],
+                "w_pred",
+            ),
+            set(&["prediction", "probability", "probabilities", "scores"])
+        );
+        assert_eq!(
+            watched_at(
+                vec![
+                    ("s", Ok(shared_script(json!({}), json!([x]), json!([z])))),
+                    ("w_script", Ok(check_step())),
+                ],
+                "w_script",
+            ),
+            set(&["z"])
+        );
+
+        // 2. Open source rows (also after another monitor/rules): `io_schema.input`, or all if `[]`.
+        assert_eq!(
+            watched_at(
+                vec![
+                    ("w1", Ok(check_step())),
+                    ("w2", Ok(check_step())),
+                    ("m", Ok(model_step(json!([x])))),
+                ],
+                "w2",
+            ),
+            set(&["x"])
+        );
+        let opaque = Step::Model {
+            input: None,
+            prediction: None,
+        };
+        assert_eq!(
+            watched_at(
+                vec![("w_raw", Ok(check_step())), ("m", Ok(opaque))],
+                "w_raw"
+            ),
+            None
+        );
+
+        // 3. After a script with undeclared outputs (shared `output_columns: null` or inference-only): all.
+        assert_eq!(
+            watched_at(
+                vec![
+                    ("s", Ok(shared_script(json!({}), json!([x]), Value::Null))),
+                    ("w", Ok(check_step())),
+                ],
+                "w",
+            ),
+            None
+        );
+        assert_eq!(
+            watched_at(
+                vec![
+                    ("s", Err(inf_script(DATA, json!({"columns": ["x"]})))),
+                    ("w", Ok(check_step())),
+                ],
+                "w",
+            ),
+            None
         );
     }
 
@@ -724,7 +913,7 @@ mod tests {
             source.r#in.clear();
             let mut nodes = Nodes::from([("src".into(), source)]);
             let mut steps = Steps::new();
-            let rules = ("rules", "src", Ok(Step::Check));
+            let rules = ("rules", "src", Ok(check_step()));
             for (id, up, item) in std::iter::once(rules).chain(list) {
                 let sink = node(SINK_REPLY, id, Some(Value::Null));
                 nodes.insert(format!("{id}_out"), sink);
@@ -761,7 +950,7 @@ mod tests {
             ("only sinks", vec![], vec!["x", "y"]),
             (
                 "only sinks and checks",
-                vec![("c", "rules", Ok(Step::Check))],
+                vec![("c", "rules", Ok(check_step()))],
                 vec!["x", "y"],
             ),
             ("all is known", vec![("m", "rules", reads_x())], vec![]),
@@ -774,7 +963,7 @@ mod tests {
                 "a script does not say, a model after a check needs `x`",
                 vec![
                     ("s", "rules", script(json!({}))),
-                    ("c", "rules", Ok(Step::Check)),
+                    ("c", "rules", Ok(check_step())),
                     ("m", "c", reads_x()),
                 ],
                 vec!["y"],

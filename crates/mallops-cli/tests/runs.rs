@@ -145,8 +145,20 @@ fn compare_shows_hyperparameter_diff_and_metric_delta_for_both_sinks() {
         assert!(nodes.windows(2).all(|w| w[0] < w[1]), "sorted: {nodes:?}");
         for x in arts {
             assert_ne!(x["a"], x["b"], "{sink}: {x}");
-            let (ia, ib) = (x["a"][0].as_str().unwrap(), x["b"][0].as_str().unwrap());
-            let line = format!("  {}: {ia} -> {ib}", x["node"].as_str().unwrap());
+            let ids = |k| {
+                x[k].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|v| v.as_str().unwrap())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            };
+            let line = format!(
+                "  {}: {} -> {}",
+                x["node"].as_str().unwrap(),
+                ids("a"),
+                ids("b")
+            );
             assert!(text.contains(&line), "{sink}: {line} not in {text}");
         }
 

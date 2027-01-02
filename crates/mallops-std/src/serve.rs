@@ -30,12 +30,14 @@
 //!   Bearer token as `/predict` when set, but no timeout, concurrency permit or `/predict` count.
 //!   Labels come from closed sets only, never from request data. Over gRPC the endpoint is a separate
 //!   HTTP listener ([`Server::run_grpc_with_metrics`]).
-//! - `GET /monitor` → input drift of a package with a profile (see `docs/reference/serve.md`); same
-//!   token and listener as `/metrics`. `503` while no package is loaded, `404` without a profile;
-//!   for a graph `{"package":ID,"nodes":{}}`.
+//! - `GET /monitor` → drift state by monitor node: `{"package":ID,"nodes":{"<id>":…}}`
+//!   (`"nodes":{}` without monitors; node `"profile"` for a 0.2 package with a profile, see
+//!   `docs/reference/serve.md`); same token and listener as `/metrics`. `503` while no package is
+//!   loaded.
 //!
-//! Input drift: the accepted `/predict` rows, before the transform, are counted in windows against
-//! the profile's bounds; a column that starts or stops drifting is logged at WARN.
+//! Input drift: in a 0.2 package, accepted `/predict` rows are counted before the transform
+//! against the profile's bounds; in a graph, each monitor node counts the rows it receives, and
+//! only after the request succeeds. A column that starts or stops drifting is logged at WARN.
 //!
 //! Dynamic batching ([`ServeOptions::max_batch_size`] > 1): `/predict` rows are queued and one
 //! task calls the predictor once per batch (flushed at `max_batch_size` rows or
@@ -106,7 +108,7 @@ use crate::inference::{Call, Failure, FailureKind, Graph, Model, Row, SUMMARY};
 use crate::predictor::{PredictInput, PredictorRegistry};
 use crate::{GRAPH_FLAVOR, InferencePackage, Package};
 
-mod drift;
+pub(crate) mod drift;
 #[cfg(feature = "serve-grpc")]
 mod grpc;
 mod metrics;
@@ -1099,16 +1101,14 @@ async fn monitor(State(h): State<ServeHandle>) -> Response {
     let Some(state) = h.current() else {
         return error(StatusCode::SERVICE_UNAVAILABLE, "package not loaded");
     };
-    match &state.form {
-        // The profiles of a graph are nodes, which this build cannot run yet (#290).
-        Form::Graph { .. } => {
-            axum::Json(json!({ "package": state.id, "nodes": {} })).into_response()
-        }
+    let nodes = match &state.form {
+        Form::Graph { graph, .. } => Value::Object(graph.monitor_report()),
         Form::Package(p) => match &p.drift {
-            Some(d) => axum::Json(d.report(&state.id)).into_response(),
-            None => error(StatusCode::NOT_FOUND, "the package has no input profile"),
+            Some(d) => json!({ "profile": d.node_report() }),
+            None => json!({}),
         },
-    }
+    };
+    axum::Json(json!({ "package": state.id, "nodes": nodes })).into_response()
 }
 
 impl Guard {
@@ -1194,7 +1194,7 @@ async fn answer(h: &ServeHandle, body: Bytes, permit: Permit) -> Result<Value, F
             answer_package(h, state.id, Arc::clone(p), body, permit, cancel).await?
         }
         Form::Graph { graph, .. } => {
-            answer_graph(h, Arc::clone(graph), body, permit, cancel).await?
+            answer_graph(h, state.id, Arc::clone(graph), body, permit, cancel).await?
         }
     };
     Ok(if single {
@@ -1260,6 +1260,7 @@ async fn answer_package(
 /// The rows that reach the sink of `graph`, and whether the body was a single object.
 async fn answer_graph(
     h: &ServeHandle,
+    id: ArtifactId,
     graph: Arc<Graph>,
     body: Bytes,
     permit: Permit,
@@ -1270,23 +1271,30 @@ async fn answer_graph(
         .map_err(task_failed)?;
     let (rows, single) = parsed?;
     let queue = h.0.queue.clone();
+    let run = Arc::clone(&graph);
     // A task of its own, as above; `call` keeps the permit until the end.
-    let out = tokio::spawn(async move {
+    let mut out = tokio::spawn(async move {
         let token = cancel.clone();
         let call = move |model, inputs| -> BoxFuture<'static, _> {
             let (queue, permit) = (queue.clone(), Arc::clone(&permit));
             Box::pin(call_model(queue, model, inputs, permit, token.clone()))
         };
-        graph.process(rows, &cancel, &call as &Call).await
+        run.process(rows, &cancel, &call as &Call).await
     })
     .await
     .map_err(task_failed)??;
     // `std/source.http` / `std/source.grpc` has exactly one sink, `std/sink.reply`.
     let rows = out
         .sinks
-        .into_values()
-        .next()
+        .pop_first()
+        .map(|(_, rows)| rows)
         .ok_or_else(|| internal(Error::Runtime("the graph has no sink".into())))?;
+    // ponytail: `confirm` locks each monitor and counts rows × columns × monitors on the async
+    // thread (only noticeable for max-size bodies of tiny rows); keeping it synchronous avoids an
+    // `await` between `process` and the reply, so a `504` can never be counted.
+    for (node, events) in graph.confirm(&out) {
+        drift::log(&id, Some(&node), &events);
+    }
     h.0.metrics.not_ready(&out.not_ready);
     Ok((rows.into_values(), single))
 }
@@ -1324,13 +1332,13 @@ fn parse(
     if rows.is_empty() {
         return Ok((Vec::new(), single));
     }
-    let rows: Vec<Value> = rows.into_iter().map(Value::Object).collect();
     // Compared here because `inputs` consumes the rows; counted only if they are accepted.
     let flags = pkg.drift.as_ref().map(|d| (d, d.check(&rows)));
+    let rows: Vec<Value> = rows.into_iter().map(Value::Object).collect();
     let inputs = pkg.inputs(rows)?;
     if let Some((d, flags)) = flags {
         let events = d.record(&flags);
-        drift::log(id, &events);
+        drift::log(id, None, &events);
         #[cfg(feature = "serve-on-drift")]
         if let Some(hook) = hook {
             hook.send(id, &events);
@@ -2687,7 +2695,12 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(status(&[]).await, 401);
-        assert_eq!(status(&ok).await, 404);
+        let (st, _, body) = call(s.addr, "GET", "/monitor", &ok, "").await;
+        assert_eq!(st, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body).unwrap(),
+            json!({"package": id, "nodes": {}})
+        );
         // the other routes are those of a server without the check
         assert_eq!(post(s.addr, &ok, "{}").await, (200, json!({"answer": "A"})));
         assert_eq!(health(s.addr).await["package"], json!(id));
@@ -2752,8 +2765,8 @@ mod tests {
                 mallops_core::RelPath::parse("profile.json").unwrap(),
                 bytes,
             )]);
-            let m = Manifest::new(ArtifactKind::Blob, "json")
-                .with_metadata_entry("role", json!("profile"));
+            let m =
+                Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
             let profile = put(&store, m, PayloadSource::Files(files)).await;
             let id = profiled_package(&store, "B", None, &profile).await;
             let r = s.handle.swap(store.as_ref(), &id, &predictors()).await;
@@ -2794,23 +2807,23 @@ mod tests {
             let s = serve(&store, &a, ServeOptions::default()).await;
             assert_eq!(
                 report(s.addr).await,
-                json!({"package": a, "window": 10, "rows": 0, "columns": {
+                json!({"package": a, "nodes": {"profile": {"window": 10, "rows": 0, "columns": {
                     "x": {"out": null, "missing": null, "consecutive": 0, "drifting": false}
-                }})
+                }}}})
             );
             let rows = serde_json::to_string(&vec![json!({"x": -5}); 13]).unwrap();
             assert_eq!(post(s.addr, &[], &rows).await.0, 200);
             let v = report(s.addr).await;
-            assert_eq!(v["rows"], 3);
+            assert_eq!(v["nodes"]["profile"]["rows"], 3);
             assert_eq!(
-                v["columns"]["x"],
+                v["nodes"]["profile"]["columns"]["x"],
                 json!({"out": 1.0, "missing": 0.0, "consecutive": 1, "drifting": true})
             );
             // not rows: not counted
             for body in ["{", "1", "[1]", "[]"] {
                 post(s.addr, &[], body).await;
             }
-            assert_eq!(report(s.addr).await["rows"], 3);
+            assert_eq!(report(s.addr).await["nodes"]["profile"]["rows"], 3);
 
             s.handle
                 .swap(store.as_ref(), &b, &predictors())
@@ -2818,7 +2831,11 @@ mod tests {
                 .unwrap();
             let v = report(s.addr).await;
             assert_eq!(
-                (&v["package"], &v["rows"], &v["columns"]["x"]["drifting"]),
+                (
+                    &v["package"],
+                    &v["nodes"]["profile"]["rows"],
+                    &v["nodes"]["profile"]["columns"]["x"]["drifting"]
+                ),
                 (&json!(b), &json!(0), &json!(false))
             );
             s.stop.send(()).unwrap();
@@ -2846,6 +2863,7 @@ mod tests {
             let sub = tracing_subscriber::fmt()
                 .with_writer(move || w.clone())
                 .with_ansi(false)
+                .without_time()
                 .with_max_level(tracing::Level::INFO)
                 .finish();
             let _guard = tracing::subscriber::set_default(sub);
@@ -2872,7 +2890,7 @@ mod tests {
                 let line = text.lines().find(|l| l.contains(message));
                 let line = line.unwrap_or_else(|| panic!("no `{message}` in:\n{text}"));
                 let package = format!("package={id}");
-                for want in ["WARN", &package, "column=x", out, consecutive] {
+                for want in ["WARN", &package, r#"column="x""#, out, consecutive] {
                     assert!(line.contains(want), "missing {want}: {line}");
                 }
             }
@@ -2979,6 +2997,7 @@ mod tests {
             let sub = tracing_subscriber::fmt()
                 .with_writer(move || w.clone())
                 .with_ansi(false)
+                .without_time()
                 .with_max_level(tracing::Level::WARN)
                 .finish();
             let _guard = tracing::subscriber::set_default(sub);
@@ -3029,7 +3048,7 @@ mod tests {
             assert_eq!(post(s.addr, &[], r#"{"x": 1}"#).await.0, 200);
             let (status, v) = post(s.addr, &[], r#"[{"x": 2}, {"x": "a"}]"#).await;
             assert_eq!(status, 400, "{v}");
-            assert_eq!(report(s.addr).await["rows"], 1);
+            assert_eq!(report(s.addr).await["nodes"]["profile"]["rows"], 1);
             s.stop.send(()).unwrap();
             s.task.await.unwrap().unwrap();
         }
@@ -4144,6 +4163,536 @@ for line in sys.stdin:
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
+
+        const NUM_MOCK: &str = "num-mock";
+
+        /// Numeric mock predictor: returns `{"prediction": x * 2.0, "probability": prob}` (default
+        /// `prob = 0.5`), and honours `sleep_ms` / `fail` for timeout and 500 tests.
+        struct NumericMock;
+
+        impl Predictor for NumericMock {
+            fn flavors(&self) -> &[&str] {
+                &[NUM_MOCK]
+            }
+            fn executes_code(&self) -> bool {
+                false
+            }
+            fn load<'a>(
+                &'a self,
+                _: &'a Artifact,
+                _: &'a Path,
+            ) -> BoxFuture<'a, Result<Box<dyn LoadedPredictor>, Error>> {
+                Box::pin(async { Ok(Box::new(NumericLoaded) as Box<dyn LoadedPredictor>) })
+            }
+        }
+
+        struct NumericLoaded;
+
+        impl LoadedPredictor for NumericLoaded {
+            fn predict(&self, input: PredictInput) -> BoxFuture<'_, Result<PredictInput, Error>> {
+                Box::pin(async move {
+                    let PredictInput::Json(row) = input else {
+                        return Err(Error::Runtime("json only".into()));
+                    };
+                    if let Some(ms) = row.get("sleep_ms").and_then(Value::as_u64) {
+                        tokio::time::sleep(Duration::from_millis(ms)).await;
+                    }
+                    if row.get("fail").is_some() {
+                        return Err(Error::Runtime("numeric mock failure".into()));
+                    }
+                    let x = row
+                        .get("x")
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| Error::Runtime("non-numeric x".into()))?;
+                    let prob = row.get("p").and_then(Value::as_f64).unwrap_or(0.5);
+                    Ok(PredictInput::Json(json!({
+                        "prediction": x * 2.0,
+                        "probability": prob,
+                    })))
+                })
+            }
+
+            fn predict_batch(
+                &self,
+                inputs: Vec<PredictInput>,
+            ) -> BoxFuture<'_, Result<Vec<PredictInput>, Error>> {
+                Box::pin(async move {
+                    let mut out = Vec::with_capacity(inputs.len());
+                    for i in inputs {
+                        out.push(self.predict(i).await?);
+                    }
+                    Ok(out)
+                })
+            }
+        }
+
+        pub(super) fn numeric_predictors() -> PredictorRegistry {
+            let mut r = predictors();
+            r.register(Arc::new(NumericMock)).unwrap();
+            r
+        }
+
+        pub(super) fn profile_bytes(
+            window: usize,
+            consecutive: usize,
+            cols: &[(&str, f64, f64)],
+        ) -> Vec<u8> {
+            let columns: serde_json::Map<String, Value> = cols
+                .iter()
+                .map(|(n, lo, hi)| ((*n).into(), json!({"lo": lo, "hi": hi})))
+                .collect();
+            serde_json::to_vec(&json!({
+                "schema_version": 1,
+                "method": "quantile",
+                "window": window,
+                "consecutive": consecutive,
+                "max_out": 0.05,
+                "columns": columns,
+            }))
+            .unwrap()
+        }
+
+        /// Builds `source -> raw_watch -> m -> pred_watch -> out`.
+        ///
+        /// - `raw_watch` profiles `x` (0..=100) and `target` (0..=10) with `window: 10`; only `x`
+        ///   is in `io_schema.input`, so `target` is excluded.
+        /// - `m` reads `x` (or no declared input when `opaque = true`, making `io_schema.input`
+        ///   empty so `raw_watch` keeps all profile columns).
+        /// - `pred_watch` profiles `prediction` (0..=200), `probability` (0..=1, a `maybe` column),
+        ///   and `x` (dropped by `m`, so excluded) with `window: 20`.
+        pub(super) async fn monitored_graph(
+            store: &Arc<dyn ArtifactStore>,
+            source: &str,
+            tag: &[u8],
+            opaque: bool,
+        ) -> ArtifactId {
+            let mut f = Fixture::on(Arc::clone(store)).await;
+            let raw = profile_bytes(10, 1, &[("x", 0.0, 100.0), ("target", 0.0, 10.0)]);
+            let pred = profile_bytes(
+                20,
+                1,
+                &[
+                    ("prediction", 0.0, 200.0),
+                    ("probability", 0.0, 1.0),
+                    ("x", 0.0, 100.0),
+                ],
+            );
+            let pm = || {
+                Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR)
+            };
+            f.put(
+                "step.raw_watch",
+                pm(),
+                &[(crate::PROFILE_FILE, raw.as_slice())],
+            )
+            .await;
+            f.put(
+                "step.pred_watch",
+                pm(),
+                &[(crate::PROFILE_FILE, pred.as_slice())],
+            )
+            .await;
+            let mut model_m = Manifest::new(ArtifactKind::Model, "txt").with_flavor(NUM_MOCK);
+            if !opaque {
+                model_m = model_m.with_io_schema(json!({
+                    "input": [{"name": "x", "type": "float64"}],
+                    "output": [{"name": "y", "type": "float64"}],
+                }));
+            }
+            f.put("step.m", model_m, &[("data", tag)]).await;
+            let mut with = chain(&[
+                ("raw_watch", "std/monitor.profile", None),
+                ("m", "t/model", None),
+                ("pred_watch", "std/monitor.profile", None),
+            ]);
+            with["nodes"]["http"]["use"] = json!(source);
+            f.package(with).await.unwrap().id()
+        }
+
+        async fn serve_num(
+            store: &Arc<dyn ArtifactStore>,
+            id: &ArtifactId,
+            opts: ServeOptions,
+        ) -> Running {
+            let srv = Server::load(store.as_ref(), id, &numeric_predictors(), opts)
+                .await
+                .unwrap();
+            start(srv).await
+        }
+
+        #[tokio::test]
+        async fn two_monitors_separate_windows_columns_swap_and_errors_do_not_count() {
+            let store = new_store();
+            // Opaque model (`io_schema.input == []`): `raw_watch` monitors all its columns,
+            // including `target`.
+            let opaque_id = monitored_graph(&store, "std/source.http", b"O", true).await;
+            let s_opaque = serve_num(&store, &opaque_id, ServeOptions::default()).await;
+            let (status, mon) = get(s_opaque.addr, "/monitor").await;
+            assert_eq!(status, 200, "{mon}");
+            let raw_cols: Vec<_> = mon["nodes"]["raw_watch"]["columns"]
+                .as_object()
+                .unwrap()
+                .keys()
+                .collect();
+            assert_eq!(raw_cols, ["target", "x"]);
+            // 500 (`fail`) after `raw_watch` must not count on either node (no short timeout).
+            assert_eq!(
+                post(s_opaque.addr, &[], r#"{"x": 10.0, "fail": true}"#)
+                    .await
+                    .0,
+                500
+            );
+            let (_, mon_err) = get(s_opaque.addr, "/monitor").await;
+            assert_eq!(mon_err["nodes"]["raw_watch"]["rows"], 0);
+            assert_eq!(mon_err["nodes"]["pred_watch"]["rows"], 0);
+            stop(s_opaque).await;
+
+            // Typed model (`io_schema.input == [x]`): `raw_watch` keeps only `x`, `pred_watch`
+            // keeps `prediction` and `probability` (maybe), dropping `x`.
+            let a = monitored_graph(&store, "std/source.http", b"A", false).await;
+            let b = monitored_graph(&store, "std/source.http", b"B", false).await;
+            let s = serve_num(&store, &a, ServeOptions::default()).await;
+
+            // 12 rows out of range: `raw_watch` (window 10) closes 1 window + 2 open; `pred_watch`
+            // (window 20) has 12 open and no closed window yet.
+            let body = serde_json::to_string(&vec![json!({"x": 150.0}); 12]).unwrap();
+            assert_eq!(post(s.addr, &[], &body).await.0, 200);
+            let (status, mon) = get(s.addr, "/monitor").await;
+            assert_eq!(status, 200);
+            assert_eq!(mon["package"], json!(a));
+            assert_eq!(
+                mon["nodes"]["raw_watch"],
+                json!({
+                    "window": 10,
+                    "rows": 2,
+                    "columns": {
+                        "x": {"out": 1.0, "missing": 0.0, "consecutive": 1, "drifting": true}
+                    }
+                })
+            );
+            assert_eq!(
+                mon["nodes"]["pred_watch"],
+                json!({
+                    "window": 20,
+                    "rows": 12,
+                    "columns": {
+                        "prediction": {"out": null, "missing": null, "consecutive": 0, "drifting": false},
+                        "probability": {"out": null, "missing": null, "consecutive": 0, "drifting": false},
+                    }
+                })
+            );
+
+            // 400 (refused by `m` AFTER `raw_watch`), 500 (`m` fails AFTER `raw_watch`), and 504
+            // (`m` times out AFTER `raw_watch`) must NOT count on either node.
+            assert_eq!(post(s.addr, &[], "{").await.0, 400);
+            assert_eq!(post(s.addr, &[], r#"{"z": 1}"#).await.0, 400);
+            assert_eq!(post(s.addr, &[], r#"{"x": "bad"}"#).await.0, 500);
+            // Trigger 504 (`sleep_ms`) on the opaque-input graph where extra keys reach `m` after
+            // `raw_watch`.
+            let s_timeout = serve_num(
+                &store,
+                &opaque_id,
+                ServeOptions {
+                    timeout: Duration::from_millis(150),
+                    ..ServeOptions::default()
+                },
+            )
+            .await;
+            assert_eq!(
+                post(s_timeout.addr, &[], r#"{"x": 10.0, "sleep_ms": 400}"#)
+                    .await
+                    .0,
+                504
+            );
+            // Wait until the timed-out model call finishes so we verify it still never counted.
+            tokio::time::sleep(Duration::from_millis(350)).await;
+            let (_, mon_t) = get(s_timeout.addr, "/monitor").await;
+            assert_eq!(mon_t["nodes"]["raw_watch"]["rows"], 0);
+            assert_eq!(mon_t["nodes"]["pred_watch"]["rows"], 0);
+            stop(s_timeout).await;
+
+            // Back on `s`: counters unchanged after 400 and 500.
+            let (_, mon2) = get(s.addr, "/monitor").await;
+            assert_eq!(mon2["nodes"]["raw_watch"]["rows"], 2);
+            assert_eq!(mon2["nodes"]["pred_watch"]["rows"], 12);
+
+            // 8 more in-range rows close `pred_watch`'s 20-row window (12/20 = 0.6 out -> drift).
+            let body = serde_json::to_string(&vec![json!({"x": 50.0}); 8]).unwrap();
+            assert_eq!(post(s.addr, &[], &body).await.0, 200);
+            let (_, mon3) = get(s.addr, "/monitor").await;
+            assert_eq!(mon3["nodes"]["raw_watch"]["rows"], 0);
+            assert_eq!(mon3["nodes"]["pred_watch"]["rows"], 0);
+            assert_eq!(
+                mon3["nodes"]["pred_watch"]["columns"]["prediction"]["out"],
+                0.6
+            );
+            assert_eq!(
+                mon3["nodes"]["pred_watch"]["columns"]["prediction"]["drifting"],
+                true
+            );
+            assert_eq!(
+                mon3["nodes"]["pred_watch"]["columns"]["probability"]["out"],
+                0.0
+            );
+            assert_eq!(
+                mon3["nodes"]["pred_watch"]["columns"]["probability"]["drifting"],
+                false
+            );
+
+            // Invalid profile on swap keeps `a` in service and its counters intact; error names node.
+            let tmp = tempfile::tempdir().unwrap();
+            let dir = store.fetch(&b, &tmp.path().join("bad")).await.unwrap();
+            // Find whichever `nodes/NNN` holds `raw_watch`'s profile (window == 10).
+            for entry in std::fs::read_dir(dir.join("nodes")).unwrap() {
+                let p = entry.unwrap().path().join(crate::PROFILE_FILE);
+                if p.is_file()
+                    && std::fs::read_to_string(&p)
+                        .unwrap()
+                        .contains("\"window\":10")
+                {
+                    std::fs::write(&p, b"{}").unwrap();
+                }
+            }
+            let b_manifest = store.get(&b).await.unwrap().unwrap().manifest().clone();
+            let bad_id = put(&store, b_manifest, PayloadSource::Dir(&dir)).await.id();
+            let err = s
+                .handle
+                .swap(store.as_ref(), &bad_id, &numeric_predictors())
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("node `raw_watch`:"), "{err}");
+            assert_eq!(health(s.addr).await["package"], json!(a));
+            let (_, mon_after_bad) = get(s.addr, "/monitor").await;
+            assert_eq!(mon_after_bad["package"], json!(a));
+            assert_eq!(
+                mon_after_bad["nodes"]["pred_watch"]["columns"]["prediction"]["drifting"],
+                true
+            );
+
+            // Valid swap to `b` resets all monitor windows and counters.
+            assert!(
+                s.handle
+                    .swap(store.as_ref(), &b, &numeric_predictors())
+                    .await
+                    .unwrap()
+            );
+            let (_, mon_b) = get(s.addr, "/monitor").await;
+            assert_eq!(mon_b["package"], json!(b));
+            assert_eq!(mon_b["nodes"]["raw_watch"]["rows"], 0);
+            assert_eq!(
+                mon_b["nodes"]["raw_watch"]["columns"]["x"]["drifting"],
+                false
+            );
+            assert_eq!(mon_b["nodes"]["pred_watch"]["rows"], 0);
+            assert_eq!(
+                mon_b["nodes"]["pred_watch"]["columns"]["prediction"]["drifting"],
+                false
+            );
+            stop(s).await;
+        }
+
+        #[tokio::test]
+        async fn concurrent_graph_requests_lose_no_monitored_rows() {
+            let store = new_store();
+            let mut f = Fixture::on(Arc::clone(&store)).await;
+            let raw = profile_bytes(100, 1, &[("x", 0.0, 100.0)]);
+            let pm =
+                Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
+            f.put("step.w", pm, &[(crate::PROFILE_FILE, raw.as_slice())])
+                .await;
+            let id = f
+                .package(chain(&[("w", "std/monitor.profile", None)]))
+                .await
+                .unwrap()
+                .id();
+            let s = serve(&store, &id, ServeOptions::default()).await;
+            let tasks: Vec<_> = (0..20)
+                .map(|_| {
+                    let addr = s.addr;
+                    tokio::spawn(async move {
+                        let body = r#"[{"x": 1}, {"x": 2}, {"x": 3}]"#;
+                        assert_eq!(post(addr, &[], body).await.0, 200);
+                    })
+                })
+                .collect();
+            for t in tasks {
+                t.await.unwrap();
+            }
+            let (_, mon) = get(s.addr, "/monitor").await;
+            assert_eq!(mon["nodes"]["w"]["rows"], 60);
+            stop(s).await;
+        }
+
+        #[tokio::test]
+        async fn graph_monitor_logs_node_escaped_without_values_and_warns_when_empty() {
+            global_sink();
+            let logs = Logs::default();
+            let w = logs.clone();
+            let sub = tracing_subscriber::fmt()
+                .with_writer(move || w.clone())
+                .with_ansi(false)
+                .without_time()
+                .with_max_level(tracing::Level::WARN)
+                .finish();
+            let _guard = tracing::subscriber::set_default(sub);
+
+            let store = new_store();
+            // 1. Drift detected & recovered with escaped column name and no values in log.
+            let mut f = Fixture::on(Arc::clone(&store)).await;
+            let prof = profile_bytes(10, 1, &[("x\nfake", 0.0, 100.0)]);
+            let pm =
+                Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
+            f.put(
+                "step.watch_in",
+                pm,
+                &[(crate::PROFILE_FILE, prof.as_slice())],
+            )
+            .await;
+            let id = f
+                .package(chain(&[("watch_in", "std/monitor.profile", None)]))
+                .await
+                .unwrap()
+                .id();
+            let s = serve(&store, &id, ServeOptions::default()).await;
+            for val in [-987_654.0, 43.21] {
+                let body = serde_json::to_string(&vec![json!({"x\nfake": val}); 10]).unwrap();
+                assert_eq!(post(s.addr, &[], &body).await.0, 200);
+            }
+            let text = String::from_utf8(std::mem::take(&mut *logs.0.lock().unwrap())).unwrap();
+            for (msg, out, consecutive) in [
+                ("input drift detected", "out=1.0", "consecutive=1"),
+                ("input drift recovered", "out=0.0", "consecutive=0"),
+            ] {
+                let line = text
+                    .lines()
+                    .find(|l| l.contains(msg))
+                    .unwrap_or_else(|| panic!("no `{msg}` in:\n{text}"));
+                let package = format!("package={id}");
+                for want in [
+                    "WARN",
+                    &package,
+                    r#"node="watch_in""#,
+                    r#"column="x\nfake""#,
+                    out,
+                    consecutive,
+                ] {
+                    assert!(line.contains(want), "missing {want}: {line}");
+                }
+            }
+            assert!(
+                !text.contains("987654") && !text.contains("43.21"),
+                "request value leaked in log:\n{text}"
+            );
+            stop(s).await;
+
+            // 2. No profile column reaches the monitor node -> WARN with node name, still loads.
+            let mut f = Fixture::on(Arc::clone(&store)).await;
+            let model_m = Manifest::new(ArtifactKind::Model, "txt")
+                .with_flavor(NUM_MOCK)
+                .with_io_schema(json!({"input": [{"name": "x", "type": "float64"}]}));
+            f.put("step.m", model_m, &[("data", b"A")]).await;
+            let empty_prof = profile_bytes(10, 1, &[("unrelated", 0.0, 100.0)]);
+            let pm =
+                Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
+            f.put(
+                "step.empty_watch",
+                pm,
+                &[(crate::PROFILE_FILE, empty_prof.as_slice())],
+            )
+            .await;
+            let id_empty = f
+                .package(chain(&[
+                    ("m", "t/model", None),
+                    ("empty_watch", "std/monitor.profile", None),
+                ]))
+                .await
+                .unwrap()
+                .id();
+            let s_empty = serve_num(&store, &id_empty, ServeOptions::default()).await;
+            let text = String::from_utf8(std::mem::take(&mut *logs.0.lock().unwrap())).unwrap();
+            let warn = text
+                .lines()
+                .find(|l| l.contains("nothing to monitor"))
+                .unwrap_or_else(|| panic!("no empty-monitor warning in:\n{text}"));
+            assert!(warn.contains(r#"node="empty_watch""#), "{warn}");
+            assert_eq!(post(s_empty.addr, &[], r#"{"x": 1.0}"#).await.0, 200);
+            let (_, mon) = get(s_empty.addr, "/monitor").await;
+            assert_eq!(
+                mon["nodes"]["empty_watch"],
+                json!({"window": 10, "rows": 1, "columns": {}})
+            );
+            stop(s_empty).await;
+        }
+
+        #[cfg(all(unix, feature = "external"))]
+        #[tokio::test]
+        async fn script_null_rows_are_not_counted_and_undeclared_outputs_monitor_all() {
+            let py = r#"import json, sys
+print(json.dumps({"v": 1, "type": "ready"}), flush=True)
+for line in sys.stdin:
+    req = json.loads(line)
+    outs = [None if r.get("wait") else {"z": r.get("z")} for r in req["inputs"]]
+    print(json.dumps({"id": req["id"], "ok": True, "outputs": outs}), flush=True)
+"#;
+            let store = new_store();
+            let mut f = Fixture::on(Arc::clone(&store)).await;
+            let step = json!({
+                "v": 1,
+                "config": {
+                    "inputs": {"data": "dataset"},
+                    "outputs": {"data": "dataset"},
+                    "command": ["python3", "./s.py"],
+                    "files": ["s.py"],
+                },
+                "input_columns": {"data": []},
+                "output_columns": null,
+            })
+            .to_string();
+            let sm = Manifest::new(ArtifactKind::Transform, "dir").with_flavor("mallops-rows");
+            f.put(
+                "step.s",
+                sm,
+                &[
+                    ("step.json", step.as_bytes()),
+                    ("files/s.py", py.as_bytes()),
+                ],
+            )
+            .await;
+            let prof = profile_bytes(10, 1, &[("z", 0.0, 100.0)]);
+            let pm =
+                Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
+            f.put("step.watch", pm, &[(crate::PROFILE_FILE, prof.as_slice())])
+                .await;
+            let id = f
+                .package(chain(&[
+                    ("s", "std/external", None),
+                    ("watch", "std/monitor.profile", None),
+                ]))
+                .await
+                .unwrap()
+                .id();
+            let s = serve(&store, &id, trust(true, false)).await;
+
+            // `s` has `output_columns: null` -> `watch` monitors all profile columns (`z`).
+            let body = r#"[{"wait": true}, {"z": 500.0}, {"wait": true}]"#;
+            assert_eq!(
+                post(s.addr, &[], body).await,
+                (200, json!([null, {"z": 500.0}, null]))
+            );
+            let (_, mon) = get(s.addr, "/monitor").await;
+            assert_eq!(mon["nodes"]["watch"]["rows"], 1);
+            assert!(mon["nodes"]["watch"]["columns"].get("z").is_some());
+
+            // All-null batch adds 0 rows.
+            assert_eq!(
+                post(s.addr, &[], r#"[{"wait": true}, {"wait": true}]"#).await,
+                (200, json!([null, null]))
+            );
+            let (_, mon) = get(s.addr, "/monitor").await;
+            assert_eq!(mon["nodes"]["watch"]["rows"], 1);
+            stop(s).await;
+        }
     }
 
     #[cfg(feature = "serve-grpc")]
@@ -4309,7 +4858,12 @@ for line in sys.stdin:
 
             // only /metrics and /monitor, with the same token
             assert_eq!(call(maddr, "GET", "/monitor", &[], "").await.0, 401);
-            assert_eq!(call(maddr, "GET", "/monitor", &ok, "").await.0, 404);
+            let (st, _, mon) = call(maddr, "GET", "/monitor", &ok, "").await;
+            assert_eq!(st, 200);
+            assert_eq!(
+                serde_json::from_str::<Value>(&mon).unwrap(),
+                json!({"package": id, "nodes": {}})
+            );
             assert_eq!(call(maddr, "GET", "/metrics", &[], "").await.0, 401);
             assert_eq!(call(maddr, "GET", "/health", &ok, "").await.0, 404);
             let (status, _, t) = call(maddr, "GET", "/metrics", &ok, "").await;
@@ -4717,6 +5271,55 @@ for line in sys.stdin:
                     "row 1 refused by `s`: GRPC_REJ_99".into()
                 ))
             );
+
+            stop.send(()).unwrap();
+            task.await.unwrap().unwrap();
+        }
+
+        #[tokio::test]
+        async fn serve_grpc_graph_monitor_on_metrics_port() {
+            global_sink();
+            let store = new_store();
+            let id = graph::monitored_graph(&store, "std/source.grpc", b"G", false).await;
+            let srv = Server::load(
+                store.as_ref(),
+                &id,
+                &graph::numeric_predictors(),
+                ServeOptions::default(),
+            )
+            .await
+            .unwrap();
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let m = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (addr, maddr) = (l.local_addr().unwrap(), m.local_addr().unwrap());
+            let (stop, rx) = oneshot::channel();
+            let task = tokio::spawn(srv.run_grpc_with_metrics(l, m, async {
+                let _ = rx.await;
+            }));
+
+            let body = serde_json::to_string(&vec![json!({"x": 150.0}); 10]).unwrap();
+            assert!(predict(addr, None, &body).await.is_ok());
+            // Refused request (400 / InvalidArgument) must not count.
+            assert_eq!(
+                predict(addr, None, r#"{"z": 1}"#).await.unwrap_err().0,
+                Code::InvalidArgument
+            );
+
+            let (status, mon) = get(maddr, "/monitor").await;
+            assert_eq!(status, 200, "{mon}");
+            assert_eq!(mon["package"], json!(id));
+            assert_eq!(
+                mon["nodes"]["raw_watch"],
+                json!({
+                    "window": 10,
+                    "rows": 0,
+                    "columns": {
+                        "x": {"out": 1.0, "missing": 0.0, "consecutive": 1, "drifting": true}
+                    }
+                })
+            );
+            assert_eq!(mon["nodes"]["pred_watch"]["window"], 20);
+            assert_eq!(mon["nodes"]["pred_watch"]["rows"], 10);
 
             stop.send(()).unwrap();
             task.await.unwrap().unwrap();

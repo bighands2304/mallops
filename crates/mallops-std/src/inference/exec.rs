@@ -1,8 +1,8 @@
 //! The executor of a packaged graph (ADR-0024 D4, D7), for `serve` and batch: the rows of a request
 //! go through the nodes, one after the other, and come out as each sink would get them.
 //!
-//! It has no side effects: nothing is counted, sent or written. What must happen only once the
-//! sinks have accepted the rows comes with the monitoring nodes (#290).
+//! It has no side effects: nothing is counted, sent or written. [`Graph::confirm`] counts the
+//! drift checks collected by [`Graph::process`] once the sinks have accepted the rows.
 
 use std::any::Any;
 use std::collections::BTreeMap;
@@ -16,12 +16,18 @@ use serde_json::{Map, Value};
 use super::EXTERNAL;
 #[cfg(feature = "validate")]
 use super::columns::unrequired;
+#[cfg(feature = "serve-http")]
+use super::columns::watched;
 #[cfg(feature = "external")]
 use super::script::{PreparedScript, Script};
 use super::{Carried, DATA, InferencePackage, Step, is_sink, is_source, upstream};
 #[cfg(feature = "preprocess-tabular")]
 use crate::FittedTransform;
 use crate::predictor::{LoadedPredictor, PredictInput, Predictor, PredictorRegistry};
+#[cfg(feature = "serve-http")]
+use crate::serve::drift::{Drift, Event, Flags, input_names};
+#[cfg(not(feature = "serve-http"))]
+type Flags = ();
 #[cfg(feature = "validate")]
 use crate::validate::Rules;
 
@@ -71,7 +77,7 @@ impl Batch {
         }
     }
 
-    #[cfg(all(test, feature = "validate"))]
+    #[cfg(test)]
     fn ptr_eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Dense(a), Self::Dense(b)) => Arc::ptr_eq(a, b),
@@ -81,12 +87,14 @@ impl Batch {
     }
 }
 
-/// Result of [`Graph::process`]: rows reaching each sink, plus how many `null` rows each node
-/// produced (for `mallops_serve_not_ready_total`).
+/// Result of [`Graph::process`]: rows reaching each sink, how many `null` rows each node
+/// produced (for `mallops_serve_not_ready_total`), and the drift checks not yet counted.
 #[derive(Debug)]
 pub(crate) struct Output {
     pub(crate) sinks: BTreeMap<String, Batch>,
     pub(crate) not_ready: BTreeMap<String, u64>,
+    #[cfg(feature = "serve-http")]
+    drift: BTreeMap<String, Flags>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -172,8 +180,7 @@ pub(super) enum NodeError {
 }
 
 enum NodeOut {
-    #[cfg(feature = "validate")]
-    PassThrough,
+    PassThrough(Option<Flags>),
     Dense(Rows),
     Sparse(Vec<Option<Row>>),
 }
@@ -200,6 +207,10 @@ enum Work {
     Tabular(Arc<FittedTransform>),
     #[cfg(feature = "validate")]
     Rules(Arc<Rules>),
+    #[cfg(feature = "serve-http")]
+    Monitor(Arc<Drift>),
+    #[cfg(not(feature = "serve-http"))]
+    Monitor,
     Model {
         /// The columns it reads; all of them if it does not say.
         columns: Option<Arc<[String]>>,
@@ -227,7 +238,7 @@ impl Work {
             Self::Rules(rules) => {
                 let (rules, rows) = (Arc::clone(rules), Arc::clone(&inputs[DATA]));
                 let check = move || match rules.check(&rows) {
-                    Ok(()) => Ok(NodeOut::PassThrough),
+                    Ok(()) => Ok(NodeOut::PassThrough(None)),
                     Err(r) => Err(NodeError::Refused {
                         index: r.index,
                         why: r.message,
@@ -235,6 +246,13 @@ impl Work {
                 };
                 return blocking(check).await;
             }
+            #[cfg(feature = "serve-http")]
+            Self::Monitor(drift) => {
+                let (drift, rows) = (Arc::clone(drift), Arc::clone(&inputs[DATA]));
+                return blocking(move || Ok(NodeOut::PassThrough(Some(drift.check(&rows))))).await;
+            }
+            #[cfg(not(feature = "serve-http"))]
+            Self::Monitor => return Ok(NodeOut::PassThrough(None)),
             #[cfg(feature = "preprocess-tabular")]
             Self::Tabular(transform) => {
                 let (t, rows) = (Arc::clone(transform), Arc::clone(&inputs[DATA]));
@@ -384,7 +402,6 @@ pub(crate) struct Graph {
 
 /// A node that was checked; a model or script is started only when all of them are.
 enum Checked {
-    #[cfg(any(feature = "preprocess-tabular", feature = "validate"))]
     Ready(Work),
     Model {
         predictor: Arc<dyn Predictor>,
@@ -417,6 +434,8 @@ impl Graph {
         secrets: &dyn SecretProvider,
         trust_unsafe_flavors: bool,
     ) -> Result<Self, Error> {
+        #[cfg(feature = "serve-http")]
+        let io_input = input_names(pkg.io_schema()).unwrap_or_default();
         let InferencePackage {
             nodes,
             order,
@@ -445,6 +464,8 @@ impl Graph {
                 })
             })
             .collect();
+        #[cfg(feature = "serve-http")]
+        let mut watched_cols = watched(&nodes, &order, &steps, &io_input);
         let (mut source, mut sinks) = (String::new(), BTreeMap::new());
         let mut checked = Vec::new();
         for id in order {
@@ -497,6 +518,25 @@ impl Graph {
                     }),
                     _,
                 ) => Checked::Ready(Work::Rules(rules)),
+                (
+                    Some(Carried {
+                        step: Step::Check(profile),
+                        ..
+                    }),
+                    _,
+                ) => {
+                    #[cfg(feature = "serve-http")]
+                    let work = {
+                        let keep = watched_cols.remove(&id).flatten();
+                        Work::Monitor(Arc::new(Drift::new(*profile, keep.as_ref(), Some(&id))))
+                    };
+                    #[cfg(not(feature = "serve-http"))]
+                    let work = {
+                        let _ = profile;
+                        Work::Monitor
+                    };
+                    Checked::Ready(work)
+                }
                 #[cfg(feature = "external")]
                 (step, artifact)
                     if matches!(
@@ -529,7 +569,7 @@ impl Graph {
                     .map_err(|e| at_node(&id, e))?;
                     Checked::Script(Box::new(prep))
                 }
-                // Profiles (#290), and `std/external` without the `external` feature.
+                // `std/external` without the `external` feature.
                 _ => {
                     return Err(Error::Config(format!(
                         "this build cannot run `{}` (node `{id}`)",
@@ -545,7 +585,6 @@ impl Graph {
         let mut script_idx = 0usize;
         for (id, inputs, ready) in checked {
             let work = match ready {
-                #[cfg(any(feature = "preprocess-tabular", feature = "validate"))]
                 Checked::Ready(work) => work,
                 Checked::Model {
                     predictor,
@@ -610,12 +649,16 @@ impl Graph {
             return Ok(Output {
                 sinks,
                 not_ready: BTreeMap::new(),
+                #[cfg(feature = "serve-http")]
+                drift: BTreeMap::new(),
             });
         }
         // ponytail: the rows of every node stay in memory until the end; drop them after their last
         // reader if the datasets of a batch (#293) need it.
         let mut done: BTreeMap<&str, Batch> = BTreeMap::from([(self.source.as_str(), rows)]);
         let mut not_ready: BTreeMap<String, u64> = BTreeMap::new();
+        #[cfg(feature = "serve-http")]
+        let mut drift: BTreeMap<String, Flags> = BTreeMap::new();
         for node in &self.nodes {
             if cancel.is_cancelled() {
                 return Err(Failure::stopped(&node.id));
@@ -672,8 +715,15 @@ impl Graph {
                 Ok(out) => out,
             };
             let result = match out {
-                #[cfg(feature = "validate")]
-                NodeOut::PassThrough => done[node.inputs[DATA].as_str()].clone(),
+                NodeOut::PassThrough(flags) => {
+                    #[cfg(feature = "serve-http")]
+                    if let Some(flags) = flags {
+                        drift.insert(node.id.clone(), flags);
+                    }
+                    #[cfg(not(feature = "serve-http"))]
+                    let _ = flags;
+                    done[node.inputs[DATA].as_str()].clone()
+                }
                 NodeOut::Dense(rows) => match ready {
                     None => Batch::Dense(rows),
                     Some(ready) => {
@@ -712,7 +762,42 @@ impl Graph {
             .iter()
             .map(|(id, up)| (id.clone(), done[up.as_str()].clone()))
             .collect();
-        Ok(Output { sinks, not_ready })
+        Ok(Output {
+            sinks,
+            not_ready,
+            #[cfg(feature = "serve-http")]
+            drift,
+        })
+    }
+
+    /// Counts the drift checks of `output` into each monitor node's windows and returns the
+    /// resulting events per node (only nodes with at least one event).
+    #[cfg(feature = "serve-http")]
+    pub(crate) fn confirm(&self, output: &Output) -> BTreeMap<String, Vec<Event>> {
+        let mut events = BTreeMap::new();
+        for node in &self.nodes {
+            if let Work::Monitor(drift) = &node.work
+                && let Some(flags) = output.drift.get(&node.id)
+            {
+                let node_events = drift.record(flags);
+                if !node_events.is_empty() {
+                    events.insert(node.id.clone(), node_events);
+                }
+            }
+        }
+        events
+    }
+
+    /// The `"nodes"` object of `GET /monitor`: one entry per monitor node, sorted by id.
+    #[cfg(feature = "serve-http")]
+    pub(crate) fn monitor_report(&self) -> Map<String, Value> {
+        let mut nodes = Map::new();
+        for node in &self.nodes {
+            if let Work::Monitor(drift) = &node.work {
+                nodes.insert(node.id.clone(), drift.node_report());
+            }
+        }
+        nodes
     }
 }
 
@@ -1227,9 +1312,6 @@ pub(super) mod tests {
         f.put("step.code", of("mock-unsafe"), &[("m", b"m")]).await;
         f.put("step.unknown", of("acme"), &[("m", b"m")]).await;
         f.put("step.blind", model(json!([])), &[("m", b"m")]).await;
-        let watch = Manifest::new(ArtifactKind::Transform, "json").with_flavor("mallops-profile");
-        f.put("step.watch", watch, &[(crate::PROFILE_FILE, b"{}")])
-            .await;
         let script = json!({
             "command": ["python3", "./clean.py"],
             "files": ["clean.py"],
@@ -1248,12 +1330,6 @@ pub(super) mod tests {
                 "t/model",
                 None,
                 "node `blind`: model `io_schema.input` is empty",
-            ),
-            (
-                "watch",
-                "std/monitor.profile",
-                None,
-                "this build cannot run `std/monitor.profile` (node `watch`)",
             ),
             (
                 "clean",
@@ -1275,6 +1351,194 @@ pub(super) mod tests {
         let with = chain(&[("model_a", "t/model", None), ("code", "t/model", None)]);
         assert!(load(&f, with, &predictors, true).await.is_ok());
         assert_eq!(loads.load(Ordering::SeqCst), 2);
+    }
+
+    fn profile_json(window: usize, consecutive: usize, cols: &[(&str, f64, f64)]) -> Vec<u8> {
+        let columns: Map<String, Value> = cols
+            .iter()
+            .map(|(n, lo, hi)| ((*n).into(), json!({"lo": lo, "hi": hi})))
+            .collect();
+        serde_json::to_vec(&json!({
+            "schema_version": 1,
+            "method": "quantile",
+            "window": window,
+            "consecutive": consecutive,
+            "max_out": 0.05,
+            "columns": columns,
+        }))
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn invalid_profile_is_refused_with_node_name() {
+        let watch_manifest =
+            || Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
+        // Refused when creating the package.
+        for bad in [
+            b"{}".as_slice(),
+            br#"{"schema_version":1,"method":"quantile","window":0,"consecutive":1,"max_out":0.0,"columns":{}}"#,
+        ] {
+            let mut f = Fixture::new().await;
+            f.put("step.watch", watch_manifest(), &[(crate::PROFILE_FILE, bad)])
+                .await;
+            let with = chain(&[("watch", "std/monitor.profile", None)]);
+            let err = f.package(with).await.unwrap_err().to_string();
+            assert!(err.contains("inference.watch"), "{err}");
+            assert!(err.contains("profile.json"), "{err}");
+        }
+
+        // Refused when loading a tampered package from the store, naming the node.
+        let mut f = Fixture::new().await;
+        let good = profile_json(10, 1, &[("x", 0.0, 100.0)]);
+        f.put(
+            "step.watch",
+            watch_manifest(),
+            &[(crate::PROFILE_FILE, good.as_slice())],
+        )
+        .await;
+        let valid = f
+            .package(chain(&[("watch", "std/monitor.profile", None)]))
+            .await
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = f
+            .store
+            .fetch(&valid.id(), &tmp.path().join("tampered"))
+            .await
+            .unwrap();
+        std::fs::write(dir.join("nodes/000").join(crate::PROFILE_FILE), b"{}").unwrap();
+        let bad_id = f
+            .store
+            .put(
+                valid.manifest().clone(),
+                mallops_core::PayloadSource::Dir(&dir),
+            )
+            .await
+            .unwrap();
+        let err = InferencePackage::load(&*f.store, &bad_id, &tmp.path().join("out"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("node `watch`:"), "{err}");
+        assert!(err.contains("profile.json"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn monitor_passes_rows_without_copy_and_counts_only_on_confirm() {
+        let mut f = Fixture::new().await;
+        let m = Manifest::new(ArtifactKind::Transform, "json").with_flavor(crate::PROFILE_FLAVOR);
+        let bytes = profile_json(10, 1, &[("x", 0.0, 100.0)]);
+        f.put("step.watch", m, &[(crate::PROFILE_FILE, bytes.as_slice())])
+            .await;
+        let with = chain(&[("watch", "std/monitor.profile", None)]);
+        let mut g = load(&f, with, &predictors().0, false).await.unwrap();
+        g.sinks.insert("raw".into(), "http".into());
+        let cancel = CancelSource::new().token();
+        let input = rows(Value::Array(vec![json!({"x": 200.0}); 10]));
+        let out = g.process(input, &cancel, &direct).await.unwrap();
+        assert!(
+            out.sinks["out"].ptr_eq(&out.sinks["raw"]),
+            "monitor node must pass rows through without copying"
+        );
+
+        #[cfg(feature = "serve-http")]
+        {
+            // `process` has no side effects until `confirm` is called.
+            assert_eq!(g.monitor_report()["watch"]["rows"], 0);
+            assert_eq!(
+                g.monitor_report()["watch"]["columns"]["x"]["drifting"],
+                false
+            );
+            let events = g.confirm(&out);
+            assert_eq!(
+                events.get("watch"),
+                Some(&vec![Event {
+                    column: "x".into(),
+                    drifting: true,
+                    out: 1.0,
+                    consecutive: 1,
+                }])
+            );
+            assert_eq!(
+                g.monitor_report()["watch"]["columns"]["x"]["drifting"],
+                true
+            );
+
+            // `null` rows from an upstream script do not reach the monitor node.
+            let profile: crate::monitor::profile::Profile =
+                serde_json::from_slice(&profile_json(10, 1, &[("x", 0.0, 100.0)])).unwrap();
+            let filter = fake_script(|inputs| {
+                inputs[DATA]
+                    .iter()
+                    .map(|r| {
+                        if r.get("wait").is_some() {
+                            Value::Null
+                        } else {
+                            Value::Object(r.clone())
+                        }
+                    })
+                    .collect()
+            });
+            let g_null = graph(vec![
+                node("s", &[(DATA, "http")], filter),
+                node(
+                    "watch",
+                    &[(DATA, "s")],
+                    Work::Monitor(Arc::new(Drift::new(profile, None, Some("watch")))),
+                ),
+            ]);
+            let out = g_null
+                .process(
+                    rows(json!([{"wait": true}, {"x": 500.0}, {"wait": true}, {"x": 500.0}])),
+                    &cancel,
+                    &direct,
+                )
+                .await
+                .unwrap();
+            assert_eq!(g_null.confirm(&out), BTreeMap::new());
+            assert_eq!(g_null.monitor_report()["watch"]["rows"], 2);
+            // All-null batch: monitor does not run and counts 0 rows.
+            let out = g_null
+                .process(
+                    rows(json!([{"wait": true}, {"wait": true}])),
+                    &cancel,
+                    &direct,
+                )
+                .await
+                .unwrap();
+            assert_eq!(g_null.confirm(&out), BTreeMap::new());
+            assert_eq!(g_null.monitor_report()["watch"]["rows"], 2);
+        }
+    }
+
+    #[cfg(feature = "serve-http")]
+    #[test]
+    fn monitor_check_runs_on_a_blocking_thread() {
+        use std::task::{Context, Poll, Waker};
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .build()
+            .unwrap();
+        rt.block_on(async {
+            let profile: crate::monitor::profile::Profile =
+                serde_json::from_slice(&profile_json(10, 1, &[("x", 0.0, 100.0)])).unwrap();
+            let g = graph(vec![node(
+                "watch",
+                &[(DATA, "http")],
+                Work::Monitor(Arc::new(Drift::new(profile, None, Some("watch")))),
+            )]);
+            let (tx, rx) = std::sync::mpsc::channel::<()>();
+            let gate = tokio::task::spawn_blocking(move || rx.recv());
+            let mut fut: BoxFuture<'_, _> = Box::pin(process(&g, json!([{"x": 1.0}])));
+            let first = fut.as_mut().poll(&mut Context::from_waker(Waker::noop()));
+            assert!(
+                matches!(first, Poll::Pending),
+                "monitor check ran on the caller task"
+            );
+            tx.send(()).unwrap();
+            gate.await.unwrap().unwrap();
+            fut.await.unwrap();
+        });
     }
 
     #[cfg(feature = "validate")]

@@ -1,6 +1,6 @@
 //! `std/evaluate.classification`, `std/evaluate.regression` and `std/evaluate.clustering`: score a
 //! model on a held-out `features` artifact and emit a `metrics` artifact (flat JSON
-//! `metric → number`), with an optional quality gate.
+//! `metric → number`) and a `predictions` dataset (Parquet), with an optional quality gate.
 //!
 //! The model is loaded through the [`PredictorRegistry`] by its `flavor`, so any model format with
 //! a registered predictor can be evaluated. In `run` the pipeline is trusted, so code-executing
@@ -11,20 +11,22 @@
 //! cancellation is checked before and after it, not during it (a slow predictor is bounded by its
 //! own request timeout).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use arrow_array::RecordBatch;
+use arrow_array::{
+    ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchIterator, StringArray,
+};
 use mallops_core::{
-    ArtifactId, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, Context,
-    Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port, RelPath, Stage,
-    models,
+    ArtifactId, ArtifactKind, Block, BlockOutcome, BlockSpec, BoxFuture, CachePolicy, CancelToken,
+    Context, Digest, DraftPayload, Error, Inputs, Manifest, OutputDraft, OutputDrafts, Port,
+    RelPath, Stage, models,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::has_secret_ref;
-use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch};
+use crate::ingest::{DATA_FILE, blocking, parse_config, read_parquet_batch, write_parquet};
 use crate::metrics::{
     self, CLASSIFICATION_METRICS, CLUSTERING_METRICS, LOWER_IS_BETTER, Label, Metrics,
     REGRESSION_METRICS,
@@ -37,8 +39,11 @@ use crate::rows::{Col, feature_names, rows};
 const MODEL: &str = "model";
 const TEST: &str = "test";
 const METRICS: &str = "metrics";
+const PREDICTIONS: &str = "predictions";
 /// File name of the `metrics` payload.
 const METRICS_FILE: &str = "metrics.json";
+const PREDICTION: &str = "prediction";
+const PROBABILITY: &str = "probability";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Task {
@@ -424,10 +429,11 @@ impl Evaluate {
     }
 
     fn new(task: Task, predictors: Arc<PredictorRegistry>) -> Self {
-        let spec = BlockSpec::new(task.id(), "0.1.0", Stage::Evaluate)
+        let spec = BlockSpec::new(task.id(), "0.2.0", Stage::Evaluate)
             .with_input(Port::new(MODEL, ArtifactKind::Model))
             .with_input(Port::new(TEST, ArtifactKind::Features).with_format("parquet"))
-            .with_output(Port::new(METRICS, ArtifactKind::Metrics).with_format("json"));
+            .with_output(Port::new(METRICS, ArtifactKind::Metrics).with_format("json"))
+            .with_output(Port::new(PREDICTIONS, ArtifactKind::Dataset).with_format("parquet"));
         #[cfg(feature = "schema")]
         let spec = spec.with_config_schema(config_schema(task));
         Self {
@@ -536,6 +542,77 @@ pub(crate) fn load_truth(task: Task, batch: &RecordBatch, name: &str) -> Result<
         Task::Regression => Truth::Regression(col.numbers(name)?),
         Task::Clustering => Truth::Clustering(col.labels(task, name)?),
     })
+}
+
+/// Builds the typed `prediction` column for `truth`, checking every value against the expected
+/// type. Errors name the index and expected type, never the value.
+fn prediction_array(truth: &Truth, values: &[Value]) -> Result<ArrayRef, Error> {
+    fn typed<'a, T>(
+        values: &'a [Value],
+        f: impl Fn(&'a Value) -> Option<T>,
+        err: impl Fn(usize) -> Error,
+    ) -> Result<Vec<T>, Error> {
+        values
+            .iter()
+            .enumerate()
+            .map(|(i, v)| f(v).ok_or_else(|| err(i)))
+            .collect()
+    }
+    let wrong = |want: &'static str| {
+        move |i| Error::Runtime(format!("prediction {i} has wrong type: expected {want}"))
+    };
+    Ok(match truth {
+        Truth::Classification(y_true) => match y_true.first() {
+            Some(Label::I64(_)) => Arc::new(Int64Array::from(typed(
+                values,
+                Value::as_i64,
+                wrong("int64"),
+            )?)),
+            Some(Label::Bool(_)) => Arc::new(BooleanArray::from(typed(
+                values,
+                Value::as_bool,
+                wrong("bool"),
+            )?)),
+            Some(Label::Str(_)) => Arc::new(StringArray::from(typed(
+                values,
+                Value::as_str,
+                wrong("string"),
+            )?)),
+            None => return Err(Error::Runtime("the test set has no rows".into())),
+        },
+        Truth::Regression(_) => Arc::new(Float64Array::from(typed(
+            values,
+            |v| v.as_f64().filter(|x| x.is_finite()),
+            wrong("finite float64"),
+        )?)),
+        Truth::Clustering(_) => Arc::new(Int64Array::from(typed(values, Value::as_i64, |i| {
+            Error::Runtime(format!(
+                "clustering prediction {i} must be an integer cluster id (int64)"
+            ))
+        })?)),
+    })
+}
+
+/// Writes `prediction` (and `probability` when present) to a Parquet file; returns the row count.
+fn write_predictions(
+    values: ArrayRef,
+    proba: Option<Vec<f64>>,
+    path: &Path,
+    cancel: &CancelToken,
+) -> Result<u64, Error> {
+    let mut cols = vec![(PREDICTION, values, false)];
+    if let Some(p) = proba {
+        cols.push((PROBABILITY, Arc::new(Float64Array::from(p)), false));
+    }
+    let out = RecordBatch::try_from_iter_with_nullable(cols)
+        .map_err(|e| Error::Runtime(format!("cannot build the predictions batch: {e}")))?;
+    let schema = out.schema();
+    write_parquet(
+        RecordBatchIterator::new([Ok(out)], schema),
+        path,
+        path,
+        cancel,
+    )
 }
 
 pub(crate) fn score(
@@ -667,6 +744,7 @@ impl Block for Evaluate {
             }
 
             let pred = parse_outputs(outputs, rows)?;
+            let pred_col = prediction_array(&set.truth, &pred.values)?;
             let scored = score(&set.truth, cfg.positive.as_ref(), &pred)?;
 
             let verdict = match &cfg.gate {
@@ -707,10 +785,21 @@ impl Block for Evaluate {
             if let Some((g, res)) = &verdict {
                 manifest = manifest.with_metadata_entry("gate", g.to_json(res.is_ok())?);
             }
-            let drafts = OutputDrafts::new().with(
-                METRICS,
-                OutputDraft::new(manifest, DraftPayload::File(metrics_path)),
-            );
+            let pred_path = ctx.workdir().join(DATA_FILE);
+            let (p, proba, cancel) = (pred_path.clone(), pred.proba, ctx.cancel().clone());
+            let written = blocking(move || write_predictions(pred_col, proba, &p, &cancel)).await?;
+            let pred_manifest = Manifest::new(ArtifactKind::Dataset, "parquet")
+                .with_metadata_entry("role", json!("predictions"))
+                .with_metadata_entry("rows", json!(written));
+            let drafts = OutputDrafts::new()
+                .with(
+                    METRICS,
+                    OutputDraft::new(manifest, DraftPayload::File(metrics_path)),
+                )
+                .with(
+                    PREDICTIONS,
+                    OutputDraft::new(pred_manifest, DraftPayload::File(pred_path)),
+                );
             match verdict {
                 Some((g, Err(reason))) => match g.on_fail {
                     OnFail::Skip => Ok(BlockOutcome::Skipped {
@@ -731,19 +820,13 @@ impl Block for Evaluate {
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
-    use std::path::Path;
 
-    use arrow_array::{
-        ArrayRef, BooleanArray, Float64Array, Int64Array, RecordBatch, RecordBatchIterator,
-        StringArray,
-    };
     use mallops_core::{
         Artifact, ArtifactStore, BlockRegistry, CancelSource, MemorySecretProvider, MemoryStore,
         PayloadSource, PipelineBuilder, RelPath, RunId, Runtime, RuntimeConfig, Status,
     };
 
     use super::*;
-    use crate::ingest::write_parquet;
     use crate::predictor::{LoadedPredictor, Predictor};
 
     const FLAVOR: &str = "mock";
@@ -799,6 +882,10 @@ mod tests {
                 let mut out = json!({ "prediction": row["p"] });
                 if !row["q"].is_null() {
                     out["probability"] = row["q"].clone();
+                }
+                if row.get("extra").is_some() {
+                    out["probabilities"] = json!([0.2, 0.8]);
+                    out["scores"] = json!([0.1, 0.9]);
                 }
                 Ok(PredictInput::Json(out))
             })
@@ -2173,5 +2260,368 @@ mod tests {
             out.get(METRICS).unwrap().manifest.metadata["gate"]["passed"],
             true
         );
+    }
+
+    // ---- Predictions output (0.2.0) ----
+
+    fn predictions_batch(d: &OutputDrafts) -> RecordBatch {
+        let DraftPayload::File(p) = &d.get(PREDICTIONS).unwrap().payload else {
+            panic!("expected a file payload for predictions");
+        };
+        assert_eq!(p.file_name().unwrap(), DATA_FILE);
+        read_parquet_batch(p, &CancelSource::new().token()).unwrap()
+    }
+
+    fn col_names(b: &RecordBatch) -> Vec<&str> {
+        b.schema_ref()
+            .fields()
+            .iter()
+            .map(|f| f.name().as_str())
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn evaluate_predictions_types_values_and_order() {
+        // Classification (int64) with probability + extra predictor keys that must never appear.
+        let cls_i64 = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(Int64Array::from(vec![1, 0, 1, 0])) as ArrayRef,
+            ),
+            (
+                "q",
+                Arc::new(Float64Array::from(vec![0.8, 0.2, 0.9, 0.1])) as _,
+            ),
+            ("extra", Arc::new(Int64Array::from(vec![1, 1, 1, 1])) as _),
+            ("y", Arc::new(Int64Array::from(vec![1, 0, 0, 1])) as _),
+        ])
+        .unwrap();
+        let cls = Evaluate::classification(registry(false));
+        let d = drafts(
+            run_with(&cls, &cls_i64, Some("y"), json!({}))
+                .await
+                .unwrap(),
+        );
+        let man = &d.get(PREDICTIONS).unwrap().manifest;
+        assert_eq!(
+            (man.kind, man.format.as_str(), man.flavor.as_deref()),
+            (ArtifactKind::Dataset, "parquet", None)
+        );
+        assert_eq!(man.metadata["role"], "predictions");
+        assert_eq!(man.metadata["rows"], 4);
+        let out = predictions_batch(&d);
+        assert_eq!(col_names(&out), [PREDICTION, PROBABILITY]);
+        assert_eq!(out.column(0).as_ref(), &Int64Array::from(vec![1, 0, 1, 0]));
+        assert_eq!(
+            out.column(1).as_ref(),
+            &Float64Array::from(vec![0.8, 0.2, 0.9, 0.1])
+        );
+
+        // Classification (bool) without probability.
+        let cls_bool = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(BooleanArray::from(vec![true, false, true])) as ArrayRef,
+            ),
+            (
+                "y",
+                Arc::new(BooleanArray::from(vec![true, true, false])) as _,
+            ),
+        ])
+        .unwrap();
+        let d = drafts(
+            run_with(&cls, &cls_bool, Some("y"), json!({}))
+                .await
+                .unwrap(),
+        );
+        let out = predictions_batch(&d);
+        assert_eq!(col_names(&out), [PREDICTION]);
+        assert_eq!(
+            out.column(0).as_ref(),
+            &BooleanArray::from(vec![true, false, true])
+        );
+        assert_eq!(d.get(PREDICTIONS).unwrap().manifest.metadata["rows"], 3);
+
+        // Classification (string) without probability.
+        let cls_str = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(StringArray::from(vec!["cat", "dog", "bird"])) as ArrayRef,
+            ),
+            (
+                "y",
+                Arc::new(StringArray::from(vec!["dog", "dog", "cat"])) as _,
+            ),
+        ])
+        .unwrap();
+        let d = drafts(
+            run_with(&cls, &cls_str, Some("y"), json!({}))
+                .await
+                .unwrap(),
+        );
+        let out = predictions_batch(&d);
+        assert_eq!(col_names(&out), [PREDICTION]);
+        assert_eq!(
+            out.column(0).as_ref(),
+            &StringArray::from(vec!["cat", "dog", "bird"])
+        );
+
+        // Regression (float64) without probability.
+        let reg = Evaluate::regression(registry(false));
+        let reg_in = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(Float64Array::from(vec![3.5, 1.0, 2.25])) as ArrayRef,
+            ),
+            ("y", Arc::new(Float64Array::from(vec![3.0, 1.0, 2.0])) as _),
+        ])
+        .unwrap();
+        let d = drafts(run_with(&reg, &reg_in, Some("y"), json!({})).await.unwrap());
+        let man = &d.get(PREDICTIONS).unwrap().manifest;
+        assert_eq!(man.metadata["role"], "predictions");
+        assert_eq!(man.metadata["rows"], 3);
+        let out = predictions_batch(&d);
+        assert_eq!(col_names(&out), [PREDICTION]);
+        assert_eq!(
+            out.column(0).as_ref(),
+            &Float64Array::from(vec![3.5, 1.0, 2.25])
+        );
+
+        // Clustering (int64) without probability.
+        let clu = Evaluate::clustering(registry(false));
+        let clu_in = RecordBatch::try_from_iter([
+            (
+                "p",
+                Arc::new(Int64Array::from(vec![2, 0, 1, 2])) as ArrayRef,
+            ),
+            (
+                "species",
+                Arc::new(StringArray::from(vec!["a", "b", "c", "a"])) as _,
+            ),
+        ])
+        .unwrap();
+        let d = drafts(
+            run_with(&clu, &clu_in, None, json!({ "label": "species" }))
+                .await
+                .unwrap(),
+        );
+        let man = &d.get(PREDICTIONS).unwrap().manifest;
+        assert_eq!(man.metadata["role"], "predictions");
+        assert_eq!(man.metadata["rows"], 4);
+        let out = predictions_batch(&d);
+        assert_eq!(col_names(&out), [PREDICTION]);
+        assert_eq!(out.column(0).as_ref(), &Int64Array::from(vec![2, 0, 1, 2]));
+    }
+
+    #[tokio::test]
+    async fn evaluate_predictions_wrong_type_omits_value() {
+        let cls = Evaluate::classification(registry(false));
+        let reg = Evaluate::regression(registry(false));
+        let clu = Evaluate::clustering(registry(false));
+        let strs = |v: [&str; 2]| Arc::new(StringArray::from(v.to_vec())) as ArrayRef;
+        let ints = |v: [i64; 2]| Arc::new(Int64Array::from(v.to_vec())) as ArrayRef;
+        let bools = |v: [bool; 2]| Arc::new(BooleanArray::from(v.to_vec())) as ArrayRef;
+        let floats = |v: [f64; 2]| Arc::new(Float64Array::from(v.to_vec())) as ArrayRef;
+        let null_int = Arc::new(Int64Array::from(vec![Some(0), None])) as ArrayRef;
+        let cases = [
+            (
+                &cls,
+                strs(["secret_a", "secret_b"]),
+                ints([0, 1]),
+                "0",
+                "int64",
+                "secret_a",
+            ),
+            (&cls, null_int, ints([0, 1]), "1", "int64", "null"),
+            (
+                &cls,
+                ints([99, 100]),
+                bools([false, true]),
+                "0",
+                "bool",
+                "99",
+            ),
+            (
+                &cls,
+                bools([true, false]),
+                strs(["a", "b"]),
+                "0",
+                "string",
+                "true",
+            ),
+            (
+                &reg,
+                strs(["secret_reg", "other"]),
+                floats([1.0, 2.0]),
+                "0",
+                "float64",
+                "secret_reg",
+            ),
+            (
+                &clu,
+                strs(["secret_clu", "other"]),
+                ints([0, 1]),
+                "0",
+                "int64",
+                "secret_clu",
+            ),
+        ];
+        for (block, p, y, idx, want, secret) in cases {
+            let (y_col, target, with) = if block.task == Task::Clustering {
+                ("lbl", None, json!({ "label": "lbl" }))
+            } else {
+                ("y", Some("y"), json!({}))
+            };
+            let batch = RecordBatch::try_from_iter([("p", p), (y_col, y)]).unwrap();
+            let e = run_with(block, &batch, target, with).await.unwrap_err();
+            let msg = e.to_string();
+            assert!(matches!(e, Error::Runtime(_)), "{msg}");
+            assert!(msg.contains(idx) && msg.contains(want), "{msg}");
+            assert!(!msg.contains(secret), "{msg}");
+        }
+    }
+
+    async fn pred_consumer_run(
+        store: &Arc<MemoryStore>,
+        eval: Arc<dyn Block>,
+        with: Value,
+        connect_predictions: bool,
+    ) -> mallops_core::RunSummary {
+        let mut reg = BlockRegistry::new();
+        let src = |id: &'static str, kind, fmt: Option<&'static str>, batch| {
+            let mut port = Port::new("out", kind);
+            if let Some(f) = fmt {
+                port = port.with_format(f);
+            }
+            Arc::new(Src {
+                spec: BlockSpec::new(id, "1", Stage::Preprocess).with_output(port),
+                batch,
+            })
+        };
+        reg.register(src("t/model", ArtifactKind::Model, None, None))
+            .unwrap();
+        reg.register(src(
+            "t/test",
+            ArtifactKind::Features,
+            Some("parquet"),
+            Some(cls_batch()),
+        ))
+        .unwrap();
+        reg.register(eval).unwrap();
+        reg.register(Arc::new(Down(
+            BlockSpec::new("t/down", "1", Stage::Monitor)
+                .with_input(Port::new("data", ArtifactKind::Dataset).with_format("parquet"))
+                .with_output(Port::new("out", ArtifactKind::Blob)),
+        )))
+        .unwrap();
+        let mut b = PipelineBuilder::new("pred");
+        b.block("src_model", "t/model".parse().unwrap());
+        b.block("src_test", "t/test".parse().unwrap());
+        b.block("eval", "std/evaluate.classification".parse().unwrap())
+            .input("model", "src_model.out")
+            .input("test", "src_test.out")
+            .with(with);
+        if connect_predictions {
+            b.block("down", "t/down".parse().unwrap())
+                .input("data", "eval.predictions");
+        }
+        let p = b.build(&reg).unwrap();
+        let rt = Runtime::new(RuntimeConfig::new(
+            Arc::clone(store) as Arc<dyn ArtifactStore>
+        ));
+        rt.run(&p).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn evaluate_gate_skip_saves_predictions_and_skips_consumer() {
+        let store = Arc::new(MemoryStore::new());
+        let eval = || Arc::new(Evaluate::classification(registry(false))) as Arc<dyn Block>;
+
+        // on_fail: skip -> predictions artifact is saved, consumer is skipped
+        let s = pred_consumer_run(
+            &store,
+            eval(),
+            json!({ "gate": { "metric": "f1", "min": 0.9 } }),
+            true,
+        )
+        .await;
+        assert!(s.is_success());
+        assert_eq!(s.nodes["eval"].status, Status::Skipped);
+        assert_eq!(s.nodes["down"].status, Status::Skipped);
+        let id = s.nodes["eval"].outputs[PREDICTIONS];
+        let a = store.get(&id).await.unwrap().unwrap();
+        assert_eq!(a.manifest().metadata["role"], "predictions");
+        assert_eq!(a.manifest().metadata["rows"], 4);
+        let wd = tempfile::tempdir().unwrap();
+        let dir = store.fetch(&id, &wd.path().join("p")).await.unwrap();
+        let out = read_parquet_batch(&dir.join(DATA_FILE), &CancelSource::new().token()).unwrap();
+        assert_eq!(col_names(&out), [PREDICTION, PROBABILITY]);
+        assert_eq!(out.column(0).as_ref(), &Int64Array::from(vec![0, 1, 1, 1]));
+
+        // on_fail: fail -> nothing committed, consumer cancelled
+        let s = pred_consumer_run(
+            &store,
+            eval(),
+            json!({ "gate": { "metric": "f1", "min": 0.9, "on_fail": "fail" } }),
+            true,
+        )
+        .await;
+        assert!(!s.is_success());
+        assert_eq!(s.nodes["eval"].status, Status::Failed);
+        assert!(s.nodes["eval"].outputs.is_empty());
+        assert_eq!(s.nodes["down"].status, Status::Cancelled);
+    }
+
+    struct OldEvaluate(BlockSpec);
+
+    impl Block for OldEvaluate {
+        fn spec(&self) -> &BlockSpec {
+            &self.0
+        }
+        fn run<'a>(
+            &'a self,
+            _: &'a Context,
+            _: Inputs,
+        ) -> BoxFuture<'a, Result<BlockOutcome, Error>> {
+            Box::pin(async {
+                let d = OutputDraft::new(
+                    Manifest::new(ArtifactKind::Metrics, "json"),
+                    DraftPayload::Bytes(b"{}".to_vec()),
+                );
+                Ok(BlockOutcome::Produced(OutputDrafts::new().with(METRICS, d)))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn evaluate_reruns_over_a_cache_entry_of_0_1_0() {
+        let old = || {
+            let spec = BlockSpec::new("std/evaluate.classification", "0.1.0", Stage::Evaluate)
+                .with_input(Port::new(MODEL, ArtifactKind::Model))
+                .with_input(Port::new(TEST, ArtifactKind::Features).with_format("parquet"))
+                .with_output(Port::new(METRICS, ArtifactKind::Metrics).with_format("json"));
+            Arc::new(OldEvaluate(spec)) as Arc<dyn Block>
+        };
+        let store = Arc::new(MemoryStore::new());
+        let cfg = json!({});
+        let s = pred_consumer_run(&store, old(), cfg.clone(), false).await;
+        assert!(s.is_success() && !s.nodes["eval"].outputs.contains_key(PREDICTIONS));
+        let s = pred_consumer_run(&store, old(), cfg.clone(), false).await;
+        assert!(s.nodes["eval"].cached, "the entry of 0.1.0 is in the cache");
+
+        let new = || Arc::new(Evaluate::classification(registry(false))) as Arc<dyn Block>;
+        let s = pred_consumer_run(&store, new(), cfg.clone(), true).await;
+        assert!(s.is_success());
+        assert!(
+            s.nodes["src_model"].cached && s.nodes["src_test"].cached,
+            "same inputs as the entry of 0.1.0"
+        );
+        assert!(!s.nodes["eval"].cached);
+        assert!(s.nodes["eval"].outputs.contains_key(PREDICTIONS));
+        assert_eq!(s.nodes["down"].status, Status::Succeeded);
+
+        let s = pred_consumer_run(&store, new(), cfg, true).await;
+        assert!(s.nodes["eval"].cached && s.nodes["eval"].outputs.contains_key(PREDICTIONS));
+        assert_eq!(s.nodes["down"].status, Status::Succeeded);
     }
 }

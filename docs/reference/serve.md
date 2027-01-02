@@ -97,12 +97,14 @@ as for other packages. What differs:
 | `400` | also has `node`, the node that refused, and `index`, the row from 0, if a single row is refused |
 | `--timeout` | `504`; the node running finishes, the next ones do not start |
 | `--max-batch-size` above 1 | only with exactly one model node, else the package fails to load |
-| `GET /monitor` | `{"package":"<artifact-id>","nodes":{}}`: input drift is not checked and `--on-drift` sends nothing |
+| `GET /monitor` | `{"package":"<artifact-id>","nodes":{"<id>":{"window":…,"rows":…,"columns":{…}}}}` (`"nodes":{}` without monitors); `--on-drift` sends nothing with a graph yet |
 | `--require-signature` | the package is refused: it [cannot be signed](package.md#signing) yet |
 
-The graph can hold preprocessing, models, rules and scripts ([`std/external`](external.md#inference-protocol)): a row
-that breaks a [`std/validate.tabular` rule](validate.md#on-live-requests) or is refused by a script gets a `400`.
-Monitors cannot run yet.
+The graph can hold preprocessing, models, rules, monitors ([`std/monitor.profile`](profile.md)) and scripts
+([`std/external`](external.md#inference-protocol)): a row that breaks a
+[`std/validate.tabular` rule](validate.md#on-live-requests) or is refused by a script gets a `400`. Each monitor node
+keeps its own windows and counters for the profile columns that reach it (logs carry `node`, never values; refused,
+failed and timed-out requests are not counted, nor are `null` rows from a script).
 
 ### Script nodes
 
@@ -387,42 +389,66 @@ disconnects before the response (the access logs skip them too). Keep this in mi
 
 <!-- md:since 0.3.0 -->
 
-The server can check that the values it receives still look like the training data. Profile the training data with
-[`std/monitor.profile`](profile.md) and bundle the profile in the package:
+The server can check that incoming data, preprocessed features, and predictions still look like the distributions seen
+during training. Place [`std/monitor.profile`](profile.md) at any point of `inference` — once or multiple times — or
+bundle one through [`std/package`](package.md):
 
 ```yaml
 blocks:
-  inputs:
-    use: std/monitor.profile
-    in: { data: training.dataset }
-    with: { columns: [age, monthly_spend] }
-  pkg:
-    use: std/package
-    in: { model: train.model, profile: inputs.profile }
+  raw: { use: std/ingest.csv, with: { path: data/customers.csv } }
+  watch_raw: { use: std/monitor.profile, with: { columns: [age, monthly_spend] } }
+  features: { use: std/preprocess.tabular, with: { target: churned, steps: [ … ] } }
+  watch_feat: { use: std/monitor.profile, with: { input: features } }
+  model: { use: std/train.smartcore, with: { algorithm: logistic_regression, target: churned } }
+  eval: { use: std/evaluate.classification, with: {} }
+  watch_pred: { use: std/monitor.profile }
+  http: { use: std/source.http }
+  out: { use: std/sink.reply }
+build:
+  raw: {}
+  watch_raw: { data: raw.dataset }
+  features: { data: raw.dataset }
+  watch_feat: { data: features.train }
+  model: { train: features.train }
+  eval: { model: model.model, test: features.test }
+  watch_pred: { data: eval.predictions }
+inference:
+  http: {}
+  watch_raw: { data: http.rows }
+  features: { data: watch_raw.rows }
+  watch_feat: { data: features.rows }
+  model: { data: watch_feat.rows }
+  watch_pred: { data: model.rows }
+  out: { data: watch_pred.rows }
 ```
 
-The server then counts the accepted `/predict` rows in consecutive windows of `window` rows, using the values as they
-are sent (before the transform). In each window, a column is out of range when more than `max_out` of the rows are
-outside the bounds of the profile. After `consecutive` such windows in a row the column is **drifting**; the first
-window back in range ends it. Both changes are logged at `WARN` (`input drift detected`, `input drift recovered`) with
-the package, the column, the share of the last window and the number of windows, never the values. One request logs at
-most one change per column.
+Each monitor counts the accepted rows that reach it in consecutive windows of `window` rows. In each window, a column
+is out of range when more than `max_out` of the rows are outside the bounds of the profile. After `consecutive` such
+windows in a row the column is **drifting**; the first window back in range ends it. Both changes are logged at `WARN`
+(`input drift detected`, `input drift recovered`) with the package, the node (in an [inference graph](#inference-graph)),
+the column, the share of the last window and the number of windows, never the values. One request logs at most one
+change per column.
 
-`GET /monitor` shows the current state:
+`GET /monitor` shows the current state by monitor node:
 
 ```json
 {
   "package": "<artifact-id>",
-  "window": 100,
-  "rows": 37,
-  "columns": {
-    "age": { "out": 0.02, "missing": 0.0, "consecutive": 0, "drifting": false }
+  "nodes": {
+    "watch_raw": {
+      "window": 100,
+      "rows": 37,
+      "columns": {
+        "age": { "out": 0.02, "missing": 0.0, "consecutive": 0, "drifting": false }
+      }
+    }
   }
 }
 ```
 
 `rows` counts the rows of the window being filled. `out` and `missing` are the shares of the last full window, `null`
-before the first one. It answers `404` if the package has no profile and `503` while the model loads.
+before the first one. `nodes` is `{}` when the package has no monitors (for a `std/package` bundle with a profile, the
+node is `"profile"`). It answers `503` while the package loads.
 
 ### Act on drift
 
@@ -448,14 +474,19 @@ The URL receives:
 - A URL with a token must be `https`, or `http` on a loopback host. It cannot contain a user, a query or a fragment.
   An invalid one stops the startup.
 - It works with `--transport grpc` and `--transport mqtt` too. On MQTT, you can also set `serve.mqtt.drift_topic` to
-  publish both `firing` and `resolved` events to the broker.
+  publish both `firing` and `resolved` events to the broker. With an [inference graph](#inference-graph), `--on-drift`
+  sends nothing yet.
 - The [deploy blocks](deploy.md) do not set it: start `mallops serve` yourself to use it.
 
 ### Limits
 
-- Only profile columns that are also inputs of the package are monitored.
+- In an inference graph, each monitor counts only the profile columns that reach that node (after a source, those in
+  `io_schema.input`, or all if empty; after a script with undeclared outputs, all profile columns); for a `std/package`
+  bundle, only columns that are package inputs.
 - A missing, `null` or non-number value counts in `missing`, not as out of range.
-- Rejected requests (`400`) are not counted. A package swap starts again from zero.
+- Rejected requests (`400`) are not counted. In an inference graph, failed (`500`) and timed-out (`504`) requests are
+  not counted either; in a `std/package` bundle, accepted rows are counted before the predictor runs. A package swap
+  starts again from zero.
 - Detection needs at least `window × consecutive` rows.
 - A feature whose values all stay inside the bounds is not flagged, even if it varies less than before or is stuck on
   one value.

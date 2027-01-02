@@ -3911,7 +3911,6 @@ mod tests {
             assert_eq!(logged(), [""; 0]);
         }
 
-        /// No node that uses the machine can run yet: a swap between two of them has no test.
         #[test]
         fn only_what_the_old_graph_does_not_use_is_more() {
             let summary = |v: Value| Summary::parse(&v).unwrap();

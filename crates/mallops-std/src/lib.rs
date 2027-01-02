@@ -34,6 +34,7 @@ mod mlflow;
 #[cfg(any(
     feature = "monitor-drift",
     feature = "monitor-profile",
+    feature = "package",
     feature = "serve-http"
 ))]
 mod monitor;

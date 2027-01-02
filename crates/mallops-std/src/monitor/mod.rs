@@ -2,7 +2,11 @@
 
 #[cfg(feature = "monitor-drift")]
 pub(crate) mod drift;
-#[cfg(any(feature = "monitor-profile", feature = "serve-http"))]
+#[cfg(any(
+    feature = "monitor-profile",
+    feature = "package",
+    feature = "serve-http"
+))]
 pub(crate) mod profile;
 #[cfg(feature = "monitor-drift")]
 pub(crate) mod stats;

@@ -308,8 +308,8 @@ enum Step {
     /// `std/validate.tabular`: the rows do not change.
     #[cfg(feature = "validate")]
     Rules(Arc<crate::validate::Rules>),
-    /// Profiles: the rows do not change.
-    Check,
+    /// `std/monitor.profile`: the rows do not change.
+    Check(Box<crate::monitor::profile::Profile>),
     Rows {
         config: Box<ExternalConfig>,
         input_columns: BTreeMap<String, Vec<Column>>,
@@ -414,9 +414,12 @@ fn rules_step(_: &Path) -> Result<Step, String> {
 }
 
 fn check_step(dir: &Path, file: &str) -> Result<Step, String> {
-    // ponytail: the document is read by who runs it (#290).
-    regular_file(dir, &RelPath::parse(file).map_err(|e| e.to_string())?)?;
-    Ok(Step::Check)
+    let path = regular_file(dir, &RelPath::parse(file).map_err(|e| e.to_string())?)?;
+    let bytes = std::fs::read(&path).map_err(|e| format!("{file}: {e}"))?;
+    let profile: crate::monitor::profile::Profile =
+        serde_json::from_slice(&bytes).map_err(|e| format!("{file}: {e}"))?;
+    profile.validate().map_err(|e| format!("{file}: {e}"))?;
+    Ok(Step::Check(Box::new(profile)))
 }
 
 fn rows_step(dir: &Path) -> Result<Step, String> {

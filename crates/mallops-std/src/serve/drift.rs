@@ -2,6 +2,7 @@
 //! bounds of the package's input profile. No row and no value is kept: the state is two counters
 //! and a streak per column.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
@@ -11,8 +12,9 @@ use serde_json::{Map, Value, json};
 use crate::PROFILE_FILE;
 use crate::monitor::profile::{Bounds, Profile};
 
-/// The drift check of one loaded package; a swap builds a new one, so windows start from zero.
-pub(super) struct Drift {
+/// The drift check of one loaded package or graph node; a swap builds a new one, so windows start
+/// from zero.
+pub(crate) struct Drift {
     window: usize,
     consecutive: usize,
     max_out: f64,
@@ -37,7 +39,7 @@ struct Column {
     drifting: bool,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Debug, Clone, Copy)]
 enum Cell {
     In,
     Out,
@@ -45,7 +47,8 @@ enum Cell {
 }
 
 /// The rows of one request, compared with the bounds but not yet counted.
-pub(super) struct Flags {
+#[derive(Debug)]
+pub(crate) struct Flags {
     rows: usize,
     /// Row by row, one cell per column.
     // ponytail: one byte per row and column for the life of the request; a bitmap if wide
@@ -55,17 +58,58 @@ pub(super) struct Flags {
 
 /// A column that started or stopped drifting.
 #[derive(Debug, PartialEq)]
-pub(super) struct Event {
-    pub(super) column: String,
-    pub(super) drifting: bool,
+pub(crate) struct Event {
+    pub(crate) column: String,
+    pub(crate) drifting: bool,
     /// Share out of range in the last closed window.
-    pub(super) out: f64,
-    pub(super) consecutive: usize,
+    pub(crate) out: f64,
+    pub(crate) consecutive: usize,
 }
 
 impl Drift {
+    /// Builds a drift check from a validated `profile`, keeping only columns in `keep` (or all
+    /// when `None`). Logs a warning naming `node` (when set) if no column remains.
+    pub(crate) fn new(
+        profile: Profile,
+        keep: Option<&BTreeSet<String>>,
+        node: Option<&str>,
+    ) -> Self {
+        let columns: Vec<_> = profile
+            .columns
+            .into_iter()
+            .filter(|(name, _)| keep.is_none_or(|k| k.contains(name)))
+            .collect();
+        if columns.is_empty() {
+            match node {
+                Some(node) => {
+                    // Not with `%`: the node id comes from the package and must be escaped.
+                    tracing::warn!(
+                        node,
+                        "no column of the profile reaches this node: nothing to monitor"
+                    );
+                }
+                None => {
+                    tracing::warn!(
+                        "no column of the input profile is a package input: nothing to monitor"
+                    );
+                }
+            }
+        }
+        let state = State {
+            rows: 0,
+            columns: vec![Column::default(); columns.len()],
+        };
+        Self {
+            window: profile.window,
+            consecutive: profile.consecutive,
+            max_out: profile.max_out,
+            columns,
+            state: Mutex::new(state),
+        }
+    }
+
     /// Reads `profile.json` from `dir` and monitors its columns that are also inputs of the
-    /// package (all of them without an `io_schema.input`).
+    /// package (all of them without an `io_schema.input`, none if `io_schema.input` is `[]`).
     ///
     /// # Errors
     ///
@@ -75,35 +119,19 @@ impl Drift {
         let bytes = std::fs::read(dir.join(PROFILE_FILE)).map_err(|e| bad(e.to_string()))?;
         let profile: Profile = serde_json::from_slice(&bytes).map_err(|e| bad(e.to_string()))?;
         profile.validate().map_err(bad)?;
-        let inputs = io_schema.and_then(|s| s.get("input")?.as_array());
-        let columns: Vec<_> = profile
-            .columns
-            .into_iter()
-            .filter(|(name, _)| {
-                inputs.is_none_or(|i| {
-                    i.iter()
-                        .any(|c| c.get("name").and_then(Value::as_str) == Some(name))
-                })
-            })
-            .collect();
-        if columns.is_empty() {
-            tracing::warn!("no column of the input profile is a package input: nothing to monitor");
-        }
-        let state = State {
-            rows: 0,
-            columns: vec![Column::default(); columns.len()],
-        };
-        Ok(Self {
-            window: profile.window,
-            consecutive: profile.consecutive,
-            max_out: profile.max_out,
-            columns,
-            state: Mutex::new(state),
-        })
+        let keep: Option<BTreeSet<String>> = io_schema
+            .and_then(|s| s.get("input")?.as_array())
+            .map(|inputs| {
+                inputs
+                    .iter()
+                    .filter_map(|c| c.get("name").and_then(Value::as_str).map(str::to_owned))
+                    .collect()
+            });
+        Ok(Self::new(profile, keep.as_ref(), None))
     }
 
-    /// Compares `rows` (JSON objects, before the transform) with the bounds. Takes no lock.
-    pub(super) fn check(&self, rows: &[Value]) -> Flags {
+    /// Compares `rows` (JSON objects) with the bounds. Takes no lock.
+    pub(crate) fn check(&self, rows: &[Map<String, Value>]) -> Flags {
         let cells = rows
             .iter()
             .flat_map(|row| {
@@ -124,7 +152,7 @@ impl Drift {
 
     /// Counts `flags` into the windows. Returns at most one [`Event`] per column: the change of
     /// its state between before and after the whole request.
-    pub(super) fn record(&self, flags: &Flags) -> Vec<Event> {
+    pub(crate) fn record(&self, flags: &Flags) -> Vec<Event> {
         let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let State { rows, columns } = &mut *state;
         let before: Vec<bool> = columns.iter().map(|c| c.drifting).collect();
@@ -173,8 +201,9 @@ impl Drift {
         (c.out, c.missing) = (0, 0);
     }
 
-    /// The body of `GET /monitor`; `out` and `missing` are `null` until a window has closed.
-    pub(super) fn report(&self, package: &ArtifactId) -> Value {
+    /// State of one monitor (`window`, `rows`, `columns`); `out` and `missing` are `null` until a
+    /// window has closed.
+    pub(crate) fn node_report(&self) -> Value {
         let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let columns: Map<String, Value> = self
             .columns
@@ -190,21 +219,33 @@ impl Drift {
                 (name.clone(), v)
             })
             .collect();
-        json!({ "package": package, "window": self.window, "rows": state.rows, "columns": columns })
+        json!({ "window": self.window, "rows": state.rows, "columns": columns })
+    }
+
+    /// The body of `GET /monitor` for a package of 0.2; `out` and `missing` are `null` until a
+    /// window has closed.
+    pub(super) fn report(&self, package: &ArtifactId) -> Value {
+        let mut body = self.node_report();
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("package".into(), json!(package));
+        }
+        body
     }
 }
 
 /// Logs the events (WARN). No request value is logged.
-pub(super) fn log(package: &ArtifactId, events: &[Event]) {
+pub(super) fn log(package: &ArtifactId, node: Option<&str>, events: &[Event]) {
     for e in events {
         let message = if e.drifting {
             "input drift detected"
         } else {
             "input drift recovered"
         };
+        // Not with `%`: node and column names come from the package and must be escaped.
         tracing::warn!(
             package = %package,
-            column = %e.column,
+            node = node,
+            column = e.column,
             out = e.out,
             consecutive = e.consecutive,
             "{message}"
@@ -362,9 +403,13 @@ pub(super) mod tests {
         Drift::load(&dir, io_schema.as_ref()).unwrap()
     }
 
+    fn row(v: Value) -> Map<String, Value> {
+        v.as_object().unwrap().clone()
+    }
+
     /// Records `n` rows with `x` set to `value`.
     fn feed(d: &Drift, n: usize, value: f64) -> Vec<Event> {
-        d.record(&d.check(&vec![json!({ "x": value }); n]))
+        d.record(&d.check(&vec![row(json!({ "x": value })); n]))
     }
 
     fn event(drifting: bool, out: f64, consecutive: usize) -> Event {
@@ -429,7 +474,7 @@ pub(super) mod tests {
         assert_eq!(feed(&d, 100, 5000.0), [event(false, 0.0, 0)]);
         let mixed: Vec<_> = [-1.0, 5000.0]
             .into_iter()
-            .flat_map(|v| vec![json!({ "x": v }); 40])
+            .flat_map(|v| vec![row(json!({ "x": v })); 40])
             .collect();
         assert_eq!(d.record(&d.check(&mixed)), []);
     }
@@ -438,10 +483,10 @@ pub(super) mod tests {
     async fn missing_values_and_max_out() {
         let d = drift(&["x"], json!({"window": 10, "consecutive": 1}), None).await;
         let rows = [
-            json!({}),
-            json!({"x": null}),
-            json!({"x": "20000"}),
-            json!({"x": true}),
+            row(json!({})),
+            row(json!({"x": null})),
+            row(json!({"x": "20000"})),
+            row(json!({"x": true})),
         ];
         d.record(&d.check(&rows));
         assert_eq!(feed(&d, 6, 5000.0), []);
@@ -473,7 +518,7 @@ pub(super) mod tests {
         let mut value = || rng.gen_range(10_000) as f64;
         for _ in 0..1000 {
             let rows: Vec<_> = (0..1000)
-                .map(|_| json!({ "x": value(), "y": value() }))
+                .map(|_| row(json!({ "x": value(), "y": value() })))
                 .collect();
             assert_eq!(d.record(&d.check(&rows)), []);
         }

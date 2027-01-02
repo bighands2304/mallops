@@ -481,9 +481,12 @@ The URL receives:
 ### Limits
 
 - In an inference graph, each monitor counts only the profile columns that reach that node (after a source, those in
-  `io_schema.input`, or all if empty); for a `std/package` bundle, only columns that are package inputs.
+  `io_schema.input`, or all if empty; after a script with undeclared outputs, all profile columns); for a `std/package`
+  bundle, only columns that are package inputs.
 - A missing, `null` or non-number value counts in `missing`, not as out of range.
-- Rejected requests (`400`) are not counted. A package swap starts again from zero.
+- Rejected requests (`400`) are not counted. In an inference graph, failed (`500`) and timed-out (`504`) requests are
+  not counted either; in a `std/package` bundle, accepted rows are counted before the predictor runs. A package swap
+  starts again from zero.
 - Detection needs at least `window × consecutive` rows.
 - A feature whose values all stay inside the bounds is not flagged, even if it varies less than before or is stuck on
   one value.

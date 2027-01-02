@@ -35,8 +35,9 @@
 //!   `docs/reference/serve.md`); same token and listener as `/metrics`. `503` while no package is
 //!   loaded.
 //!
-//! Input drift: the accepted `/predict` rows, before the transform, are counted in windows against
-//! the profile's bounds; a column that starts or stops drifting is logged at WARN.
+//! Input drift: in a 0.2 package, accepted `/predict` rows are counted before the transform
+//! against the profile's bounds; in a graph, each monitor node counts the rows it receives, and
+//! only after the request succeeds. A column that starts or stops drifting is logged at WARN.
 //!
 //! Dynamic batching ([`ServeOptions::max_batch_size`] > 1): `/predict` rows are queued and one
 //! task calls the predictor once per batch (flushed at `max_batch_size` rows or
@@ -1290,6 +1291,9 @@ async fn answer_graph(
         .pop_first()
         .map(|(_, rows)| rows)
         .ok_or_else(|| internal(Error::Runtime("the graph has no sink".into())))?;
+    // ponytail: `confirm` locks each monitor and counts rows × columns × monitors on the async
+    // thread (only noticeable for max-size bodies of tiny rows); keeping it synchronous avoids an
+    // `await` between `process` and the reply, so a `504` can never be counted.
     for (node, events) in graph.confirm(&out) {
         drift::log(&id, Some(&node), &events);
     }
@@ -2861,6 +2865,7 @@ mod tests {
             let sub = tracing_subscriber::fmt()
                 .with_writer(move || w.clone())
                 .with_ansi(false)
+                .without_time()
                 .with_max_level(tracing::Level::INFO)
                 .finish();
             let _guard = tracing::subscriber::set_default(sub);
@@ -2994,6 +2999,7 @@ mod tests {
             let sub = tracing_subscriber::fmt()
                 .with_writer(move || w.clone())
                 .with_ansi(false)
+                .without_time()
                 .with_max_level(tracing::Level::WARN)
                 .finish();
             let _guard = tracing::subscriber::set_default(sub);
@@ -4331,17 +4337,23 @@ for line in sys.stdin:
                 .keys()
                 .collect();
             assert_eq!(raw_cols, ["target", "x"]);
+            // 500 (`fail`) after `raw_watch` must not count on either node (no short timeout).
+            assert_eq!(
+                post(s_opaque.addr, &[], r#"{"x": 10.0, "fail": true}"#)
+                    .await
+                    .0,
+                500
+            );
+            let (_, mon_err) = get(s_opaque.addr, "/monitor").await;
+            assert_eq!(mon_err["nodes"]["raw_watch"]["rows"], 0);
+            assert_eq!(mon_err["nodes"]["pred_watch"]["rows"], 0);
             stop(s_opaque).await;
 
             // Typed model (`io_schema.input == [x]`): `raw_watch` keeps only `x`, `pred_watch`
             // keeps `prediction` and `probability` (maybe), dropping `x`.
             let a = monitored_graph(&store, "std/source.http", b"A", false).await;
             let b = monitored_graph(&store, "std/source.http", b"B", false).await;
-            let opts = ServeOptions {
-                timeout: Duration::from_millis(250),
-                ..ServeOptions::default()
-            };
-            let s = serve_num(&store, &a, opts).await;
+            let s = serve_num(&store, &a, ServeOptions::default()).await;
 
             // 12 rows out of range: `raw_watch` (window 10) closes 1 window + 2 open; `pred_watch`
             // (window 20) has 12 open and no closed window yet.
@@ -4377,8 +4389,8 @@ for line in sys.stdin:
             assert_eq!(post(s.addr, &[], "{").await.0, 400);
             assert_eq!(post(s.addr, &[], r#"{"z": 1}"#).await.0, 400);
             assert_eq!(post(s.addr, &[], r#"{"x": "bad"}"#).await.0, 500);
-            // Trigger 500 (`fail`) and 504 (`sleep_ms`) on the opaque-input graph where extra
-            // keys reach `m` after `raw_watch`.
+            // Trigger 504 (`sleep_ms`) on the opaque-input graph where extra keys reach `m` after
+            // `raw_watch`.
             let s_timeout = serve_num(
                 &store,
                 &opaque_id,
@@ -4388,12 +4400,6 @@ for line in sys.stdin:
                 },
             )
             .await;
-            assert_eq!(
-                post(s_timeout.addr, &[], r#"{"x": 10.0, "fail": true}"#)
-                    .await
-                    .0,
-                500
-            );
             assert_eq!(
                 post(s_timeout.addr, &[], r#"{"x": 10.0, "sleep_ms": 400}"#)
                     .await
@@ -4528,6 +4534,7 @@ for line in sys.stdin:
             let sub = tracing_subscriber::fmt()
                 .with_writer(move || w.clone())
                 .with_ansi(false)
+                .without_time()
                 .with_max_level(tracing::Level::WARN)
                 .finish();
             let _guard = tracing::subscriber::set_default(sub);

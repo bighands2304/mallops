@@ -1008,6 +1008,12 @@ pub(crate) mod tests {
         for (name, f, model_dir) in cases {
             let r = tampered(f, model_dir).await;
             match (name, r) {
+                ("profile kind", Err(Error::Runtime(msg))) => {
+                    assert!(msg.contains("is not a transform artifact"), "{msg}");
+                }
+                ("profile flavor", Err(Error::Runtime(msg))) => {
+                    assert!(msg.contains("does not have flavor"), "{msg}");
+                }
                 ("sane", Ok(_)) | (_, Err(Error::Runtime(_))) => {}
                 (_, r) => panic!("{name}: {r:?}"),
             }

@@ -530,4 +530,16 @@ pub(super) mod tests {
             assert_eq!(d.record(&d.check(&rows)), []);
         }
     }
+
+    #[tokio::test]
+    async fn concurrent_records_lose_no_rows() {
+        let d = drift(&["x"], json!({"window": 1_000_000}), None).await;
+        let flags = d.check(&vec![row(json!({"x": 1.0})); 100]);
+        std::thread::scope(|s| {
+            for _ in 0..8 {
+                s.spawn(|| (0..500).for_each(|_| _ = d.record(&flags)));
+            }
+        });
+        assert_eq!(d.node_report()["rows"], 400_000);
+    }
 }

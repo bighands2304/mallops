@@ -1607,15 +1607,15 @@ inference:
     );
 
     // Shift x1 only: only watch_raw drifts.
-    send(1000.0, 9.0, 11.0);
+    send(987_654_321.0, 9.0, 11.0);
     assert_eq!(drifting(&monitor()), (Some(true), Some(false), Some(false)));
 
     // Recover x1, shift x2 only: only watch_feat drifts.
-    send(8.0, 1000.0, 11.0);
+    send(8.0, 987_654_321.0, 11.0);
     assert_eq!(drifting(&monitor()), (Some(false), Some(true), Some(false)));
 
     // Recover x2, shift x3 only: only watch_pred drifts.
-    send(8.0, 9.0, 1000.0);
+    send(8.0, 9.0, 987_654_321.0);
     assert_eq!(drifting(&monitor()), (Some(false), Some(false), Some(true)));
 
     let st = Command::new("kill")
@@ -1646,5 +1646,5 @@ inference:
             "missing drift log for {node}/{col}:\n{log}"
         );
     }
-    assert!(!log.contains("1000"), "raw values in log:\n{log}");
+    assert!(!log.contains("987654321"), "raw values in log:\n{log}");
 }

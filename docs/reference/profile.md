@@ -3,15 +3,17 @@
 <!-- md:since 0.3.0 -->
 <!-- md:feature monitor-profile -->
 
-Records the expected range of the numeric input columns, from the training data. Bundle it with the model through
-[`std/package`](package.md): it is the reference [`mallops serve`](serve.md#input-drift) checks incoming inputs against.
+Records the expected range of numeric columns from raw data, preprocessed features, or predictions. Place the node at
+any point of `inference` so [`mallops serve`](serve.md#input-drift) checks live rows against it, or bundle it through
+[`std/package`](package.md).
 
 ```yaml
-inputs:
-  use: std/monitor.profile
-  in: { data: training.dataset }
-  with:
-    columns: [age, monthly_spend]
+blocks:
+  watch_raw: { use: std/monitor.profile, with: { columns: [age, monthly_spend] } }
+build:
+  watch_raw: { data: training.dataset }
+inference:
+  watch_raw: { data: http.rows }
 ```
 
 | Port | Kind | |

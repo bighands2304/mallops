@@ -311,7 +311,7 @@ enum Checked {
     Model {
         predictor: Arc<dyn Predictor>,
         columns: Option<Arc<[String]>>,
-        artifact: Artifact,
+        artifact: Box<Artifact>,
         dir: PathBuf,
     },
     #[cfg(feature = "external")]
@@ -399,7 +399,7 @@ impl Graph {
                     Checked::Model {
                         predictor: predictors.get(&flavor, trust_unsafe_flavors)?,
                         columns: input.map(|c| c.into_iter().map(|(name, _)| name).collect()),
-                        artifact,
+                        artifact: Box::new(artifact),
                         dir,
                     }
                 }
